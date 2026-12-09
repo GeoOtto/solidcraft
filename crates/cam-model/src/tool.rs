@@ -87,6 +87,192 @@ pub struct Tool {
     /// Fields we read but do not model yet, kept so an export can round-trip them.
     #[serde(default)]
     pub extra: std::collections::BTreeMap<String, String>,
+    /// The library tool a job's tool was taken from, so a change on either side can be shown
+    /// (George, 2026-12-09). `None`: not linked (a tool typed in the job, or an older file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ToolSource>,
+}
+
+/// Where a job's tool came from, and the master's settings when it was taken or last matched.
+/// Nothing flows between the two by itself: a difference is shown, and the programmer takes the
+/// master's or sends the job's (George's card, 2026-12-09).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSource {
+    /// The library: its name in the shared library folder, or a design file's path (relative to
+    /// the job's file where it can be, so a moved job folder still links).
+    pub library: String,
+    /// The tool's stable id in that library: never its name or T number.
+    pub tool: String,
+    /// The master as it was when taken or last matched; its own `source` is `None`. Against it,
+    /// a setting that differs in the job was changed in the job, one that differs in the master
+    /// was changed in the master.
+    pub synced: Box<Tool>,
+}
+
+/// What differs between a linked job tool and its master, by setting name (the file's field
+/// names, `diameter`, `presets`, `body_length` for stick-out...).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolDrift {
+    /// Changed in the job since it was taken or last matched.
+    pub job: Vec<String>,
+    /// Changed in the master since then.
+    pub master: Vec<String>,
+    /// The master library no longer has the tool (or can't be read).
+    pub master_gone: bool,
+}
+
+impl ToolDrift {
+    /// Nothing to show.
+    pub fn is_empty(&self) -> bool {
+        self.job.is_empty() && self.master.is_empty() && !self.master_gone
+    }
+
+    /// Settings changed on both sides: sending the job's would overwrite a master change, so it
+    /// is refused by name.
+    pub fn both(&self) -> Vec<String> {
+        self.job.iter().filter(|k| self.master.contains(k)).cloned().collect()
+    }
+}
+
+impl Tool {
+    /// The settings that differ from `other`, by field name in the record's order. The T number,
+    /// offsets, id and link are where the tool sits in a job, never a setting. Every field is
+    /// named here, so a new one is a compile error until it is sorted into one or the other.
+    pub fn settings_differing(&self, other: &Tool) -> Vec<String> {
+        let Tool {
+            id: _,
+            number: _,
+            length_offset: _,
+            diameter_offset: _,
+            source: _,
+            kind,
+            description,
+            vendor,
+            product_id,
+            diameter,
+            corner_radius,
+            tip_angle,
+            flute_length,
+            shoulder_length,
+            body_length,
+            overall_length,
+            shaft_diameter,
+            neck_diameter,
+            taper_angle,
+            flutes,
+            centre_cutting,
+            thread_pitch,
+            thread_teeth,
+            profile_angle,
+            tip_diameter,
+            material,
+            coolant,
+            manual_tool_change,
+            holder,
+            presets,
+            extra,
+        } = self;
+        let mut out = Vec::new();
+        if *kind != other.kind {
+            out.push("kind".to_string());
+        }
+        if *description != other.description {
+            out.push("description".to_string());
+        }
+        if *vendor != other.vendor {
+            out.push("vendor".to_string());
+        }
+        if *product_id != other.product_id {
+            out.push("product_id".to_string());
+        }
+        if *diameter != other.diameter {
+            out.push("diameter".to_string());
+        }
+        if *corner_radius != other.corner_radius {
+            out.push("corner_radius".to_string());
+        }
+        if *tip_angle != other.tip_angle {
+            out.push("tip_angle".to_string());
+        }
+        if *flute_length != other.flute_length {
+            out.push("flute_length".to_string());
+        }
+        if *shoulder_length != other.shoulder_length {
+            out.push("shoulder_length".to_string());
+        }
+        if *body_length != other.body_length {
+            out.push("body_length".to_string());
+        }
+        if *overall_length != other.overall_length {
+            out.push("overall_length".to_string());
+        }
+        if *shaft_diameter != other.shaft_diameter {
+            out.push("shaft_diameter".to_string());
+        }
+        if *neck_diameter != other.neck_diameter {
+            out.push("neck_diameter".to_string());
+        }
+        if *taper_angle != other.taper_angle {
+            out.push("taper_angle".to_string());
+        }
+        if *flutes != other.flutes {
+            out.push("flutes".to_string());
+        }
+        if *centre_cutting != other.centre_cutting {
+            out.push("centre_cutting".to_string());
+        }
+        if *thread_pitch != other.thread_pitch {
+            out.push("thread_pitch".to_string());
+        }
+        if *thread_teeth != other.thread_teeth {
+            out.push("thread_teeth".to_string());
+        }
+        if *profile_angle != other.profile_angle {
+            out.push("profile_angle".to_string());
+        }
+        if *tip_diameter != other.tip_diameter {
+            out.push("tip_diameter".to_string());
+        }
+        if *material != other.material {
+            out.push("material".to_string());
+        }
+        if *coolant != other.coolant {
+            out.push("coolant".to_string());
+        }
+        if *manual_tool_change != other.manual_tool_change {
+            out.push("manual_tool_change".to_string());
+        }
+        if *holder != other.holder {
+            out.push("holder".to_string());
+        }
+        if *presets != other.presets {
+            out.push("presets".to_string());
+        }
+        if *extra != other.extra {
+            out.push("extra".to_string());
+        }
+        out
+    }
+
+    /// A job copy of library tool `master` from `library`, linked to it.
+    pub fn linked_copy(master: &Tool, library: &str) -> Tool {
+        let mut synced = master.clone();
+        synced.source = None;
+        let mut t = synced.clone();
+        t.source = Some(ToolSource { library: library.to_string(), tool: master.id.clone(), synced: Box::new(synced) });
+        t
+    }
+
+    /// How this linked tool stands against its master as read now (`None`: gone or unreadable).
+    /// An unlinked tool has no drift.
+    pub fn drift(&self, master: Option<&Tool>) -> ToolDrift {
+        let Some(src) = &self.source else { return ToolDrift::default() };
+        let job = self.settings_differing(&src.synced);
+        match master {
+            Some(m) => ToolDrift { job, master: m.settings_differing(&src.synced), master_gone: false },
+            None => ToolDrift { job, master: Vec::new(), master_gone: true },
+        }
+    }
 }
 
 /// Tool types, in general machining terms.

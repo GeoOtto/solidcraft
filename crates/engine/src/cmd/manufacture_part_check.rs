@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_cancellable};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -47,9 +47,9 @@ pub struct PartCheck {
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
-struct Framed<'a> {
-    inner: &'a dyn Obstacle,
-    frame: Frame,
+pub(crate) struct Framed<'a> {
+    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) frame: Frame,
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -88,7 +88,7 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
-fn stock_to_leave(op: &Operation) -> (f64, f64) {
+pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
             Strategy::Face { passes }
@@ -106,13 +106,16 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
-            | Strategy::Engrave(_) => None,
+            | Strategy::Scribe { .. }
+            | Strategy::Engrave(_)
+            | Strategy::Probe(_)
+            | Strategy::Locked(_) => None,
         }
     }
     let passes = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),
-        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. }) => None,
+        OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
     passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
@@ -120,22 +123,50 @@ fn stock_to_leave(op: &Operation) -> (f64, f64) {
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
-/// operation; once it says true the rest are left unchecked and `cancelled` is set.
+/// operation and often while one is checked; once it says true the operation it stopped in and
+/// the rest are left unchecked and `cancelled` is set.
 ///
 /// # Errors
 /// Only for an unknown setup or a design that cannot be read; anything about one operation is
 /// in the answer.
 pub fn part_gouges(s: &Session, setup: &str, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> Result<PartCheck> {
-    check_with(s, setup, toolpaths, cancel, &PartCheckOptions::default())
+    part_gouges_watched(s, setup, toolpaths, cancel, &|_| {})
+}
+
+/// [`part_gouges`], telling `started` the index (into `toolpaths`) of each operation as its
+/// check starts: once per toolpath, in order, for a progress line.
+///
+/// # Errors
+/// As [`part_gouges`].
+pub fn part_gouges_watched(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, started, &PartCheckOptions::default())
 }
 
 /// [`part_gouges`] with the search's fineness given (`base`; each operation's stock to leave is
 /// put in it).
+#[cfg(test)]
 pub(crate) fn check_with(
     s: &Session,
     setup: &str,
     toolpaths: &[(String, Arc<Toolpath>)],
     cancel: &dyn Fn() -> bool,
+    base: &PartCheckOptions,
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, &|_| {}, base)
+}
+
+fn check_inner(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
     base: &PartCheckOptions,
 ) -> Result<PartCheck> {
     const CMD: &str = "cam.post";
@@ -185,7 +216,8 @@ pub(crate) fn check_with(
             return Ok(out);
         }
     };
-    for (op_id, t) in toolpaths {
+    for (k, (op_id, t)) in toolpaths.iter().enumerate() {
+        started(k);
         if cancel() {
             out.cancelled = true;
             break;
@@ -205,7 +237,14 @@ pub(crate) fn check_with(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
+        match check_part_cancellable(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options, cancel) {
+            Ok(report) if report.cancelled => {
+                // Stopped inside this operation: what it found so far is not the whole answer,
+                // so the operation reads as not checked (a post holds on it).
+                out.unchecked.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.cancelled = true;
+                break;
+            }
             Ok(report) => {
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
@@ -221,11 +260,27 @@ pub(crate) fn check_with(
                 if report.truncated {
                     out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
+                // Moves the check could not follow or measure: said, never read as clear.
+                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
+}
+
+/// The most moves left out that are each named; the rest are counted.
+const LEFT_OUT_NAMED: usize = 10;
+
+/// Moves a check or a simulation could not follow, in shop words: one line per move (counted from
+/// 1, as the program's lines are read), the first [`LEFT_OUT_NAMED`], then how many more.
+pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Vec<String> {
+    let mut out: Vec<String> =
+        left_out.iter().take(LEFT_OUT_NAMED).map(|l| format!("move {} was not checked: {}", l.move_index + 1, l.why)).collect();
+    if left_out.len() > LEFT_OUT_NAMED {
+        out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
+    }
+    out
 }
 
 #[cfg(test)]

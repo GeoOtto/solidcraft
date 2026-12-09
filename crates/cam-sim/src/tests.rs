@@ -42,6 +42,7 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         manual_tool_change: false,
         presets: Vec::new(),
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -222,6 +223,34 @@ fn engraved_text_runs_as_its_strokes() {
     // Strokes hold only rapids and lines.
     let arc = mv(MoveKind::Arc { center: [0.0; 3], normal: Z, ccw: true }, [0.0, 1.0, 0.0], 100.0);
     let bad = path(vec![rapid([1.0, 0.0, 0.0]), text(vec![rapid([1.0, 0.0, 0.0]), arc])]);
+    assert!(motion::spans(&bad, None, 0.01).is_err());
+    assert!(cycle_time(&bad, 6000.0, None).is_err());
+}
+
+#[test]
+fn a_probe_cycle_runs_as_its_whole_expanded_path() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
+    // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
+    // probe tests derive these).
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| {
+        mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0)
+    };
+    let p = path(vec![
+        rapid([-8.08, 0.0, 20.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),
+        probe(ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, [-8.08, 0.0, -4.0]),
+        mv(MoveKind::ProbeMove, [-8.08, 0.0, 20.0], 1016.0),
+    ]);
+    let s = motion::spans(&p, None, 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    assert_eq!(ends, vec![[-8.08, 0.0, -4.0], [7.16, 0.0, -4.0], [-8.08, 0.0, -4.0], [-8.08, 0.0, 20.0]]);
+    assert!(s.iter().all(|s| !s.rapid && s.feed == 1016.0));
+    // 24 down, 15.24 out and back, 24 up = 78.48 mm at 1016 mm/min.
+    let t = cycle_time(&p, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 78.48, 1e-9) && near(t.feed_s, 78.48 / 1016.0 * 60.0, 1e-9), "{t:?}");
+    // A cycle that cannot be expanded (a bore too small for the stylus) is refused, not skipped.
+    let bad = path(vec![rapid([0.0, 0.0, -4.0]), probe(ProbeCycle::Bore { diameter: 6.0 }, [0.0, 0.0, -4.0])]);
     assert!(motion::spans(&bad, None, 0.01).is_err());
     assert!(cycle_time(&bad, 6000.0, None).is_err());
 }
@@ -498,6 +527,51 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
 }
 
+/// A solid that counts how it is asked: one call per batch when `batched`, else one per point.
+struct Counting<'a> {
+    inner: &'a dyn Obstacle,
+    batched: bool,
+    calls: std::cell::Cell<usize>,
+    points: std::cell::Cell<usize>,
+}
+
+impl Obstacle for Counting<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + 1);
+        self.inner.signed_distance(p)
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if !self.batched {
+            return points.iter().map(|&p| self.signed_distance(p)).collect();
+        }
+        self.calls.set(self.calls.get() + 1);
+        self.points.set(self.points.get() + points.len());
+        self.inner.signed_distances(points)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+}
+
+/// The search asks a solid for many points at once (a kernel-backed part classifies a batch
+/// with one copy of the body), and finds exactly what it finds asking one point at a time.
+#[test]
+fn the_gouge_search_asks_the_solid_in_batches_and_finds_the_same() {
+    let block = part_block();
+    let run = |batched: bool| {
+        let solid = Counting { inner: &block, batched, calls: 0.into(), points: 0.into() };
+        let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&solid), None, &PartCheckOptions::default()).unwrap();
+        (r.events, r.min_clearance, solid.calls.get(), solid.points.get())
+    };
+    let (one_events, one_clear, one_calls, _) = run(false);
+    let (events, clear, calls, points) = run(true);
+    assert_eq!(events, one_events);
+    assert_eq!(clear, one_clear);
+    assert!(calls * 4 < points, "{calls} calls for {points} points");
+    assert!(calls * 4 < one_calls, "{calls} batched calls against {one_calls} one at a time");
+}
+
 /// The shop finishes with negative stock to leave. The flat bottom of the tool, at mid-depth beside
 /// the wall it finishes, must shrink with the side: a pass 4.5 from the wall with −0.5 to leave is
 /// exactly on size (no hit), and one 4.4 away is 0.1 in.
@@ -698,11 +772,13 @@ fn hostile_options_are_refused() {
     }
     let mut s = block();
     assert!(simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: f64::INFINITY, ..SimOptions::default() }).is_err());
-    // A step so fine the work would be unbounded is refused, not run.
-    assert!(matches!(
-        simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }),
-        Err(SimError::TooMuchWork(_))
-    ));
+    // A step so fine the work would be unbounded is not run: every move is left out and listed,
+    // nothing is cut, and the report says so rather than reading clear.
+    let before = s.clone();
+    let r = simulate(&p, &flat(10.0), &mut s, &SimOptions { collision_step: 1e-12, ..SimOptions::default() }).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(r.left_out.iter().all(|l| l.why.contains("poses")), "{:?}", r.left_out);
+    assert!(s == before && r.removed_volume == 0.0);
 }
 
 #[test]
@@ -962,6 +1038,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock,
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        zero_from: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -1210,10 +1287,20 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
-    // A body with no solid, and stock from a setup that has not run, are refused by name.
-    assert!(process::run(&runs, &[], &opts, &|| false).unwrap_err().to_string().contains("op1"));
+    // A body with no solid, and stock from a setup that has not run, do not stop the run: each
+    // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
-    assert!(process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).is_err());
+    let both = [runs[0].clone(), SetupRun { setup: &later, operations: vec![] }];
+    let p = process::run(&both, &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.setups.is_empty(), "{:?}", p.not_run);
+    assert_eq!(p.not_run.iter().map(|n| n.setup.as_str()).collect::<Vec<_>>(), ["op1", "op0"]);
+    assert!(p.not_run[0].why.contains("op1") && p.not_run[0].why.contains("bar"), "{}", p.not_run[0].why);
+    assert!(p.not_run[1].why.contains("op1, which could not be simulated"), "{}", p.not_run[1].why);
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    assert!(p.complete && p.not_run.len() == 1 && p.not_run[0].why.contains("does not run before it"), "{:?}", p.not_run);
+    // A setup after one that could not run still runs.
+    let p = process::run(&[SetupRun { setup: &later, operations: vec![] }, runs[0].clone()], &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.not_run.len() == 1 && p.after("op1", "b").is_some(), "{:?}", p.not_run);
 }
 
 #[test]
@@ -1560,17 +1647,614 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
 }
 
 #[test]
-fn a_move_that_cannot_be_sampled_ends_the_simulation_with_the_moves_before_it_cut() {
-    // At a step of 5e-6 mm the 1 mm move is 200 000 poses and is cut; the 120 mm move after it
-    // would be 24 million, past MAX_POSES, and ends the run.
-    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([125.0, 20.0, 15.0])]);
-    let options = SimOptions { collision_step: 5.0e-6, ..SimOptions::default() };
+fn a_move_that_cannot_be_sampled_is_left_out_and_the_moves_after_it_are_cut() {
+    // At a step of 4e-6 mm the 1 mm moves are 250 000 poses each and are cut; the 90 mm move
+    // between them would be 22.5 million, past MAX_POSES: it is left out, listed, and the run
+    // goes on from its end (George's rule, 2026-12-08: run to the end, mark every problem).
+    let t = path(vec![rapid([4.0, 20.0, 15.0]), line([5.0, 20.0, 15.0]), line([95.0, 20.0, 15.0]), line([95.0, 21.0, 15.0])]);
+    let options = SimOptions { collision_step: 4.0e-6, ..SimOptions::default() };
     let mut s = block();
-    let before = s.volume();
-    let r = simulate(&t, &flat(10.0), &mut s, &options);
-    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
-    assert!(before - s.volume() > 100.0, "the first move was not cut");
-    // Under the first move the floor is at 15; where only the second would have gone, untouched.
+    let r = simulate(&t, &flat(10.0), &mut s, &options).unwrap();
+    assert_eq!(r.left_out.len(), 1, "{:?}", r.left_out);
+    assert_eq!(r.left_out[0].move_index, 2);
+    assert!(r.left_out[0].why.contains("poses"), "{}", r.left_out[0].why);
+    // Under the first and last moves the floor is at 15; where only the long one went, untouched.
     assert_eq!(s.column(9, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(189, 41), &[(0.0, 15.0)]);
     assert_eq!(s.column(100, 40), &[(0.0, 20.0)]);
+}
+
+#[test]
+fn a_move_that_cannot_be_followed_is_left_out_and_the_run_goes_on() {
+    // Move 2 is an arc whose ends are not the same distance from its centre; move 3 has no place;
+    // move 4 only says where the tool is again (so it is left out too: where it starts from is not
+    // known); move 5 cuts. Each left-out move is listed with why, and the moves around them run.
+    let bad_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [30.0, 30.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        bad_arc,
+        line([f64::NAN, 20.0, 15.0]),
+        line([60.0, 20.0, 15.0]),
+        line([80.0, 20.0, 15.0]),
+    ]);
+    let (spans, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3, 4]);
+    assert!(left[0].why.contains("arc") && left[1].why.contains("finite") && left[2].why.contains("not known"), "{left:?}");
+    assert!(spans.iter().all(|s| ![2, 3, 4].contains(&s.move_index)) && spans.iter().any(|s| s.move_index == 5));
+    // The strict reading still refuses at the first.
+    assert!(matches!(motion::spans(&t, None, 0.005), Err(SimError::Move { index: 2, .. })));
+    // Simulated: the plunge and the last line are cut, the left-out moves are not.
+    let mut s = block();
+    let r = simulate(&t, &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert_eq!(s.column(19, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(139, 40), &[(0.0, 15.0)]);
+    assert_eq!(s.column(80, 40), &[(0.0, 20.0)]);
+    // Checked against the part: the same moves are listed as not checked, the rest are checked.
+    let r = check_part(&t, &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out, left);
+    assert!(r.min_clearance[5].is_some() && r.min_clearance[2].is_none());
+    // An arc after a left-out move: the tool goes on from that move's end, so a good arc there runs.
+    let good_arc = mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [20.0, 15.0, 15.0], 500.0);
+    let t = path(vec![
+        rapid([10.0, 20.0, 25.0]),
+        line([10.0, 20.0, 15.0]),
+        mv(MoveKind::Arc { center: [30.0, 20.0, 15.0], normal: Z, ccw: true }, [40.0, 25.0, 15.0], 500.0),
+        good_arc,
+    ]);
+    let (_, left) = motion::spans_through(&t, None, 0.005).unwrap();
+    assert_eq!(left.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2]);
+}
+
+/// A part that cannot be measured to the right of `x`: as a kernel that fails on some faces.
+struct Unanswered {
+    inner: Prism,
+    x: f64,
+}
+
+impl Obstacle for Unanswered {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        if p.x > self.x { Err(ObstacleError::Failed("the kernel did not answer".into())) } else { self.inner.signed_distance(p) }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.inner.bounds()
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        if center.x + radius > self.x {
+            Some(Err(ObstacleError::Failed("the kernel did not answer".into())))
+        } else {
+            self.inner.min_over_disc(center, normal, radius)
+        }
+    }
+}
+
+#[test]
+fn a_move_where_the_part_cannot_answer_is_listed_as_not_checked_and_the_check_goes_on() {
+    // The wall pass (move 2) and the rapid up at x = 60 (move 3) reach past x = 30, where the part
+    // fails to answer: both are listed as not checked, and the check still ends with a report.
+    let part = Unanswered { inner: part_block(), x: 30.0 };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert_eq!(r.left_out.iter().map(|l| l.move_index).collect::<Vec<_>>(), [2, 3], "{:?}", r.left_out);
+    assert!(r.left_out.iter().all(|l| l.why.contains("part could not be measured")), "{:?}", r.left_out);
+    assert!(!r.cancelled);
+    // Through a gouge it is the same: the gouge before x = 30 is still found.
+    let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_some_and(|g| g.move_index == 2 && g.at[0] < 30.0), "{:?}", r.events);
+    assert!(r.left_out.iter().any(|l| l.move_index == 2));
+}
+
+// ---- The stock as a closed mesh (stock to solid body) ----
+
+/// Every edge is used once each way (or, where the solid touches itself, as often one way as
+/// the other), and no triangle is degenerate.
+fn assert_closed(m: &ClosedMesh) {
+    let mut directed: std::collections::HashMap<(u32, u32), i64> = std::collections::HashMap::new();
+    for t in &m.triangles {
+        assert!(t[0] != t[1] && t[1] != t[2] && t[2] != t[0], "{t:?}");
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *directed.entry((a, b)).or_default() += 1;
+        }
+    }
+    for (&(a, b), &n) in &directed {
+        assert_eq!(directed.get(&(b, a)).copied().unwrap_or(0), n, "edge {a}-{b} is open");
+        if !m.self_touching {
+            assert_eq!(n, 1, "edge {a}-{b} used {n} times");
+        }
+    }
+}
+
+fn mesh_bounds(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &m.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
+#[test]
+fn a_stock_becomes_a_closed_mesh_of_exactly_its_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let m = s.solid_mesh(1_000_000).unwrap();
+    assert_closed(&m);
+    assert!(!m.self_touching);
+    assert!(near(m.volume(), s.volume(), 1e-9 * s.volume()), "{} vs {}", m.volume(), s.volume());
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(lo.iter().zip([0.0, 0.0, 0.0]).chain(hi.iter().zip([100.0, 40.0, 20.0])).all(|(a, b)| near(*a, b, 1e-9)), "{lo:?} {hi:?}");
+    // Flats are merged: the block with one slot through it is a few rectangles, not 16000 columns'.
+    assert!(m.triangles.len() < 400, "{}", m.triangles.len());
+    // Refused, before it is built, past the triangle cap.
+    let n = m.triangles.len();
+    let e = s.solid_mesh(10).unwrap_err().to_string();
+    assert!(e.contains(&format!("{n} triangles, more than 10")), "{e}");
+    let suggested = crate::solid::coarser_cell(s.cell(), n, 10);
+    assert!(e.contains(&format!("a cell of {suggested:.2} mm")), "{e}");
+    assert!(suggested >= s.cell() * n as f64 / 10.0 && suggested < s.cell() * n as f64 / 10.0 + 0.01, "{suggested}");
+    assert_eq!(crate::solid::coarser_cell(0.05, 50, 100), 0.05, "a mesh under the cap keeps its cell");
+    // The material's box: the block, which the slot does not reach the ends of.
+    let (lo, hi) = s.bounds().unwrap();
+    assert!(near(lo.x, 0.0, 1e-9) && near(lo.y, 0.0, 1e-9) && near(lo.z, 0.0, 1e-9), "{lo:?}");
+    assert!(near(hi.x, 100.0, 1e-9) && near(hi.y, 40.0, 1e-9) && near(hi.z, 20.0, 1e-9), "{hi:?}");
+}
+
+#[test]
+fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
+    // Four 1 mm columns; the two on one diagonal plunged out: what is left meets along the
+    // vertical edge at (1, 1).
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.solid_mesh(1000).unwrap();
+    assert!(m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 2.0, 1e-12));
+}
+
+#[test]
+fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
+    // A 60 × 40 × 20 block with a flat 10 slot along X at Y20, floor at Z15: the real air is
+    // |y − 20| < 5 above Z15. Grown for a 0.25 fit at a 0.5 cell, the dexel solid holds every
+    // point within 0.25 of the real material; the plain copy loses some of them.
+    let cell = 0.5;
+    let fit = 0.25;
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let cut = slot("slot", 20.0, 15.0);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] }];
+    let near_real = [
+        // Off each slot wall, off the floor, off the top, off the block's ends and sides.
+        [30.0, 15.0 + fit - 1e-4, 17.0],
+        [30.0, 25.0 - fit + 1e-4, 17.0],
+        [30.0, 20.0, 15.0 + fit - 1e-4],
+        [30.0, 5.0, 20.0 + fit - 1e-4],
+        [-fit + 1e-4, 5.0, 10.0],
+        [60.0 + fit - 1e-4, 5.0, 10.0],
+        [30.0, -fit + 1e-4, 10.0],
+        [30.0, 5.0, -fit + 1e-4],
+    ];
+    let held = |grow: f64| {
+        let opts = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+        let end = done.after_setup("op1").unwrap();
+        near_real.iter().filter(|p| end.dexels.contains(Vec3::new(p[0], p[1], p[2]))).count()
+    };
+    assert_eq!(held(snapshot_growth(cell, fit)), near_real.len());
+    assert!(held(0.0) < near_real.len());
+}
+
+#[test]
+fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts() {
+    // A setup whose WCS has X along design Y and Z along design X (so its Y is design Z), its
+    // origin at design (10, 0, 0): a 10 × 6 × 4 box in it is design X 10..14, Y 0..10, Z 0..6.
+    let opts = ProcessOptions { cell: Some(1.0), ..ProcessOptions::default() };
+    let tilted =
+        setup("op1", [10.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], SetupStockKind::Box { min: [0.0; 3], max: [10.0, 6.0, 4.0], tenon: None });
+    // The next setup takes that stock less a saw cut at design Y5, the offcut at Y > 5.
+    let sawn = setup(
+        "op2",
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        Z,
+        SetupStockKind::FromSetup {
+            setup: "op1".into(),
+            cuts: vec![solidcraft_cam_model::SawCut { point: [0.0, 5.0, 0.0], normal: [0.0, 1.0, 0.0], note: String::new() }],
+        },
+    );
+    let runs = [SetupRun { setup: &tilted, operations: vec![] }, SetupRun { setup: &sawn, operations: vec![] }];
+    let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let close3 = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| near(a[k], b[k], 1e-9));
+    let m = done.after_setup("op1").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 10.0, 6.0]), "{lo:?} {hi:?}");
+    // The stock's own box, moved into the design, is the same box here (the turn is square).
+    let (blo, bhi) = done.after_setup("op1").unwrap().bounds().unwrap();
+    assert!(close3([blo.x, blo.y, blo.z], lo) && close3([bhi.x, bhi.y, bhi.z], hi), "{blo:?} {bhi:?}");
+    let m = done.after_setup("op2").unwrap().solid_mesh(10_000).unwrap();
+    let (lo, hi) = mesh_bounds(&m);
+    assert!(close3(lo, [10.0, 0.0, 0.0]) && close3(hi, [14.0, 5.0, 6.0]), "{lo:?} {hi:?}");
+    assert!(near(m.volume(), 4.0 * 5.0 * 6.0, 1e-9));
+}
+
+// ---- Playback ----
+
+/// The 100 × 40 × 20 plate at a 0.5 grid with two slots: at y = 10 down to z = 15, then at
+/// y = 30 down to z = 12. Rapids at 6000 mm/min, so on the display clock each slot is:
+/// rapid down from 30 (15 or 18 mm: 0.15 or 0.18 s), a 120 mm feed at 1000 (7.2 s), rapid up.
+fn two_slots(keyframe_bytes: usize) -> (Playback, f64) {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 10.0, 15.0), slot("b", 30.0, 12.0));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let end = process::run(&runs, &[], &process, &|| false).unwrap().after_setup("op1").unwrap().volume();
+    let options = PlaybackOptions { process, rapid_rate: 6000.0, keyframe_bytes, ..PlaybackOptions::default() };
+    (Playback::build(&runs, &[], &options, &|| false).unwrap().unwrap(), end)
+}
+
+#[test]
+fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock() {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 10.0, 15.0), slot("b", 30.0, 12.0));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&runs, &[], &process, &|| false).unwrap();
+    let p = Playback::build(
+        &runs,
+        &[],
+        &PlaybackOptions { process, rapid_rate: 6000.0, keyframe_bytes: 64 << 20, ..PlaybackOptions::default() },
+        &|| false,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(p.notes().is_empty(), "{:?}", p.notes());
+    // Slot a: 0.15 + 7.2 + 0.15 = 7.5 s. The move to slot b's start is b's first move, which only
+    // places the tool (no time). Slot b: 0.18 + 7.2 + 0.18 = 7.56 s.
+    let ops = p.operations();
+    assert_eq!(ops.iter().map(|o| o.operation.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(near(ops[0].start, 0.0, 1e-12) && near(ops[0].end, 7.5, 1e-9), "{ops:?}");
+    assert!(near(ops[1].start, 7.5, 1e-9) && near(ops[1].end, 15.06, 1e-9), "{:?}", (ops[1].start, ops[1].end));
+    assert!(near(p.duration(), 15.06, 1e-9));
+    // Column for column the stock the process leaves, at the end and at the operation's end.
+    // `process::run` is the many-core run (strips of the grid across cores); the playback cuts
+    // on one core, span by span, so this is also one-core against many-core. That the stock
+    // never grows over time is checked in `a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come`.
+    let none = || false;
+    assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+    assert_eq!(p.stock_at(7.5, &none).unwrap().dexels, done.after("op1", "a").unwrap().dexels);
+    assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.start("op1").unwrap().dexels);
+}
+
+#[test]
+fn a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come() {
+    let (p, end) = two_slots(64 << 20);
+    let none = || false;
+    // Half way along slot a's feed: 0.15 + 3.6 s. The tip is at x = −10 + 60 = 50, y 10, z 15.
+    let at = p.pose_at(3.75).unwrap();
+    assert_eq!(at.operation, 0);
+    assert!(!at.pose.rapid && near(at.feed, 1000.0, 1e-12));
+    assert!(near(at.pose.tip.x, 50.0, 1e-9) && near(at.pose.tip.y, 10.0, 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{:?}", at.pose.tip);
+    assert!(near(at.pose.axis.z, 1.0, 1e-12));
+    // The slot is cut behind the tool (x = 20) and not yet ahead of it (x = 80): its far side is
+    // at x = 55, the tool's radius ahead of the tip.
+    let s = p.stock_at(3.75, &none).unwrap();
+    assert!(!s.dexels.contains(Vec3::new(20.0, 10.0, 17.5)) && s.dexels.contains(Vec3::new(80.0, 10.0, 17.5)));
+    assert!(!s.dexels.contains(Vec3::new(54.0, 10.0, 17.5)) && s.dexels.contains(Vec3::new(56.0, 10.0, 17.5)));
+    // Half the slot inside the plate (x 0..55 of 100) is gone: 55 × 10 × 5 less the corners the
+    // round tool leaves at its front (10 × 5 × (10 − 25π/4 ÷ ... ) is under 6 mm² × 5 deep).
+    let cut = 80_000.0 - s.volume();
+    assert!(cut > 55.0 * 10.0 * 5.0 - 60.0 - 30.0 && cut < 55.0 * 10.0 * 5.0 + 30.0, "{cut}");
+    // On the rapid down into slot b (7.5 + 0.09 s: 9 of 18 mm), the tool is a rapid in b.
+    let at = p.pose_at(7.59).unwrap();
+    assert!(at.operation == 1 && at.pose.rapid && near(at.pose.tip.z, 21.0, 1e-9) && at.feed == 0.0, "{at:?}");
+    assert!(p.tool_at(7.59).is_some());
+    // The stock never grows as time goes on, and ends at the process's.
+    let mut last = f64::INFINITY;
+    for k in 0..=40 {
+        let v = p.stock_at(p.duration() * f64::from(k) / 40.0, &none).unwrap().volume();
+        assert!(v <= last + 1e-9, "at step {k}: {v} after {last}");
+        last = v;
+    }
+    assert!(near(last, end, 1e-9));
+}
+
+#[test]
+fn a_playback_gives_the_same_stock_whatever_copies_it_keeps() {
+    // With no room for copies only the uncut stock is kept, and every answer is cut from the
+    // start; with room, from the nearest copy. Both must agree at any time.
+    let ((few, _), (many, _)) = (two_slots(1), two_slots(usize::MAX));
+    assert_eq!(few.keyframes(), 1);
+    assert!(many.keyframes() >= 3, "{}", many.keyframes());
+    let none = || false;
+    // Times from a fixed sequence (a multiplicative step modulo 1), ends and boundaries included.
+    let mut times = vec![0.0, 0.15, 7.35, 7.5, 7.68, 15.06];
+    let mut x = 0.137_f64;
+    for _ in 0..12 {
+        x = (x * 7.31 + 0.211).fract();
+        times.push(x * few.duration());
+    }
+    for t in times {
+        assert_eq!(few.stock_at(t, &none).unwrap().dexels, many.stock_at(t, &none).unwrap().dexels, "at {t}");
+    }
+}
+
+#[test]
+fn a_playback_takes_any_time_and_stops_when_asked() {
+    let (p, end) = two_slots(1);
+    let none = || false;
+    // Times that are no number, before the start or past the end are brought into the playback.
+    let start = p.pose_at(0.0).unwrap();
+    for t in [f64::NAN, -5.0, f64::NEG_INFINITY] {
+        assert_eq!(p.pose_at(t), Some(start), "{t}");
+        assert!(near(p.stock_at(t, &none).unwrap().volume(), 80_000.0, 1e-6), "{t}");
+    }
+    let last = p.pose_at(p.duration()).unwrap();
+    for t in [1e99, f64::INFINITY] {
+        assert_eq!(p.pose_at(t), Some(last), "{t}");
+        assert!(near(p.stock_at(t, &none).unwrap().volume(), end, 1e-9), "{t}");
+    }
+    // Asked to stop: no stock (there are spans to cut from the one copy), and no playback.
+    assert!(p.stock_at(p.duration(), &|| true).is_none());
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let a = slot("a", 10.0, 15.0);
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }] }];
+    assert!(Playback::build(&runs, &[], &PlaybackOptions::default(), &|| true).unwrap().is_none());
+    // Refused in words: no setup, a rapid rate of nothing.
+    assert!(matches!(Playback::build(&[], &[], &PlaybackOptions::default(), &none), Err(SimError::Stock(_))));
+    let zero = PlaybackOptions { rapid_rate: 0.0, ..PlaybackOptions::default() };
+    assert!(matches!(Playback::build(&runs, &[], &zero, &none), Err(SimError::Option { name: "rapid_rate", .. })));
+    // A setup with no operation plays nothing: no pose, the uncut stock.
+    let empty = [SetupRun { setup: &plate, operations: vec![] }];
+    let half = PlaybackOptions { process: ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() }, ..PlaybackOptions::default() };
+    let p = Playback::build(&empty, &[], &half, &none).unwrap().unwrap();
+    assert!(p.duration() == 0.0 && p.pose_at(0.0).is_none() && p.tool_at(0.0).is_none());
+    assert!(near(p.stock_at(3.0, &none).unwrap().volume(), 80_000.0, 1e-6));
+}
+
+#[test]
+fn a_playback_names_what_it_leaves_out_and_plays_the_rest() {
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    // A tool with no diameter cannot be simulated; a feed move with no feed has no speed.
+    let broken = flat(0.0);
+    let a = slot("a", 10.0, 15.0);
+    let mut unfed = path(vec![rapid([-10.0, 30.0, 30.0]), rapid([-10.0, 30.0, 12.0]), mv(MoveKind::Linear, [110.0, 30.0, 12.0], 0.0)]);
+    unfed.operation = "unfed".into();
+    let mut bad = slot("bad", 20.0, 15.0);
+    bad.operation = "bad".into();
+    let runs = [SetupRun {
+        setup: &plate,
+        operations: vec![
+            OperationRun { toolpath: &a, tool: &tool },
+            OperationRun { toolpath: &bad, tool: &broken },
+            OperationRun { toolpath: &unfed, tool: &tool },
+        ],
+    }];
+    let options = PlaybackOptions {
+        process: ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() },
+        rapid_rate: 6000.0,
+        keyframe_bytes: 1 << 20,
+        ..PlaybackOptions::default()
+    };
+    let p = Playback::build(&runs, &[], &options, &|| false).unwrap().unwrap();
+    assert_eq!(p.operations().iter().map(|o| o.operation.as_str()).collect::<Vec<_>>(), ["a", "unfed"]);
+    assert_eq!(p.notes().len(), 2, "{:?}", p.notes());
+    assert!(p.notes()[0].starts_with("bad: left out of the playback"), "{:?}", p.notes());
+    assert!(p.notes()[1].starts_with("unfed: 1 feed moves have no usable feed"), "{:?}", p.notes());
+    // The unfed 120 mm is played at the rapid rate: 0.18 + 1.2 s after slot a's 7.5.
+    assert!(near(p.duration(), 7.5 + 0.18 + 1.2, 1e-9), "{}", p.duration());
+    // Both played slots are cut; the left-out one is not.
+    let s = p.stock_at(p.duration(), &|| false).unwrap();
+    assert!(!s.dexels.contains(Vec3::new(50.0, 10.0, 17.5)) && !s.dexels.contains(Vec3::new(50.0, 30.0, 14.0)));
+    assert!(s.dexels.contains(Vec3::new(50.0, 20.0, 17.5)));
+}
+
+#[test]
+fn a_playback_of_a_flipped_setup_starts_from_the_stock_the_first_left() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let tool = flat(10.0);
+    let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
+    let runs = [
+        SetupRun { setup: &top, operations: vec![OperationRun { toolpath: &a, tool: &tool }] },
+        SetupRun { setup: &flip, operations: vec![OperationRun { toolpath: &b, tool: &tool }] },
+    ];
+    let done = process::run(&runs, &[], &opts, &|| false).unwrap();
+    let p = Playback::build(
+        &runs,
+        &[],
+        &PlaybackOptions { process: opts, rapid_rate: 6000.0, keyframe_bytes: 1 << 20, ..PlaybackOptions::default() },
+        &|| false,
+    )
+    .unwrap()
+    .unwrap();
+    // Only the flipped setup is played, from the stock with the top slot already in it.
+    assert_eq!(p.operations().len(), 1);
+    let none = || false;
+    assert_eq!(p.stock_at(0.0, &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+    assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op2").unwrap().dexels);
+    // The tool is shown where it is in the design: under the plate, pointing down. Half way
+    // along the feed its tip is at WCS (50, 20, −5), which is design (50, 40 − 20, 5).
+    let feed_mid = p.operations()[0].start + (p.duration() - p.operations()[0].start) / 2.0;
+    let at = p.pose_at(feed_mid).unwrap();
+    assert!(near(at.pose.tip.x, 50.0, 1e-9) && near(at.pose.tip.y, 20.0, 1e-9) && near(at.pose.tip.z, 5.0, 1e-9), "{:?}", at.pose.tip);
+    assert!(near(at.pose.axis.z, -1.0, 1e-12), "{:?}", at.pose.axis);
+}
+
+#[test]
+fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
+    // The tool plunges to z = 15, then leans 20° over without its tip moving. That last span has
+    // no length: it takes its time from the rotary rate (20° at 3000°/min = 0.4 s), and the stock
+    // at the end must still be the process's, cut by the lean as well.
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    let mut t = path(vec![
+        rapid([50.0, 20.0, 30.0]),
+        line([50.0, 20.0, 15.0]),
+        Move { kind: MoveKind::Linear, to: [50.0, 20.0, 15.0], axis: lean, feed: 1000.0 },
+    ]);
+    t.operation = "lean".into();
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &t, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&runs, &[], &process, &|| false).unwrap();
+    let p = Playback::build(&runs, &[], &PlaybackOptions { process, rapid_rate: 6000.0, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap();
+    assert!(p.notes().is_empty(), "{:?}", p.notes());
+    // The plunge is 15 mm at 1000 (0.9 s), the lean 0.4 s.
+    assert!(near(p.duration(), 1.3, 1e-9), "{}", p.duration());
+    let none = || false;
+    let (plunged, end) = (p.stock_at(0.9, &none).unwrap(), p.stock_at(p.duration(), &none).unwrap());
+    assert_eq!(end.dexels, done.after_setup("op1").unwrap().dexels);
+    // The lean itself cuts (the flat tip's edge swings down), so the end is not the plunge's stock.
+    assert!(end.volume() < plunged.volume() - 1.0, "{} after {}", end.volume(), plunged.volume());
+    // Half way through the lean the tool leans 10° and the stock is between the two.
+    let at = p.pose_at(1.1).unwrap();
+    assert!(near(at.pose.axis.z, 10f64.to_radians().cos(), 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{at:?}");
+    let mid = p.stock_at(1.1, &none).unwrap().volume();
+    assert!(mid <= plunged.volume() + 1e-9 && mid >= end.volume() - 1e-9, "{mid}");
+    // Times past the end are the end, tilt and all.
+    assert_eq!(p.stock_at(1e9, &none).unwrap().dexels, end.dexels);
+    // A rotary rate that is no speed is refused.
+    let bad = PlaybackOptions { rotary_rate: 0.0, ..PlaybackOptions::default() };
+    assert!(matches!(Playback::build(&runs, &[], &bad, &none), Err(SimError::Option { name: "rotary_rate", .. })));
+}
+
+#[test]
+fn a_playback_keeps_a_finite_clock_whatever_feed_a_move_carries() {
+    // A feed so small that the move would take longer than a day (here 1e-300 mm/min: more
+    // seconds than a number holds) is played at the rapid rate and noted, like a feed of 0.
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    for feed in [1e-300, 1e-3, f64::INFINITY, f64::NAN, -5.0] {
+        let mut t = path(vec![rapid([-10.0, 30.0, 30.0]), rapid([-10.0, 30.0, 12.0]), mv(MoveKind::Linear, [110.0, 30.0, 12.0], feed)]);
+        t.operation = "crawl".into();
+        let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &t, tool: &tool }] }];
+        let options = PlaybackOptions {
+            process: ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() },
+            rapid_rate: 6000.0,
+            ..PlaybackOptions::default()
+        };
+        let p = Playback::build(&runs, &[], &options, &|| false).unwrap().unwrap();
+        // 0.18 s down, then 120 mm at the rapid rate: 1.2 s.
+        assert!(near(p.duration(), 1.38, 1e-9), "feed {feed}: {}", p.duration());
+        assert_eq!(p.notes(), ["crawl: 1 feed moves have no usable feed and are played at the rapid rate"], "feed {feed}");
+        // Every time in it still finds the tool and a stock.
+        let at = p.pose_at(0.78).unwrap();
+        assert!(near(at.pose.tip.x, 50.0, 1e-9), "feed {feed}: {at:?}");
+        assert!(p.stock_at(0.78, &|| false).is_some());
+    }
+}
+
+#[test]
+fn a_playback_never_keeps_more_copies_than_its_memory_allows() {
+    // Whatever the budget, the copies kept after the start add up to no more than it, and the
+    // answers do not change.
+    let (all, _) = two_slots(usize::MAX);
+    assert!(all.kept_bytes() > 0);
+    let none = || false;
+    for budget in [1, all.kept_bytes() / all.keyframes(), all.kept_bytes() / 2, all.kept_bytes() - 1] {
+        let (p, end) = two_slots(budget);
+        assert!(p.kept_bytes() <= budget, "{} kept of {budget}", p.kept_bytes());
+        assert!(p.keyframes() < all.keyframes(), "{budget}");
+        for t in [0.0, 3.75, 7.5, 11.0, 15.06] {
+            assert_eq!(p.stock_at(t, &none).unwrap().dexels, all.stock_at(t, &none).unwrap().dexels, "budget {budget} at {t}");
+        }
+        assert!(near(p.stock_at(p.duration(), &none).unwrap().volume(), end, 1e-9));
+    }
+    // A budget under one stock keeps the start alone.
+    let (one, _) = two_slots(1);
+    assert!(one.keyframes() == 1 && one.kept_bytes() == 0);
+}
+
+#[test]
+fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
+    // A 3+2 slot in a plane tilted 30° about X through (0, 20, 20), 3 mm deep along the plane's
+    // normal. Half way along it the tip is at plane (50, 0, −3): in the design
+    // (50, 20 + 3·sin 30°, 20 − 3·cos 30°) = (50, 21.5, 17.40), the tool leaning with the plane.
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (s30, c30) = (0.5, 30f64.to_radians().cos());
+    let mut t = path(vec![rapid([-10.0, 0.0, 10.0]), rapid([-10.0, 0.0, -3.0]), line([110.0, 0.0, -3.0]), rapid([110.0, 0.0, 10.0])]);
+    t.operation = "tilted".into();
+    t.work_plane = Some(([0.0, 20.0, 20.0], [1.0, 0.0, 0.0], [0.0, -s30, c30]));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &t, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&runs, &[], &process, &|| false).unwrap();
+    let p = Playback::build(&runs, &[], &PlaybackOptions { process, rapid_rate: 6000.0, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap();
+    assert!(p.notes().is_empty(), "{:?}", p.notes());
+    let none = || false;
+    // 13 mm down at 6000 (0.13 s), then half of the 120 mm feed at 1000 (3.6 s).
+    let at = p.pose_at(3.73).unwrap();
+    let (tip, axis) = (at.pose.tip, at.pose.axis);
+    assert!(near(tip.x, 50.0, 1e-9) && near(tip.y, 21.5, 1e-9) && near(tip.z, 20.0 - 3.0 * c30, 1e-9), "{tip:?}");
+    assert!(near(axis.x, 0.0, 1e-12) && near(axis.y, -s30, 1e-12) && near(axis.z, c30, 1e-12), "{axis:?}");
+    // The drawn tip sits on the cut floor to within a cell (0.5): a cell and a half under it
+    // along the tool there is material, a cell and a half up the tool there is none.
+    let s = p.stock_at(3.73, &none).unwrap();
+    let along = |d: f64| Vec3::new(tip.x + d * axis.x, tip.y + d * axis.y, tip.z + d * axis.z);
+    assert!(s.dexels.contains(along(-0.75)), "no material under the tip");
+    assert!(!s.dexels.contains(along(0.75)), "material inside the tool");
+    // Ahead of the tool (x = 80) the same spot above the floor is still stock.
+    assert!(s.dexels.contains(Vec3::new(80.0, tip.y + 0.75 * axis.y, tip.z + 0.75 * axis.z)));
+    assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+}
+
+/// A solid that answers only its distance and its box, like a part read from the model: no flat
+/// disc measured whole, no boxes bounded.
+struct DistanceOnly<S>(S);
+
+impl<S: Obstacle> Obstacle for DistanceOnly<S> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+#[test]
+fn a_flat_tool_on_a_floor_and_along_a_wall_of_a_distance_only_solid_takes_bounded_work() {
+    // A 100 × 60 block, top at z = 20, that answers distance alone. A 12 mm flat end mill comes
+    // down onto the top and runs 40 mm with its bottom lying on it: the flat is the same
+    // distance from the top all over (113 mm² of it), coming down and along. By the distance at
+    // the cells' centres alone that took 6 023 332 cells (cells as small as the resolution all
+    // over the flat at every pose within reach); measured from inside the tool, 342 205.
+    let block = DistanceOnly(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(100.0, 60.0, 20.0) });
+    let floor = |z: f64| path(vec![rapid([30.0, 30.0, 40.0]), rapid([30.0, 30.0, z]), line([70.0, 30.0, z]), rapid([70.0, 30.0, 40.0])]);
+    let opts = PartCheckOptions::default();
+    let r = check_part(&floor(20.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!((0.0..=opts.resolution).contains(&r.min_clearance[2].unwrap()), "{:?}", r.min_clearance[2]);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    // 0.03 into the top is still found, to the resolution and never deeper than it is.
+    let r = check_part(&floor(19.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth) && depth > opts.tolerance, "{depth}");
+    // Just inside what is allowed (0.009 deep, tolerance 0.01): no gouge.
+    let r = check_part(&floor(19.991), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Its side along the y = 0 wall, 10 mm of flute on it: clear, touching; 0.03 in: found.
+    let wall = |y: f64| path(vec![rapid([30.0, y, 40.0]), rapid([30.0, y, 10.0]), line([70.0, y, 10.0]), rapid([70.0, y, 40.0])]);
+    let r = check_part(&wall(-6.0), &flat(12.0), Some(&block), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 400_000, "{} cells", r.cells_searched);
+    let r = check_part(&wall(-5.97), &flat(12.0), Some(&block), None, &opts).unwrap();
+    let depth = r.first_gouge().unwrap().depth;
+    assert!((0.03 - opts.resolution..=0.03 + 1e-9).contains(&depth), "{depth}");
+}
+
+#[test]
+fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_tried() {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [1000.0, 1000.0, 10.0], tenon: None });
+    let opts = ProcessOptions { cell: Some(0.01), ..ProcessOptions::default() };
+    let r = process::run(&[SetupRun { setup: &s, operations: vec![] }], &[], &opts, &|| false);
+    assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
 }

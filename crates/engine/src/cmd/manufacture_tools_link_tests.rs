@@ -1,0 +1,199 @@
+use serde_json::{Value, json};
+
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn tool(id: &str, number: u32, description: &str, diameter: f64) -> Value {
+    json!({
+        "id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "kind": "flat_end_mill", "description": description, "vendor": null, "product_id": null,
+        "diameter": diameter, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": diameter,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null
+    })
+}
+
+/// `t` with `changes` laid over it.
+fn with(mut t: Value, changes: Value) -> Value {
+    if let (Some(a), Some(b)) = (t.as_object_mut(), changes.as_object()) {
+        a.extend(b.clone());
+    }
+    t
+}
+
+/// A job tool `id` (T`number`) linked to `master` in `library`, taken when it read `synced`.
+fn linked(id: &str, number: u32, job: Value, library: &str, master: &str, synced: Value) -> Value {
+    with(job, json!({"id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "source": {"library": library, "tool": master, "synced": synced}}))
+}
+
+fn folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("solidcraft-cam-linked-tools-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_library(dir: &std::path::Path, name: &str, tools: Vec<Value>) {
+    let text = json!({"format": "solidcraft-tool-library/1", "name": name, "source": null, "tools": tools}).to_string();
+    std::fs::write(dir.join(format!("{name}.json")), text).unwrap();
+}
+
+fn library_tools(dir: &std::path::Path, name: &str) -> Vec<Value> {
+    let v: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json"))).unwrap()).unwrap();
+    v["tools"].as_array().cloned().unwrap_or_default()
+}
+
+fn status<'a>(drift: &'a Value, tool: &str) -> &'a Value {
+    drift["tools"].as_array().and_then(|t| t.iter().find(|x| x["tool"] == json!(tool))).unwrap_or(&Value::Null)
+}
+
+fn job_tool(s: &mut Session, id: &str) -> Value {
+    let p = run(s, "cam.program", json!({}));
+    p["program"]["tools"].as_array().and_then(|t| t.iter().find(|x| x["id"] == json!(id)).cloned()).unwrap_or(Value::Null)
+}
+
+#[test]
+fn each_linked_tool_shows_which_side_changed_what() {
+    let dir = folder("drift");
+    let base = tool("m1", 1, "EM 1/2", 12.7);
+    write_library(
+        &dir,
+        "_VF2ss",
+        vec![
+            base.clone(),
+            with(tool("m2", 2, "EM 1/4", 6.35), json!({"flute_length": 30.0})),
+            with(tool("m3", 3, "EM 3/8", 9.525), json!({"flutes": 4})),
+            with(tool("m4", 4, "BM .5", 12.7), json!({"flutes": 2})),
+            tool("m5", 5, "DR 8.1", 8.1),
+        ],
+    );
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [
+            linked("same", 1, base.clone(), "_VF2ss", "m1", base.clone()),
+            linked("job", 2, with(tool("x", 0, "EM 1/4", 6.35), json!({"coolant": "mist"})), "_VF2ss", "m2", tool("m2", 2, "EM 1/4", 6.35)),
+            linked("master", 3, tool("x", 0, "EM 3/8", 9.525), "_VF2ss", "m3", tool("m3", 3, "EM 3/8", 9.525)),
+            linked("clash", 4, with(tool("x", 0, "BM .5", 12.7), json!({"flutes": 6, "coolant": "mist"})), "_VF2ss", "m4", tool("m4", 4, "BM .5", 12.7)),
+            linked("gone", 6, tool("x", 0, "EM 1", 25.4), "_VF2ss", "m9", tool("m9", 6, "EM 1", 25.4)),
+            linked("design", 7, tool("x", 0, "EM 1", 25.4), "jobs/plate.solidcraft", "a", tool("a", 7, "EM 1", 25.4)),
+            linked("nolib", 8, tool("x", 0, "EM 1", 25.4), "UMC500", "a", tool("a", 8, "EM 1", 25.4)),
+            tool("plain", 9, "EM 1", 25.4),
+        ]}),
+    );
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!(d["tools"].as_array().map(Vec::len), Some(7), "an unlinked tool is left out: {d}");
+    assert_eq!(status(&d, "same")["status"], json!("same"));
+    let job = status(&d, "job");
+    assert_eq!((job["status"].clone(), job["job"].clone(), job["master_changed"].clone()), (json!("both_changed"), json!(["coolant"]), json!(["flute_length"])));
+    let master = status(&d, "master");
+    assert_eq!((master["status"].clone(), master["master_changed"].clone()), (json!("master_changed"), json!(["flutes"])));
+    let clash = status(&d, "clash");
+    assert_eq!((clash["status"].clone(), clash["conflict"].clone(), clash["job"].clone()), (json!("conflict"), json!(["flutes"]), json!(["coolant"])));
+    assert_eq!(status(&d, "gone")["status"], json!("master_gone"));
+    assert_eq!(status(&d, "design")["status"], json!("unread"));
+    assert_eq!(status(&d, "nolib")["status"], json!("unread"));
+    assert!(status(&d, "nolib")["reason"].as_str().is_some_and(|r| r.contains("UMC500")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn taking_the_master_moves_only_its_changes_and_can_be_undone() {
+    let dir = folder("take");
+    write_library(&dir, "lib", vec![with(tool("m", 1, "EM 1/2", 12.7), json!({"flutes": 4, "flute_length": 30.0}))]);
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    let job = with(tool("x", 0, "EM 1/2", 12.7), json!({"coolant": "mist", "flutes": 5}));
+    run(&mut s, "cam.tools.add", json!({"tools": [linked("t", 7, job, "lib", "m", tool("m", 1, "EM 1/2", 12.7))]}));
+    let r = run(&mut s, "cam.tools.take_master", json!({"folder": f, "tool": "t"}));
+    assert_eq!(r["fields"], json!(["flute_length", "flutes"]), "a setting changed on both sides takes the master's: {r}");
+    assert_eq!(r["kept"], json!(["coolant"]));
+    let t = job_tool(&mut s, "t");
+    assert_eq!((t["number"].clone(), t["flutes"].clone(), t["flute_length"].clone(), t["coolant"].clone()), (json!(7), json!(4), json!(30.0), json!("mist")));
+    assert_eq!(t["source"]["synced"]["flutes"], json!(4), "the link now remembers the master as taken");
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!((status(&d, "t")["status"].clone(), status(&d, "t")["job"].clone()), (json!("job_changed"), json!(["coolant"])));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(job_tool(&mut s, "t")["flutes"], json!(5));
+    assert!(s.execute("cam.tools.take_master", &json!({"folder": f, "tool": "nope"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sending_to_the_master_backs_up_and_keeps_everyone_elses_changes() {
+    let dir = folder("send");
+    let other = with(tool("o", 2, "EM 1/4", 6.35), json!({"flutes": 2}));
+    write_library(&dir, "lib", vec![with(tool("m", 1, "EM 1/2", 12.7), json!({"flute_length": 30.0})), other.clone()]);
+    let before = std::fs::read(dir.join("lib.json")).unwrap();
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    let job = with(tool("x", 0, "EM 1/2", 12.7), json!({"coolant": "mist", "flutes": 4}));
+    run(&mut s, "cam.tools.add", json!({"tools": [linked("t", 7, job, "lib", "m", tool("m", 1, "EM 1/2", 12.7))]}));
+    let r = run(&mut s, "cam.tools.send_master", json!({"folder": f, "tool": "t"}));
+    assert_eq!(r["fields"], json!(["flutes", "coolant"]), "{r}");
+    let tools = library_tools(&dir, "lib");
+    let m = tools.iter().find(|t| t["id"] == json!("m")).unwrap();
+    assert_eq!((m["number"].clone(), m["flutes"].clone(), m["coolant"].clone()), (json!(1), json!(4), json!("mist")), "the master keeps its T number");
+    assert_eq!(m["flute_length"], json!(30.0), "the master's own change stays");
+    assert!(m.get("source").is_none_or(Value::is_null), "a library tool is never linked");
+    assert_eq!(tools.iter().find(|t| t["id"] == json!("o")).unwrap()["flutes"], json!(2), "other tools stay");
+    let backup = std::path::PathBuf::from(r["backup"].as_str().unwrap());
+    assert!(backup.starts_with(dir.join("backups")));
+    assert_eq!(std::fs::read(&backup).unwrap(), before, "the backup is the library as it was");
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!((status(&d, "t")["status"].clone(), status(&d, "t")["master_changed"].clone()), (json!("master_changed"), json!(["flute_length"])));
+    // Nothing left to send.
+    run(&mut s, "cam.tools.take_master", json!({"folder": f, "tool": "t"}));
+    assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "t"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setting_changed_on_both_sides_or_an_unreadable_tool_is_never_sent() {
+    let dir = folder("refuse");
+    write_library(&dir, "lib", vec![with(tool("m", 1, "EM 1/2", 12.7), json!({"flutes": 4}))]);
+    write_library(&dir, "broken", vec![tool("m", 1, "EM 1/2", 12.7), json!({"id": "bad"})]);
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    let job = with(tool("x", 0, "EM 1/2", 12.7), json!({"flutes": 5}));
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [
+            linked("t", 7, job.clone(), "lib", "m", tool("m", 1, "EM 1/2", 12.7)),
+            linked("b", 8, job, "broken", "m", tool("m", 1, "EM 1/2", 12.7)),
+            tool("plain", 9, "EM 1", 25.4),
+        ]}),
+    );
+    let lib = std::fs::read(dir.join("lib.json")).unwrap();
+    let e = s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "t"})).unwrap_err().to_string();
+    assert!(e.contains("flutes"), "the clash is named: {e}");
+    assert_eq!(std::fs::read(dir.join("lib.json")).unwrap(), lib, "the library is untouched");
+    let broken = std::fs::read(dir.join("broken.json")).unwrap();
+    assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "b"})).is_err(), "writing would drop the tool it can't read");
+    assert_eq!(std::fs::read(dir.join("broken.json")).unwrap(), broken);
+    assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "plain"})).is_err());
+    assert!(!dir.join("backups").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hostile_link_is_refused() {
+    let mut s = Session::default();
+    let base = tool("m", 1, "EM 1/2", 12.7);
+    for bad in [
+        linked("t", 1, base.clone(), "", "m", base.clone()),
+        linked("t", 1, base.clone(), &"x".repeat(5000), "m", base.clone()),
+        linked("t", 1, base.clone(), "lib", " ", base.clone()),
+        linked("t", 1, base.clone(), "lib", "m", with(base.clone(), json!({"diameter": -1.0}))),
+        linked("t", 1, base.clone(), "lib", "m", linked("m", 1, base.clone(), "lib", "m", base.clone())),
+    ] {
+        assert!(s.execute("cam.tools.add", &json!({"tools": [bad]})).is_err());
+    }
+}

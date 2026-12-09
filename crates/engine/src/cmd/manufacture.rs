@@ -35,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
@@ -72,7 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("import")
         .contract(&TOOLS_IMPORT)
         .output(output_schema_for::<ToolsAdded>)
-        .params("path: a tool library file in the CAM model's JSON ({name, source, tools}) → added, replaced"),
+        .params("path: a tool library file (solidcraft-tool-library; every tool must pass its check, or nothing is added) → added, replaced"),
     CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
         .contract(&TOOL_REMOVE)
         .output(output_schema_for::<Deleted>)
@@ -267,10 +267,17 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
         match solidcraft_kernel::face_surface(&b.body, i) {
-            Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 => {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
+                if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
+            {
                 return Ok([0.0, 0.0, to_wcs(wcs, [point.x, point.y, point.z])[2]]);
             }
-            _ => return Err(bad(cmd, format!("{field}: face {name:?} is not a flat face square to the tool axis: pick one to put zero on its height"))),
+            _ => {
+                return Err(bad(
+                    cmd,
+                    format!("{field}: face {name:?} is not a flat face square to the tool axis: pick one to put zero on its height"),
+                ));
+            }
         }
     } else {
         return Err(bad(cmd, format!("{field}: no vertex, edge or face {name:?} on body {body:?}")));
@@ -297,12 +304,10 @@ fn origin_point(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, part_bodies: &
         OriginAt::Model { x, y, z } => pick(part_bounds(cmd, s, wcs, part_bodies)?, [*x, *y, *z]),
         OriginAt::Point { geometry, near } => geometry_point(cmd, s, wcs, geometry, *near)?,
         OriginAt::Design => to_wcs(wcs, [0.0; 3]),
+        // Picks need the setup's fixtures as well: `place_zero_picks` places them.
+        OriginAt::Picks { .. } => [0.0; 3],
     };
-    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
-        Ok(p)
-    } else {
-        Err(bad(cmd, "`wcs.origin_at` gives no usable point"))
-    }
+    if p.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) { Ok(p) } else { Err(bad(cmd, "`wcs.origin_at` gives no usable point")) }
 }
 
 /// `stock` (in `from`'s coordinates) in `to`'s, unmoved in the design. A box stays a box when the
@@ -380,6 +385,52 @@ fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, part
     Ok(())
 }
 
+/// `wcs.origin_at: {at: picks}`, applied once the setup has its stock and workholding: zero goes
+/// where the picks pin it and the setup keeps the picks. Any other way of setting or moving zero
+/// in this call drops picks the setup had, so a stored zero and picks that disagree are never
+/// saved together (Verify Vera, on the plan). `before` is the setup's WCS when the call began.
+fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut Setup, before: Option<&Wcs>) -> Result<()> {
+    let Some(OriginAt::Picks { picks }) = p.and_then(|w| w.origin_at.as_ref()) else {
+        let moved = before.is_some_and(|b| (b.origin, b.x_axis, b.z_axis) != (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis));
+        if moved || p.is_some_and(|w| w.origin.is_some() || w.origin_at.is_some()) {
+            setup.zero_from = None;
+        }
+        return Ok(());
+    };
+    if picks.len() > model::zero::MAX_ZERO_PICKS {
+        return Err(bad(cmd, format!("`wcs.origin_at.picks` takes at most {} picks", model::zero::MAX_ZERO_PICKS)));
+    }
+    let picks: Vec<model::ZeroPick> = picks
+        .iter()
+        .map(|v| serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        .collect::<Result<_>>()?;
+    let st = s.world_state()?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let context = super::manufacture_zero::ZeroContext {
+        wcs: &setup.wcs,
+        stock: &setup.stock,
+        stock_box,
+        part_bodies: &setup.part_bodies,
+        fixture_bodies: &setup.fixture_bodies,
+        workholding: &setup.workholding,
+    };
+    let point = super::manufacture_zero::solve(&st, &context, &picks).map_err(|e| bad(cmd, e))?;
+    let point = to_wcs(&setup.wcs, point);
+    if !point.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
+        return Err(bad(cmd, "`wcs.origin_at.picks` gives no usable point"));
+    }
+    let old = setup.wcs.clone();
+    move_origin(&mut setup.wcs, &mut setup.stock, point);
+    mfg::check_wcs(&mut setup.wcs).map_err(|e| bad(cmd, e))?;
+    // Operations and table fixtures stay where they were on the part.
+    setup.follow_moved_zero(&old).map_err(|e| bad(cmd, e))?;
+    setup.zero_from = Some(picks);
+    Ok(())
+}
+
 /// The stock `around` asks for, with the rule the setup keeps.
 fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
@@ -395,7 +446,8 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock = rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    let stock =
+        rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
@@ -577,6 +629,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         op_number: r.op_number,
         machine,
         wcs,
+        // Made from the form's own zero: picks are not carried, so they can never disagree
+        // with the origin stored here.
+        zero_from: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -588,6 +643,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         material_text: r.material_text,
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
+    let mut setup = setup;
+    place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
     Ok(setup)
 }
 
@@ -684,6 +741,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         // A new stock is checked against the workholding the setup has.
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
+    place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
     setup.clear_settled_findings();
     Ok((i, setup))
 }
@@ -700,7 +758,9 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
         Stock::Box { tenon, .. } => (None, tenon),
         _ => (None, None),
     };
-    let stock = rule.stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
+    let stock = rule
+        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
+        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
     if stock == setup.stock {
         return Err(bad(CMD, "the stock already fits the part"));
@@ -739,6 +799,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         OperationKind::MultiAxis(M::Swarf { .. }) => return "Swarf",
         OperationKind::MultiAxis(M::MultiAxisContour { .. }) => return "Multi-Axis Contour",
         OperationKind::MultiAxis(M::Flow { .. }) => return "Flow",
+        OperationKind::MultiAxis(M::Locked(_)) => return "Imported",
     };
     match s {
         S::Face { .. } => "Face",
@@ -757,6 +818,9 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
         S::Engrave(_) => "Engrave",
+        S::Probe(_) => "Probe",
+        S::Scribe { .. } => "Scribe",
+        S::Locked(_) => "Imported",
     }
 }
 
@@ -1024,8 +1088,14 @@ fn tools_import(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ToolsImportParams = crate::schema::read(CMD, p)?;
     let bytes = crate::slicer_icon::read_capped(std::path::Path::new(&r.path), MAX_LIBRARY_BYTES)
         .ok_or_else(|| bad(CMD, format!("can't read {:?} (missing, unreadable or over {} MB)", r.path, MAX_LIBRARY_BYTES >> 20)))?;
-    let library: Value = serde_json::from_slice(&bytes).map_err(|e| bad(CMD, format!("not a tool library: {e}")))?;
-    let tools = library.get("tools").and_then(Value::as_array).cloned().ok_or_else(|| bad(CMD, "not a tool library: it has no `tools` list"))?;
+    let imported = solidcraft_cam_library::read(&bytes).map_err(|e| bad(CMD, e.to_string()))?;
+    // All or nothing: a tool the file holds but this build can't use is named, and nothing is added.
+    let left_out: Vec<String> = imported.left_out().map(|p| p.to_string()).collect();
+    if !left_out.is_empty() {
+        return Err(bad(CMD, format!("{} tools in the file can't be used, so none were added: {}", left_out.len(), left_out.join("; "))));
+    }
+    let tools =
+        imported.library.tools.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| bad(CMD, e.to_string()))?;
     add_tools(CMD, s, tools)
 }
 

@@ -157,3 +157,9 @@ fn a_probes_body_length_and_shaft_still_differ() {
     t.shaft_diameter += 1.0;
     assert_eq!(shape_differences(&t, &base), vec![Field::ShankDiameter]);
 }
+
+#[test]
+fn field_names_are_the_library_files_names() {
+    assert_eq!(Field::ShankDiameter.name(), "shaft_diameter");
+    assert_eq!(Field::Holder.name(), "holder");
+}
