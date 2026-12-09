@@ -157,11 +157,23 @@ pub enum FindingKind {
     /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
     ImportOriginalActive { original: String },
     /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
-    /// finding's point), compared on a grid of `cell` mm. Shown red, first; it still posts.
-    ImportCutsDeeper { by: f64, cell: f64 },
-    /// A rebuilt operation leaves up to `by` mm more than its original did, on a grid of `cell`
-    /// mm. Shown red; it still posts.
-    ImportLeavesMore { by: f64, cell: f64 },
+    /// finding's point), compared on a grid of `cell` mm; by at least `by` when `at_least` (the
+    /// number is how far across the original reaches as deep, a lower bound). Shown red, first; it
+    /// still posts.
+    ImportCutsDeeper {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation leaves up to `by` mm more than its original did (at least `by` when
+    /// `at_least`), on a grid of `cell` mm. Shown red; it still posts.
+    ImportLeavesMore {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
     /// A rebuilt operation matches its original within the tolerance, but only on a grid of
     /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
     /// it still posts.

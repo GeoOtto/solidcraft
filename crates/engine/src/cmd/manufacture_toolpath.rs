@@ -772,6 +772,13 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // A rebuilt operation's kept compare names its original and the original's tool, so its
+    // findings change with them.
+    if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
+        let original = setup.operations.iter().find(|o| o.id == id);
+        serde_json::to_string(&original).ok()?.hash(&mut h);
+        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -856,11 +863,11 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// its kept compare with the original found when that compare is of this toolpath, original, tool
 /// and stock, else "not yet compared". The setup and operation are in the toolpath's key, so they
 /// are kept with it.
-fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, toolpath: &mut Toolpath) {
+fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, original_tool: Option<&Tool>, toolpath: &mut Toolpath) {
     let Some(i) = &op.imported else { return };
     let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
     toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
-    let now = tool.and_then(|t| super::manufacture_import_compare::key(setup, op, t, toolpath));
+    let now = tool.zip(original_tool).and_then(|(t, ot)| super::manufacture_import_compare::key(setup, op, t, ot, toolpath));
     match (&i.compared, now) {
         (Some(c), Some(k)) if c.key == k => toolpath.findings.extend(super::manufacture_import_compare::findings(c)),
         _ => toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared }),
@@ -955,7 +962,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
-    import_findings(setup, op, tool, &mut toolpath);
+    import_findings(setup, op, tool, super::manufacture_import_compare::original_tool(mfg, setup, op), &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);

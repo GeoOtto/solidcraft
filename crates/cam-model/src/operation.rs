@@ -81,7 +81,7 @@ impl ImportedFrom {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportCompare {
     /// SHA-256 hex of what was compared: the rebuilt toolpath's moves, the original's moves hash,
-    /// the tool and the stock.
+    /// both tools and the stock.
     pub key: String,
     /// The grid, mm.
     pub cell: f64,
@@ -90,10 +90,17 @@ pub struct ImportCompare {
     pub deeper: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deeper_at: Option<crate::Vec3>,
+    /// `deeper` came from how far across the original reaches as deep, so the real difference is
+    /// at least that (Verify Vera, #350).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deeper_at_least: bool,
     /// Most it leaves above what the original left, mm (0 when nowhere), and where.
     pub leaves: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaves_at: Option<crate::Vec3>,
+    /// The same for `leaves`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_at_least: bool,
 }
 
 /// Where an operation's speeds and feeds came from.
