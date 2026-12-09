@@ -2020,6 +2020,10 @@ fn the_plate_level_cuts_every_point_the_fronts_plan_to_clear() {
         y += step;
     }
     let len: f64 = cuts.iter().map(|s| s.length()).sum();
+    let slow: Vec<&Move> =
+        moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.feed < feeds().cutting - 1e-9 && (m.to[2] - z).abs() < 1e-9).collect();
+    let kinds: Vec<String> = found.iter().map(|f| format!("{:?}", f.kind).chars().take(24).collect()).collect();
+    println!("SLOWED level moves {}, findings {kinds:?}", slow.len());
     println!(
         "COVERAGE samples {samples}, within the radius of a cut {swept}, planned but missed {}, not planned and not cut {outside}; cut length at the level {len:.1} mm, moves {}, findings {}",
         missed.len(),
