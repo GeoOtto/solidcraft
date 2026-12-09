@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use solidcraft_cam_library as library;
-use solidcraft_doc::manufacture::model::Tool;
+use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 use solidcraft_doc::manufacture as mfg;
 
 use super::CommandSpec;
@@ -37,6 +37,7 @@ const WRITE_TRIES: usize = 3;
 const DRIFT: TypedContract<ToolsDriftParams> = TypedContract::new();
 const TAKE: TypedContract<ToolMasterParams> = TypedContract::new();
 const SEND: TypedContract<ToolMasterParams> = TypedContract::new();
+const COPY: TypedContract<ToolLibraryCopyParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.tools.drift", "Compare Tools With Their Libraries", crate::checked!("cam.tools.drift", drift_cmd))
@@ -55,6 +56,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SEND)
         .output(output_schema_for::<ToolMasterSent>)
         .params("folder; tool: a linked job tool's id (refused when a setting changed on both sides) → tool, library, fields, backup. Writes the shared library file"),
+    CommandSpec::new("cam.tools.library_copy", "Copy Tools Between Libraries", crate::checked!("cam.tools.library_copy", copy_cmd))
+        .contract(&COPY)
+        .output(output_schema_for::<ToolLibraryCopied>)
+        .params("folder; from?: a library (left out: the job's tools, then linked to the copies); to: a library; tools: [id]; remove?: move instead of copy → tools (ids written), to, from, moved, backups. Writes the shared library files"),
 ];
 
 /// How a job tool stands against its master, read now.
@@ -216,30 +221,57 @@ fn read_bytes(cmd: &str, path: &Path, library: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| bad(cmd, format!("can't read the tool library {library:?} (missing, unreadable or too large)")))
 }
 
+/// Re-read the shared library `name`, let `change` edit its tools, keep a copy of the file as it
+/// was in the folder's `backups` folder, and write it atomically; start over when another PC
+/// saved it meanwhile. A library this version can't fully read is never written (it would lose
+/// what it can't read). Returns `change`'s answer and the backup's path.
+fn rewrite<R>(cmd: &str, dir: &Path, name: &str, mut change: impl FnMut(&mut Vec<Tool>) -> Result<R>) -> Result<(R, String)> {
+    if let Some(why) = unread_reason(dir, name) {
+        return Err(bad(cmd, why));
+    }
+    let file = mfg::library_file_name(name).map_err(|e| bad(cmd, e))?;
+    let path = dir.join(file);
+    solidcraft_io::vfs::check(&path.to_string_lossy()).map_err(|e| bad(cmd, e.to_string()))?;
+    for _ in 0..WRITE_TRIES {
+        let before = read_bytes(cmd, &path, name)?;
+        let imported = library::read(&before).map_err(|e| bad(cmd, e.to_string()))?;
+        if imported.newer.is_some() {
+            return Err(bad(cmd, format!("the library {name:?} was saved by a newer version; it is not written from here")));
+        }
+        if let Some(p) = imported.left_out().next() {
+            return Err(bad(cmd, format!("the library {name:?} has a tool this version can't read ({p}); writing it would lose that tool")));
+        }
+        let mut lib = imported.library;
+        let answer = change(&mut lib.tools)?;
+        if lib.tools.len() > mfg::MAX_TOOLS {
+            return Err(bad(cmd, format!("the library {name:?} would hold too many tools")));
+        }
+        let text = library::write(&lib).map_err(|e| bad(cmd, e.to_string()))?;
+        // Another PC may have saved the library since it was read: read it again and start over.
+        if read_bytes(cmd, &path, name)? != before {
+            continue;
+        }
+        let backup = backup_path(dir, name);
+        let shown = backup.to_string_lossy().to_string();
+        solidcraft_io::vfs::check_new(&shown).map_err(|e| bad(cmd, e.to_string()))?;
+        if let Some(parent) = backup.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| bad(cmd, format!("can't make the backups folder: {e}")))?;
+        }
+        solidcraft_io::safe_write::create_atomic(&backup, &before).map_err(|e| bad(cmd, format!("can't keep a backup of the library: {e}")))?;
+        solidcraft_io::safe_write::write_atomic(&path, text.as_bytes(), false).map_err(|e| bad(cmd, format!("can't write the library {name:?}: {e}")))?;
+        return Ok((answer, shown));
+    }
+    Err(bad(cmd, format!("the library {name:?} kept changing while it was being written; try again")))
+}
+
 fn send_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.tools.send_master";
     let r: ToolMasterParams = crate::schema::read(CMD, p)?;
     let dir = folder_path(CMD, &r.folder)?;
     let t = linked(CMD, s, &r.tool)?;
     let Some(src) = t.source.clone() else { return Err(bad(CMD, format!("tool {:?} is not linked to a library tool", r.tool))) };
-    if let Some(why) = unread_reason(&dir, &src.library) {
-        return Err(bad(CMD, why));
-    }
-    let file = mfg::library_file_name(&src.library).map_err(|e| bad(CMD, e))?;
-    let path = dir.join(file);
-    let shown = path.to_string_lossy().to_string();
-    solidcraft_io::vfs::check(&shown).map_err(|e| bad(CMD, e.to_string()))?;
-    for _ in 0..WRITE_TRIES {
-        let before = read_bytes(CMD, &path, &src.library)?;
-        let imported = library::read(&before).map_err(|e| bad(CMD, e.to_string()))?;
-        if imported.newer.is_some() {
-            return Err(bad(CMD, format!("the library {:?} was saved by a newer version; it is not written from here", src.library)));
-        }
-        if let Some(p) = imported.left_out().next() {
-            return Err(bad(CMD, format!("the library {:?} has a tool this version can't read ({p}); writing it would lose that tool", src.library)));
-        }
-        let mut lib = imported.library;
-        let master = find(CMD, &lib.tools, &src.tool, &src.library)?
+    let ((fields, synced), backup) = rewrite(CMD, &dir, &src.library, |tools| {
+        let master = find(CMD, tools, &src.tool, &src.library)?
             .ok_or_else(|| bad(CMD, format!("the library {:?} no longer has the tool {:?}", src.library, src.tool)))?
             .clone();
         let sides = Sides::of(&t, &master);
@@ -253,30 +285,140 @@ fn send_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("tool {:?} has no changes to send", t.id)));
         }
         let sent = with_settings(CMD, &master, &t, &sides.job)?;
-        if let Some(slot) = lib.tools.iter_mut().find(|x| x.id == sent.id) {
-            *slot = sent.clone();
+        // The link now agrees with the master on what was sent; a change made only in the
+        // master stays a master change.
+        let synced = with_settings(CMD, &src.synced, &sent, &sides.job)?;
+        if let Some(slot) = tools.iter_mut().find(|x| x.id == sent.id) {
+            *slot = sent;
         }
-        let text = library::write(&lib).map_err(|e| bad(CMD, e.to_string()))?;
-        // Another PC may have saved the library since it was read: read it again and start over.
-        if read_bytes(CMD, &path, &src.library)? != before {
-            continue;
-        }
-        let backup = backup_path(&dir, &src.library);
-        let backup_shown = backup.to_string_lossy().to_string();
-        solidcraft_io::vfs::check_new(&backup_shown).map_err(|e| bad(CMD, e.to_string()))?;
-        if let Some(parent) = backup.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| bad(CMD, format!("can't make the backups folder: {e}")))?;
-        }
-        solidcraft_io::safe_write::create_atomic(&backup, &before).map_err(|e| bad(CMD, format!("can't keep a backup of the library: {e}")))?;
-        solidcraft_io::safe_write::write_atomic(&path, text.as_bytes(), false).map_err(|e| bad(CMD, format!("can't write the library {:?}: {e}", src.library)))?;
-        let mut linked = t.clone();
-        if let Some(link) = &mut linked.source {
-            link.synced = snapshot(&sent);
-        }
-        replace_job_tool(s, linked);
-        return Ok(json!({"tool": t.id, "library": src.library, "fields": sides.job, "backup": backup_shown}));
+        Ok((sides.job, synced))
+    })?;
+    let mut linked = t.clone();
+    if let Some(link) = &mut linked.source {
+        link.synced = snapshot(&synced);
     }
-    Err(bad(CMD, format!("the library {:?} kept changing while it was being written; try again", src.library)))
+    replace_job_tool(s, linked);
+    Ok(json!({"tool": t.id, "library": src.library, "fields": fields, "backup": backup}))
+}
+
+/// An id no tool in `taken` has: `id`, else `id-copy`, `id-copy-2`, ...
+fn free_id(id: &str, taken: &[&str]) -> String {
+    if !taken.contains(&id) {
+        return id.to_string();
+    }
+    let base = format!("{id}-copy");
+    let mut n = 1u32;
+    loop {
+        let c = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        if !taken.contains(&c.as_str()) || n >= 100_000 {
+            return c;
+        }
+        n += 1;
+    }
+}
+
+fn copy_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.library_copy";
+    let r: ToolLibraryCopyParams = crate::schema::read(CMD, p)?;
+    let dir = folder_path(CMD, &r.folder)?;
+    if r.tools.is_empty() || r.tools.len() > mfg::MAX_TOOLS {
+        return Err(bad(CMD, "`tools` must name 1 or more tools"));
+    }
+    if r.from.as_deref() == Some(r.to.as_str()) {
+        return Err(bad(CMD, "`from` and `to` are the same library"));
+    }
+    // The tools as they are now, from the library or the job.
+    let picked: Vec<Tool> = match &r.from {
+        Some(from) => {
+            if let Some(why) = unread_reason(&dir, from) {
+                return Err(bad(CMD, why));
+            }
+            let l = load(CMD, &dir, from)?;
+            r.tools
+                .iter()
+                .map(|id| find(CMD, &l.imported.library.tools, id, from)?.cloned().ok_or_else(|| bad(CMD, format!("the library {from:?} has no tool {id:?}"))))
+                .collect::<Result<_>>()?
+        }
+        None => {
+            if r.remove {
+                return Err(bad(CMD, "a job's tools are copied into a library, never moved out of the job"));
+            }
+            r.tools
+                .iter()
+                .map(|id| s.doc.manufacture.tools.iter().find(|t| t.id == *id).cloned().ok_or_else(|| bad(CMD, format!("no tool {id:?} in the program"))))
+                .collect::<Result<_>>()?
+        }
+    };
+    // A move keeps each tool's id, so jobs linked to it follow it; a copy is a new library tool.
+    let (written, to_backup) = rewrite(CMD, &dir, &r.to, |tools| {
+        let mut ids: Vec<String> = Vec::new();
+        for t in &picked {
+            let mut t = t.clone();
+            t.source = None;
+            let taken: Vec<&str> = tools.iter().map(|x| x.id.as_str()).collect();
+            if r.remove {
+                if taken.contains(&t.id.as_str()) {
+                    return Err(bad(CMD, format!("the library {:?} already has a tool {:?}", r.to, t.id)));
+                }
+            } else {
+                t.id = free_id(&t.id, &taken);
+            }
+            ids.push(t.id.clone());
+            tools.push(t);
+        }
+        Ok(ids)
+    })?;
+    let mut backups = vec![to_backup];
+    if r.remove
+        && let Some(from) = &r.from
+    {
+        let moved = r.tools.clone();
+        match rewrite(CMD, &dir, from, |tools| {
+            tools.retain(|t| !moved.contains(&t.id));
+            Ok(())
+        }) {
+            Ok(((), b)) => backups.push(b),
+            Err(e) => return Err(bad(CMD, format!("the tools were copied into {:?} but are still in {from:?}: {e}", r.to))),
+        }
+    }
+    // This job's tools linked to a moved tool follow it to its new library.
+    if r.remove
+        && let Some(from) = &r.from
+    {
+        let follow: Vec<Tool> = s
+            .doc
+            .manufacture
+            .tools
+            .iter()
+            .filter(|t| t.source.as_ref().is_some_and(|l| l.library == *from && r.tools.contains(&l.tool)))
+            .cloned()
+            .map(|mut t| {
+                if let Some(l) = &mut t.source {
+                    l.library = r.to.clone();
+                }
+                t
+            })
+            .collect();
+        for t in follow {
+            replace_job_tool(s, t);
+        }
+    }
+    // A job tool copied into a library is linked to the copy, so later changes show.
+    if r.from.is_none() {
+        let mut relinked = Vec::new();
+        for (t, id) in picked.iter().zip(&written) {
+            let mut master = t.clone();
+            master.source = None;
+            master.id = id.clone();
+            let mut j = t.clone();
+            j.source = Some(ToolSource { library: r.to.clone(), tool: id.clone(), synced: snapshot(&master) });
+            relinked.push(j);
+        }
+        for j in relinked {
+            replace_job_tool(s, j);
+        }
+    }
+    Ok(json!({"tools": written, "to": r.to, "from": r.from, "moved": r.remove, "backups": backups}))
 }
 
 /// Where the library's copy is kept before a write: `backups/<name> <seconds>.json` in its folder.

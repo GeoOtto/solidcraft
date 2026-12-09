@@ -197,3 +197,49 @@ fn a_hostile_link_is_refused() {
         assert!(s.execute("cam.tools.add", &json!({"tools": [bad]})).is_err());
     }
 }
+
+#[test]
+fn tools_are_copied_or_moved_between_libraries_and_from_the_job() {
+    let dir = folder("copy");
+    write_library(&dir, "a", vec![tool("m1", 1, "EM 1/2", 12.7), tool("m2", 2, "EM 1/4", 6.35)]);
+    write_library(&dir, "b", vec![tool("m1", 5, "EM 1", 25.4)]);
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    // A copy into a library that has the id already gets a new one; the source keeps its tool.
+    let r = run(&mut s, "cam.tools.library_copy", json!({"folder": f, "from": "a", "to": "b", "tools": ["m1"]}));
+    assert_eq!(r["tools"], json!(["m1-copy"]), "{r}");
+    assert_eq!(library_tools(&dir, "a").len(), 2);
+    assert_eq!(library_tools(&dir, "b").len(), 2);
+    assert_eq!(r["backups"].as_array().map(Vec::len), Some(1));
+    // A move keeps the id, and this job's tool linked to it follows it.
+    run(&mut s, "cam.tools.add", json!({"tools": [linked("t", 3, tool("x", 0, "EM 1/4", 6.35), "a", "m2", tool("m2", 2, "EM 1/4", 6.35))]}));
+    let r = run(&mut s, "cam.tools.library_copy", json!({"folder": f, "from": "a", "to": "b", "tools": ["m2"], "remove": true}));
+    assert_eq!((r["tools"].clone(), r["backups"].as_array().map(Vec::len)), (json!(["m2"]), Some(2)));
+    assert!(library_tools(&dir, "a").iter().all(|t| t["id"] != json!("m2")));
+    assert!(library_tools(&dir, "b").iter().any(|t| t["id"] == json!("m2")));
+    assert_eq!(job_tool(&mut s, "t")["source"]["library"], json!("b"));
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!(status(&d, "t")["status"], json!("same"));
+    // A move onto an id the library has is refused, and nothing is written.
+    let b = std::fs::read(dir.join("b.json")).unwrap();
+    assert!(s.execute("cam.tools.library_copy", &json!({"folder": f, "from": "b", "to": "a", "tools": ["m1"], "remove": true})).is_err());
+    assert_eq!(std::fs::read(dir.join("b.json")).unwrap(), b);
+    // A job tool copied into a library is linked to its copy.
+    run(&mut s, "cam.tools.add", json!({"tools": [tool("j", 9, "BM .25", 6.35)]}));
+    let r = run(&mut s, "cam.tools.library_copy", json!({"folder": f, "to": "a", "tools": ["j"]}));
+    assert_eq!(r["tools"], json!(["j"]));
+    let j = job_tool(&mut s, "j");
+    assert_eq!((j["source"]["library"].clone(), j["source"]["tool"].clone()), (json!("a"), json!("j")));
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!(status(&d, "j")["status"], json!("same"));
+    for bad in [
+        json!({"folder": f, "to": "a", "tools": ["j"], "remove": true}),
+        json!({"folder": f, "from": "a", "to": "a", "tools": ["j"]}),
+        json!({"folder": f, "from": "a", "to": "b", "tools": []}),
+        json!({"folder": f, "from": "a", "to": "b", "tools": ["nope"]}),
+        json!({"folder": f, "from": "a", "to": "../b", "tools": ["j"]}),
+    ] {
+        assert!(s.execute("cam.tools.library_copy", &bad).is_err(), "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

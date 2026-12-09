@@ -111,3 +111,35 @@ pub struct ToolMasterSent {
     /// The copy of the library file as it was before the write.
     pub backup: String,
 }
+
+/// Copy or move tools into a shared library, from another library or from the job.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolLibraryCopyParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+    /// The library the tools are in; left out, the job's own tools (copied, never moved, and
+    /// linked to their copies).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The library they go into.
+    pub to: String,
+    /// The tools' ids.
+    pub tools: Vec<String>,
+    /// Move instead of copy: the tools keep their ids and leave `from`.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// The tools written into a library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolLibraryCopied {
+    /// The ids they have in `to` (a copy gets a new id when the library has its id already).
+    pub tools: Vec<String>,
+    pub to: String,
+    pub from: Option<String>,
+    /// Whether they were moved.
+    pub moved: bool,
+    /// The copies kept of each library file written, as they were before.
+    pub backups: Vec<String>,
+}
