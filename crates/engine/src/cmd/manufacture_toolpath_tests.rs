@@ -212,29 +212,56 @@ fn measure_gives_heights_in_the_setup_wcs() {
     assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Nobody::F1"]})).contains("Nobody"));
 }
 
+/// Why `op` got no toolpath: Generate never refuses an operation, it gives an empty toolpath
+/// carrying a [`FindingKind::NotGenerated`] (George, 2026-12-08).
+pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
+    let made = run(s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(made["failed"], json!([]), "{made}");
+    assert_eq!(made["generated"][0]["stats"]["moves"], 0, "{made}");
+    let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    assert!(t.moves.is_empty());
+    t.findings
+        .iter()
+        .find_map(|f| match &f.kind {
+            FindingKind::NotGenerated { why } => Some(why.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no NotGenerated finding in {:?}", t.findings))
+}
+
 #[test]
-fn failures_name_the_operation_and_a_setup_reports_each() {
+fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let (mut s, setup) = plate();
     let hole = hole_face(&s);
     // A pocket on a hole wall is not a floor.
     let bad = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [hole], "passes": passes(20.0, 15.0)}));
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": bad})).contains("not a flat face"));
+    assert!(not_generated(&mut s, &bad).contains("not a flat face"));
+    // A setup's generate makes both: nothing failed, the bad one empty with its finding.
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
-    assert_eq!(g["failed"][0]["operation"], json!(bad));
-    assert_eq!(g["generated"][0]["operation"], json!(face));
+    assert_eq!(g["failed"], json!([]), "{g}");
+    assert_eq!(g["generated"][0]["operation"], json!(bad));
+    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_generated", "{g}");
+    assert_eq!(g["generated"][1]["operation"], json!(face));
+    // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
-    // The post and simulation get the first failure by name.
-    let e = setup_toolpaths(&mut s, &setup).unwrap_err().to_string();
-    assert!(e.contains("Pocket") || e.contains("not a flat face"), "{e}");
-    // Suppressing it leaves the setup's toolpaths, in order.
-    run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
+    // The post and simulation get every toolpath, the empty one too, in order: its finding
+    // warns there.
     let all = setup_toolpaths(&mut s, &setup).unwrap();
-    assert_eq!(all.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![face.clone()]);
+    assert_eq!(all.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![bad.clone(), face.clone()]);
+    assert!(all[0].1.moves.is_empty() && all[0].1.findings[0].kind.holds_post());
+    // Its finding is drawn at its spot; only the face has paths.
     let shown = shown_toolpaths(&s);
-    assert_eq!(shown.len(), 1);
-    assert!(shown[0].paths.iter().any(|p| p.rapid) && shown[0].paths.iter().any(|p| !p.rapid));
+    assert_eq!(shown.len(), 2);
+    let empty = shown.iter().find(|t| t.operation == bad).unwrap();
+    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotGenerated { .. }));
+    let faced = shown.iter().find(|t| t.operation == face).unwrap();
+    assert!(faced.paths.iter().any(|p| p.rapid) && faced.paths.iter().any(|p| !p.rapid));
+    // A tool taken out of the program: still a toolpath, saying so.
+    let (si, oi) = s.doc.manufacture.find_operation(&face).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    assert!(not_generated(&mut s, &face).contains("not in the program"));
 }
 
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
@@ -324,7 +351,7 @@ fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_refused() {
         format_geometry_ref("Part", &names[i])
     };
     let curved = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "slot", "edges": [rim], "passes": passes(20.0, 18.0)}));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": curved})).contains("curved"));
+    assert!(not_generated(&mut s, &curved).contains("curved"));
 }
 
 #[test]
@@ -388,7 +415,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     // the left bottom edge runs along Y (the plane's tool axis).
     let floor = floor_face(&s);
     let pocket = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [floor], "passes": passes(0.0, -5.0)})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": pocket})).contains("does not face up the tool axis"));
+    assert!(not_generated(&mut s, &pocket).contains("does not face up the tool axis"));
     let left = {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();
@@ -399,7 +426,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     };
     let contour =
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": contour})).contains("not level"));
+    assert!(not_generated(&mut s, &contour).contains("not level"));
 }
 
 /// The strategy's own toolpath kept for `op`, as stored.
@@ -544,7 +571,10 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
-        matches!(&findings[..], [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]),
+        matches!(
+            &findings[..],
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+        ),
         "{findings:?}"
     );
 }

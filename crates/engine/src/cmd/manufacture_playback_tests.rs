@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::json;
 
 use super::{ToolOutline, begin_playback};
+use crate::cmd::manufacture_stock_view::tests::rounded_out;
 use crate::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
 use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
 
@@ -29,11 +30,12 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let played = &player.operations()[0];
     assert!(played.id == op && played.start == 0.0 && played.end == player.duration() && player.duration() > 0.0, "{played:?}");
     assert!(played.tool.starts_with('T'), "{played:?}");
-    // Before anything moves the whole 64 x 44 x 21 stock is there; at the end, the stock the
-    // stock view shows after the operation (same cutting; the grids may differ, so within the
-    // pocket's wall area times a cell of each).
+    // Before anything moves the whole 64 x 44 x 21 stock is there (rounded out to the grid); at
+    // the end, the stock the stock view shows after the operation (same cutting; the grids may
+    // differ, so within the pocket's wall area times a cell of each).
     let start = player.stock(0.0, &go).unwrap();
-    assert!((volume(&start) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&start));
+    let full = rounded_out(&start, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&start) - full).abs() < 1e-6, "{} vs {full}", volume(&start));
     let end = player.stock(player.duration(), &go).unwrap();
     let still = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
     let slack = 2.0 * 80.0 * 6.0 * (end.cell + still.cell);
