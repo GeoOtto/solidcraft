@@ -9,7 +9,7 @@
 //! The tool axis turns between two moves' axes by normalised interpolation.
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{MoveKind, Toolpath};
+use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::{MAX_POSES, SimError};
@@ -101,7 +101,32 @@ pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Resul
 /// depth; [`SimError::Option`] for a bad `chord_tol` or a work plane whose axes are not unit and
 /// square; [`SimError::TooMuchWork`] past [`MAX_POSES`] spans.
 pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
-    let mut out = spans_in_frame(toolpath, start, chord_tol)?;
+    let (spans, left_out) = spans_through(toolpath, start, chord_tol)?;
+    match left_out.into_iter().next() {
+        Some(MoveLeftOut { move_index, why }) => Err(SimError::Move { index: move_index, why }),
+        None => Ok(spans),
+    }
+}
+
+/// A move a run could not follow or check, and why in plain words. The run went on past it: the
+/// tool is taken to be at the move's end when that is a place (else the next move that says where
+/// the tool is is left out too), and nothing the move did is cut, checked or shown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MoveLeftOut {
+    pub move_index: usize,
+    pub why: String,
+}
+
+/// As [`spans`], but a move that cannot be followed (a non-finite point, a zero axis, a bad arc
+/// or cycle, an arc too fine to follow) does not end the toolpath: it is listed, left out, and the
+/// moves after it are followed (George's rule, 2026-12-08: a run goes to the end and marks every
+/// problem).
+///
+/// # Errors
+/// [`SimError::Option`] for a bad `chord_tol`, start or work plane, and
+/// [`SimError::TooMuchWork`] past [`MAX_POSES`] spans: then nothing can be followed.
+pub fn spans_through(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<(Vec<Span>, Vec<MoveLeftOut>), SimError> {
+    let (mut out, left_out) = spans_in_frame(toolpath, start, chord_tol)?;
     if let Some((o, x, z)) = toolpath.work_plane {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let (o, x, z) = (v(o), v(x), v(z));
@@ -117,149 +142,179 @@ pub fn spans(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Re
             s.axis_to = frame.vector(s.axis_to);
         }
     }
-    Ok(out)
+    Ok((out, left_out))
 }
 
 /// [`spans`] in the toolpath's own frame (its work plane for a 3+2 toolpath).
-fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<Vec<Span>, SimError> {
+fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<(Vec<Span>, Vec<MoveLeftOut>), SimError> {
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
     let mut out: Vec<Span> = Vec::new();
+    let mut left_out: Vec<MoveLeftOut> = Vec::new();
     let mut at: Option<(Vec3, Vec3)> = match start {
         Some(s) => Some((point(0, s)?, Vec3::Z)),
         None => None,
     };
-    let push = |out: &mut Vec<Span>, span: Span| -> Result<(), SimError> {
-        if out.len() >= MAX_POSES {
-            return Err(SimError::TooMuchWork(format!("more than {MAX_POSES} spans")));
+    // Whether the move before could not be followed, so the tool's place is unknown.
+    let mut lost = false;
+    for (index, m) in toolpath.moves.iter().enumerate() {
+        let mut spans = Vec::new();
+        match follow(index, m, at, chord_tol, &mut spans) {
+            Ok(next) => {
+                if lost && at.is_none() && !matches!(m.kind, MoveKind::Section { .. }) && next.is_some() {
+                    // The first move after a lost place only says where the tool is again.
+                    left_out.push(MoveLeftOut {
+                        move_index: index,
+                        why: "the move before it could not be followed, so where this move starts is not known".into(),
+                    });
+                    lost = false;
+                }
+                if out.len() + spans.len() > MAX_POSES {
+                    return Err(SimError::TooMuchWork(format!("more than {MAX_POSES} spans")));
+                }
+                out.extend(spans);
+                at = next;
+            }
+            Err(SimError::Move { why, .. }) | Err(SimError::TooMuchWork(why)) => {
+                left_out.push(MoveLeftOut { move_index: index, why });
+                // Go on from where the move ends when that is a place; else from the next move's end.
+                at = point(index, m.to).ok().zip(unit(index, m.axis).ok());
+                if !matches!(m.kind, MoveKind::Arc { .. } | MoveKind::Linear | MoveKind::Rapid | MoveKind::ProbeMove) {
+                    // A cycle ends at its R plane, an engraving or a probe cycle at its own last
+                    // point: none of them is the move's `to`.
+                    at = None;
+                }
+                lost = at.is_none();
+            }
+            Err(e) => return Err(e),
         }
+    }
+    Ok((out, left_out))
+}
+
+/// One move's spans pushed onto `out`, and where the tool is after it.
+fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, out: &mut Vec<Span>) -> Result<Option<(Vec3, Vec3)>, SimError> {
+    let push = |out: &mut Vec<Span>, span: Span| -> Result<(), SimError> {
         if span.from != span.to || span.axis_from != span.axis_to {
             out.push(span);
         }
         Ok(())
     };
-    for (index, m) in toolpath.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
-            continue;
-        }
-        // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
-        // stylus can make, each touch to its full overtravel, never only the nominal touch.
-        if let Some(path) = m.probe_path() {
-            let path = path.map_err(|why| SimError::Move { index, why })?;
-            let to = point(index, m.to)?;
-            let axis = unit(index, m.axis)?;
-            let feed = |f: f64| if f.is_finite() && f > 0.0 { f } else { 0.0 };
-            if let Some((from, axis_from)) = at {
-                push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid: false, feed: feed(m.feed) })?;
-            }
-            let mut prev = to;
-            for s in &path {
-                let p = point(index, s.to)?;
-                push(&mut out, Span { move_index: index, from: prev, to: p, axis_from: axis, axis_to: axis, rapid: false, feed: feed(s.feed) })?;
-                prev = p;
-            }
-            at = Some((prev, axis));
-            continue;
-        }
-        // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
-        // frame); a control's own engraving cycle draws its own font, close to these.
-        // A Manual NC entry: no motion of its own. Before it the post took Z to machine home and
-        // stopped the spindle; where the tool is after it is not known here, so the next move
-        // starts afresh (the program's join puts the tool at machine Z home between toolpaths).
-        if matches!(m.kind, MoveKind::Manual { .. }) {
-            at = None;
-            continue;
-        }
-        if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
-            for s in strokes {
-                let rapid = match s.kind {
-                    MoveKind::Rapid => true,
-                    MoveKind::Linear => false,
-                    _ => return Err(SimError::Move { index, why: "a text engraving's strokes hold only rapids and lines".into() }),
-                };
-                let to = point(index, s.to)?;
-                let axis = unit(index, s.axis)?;
-                if let Some((from, axis_from)) = at {
-                    let feed = if !rapid && s.feed.is_finite() && s.feed > 0.0 { s.feed } else { 0.0 };
-                    push(&mut out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid, feed })?;
-                }
-                at = Some((to, axis));
-            }
-            continue;
-        }
+    if matches!(m.kind, MoveKind::Section { .. }) {
+        return Ok(at);
+    }
+    // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
+    // stylus can make, each touch to its full overtravel, never only the nominal touch.
+    if let Some(path) = m.probe_path() {
+        let path = path.map_err(|why| SimError::Move { index, why })?;
         let to = point(index, m.to)?;
         let axis = unit(index, m.axis)?;
-        let Some((from, axis_from)) = at else {
-            at = Some((to, axis));
-            continue;
-        };
-        let feed = if m.feed.is_finite() && m.feed > 0.0 { m.feed } else { 0.0 };
-        let span = |from: Vec3, to: Vec3, axis_from: Vec3, axis_to: Vec3, rapid: bool| Span {
-            move_index: index,
-            from,
-            to,
-            axis_from,
-            axis_to,
-            rapid,
-            feed: if rapid { 0.0 } else { feed },
-        };
-        match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
-            MoveKind::Rapid => push(&mut out, span(from, to, axis_from, axis, true))?,
-            // A protected probe move is a feed move the control stops on a touch.
-            MoveKind::Linear | MoveKind::ProbeMove => push(&mut out, span(from, to, axis_from, axis, false))?,
-            MoveKind::Arc { center, normal, ccw } => {
-                let c = point(index, *center)?;
-                let n = unit(index, *normal)?;
-                let (rs, re) = (from - c, to - c);
-                let (hs, he) = (rs.dot(n), re.dot(n));
-                let (ps, pe) = (rs - n * hs, re - n * he);
-                let (radius, radius_end) = (ps.len(), pe.len());
-                if !(radius > 1e-9) || (radius - radius_end).abs() > 1e-3 * radius.max(1.0) + 1e-6 {
-                    return Err(SimError::Move { index, why: format!("the arc's ends are {radius} and {radius_end} mm from its centre") });
-                }
-                let x = ps / radius;
-                let y = n.cross(x);
-                let end_angle = pe.dot(y).atan2(pe.dot(x));
-                let mut sweep = if *ccw { end_angle.rem_euclid(std::f64::consts::TAU) } else { -(-end_angle).rem_euclid(std::f64::consts::TAU) };
-                if sweep.abs() < 1e-12 {
-                    sweep = if *ccw { std::f64::consts::TAU } else { -std::f64::consts::TAU };
-                }
-                let step = 2.0 * (1.0 - (chord_tol / radius).min(1.0)).acos();
-                let pieces = (sweep.abs() / step.max(1e-9)).ceil();
-                if !(pieces < MAX_POSES as f64) {
-                    return Err(SimError::TooMuchWork(format!("an arc of radius {radius} mm at chord tolerance {chord_tol}")));
-                }
-                let pieces = (pieces as usize).max(1);
-                let mut prev = from;
-                for i in 1..=pieces {
-                    let t = i as f64 / pieces as f64;
-                    let ang = sweep * t;
-                    let p = if i == pieces { to } else { c + (x * ang.cos() + y * ang.sin()) * radius + n * (hs + (he - hs) * t) };
-                    let a0 = axis_from.lerp(axis, (i - 1) as f64 / pieces as f64).normalized().unwrap_or(axis);
-                    let a1 = axis_from.lerp(axis, t).normalized().unwrap_or(axis);
-                    push(&mut out, span(prev, p, a0, a1, false))?;
-                    prev = p;
-                }
+        let feed = |f: f64| if f.is_finite() && f > 0.0 { f } else { 0.0 };
+        if let Some((from, axis_from)) = at {
+            push(out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid: false, feed: feed(m.feed) })?;
+        }
+        let mut prev = to;
+        for s in &path {
+            let p = point(index, s.to)?;
+            push(out, Span { move_index: index, from: prev, to: p, axis_from: axis, axis_to: axis, rapid: false, feed: feed(s.feed) })?;
+            prev = p;
+        }
+        return Ok(Some((prev, axis)));
+    }
+    // A Manual NC entry: no motion of its own. Before it the post took Z to machine home and
+    // stopped the spindle; where the tool is after it is not known here, so the next move
+    // starts afresh (the program's join puts the tool at machine Z home between toolpaths).
+    if matches!(m.kind, MoveKind::Manual { .. }) {
+        return Ok(None);
+    }
+    // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
+    // frame); a control's own engraving cycle draws its own font, close to these.
+    if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
+        for s in strokes {
+            let rapid = match s.kind {
+                MoveKind::Rapid => true,
+                MoveKind::Linear => false,
+                _ => return Err(SimError::Move { index, why: "a text engraving's strokes hold only rapids and lines".into() }),
+            };
+            let to = point(index, s.to)?;
+            let axis = unit(index, s.axis)?;
+            if let Some((from, axis_from)) = at {
+                let feed = if !rapid && s.feed.is_finite() && s.feed > 0.0 { s.feed } else { 0.0 };
+                push(out, Span { move_index: index, from, to, axis_from, axis_to: axis, rapid, feed })?;
             }
-            MoveKind::Cycle { depth, retract, .. } => {
-                if !(depth.is_finite() && *depth >= 0.0 && retract.is_finite()) {
-                    return Err(SimError::Move { index, why: format!("cycle depth {depth} and R plane {retract} are not lengths") });
-                }
-                let r_plane = r_point(index, to, axis, *retract)?;
-                let bottom = to - axis * *depth;
-                // Across, square to the axis, then down to the retract plane.
-                let across = from + (r_plane - from) - axis * (r_plane - from).dot(axis);
-                push(&mut out, span(from, across, axis_from, axis, true))?;
-                push(&mut out, span(across, r_plane, axis, axis, true))?;
-                push(&mut out, span(r_plane, bottom, axis, axis, false))?;
-                push(&mut out, span(bottom, r_plane, axis, axis, true))?;
-                at = Some((r_plane, axis));
-                continue;
+            at = Some((to, axis));
+        }
+        return Ok(at);
+    }
+    let to = point(index, m.to)?;
+    let axis = unit(index, m.axis)?;
+    let Some((from, axis_from)) = at else {
+        return Ok(Some((to, axis)));
+    };
+    let feed = if m.feed.is_finite() && m.feed > 0.0 { m.feed } else { 0.0 };
+    let span = |from: Vec3, to: Vec3, axis_from: Vec3, axis_to: Vec3, rapid: bool| Span {
+        move_index: index,
+        from,
+        to,
+        axis_from,
+        axis_to,
+        rapid,
+        feed: if rapid { 0.0 } else { feed },
+    };
+    match &m.kind {
+        MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+        MoveKind::Rapid => push(out, span(from, to, axis_from, axis, true))?,
+        // A protected probe move is a feed move the control stops on a touch.
+        MoveKind::Linear | MoveKind::ProbeMove => push(out, span(from, to, axis_from, axis, false))?,
+        MoveKind::Arc { center, normal, ccw } => {
+            let c = point(index, *center)?;
+            let n = unit(index, *normal)?;
+            let (rs, re) = (from - c, to - c);
+            let (hs, he) = (rs.dot(n), re.dot(n));
+            let (ps, pe) = (rs - n * hs, re - n * he);
+            let (radius, radius_end) = (ps.len(), pe.len());
+            if !(radius > 1e-9) || (radius - radius_end).abs() > 1e-3 * radius.max(1.0) + 1e-6 {
+                return Err(SimError::Move { index, why: format!("the arc's ends are {radius} and {radius_end} mm from its centre") });
+            }
+            let x = ps / radius;
+            let y = n.cross(x);
+            let end_angle = pe.dot(y).atan2(pe.dot(x));
+            let mut sweep = if *ccw { end_angle.rem_euclid(std::f64::consts::TAU) } else { -(-end_angle).rem_euclid(std::f64::consts::TAU) };
+            if sweep.abs() < 1e-12 {
+                sweep = if *ccw { std::f64::consts::TAU } else { -std::f64::consts::TAU };
+            }
+            let step = 2.0 * (1.0 - (chord_tol / radius).min(1.0)).acos();
+            let pieces = (sweep.abs() / step.max(1e-9)).ceil();
+            if !(pieces < MAX_POSES as f64) {
+                return Err(SimError::TooMuchWork(format!("an arc of radius {radius} mm at chord tolerance {chord_tol}")));
+            }
+            let pieces = (pieces as usize).max(1);
+            let mut prev = from;
+            for i in 1..=pieces {
+                let t = i as f64 / pieces as f64;
+                let ang = sweep * t;
+                let p = if i == pieces { to } else { c + (x * ang.cos() + y * ang.sin()) * radius + n * (hs + (he - hs) * t) };
+                let a0 = axis_from.lerp(axis, (i - 1) as f64 / pieces as f64).normalized().unwrap_or(axis);
+                let a1 = axis_from.lerp(axis, t).normalized().unwrap_or(axis);
+                push(out, span(prev, p, a0, a1, false))?;
+                prev = p;
             }
         }
-        at = Some((to, axis));
+        MoveKind::Cycle { depth, retract, .. } => {
+            if !(depth.is_finite() && *depth >= 0.0 && retract.is_finite()) {
+                return Err(SimError::Move { index, why: format!("cycle depth {depth} and R plane {retract} are not lengths") });
+            }
+            let r_plane = r_point(index, to, axis, *retract)?;
+            let bottom = to - axis * *depth;
+            // Across, square to the axis, then down to the retract plane.
+            let across = from + (r_plane - from) - axis * (r_plane - from).dot(axis);
+            push(out, span(from, across, axis_from, axis, true))?;
+            push(out, span(across, r_plane, axis, axis, true))?;
+            push(out, span(r_plane, bottom, axis, axis, false))?;
+            push(out, span(bottom, r_plane, axis, axis, true))?;
+            return Ok(Some((r_plane, axis)));
+        }
     }
-    Ok(out)
+    Ok(Some((to, axis)))
 }
 
 /// Poses along the toolpath at most `step` mm apart (by tip travel and by the axis's turn times
