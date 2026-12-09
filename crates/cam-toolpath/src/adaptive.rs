@@ -106,6 +106,9 @@ pub struct NoEntry {
 pub struct Plan {
     pub pieces: Vec<Piece>,
     pub no_entry: Vec<NoEntry>,
+    /// The entry helix's centre-path radius asked for, if any: a piece entered by a smaller one
+    /// (the asked one didn't fit) is named in the findings.
+    pub asked_helix: Option<f64>,
 }
 
 impl Piece {
@@ -183,15 +186,82 @@ pub fn plan_with<K: Regions>(
             value: 2.0 * (h + r),
         });
     }
-    let radii: Vec<f64> = match helix {
-        Some(h) => vec![h],
-        None => HELIX_RADII.iter().map(|f| f * r).collect(),
-    };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    plan_centres(kernel, l0, r, ae, &radii, style, stop)
+    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter), style, stop, &|_| {}, spreader())?;
+    plan.asked_helix = helix;
+    Ok(plan)
+}
+
+/// The entry helix radii tried in turn: the one asked for, then each of [`HELIX_RADII`] smaller
+/// than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
+/// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
+/// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
+/// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
+fn helix_radii(helix: Option<f64>, cutter: Cutter) -> Vec<f64> {
+    let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
+    match helix {
+        Some(h) if cutter.centre_cutting == Some(false) => vec![h],
+        Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
+        None => smaller.collect(),
+    }
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
+/// Runs `job(0..n)`, perhaps on several threads at once, and returns once every job has run. The
+/// jobs call the kernel, so the threads must be the kernel's own (`solidcraft_kernel::map_on_threads`
+/// in the engine), never plain ones; a job that panics is simply left unrun. Each job writes its
+/// own answer, so which thread ran it never shows: the toolpath is the same on any core count.
+pub type Spread<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
+/// How the application runs jobs on the kernel's own threads ([`Spread`]), told once with
+/// [`use_spreader`]; until then (and in tests that never tell it) each level's pieces are
+/// planned one after another. The toolpath is the same either way.
+static SPREADER: std::sync::OnceLock<fn(usize, &(dyn Fn(usize) + Sync))> = std::sync::OnceLock::new();
+
+/// Tells this crate how to run a level's separate pieces at the same time in [`plan_with`],
+/// [`adaptive_with`] (the 2D adaptive operation) and [`clear_level_reporting`] (each level of 3D
+/// adaptive): `run(n, job)` runs `job(0..n)` on the kernel's
+/// own threads (`solidcraft_kernel::map_on_threads` in the engine) and returns once all have run.
+/// The first call wins; later ones are ignored.
+pub fn use_spreader(run: fn(usize, &(dyn Fn(usize) + Sync))) {
+    let _ = SPREADER.set(run);
+}
+
+/// The spreader told with [`use_spreader`], if any.
+fn spreader() -> Option<Spread<'static>> {
+    SPREADER.get().map(|run| run as Spread<'static>)
+}
+
+/// `job(i)` for each `i` in `0..n`, in order, through `spread` when given (else here, one after
+/// another): the answers in order, an error for a job that was lost (it panicked).
+fn spread_jobs<T: Send>(
+    n: usize,
+    spread: Option<Spread<'_>>,
+    job: &(dyn Fn(usize) -> Result<T, ToolpathError> + Sync),
+) -> Vec<Result<T, ToolpathError>> {
+    match spread {
+        Some(run) if n > 1 => {
+            let slots: Vec<std::sync::Mutex<Option<Result<T, ToolpathError>>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+            run(n, &|i| {
+                let made = job(i);
+                if let Some(slot) = slots.get(i) {
+                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(made);
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| {
+                    slot.into_inner()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .unwrap_or_else(|| Err(ToolpathError::Kernel("a piece of the level could not be worked out".into())))
+                })
+                .collect()
+        }
+        _ => (0..n).map(job).collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_centres<K: Regions>(
     kernel: &K,
     l0: Vec<Region2>,
@@ -200,14 +270,41 @@ fn plan_centres<K: Regions>(
     radii: &[f64],
     style: FrontStyle,
     stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+    spread: Option<Spread<'_>>,
 ) -> Result<Plan, ToolpathError> {
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
-    let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
+    // Progress: the share of the pieces' area the fronts have reached. Each piece keeps its own
+    // reach, so pieces worked out at the same time add up; the report never goes backwards.
+    let own: Vec<f64> = l0.iter().map(area_of).collect();
+    let whole: f64 = own.iter().sum::<f64>().max(TOL);
+    let reached: Vec<std::sync::Mutex<f64>> = own.iter().map(|_| std::sync::Mutex::new(0.0)).collect();
+    let told = std::sync::Mutex::new(0.0f64);
+    let tell = |i: usize, at: f64| {
+        if let Some(m) = reached.get(i) {
+            *m.lock().unwrap_or_else(|p| p.into_inner()) = at.clamp(0.0, own.get(i).copied().unwrap_or(0.0));
+        }
+        let sum: f64 = reached.iter().map(|m| *m.lock().unwrap_or_else(|p| p.into_inner())).sum();
+        let share = (sum / whole).clamp(0.0, 1.0);
+        let mut last = told.lock().unwrap_or_else(|p| p.into_inner());
+        if share > *last {
+            *last = share;
+            progress(share);
+        }
+    };
+    let made = spread_jobs(l0.len(), spread, &|i| {
+        let piece = l0.get(i).cloned().ok_or(ToolpathError::NoGeometry)?;
+        let p = piece_plan(kernel, piece, r, ae, radii, style, stop, &|at| tell(i, at));
+        tell(i, f64::INFINITY);
+        p
+    });
+    // In the pieces' order, as one after another would give it.
+    let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new(), asked_helix: None };
     let mut first_refusal = None;
-    for piece in l0 {
-        match piece_plan(kernel, piece, r, ae, radii, style, stop) {
+    for m in made {
+        match m {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
                 plan.no_entry.push(NoEntry { at: Vec2::new(x, y), helix_diameter });
@@ -240,8 +337,23 @@ const RISE_WAIT: usize = 5;
 /// assumes, and the full width measured up to two degrees over the limit on the reference parts.
 const SHRUNK_WIDTH: f64 = 0.9;
 
-fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[f64], style: FrontStyle, stop: Stop) -> Result<Piece, ToolpathError> {
-    let (centre, helix) = entry(kernel, &piece, r, radii, stop)?;
+/// The area of `region`: its outer loop's less its holes'.
+fn area_of(region: &Region2) -> f64 {
+    region.loops().map(|lp| lp.signed_area()).sum::<f64>().max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn piece_plan<K: Regions>(
+    kernel: &K,
+    piece: Region2,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    style: FrontStyle,
+    stop: Stop,
+    reached: &dyn Fn(f64),
+) -> Result<Piece, ToolpathError> {
+    let (centre, helix) = entry(&piece, r, radii, stop)?;
     let one = std::slice::from_ref(&piece);
     let mut prev = vec![disk(centre, helix)];
     let mut pos = centre + Vec2::new(helix, 0.0);
@@ -270,6 +382,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         let chains = vec![Chain { segs: vec![Seg2::Arc { center: centre, radius: reach, start: 0.0, sweep: std::f64::consts::TAU }], closed: true }];
         push(&mut fronts, &mut pos, region.clone(), chains, w, 0.0);
         prev = region;
+        reached(std::f64::consts::PI * reach * reach);
     }
 
     // Phases 2 and 3: rounded fronts. Each front is a core grown by the rounding `rho`, united
@@ -387,6 +500,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
                 rho = next_rho;
                 push(&mut fronts, &mut pos, next.clone(), chains, w, rho);
                 prev = next;
+                reached(prev.iter().map(area_of).sum());
                 continue 'fronts;
             }
             // No rounding moves the front on: the last phase takes over.
@@ -449,6 +563,7 @@ fn piece_plan<K: Regions>(kernel: &K, piece: Region2, r: f64, ae: f64, radii: &[
         }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
+        reached(prev.iter().map(area_of).sum());
     }
     Err(ToolpathError::TooManyPasses)
 }
@@ -529,6 +644,16 @@ pub fn next_front<K: Regions>(
     if let Some(grown) = crate::grow::grow_exactly(prev, ae) {
         return front_from(kernel, &grown, prev, piece);
     }
+    // Tiny pieces in the last front's region (where two fronts met, or the image of a short
+    // piece of a fitted outline) stop the quick growth; tidied of them it grows a hair less,
+    // never more, which keeps the front between `prev` and `prev` grown by `ae`. Where the
+    // kernel refuses that front, the bands below build it as before.
+    if let Some(grown) = crate::grow::grow_tidied(prev, ae) {
+        match front_from(kernel, &grown, prev, piece) {
+            Err(ToolpathError::Kernel(_)) => {}
+            other => return other,
+        }
+    }
     let grown = match cut {
         None => offset_regions_until(kernel, prev, ae, stop)?,
         Some(chains) => match grow_by_chains(kernel, prev, chains, ae, stop) {
@@ -566,9 +691,51 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
+///
+/// Where the front crosses the piece's walls cleanly (or not at all) the intersection is made
+/// exactly without the kernel ([`crate::trim`]); the kernel takes the touches and grazes.
 fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece: &[Region2]) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    if let Some(next) = crate::trim::intersect_exactly(grown, piece) {
+        return tidy_and_chains(kernel, next, prev);
+    }
     let next = kernel.region_boolean(grown, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-    tidy_and_chains(kernel, next, prev)
+    tidy_and_chains(kernel, close_joints(next), prev)
+}
+
+/// A joint the kernel's own input check (loops closed within ten times the tolerance) refuses.
+const UNCLOSED: f64 = 9.0 * BOOLEAN_TOLERANCE;
+
+/// The most a line's end is moved to close a joint.
+const CLOSE_AT_MOST: f64 = 1e-4;
+
+/// `regions` with each joint left open by more than [`UNCLOSED`] (the kernel's answer at a front
+/// that grazes a wall can end a line 1e-5 from the arc after it, and then refuses that loop as
+/// input) closed by moving the end of a line beside it onto the other piece's end. A move of at
+/// most [`CLOSE_AT_MOST`]: the line keeps within that of where it was.
+fn close_joints(mut regions: Vec<Region2>) -> Vec<Region2> {
+    for r in &mut regions {
+        for lp in std::iter::once(&mut r.outer).chain(r.holes.iter_mut()) {
+            let n = lp.segs.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let (end, start) = (lp.segs[i].end(), lp.segs[j].start());
+                let gap = end.dist(start);
+                if !(gap > UNCLOSED && gap <= CLOSE_AT_MOST) {
+                    continue;
+                }
+                if let Seg2::Line { b, .. } = lp.segs[j]
+                    && b.dist(end) > CLOSE_AT_MOST
+                {
+                    lp.segs[j] = Seg2::Line { a: end, b };
+                } else if let Seg2::Line { a, .. } = lp.segs[i]
+                    && a.dist(start) > CLOSE_AT_MOST
+                {
+                    lp.segs[i] = Seg2::Line { a, b: start };
+                }
+            }
+        }
+    }
+    regions
 }
 
 /// `next` with each loop's runs on one circle or line joined, and its chains after `prev`.
@@ -724,20 +891,14 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
     }
 }
 
-/// An entry helix's centre and centre-path radius in `piece`, accepted exactly.
-fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
-    let one = std::slice::from_ref(piece);
+/// An entry helix's centre and centre-path radius in `piece`: the centre deep inside the piece
+/// (see [`deepest_point`]) and the first of `radii` whose circle fits round it there, accepted
+/// exactly (the centre lies inside the piece, at least that radius from every boundary piece).
+fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+    let candidates = deepest_point(piece, r, stop)?;
     for &h in radii {
-        let room = offset_regions_until(kernel, one, -h, stop)?;
-        if room.is_empty() {
-            continue;
-        }
-        for c in deepest_points(kernel, &room, r, stop)? {
-            let mut placed = false;
-            for region in &room {
-                placed |= kernel.region_place(region, c).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
-            }
-            if placed {
+        for &(c, depth) in &candidates {
+            if depth > h {
                 return Ok((c, h));
             }
         }
@@ -747,43 +908,89 @@ fn entry<K: Regions>(kernel: &K, piece: &Region2, r: f64, radii: &[f64], stop: S
     Err(ToolpathError::NoEntry { x: at.x, y: at.y, helix_diameter: 2.0 * (h + r) })
 }
 
-/// Candidate helix centres, best first: points of the deepest non-empty erosion of `room`
-/// (found by doubling, then halving the step four times), its loops' centroids then their
-/// segments' middles.
-fn deepest_points<K: Regions>(kernel: &K, room: &[Region2], r: f64, stop: Stop) -> Result<Vec<Vec2>, ToolpathError> {
-    let mut deep = room.to_vec();
-    let mut lo = 0.0;
-    let mut hi = None;
-    let mut d = r;
-    for _ in 0..64 {
-        let e = offset_regions_until(kernel, room, -d, stop)?;
-        if e.is_empty() {
-            hi = Some(d);
-            break;
-        }
-        deep = e;
-        lo = d;
-        d *= 2.0;
+/// The most grid points [`deepest_point`] measures.
+const DEPTH_GRID_MOST: f64 = 200_000.0;
+
+/// How deep `p` lies in `piece`: its distance to the nearest boundary piece, exactly, or a
+/// negative number outside the piece.
+fn depth_in(piece: &Region2, segs: &[Seg2], p: Vec2) -> f64 {
+    let inside = crate::grow::winding(&piece.outer, p) != 0 && piece.holes.iter().all(|h| crate::grow::winding(h, p) == 0);
+    if !inside {
+        return -1.0;
     }
-    if let Some(mut hi) = hi {
-        for _ in 0..4 {
-            let mid = (lo + hi) / 2.0;
-            let e = offset_regions_until(kernel, room, -mid, stop)?;
-            if e.is_empty() {
-                hi = mid;
-            } else {
-                deep = e;
-                lo = mid;
+    segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Helix centres deep inside `piece`, best first, each with its exact depth (distance to the
+/// boundary): the middle of the deepest stretch, then the deepest point itself. The depth is
+/// sampled on a grid over the piece (128 cells along its longer side, at least 16 across its
+/// narrower one) and the best grid points are climbed to their local deepest; the deepest stretch
+/// is the grid points within a cell of the deepest, and its middle their mean (kept if it lies
+/// that deep too). Only exact distances decide whether a helix fits; the grid only finds where to
+/// look. It replaces a search by repeated kernel erosions of the piece, which took a few seconds
+/// on a big open level and gave much the same point (the centroid of the deepest erosion).
+fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>, ToolpathError> {
+    let segs: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for s in &piece.outer.segs {
+        let n = 16;
+        for j in 0..=n {
+            let p = s.point_at(j as f64 / n as f64);
+            lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+    }
+    let size = hi - lo;
+    if !(size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()) {
+        return Ok(Vec::new());
+    }
+    let cell = (size.x.max(size.y) / 128.0).min(size.x.min(size.y) / 16.0).max((size.x * size.y / DEPTH_GRID_MOST).sqrt());
+    let (nx, ny) = ((size.x / cell).ceil() as usize, (size.y / cell).ceil() as usize);
+    let mut grid: Vec<(Vec2, f64)> = Vec::with_capacity(nx * ny);
+    for i in 0..nx {
+        stop.check()?;
+        for j in 0..ny {
+            let p = lo + Vec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+            let d = depth_in(piece, &segs, p);
+            if d > 0.0 {
+                grid.push((p, d));
             }
         }
     }
-    let mut out = Vec::new();
-    for region in &deep {
-        out.push(region.outer.centroid());
+    if grid.is_empty() {
+        return Ok(Vec::new());
     }
-    for region in &deep {
-        out.extend(region.outer.segs.iter().map(|s| s.mid()));
+    grid.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Climbed: from each of the best few, step to a deeper neighbour while there is one, the step
+    // halved down to a ten-thousandth of the tool radius.
+    let climb = |(mut p, mut d): (Vec2, f64)| {
+        let mut step = cell;
+        while step > 1e-4 * r.max(TOL) {
+            let mut moved = false;
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let q = p + Vec2::new(dx, dy) * step;
+                let e = depth_in(piece, &segs, q);
+                if e > d {
+                    (p, d, moved) = (q, e, true);
+                    break;
+                }
+            }
+            if !moved {
+                step /= 2.0;
+            }
+        }
+        (p, d)
+    };
+    let best = grid.iter().take(8).map(|&g| climb(g)).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or(grid[0]);
+    let top = grid[0].1;
+    let deep: Vec<Vec2> = grid.iter().take_while(|g| g.1 >= top - cell).map(|g| g.0).collect();
+    let mid = deep.iter().fold(Vec2::new(0.0, 0.0), |acc, &p| acc + p) * (1.0 / deep.len().max(1) as f64);
+    let mut out = Vec::with_capacity(2);
+    let mid_depth = depth_in(piece, &segs, mid);
+    if mid_depth >= top - cell {
+        out.push((mid, mid_depth));
     }
+    out.push(best);
     Ok(out)
 }
 
@@ -934,13 +1141,14 @@ pub fn adaptive_with<K: Regions>(
     };
     let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
     let levels = depth_levels(passes)?;
-    cut_plan(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop)
+    cut_plan_spread(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop, spreader())
 }
 
 /// The moves that cut `plan` at each of `levels` (from `passes.top` down), and its findings at
-/// the lowest, with the engagement measured against `material`.
+/// the lowest, with the engagement measured against `material`; each piece's engagement
+/// measured as a job of `spread` when given (they are independent).
 #[allow(clippy::too_many_arguments)]
-fn cut_plan<K: Regions>(
+fn cut_plan_spread<K: Regions>(
     kernel: &K,
     plan: &Plan,
     material: &[Region2],
@@ -950,11 +1158,18 @@ fn cut_plan<K: Regions>(
     ae: f64,
     feeds: &Feeds,
     stop: Stop,
+    spread: Option<Spread<'_>>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let regions = material;
     let pieces = &plan.pieces;
-    let measured =
-        pieces.iter().map(|p| measure(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop)).collect::<Result<Vec<_>, _>>()?;
+    // One piece: its fronts are measured at once instead (several pieces already fill the threads).
+    let fronts_at_once = if pieces.len() == 1 { spread } else { None };
+    let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
+        Some(p) => measure_spread(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop, fronts_at_once),
+        None => Err(ToolpathError::NoGeometry),
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
     let limit = side_cut_angle(ae, cutter.radius);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
@@ -1019,7 +1234,7 @@ fn cut_plan<K: Regions>(
     }
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
-    let found = findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?;
+    let found = grouped(findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?);
     Ok((moves, found))
 }
 
@@ -1069,6 +1284,55 @@ pub fn clear_level<K: Regions>(
     entry: &Entry,
     style: FrontStyle,
     stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    clear_level_reporting(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, &|_| {})
+}
+
+/// The share of [`clear_level_reporting`]'s work that is planning the fronts; the rest is
+/// measuring the engagement and writing the moves.
+const PLAN_SHARE: f64 = 0.8;
+
+/// [`clear_level`], telling `progress` how far it is, from 0 to 1 and never backwards: while the
+/// fronts are planned ([`Area::ToolCentre`]), the share of the area they have reached, scaled to
+/// the first four fifths; then 1 once the moves are written. It is called on the calling thread,
+/// after each front (hundreds a level on a big open area), so it should be cheap.
+#[allow(clippy::too_many_arguments)]
+pub fn clear_level_reporting<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    clear_level_spread(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, spreader())
+}
+
+/// [`clear_level_reporting`], with the level's separate pieces (each entered and cleared on its
+/// own, so they never meet) planned and measured at the same time where `spread` runs its jobs on
+/// several threads (George, 2026-12-08: speed is make-or-break). The moves and findings are the
+/// same as one thread gives: each piece's plan is its own, and they are linked in the pieces'
+/// order as before. With `spread`, `progress` may be called from the spreading threads (never two
+/// at once, never backwards).
+#[allow(clippy::too_many_arguments)]
+pub fn clear_level_spread<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+    spread: Option<Spread<'_>>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
@@ -1122,11 +1386,9 @@ pub fn clear_level<K: Regions>(
                     value: 2.0 * (h + r),
                 });
             }
-            let radii: Vec<f64> = match helix {
-                Some(h) => vec![h],
-                None => HELIX_RADII.iter().map(|f| f * r).collect(),
-            };
-            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop)?;
+            let mut plan =
+                plan_centres(kernel, t.to_vec(), r, ae, &helix_radii(helix, cutter), style, stop, &|share| progress(PLAN_SHARE * share), spread)?;
+            plan.asked_helix = helix;
             (plan, grow(kernel, t, r, stop)?)
         }
     };
@@ -1137,7 +1399,10 @@ pub fn clear_level<K: Regions>(
         }
         None => floor,
     };
-    cut_plan(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop)
+    progress(PLAN_SHARE);
+    let made = cut_plan_spread(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop, spread)?;
+    progress(1.0);
+    Ok(made)
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
@@ -1277,46 +1542,89 @@ fn passes_of(piece: &Piece) -> impl Iterator<Item = (&[Chain], Option<&[Region2]
 /// [`measure_by_booleans`] builds the same material by booleans and is the reference it is
 /// tested against.
 pub fn measure<K: Regions>(kernel: &K, floor: &[Region2], piece: &Piece, r: f64, spacing: f64, stop: Stop) -> Result<Vec<Sample>, ToolpathError> {
+    measure_spread(kernel, floor, piece, r, spacing, stop, None)
+}
+
+/// [`measure`], each front measured as its own job through `spread` (the fronts are independent:
+/// each needs only the front region before it). The samples come back in the same order, so the
+/// answer is the same on any number of threads.
+pub fn measure_spread<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    piece: &Piece,
+    r: f64,
+    spacing: f64,
+    stop: Stop,
+    spread: Option<Spread<'_>>,
+) -> Result<Vec<Sample>, ToolpathError> {
     if !(spacing.is_finite() && spacing > 0.0) {
         return Err(ToolpathError::Parameter { name: "sample spacing", value: spacing });
     }
     check_regions(floor)?;
-    let mut prev = vec![disk(piece.centre, piece.helix)];
-    let mut out = Vec::new();
+    let start = vec![disk(piece.centre, piece.helix)];
+    // Each front with the region cleared before it.
+    let mut jobs: Vec<(usize, &[Chain], &[Region2])> = Vec::new();
+    let mut prev: &[Region2] = &start;
     for (k, (chains, region)) in passes_of(piece).enumerate() {
+        // A front with nothing to cut leaves the region before the next one as it was.
         if chains.is_empty() {
             continue;
         }
-        // Cleared before this front: the previous front region grown by r, as that region plus
-        // the sweep of its boundary.
-        let mut swept: Vec<Seg2> = boundary_segs(&prev);
-        for (ci, chain) in chains.iter().enumerate() {
-            let mut along = 0.0;
-            for s in &chain.segs {
-                stop.check()?;
-                let len = s.length();
-                let n = (len / spacing).ceil().max(1.0) as usize;
-                for j in 1..=n {
-                    let t = j as f64 / n as f64;
-                    // The sweep up to just behind the tool, so the circle ahead is in material.
-                    let behind = t - (1e-3 / len.max(TOL)).min(t);
-                    let pushed = behind * len > 1e-4;
-                    if pushed {
-                        swept.push(s.part(0.0, behind));
-                    }
-                    let at = s.point_at(t);
-                    let angle = engagement_after(kernel, floor, &prev, &swept, at, r, s.derivative(t));
-                    if pushed {
-                        swept.pop();
-                    }
-                    out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle: angle? });
-                }
-                swept.push(*s);
-                along += len;
-            }
-        }
+        jobs.push((k, chains, prev));
         if let Some(region) = region {
-            prev = region.to_vec();
+            prev = region;
+        }
+    }
+    let job = |i: usize| -> Result<Vec<Sample>, ToolpathError> {
+        let Some(&(k, chains, prev)) = jobs.get(i) else { return Err(ToolpathError::NoGeometry) };
+        measure_front(kernel, floor, prev, k, chains, r, spacing, stop)
+    };
+    let mut out = Vec::new();
+    for samples in spread_jobs(jobs.len(), spread, &job) {
+        out.extend(samples?);
+    }
+    Ok(out)
+}
+
+/// The samples along front `k`'s `chains`, the region before it `prev`.
+#[allow(clippy::too_many_arguments)]
+fn measure_front<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    prev: &[Region2],
+    k: usize,
+    chains: &[Chain],
+    r: f64,
+    spacing: f64,
+    stop: Stop,
+) -> Result<Vec<Sample>, ToolpathError> {
+    let mut out = Vec::new();
+    // Cleared before this front: the previous front region grown by r, as that region plus the
+    // sweep of its boundary.
+    let mut swept: Vec<Seg2> = boundary_segs(prev);
+    for (ci, chain) in chains.iter().enumerate() {
+        let mut along = 0.0;
+        for s in &chain.segs {
+            stop.check()?;
+            let len = s.length();
+            let n = (len / spacing).ceil().max(1.0) as usize;
+            for j in 1..=n {
+                let t = j as f64 / n as f64;
+                // The sweep up to just behind the tool, so the circle ahead is in material.
+                let behind = t - (1e-3 / len.max(TOL)).min(t);
+                let pushed = behind * len > 1e-4;
+                if pushed {
+                    swept.push(s.part(0.0, behind));
+                }
+                let at = s.point_at(t);
+                let angle = engagement_after(kernel, floor, prev, &swept, at, r, s.derivative(t));
+                if pushed {
+                    swept.pop();
+                }
+                out.push(Sample { at, front: k, chain: ci, along: along + t * len, angle: angle? });
+            }
+            swept.push(*s);
+            along += len;
         }
     }
     Ok(out)
@@ -1410,7 +1718,7 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 /// rest), at height `z`: each piece with no room for the helix and each piece with floor the
 /// fronts did not reach (left uncut), each inside corner where the engagement or the uncut area
 /// is over the limit, and each stretch of path outside the corner zones whose engagement is over
-/// the limit (cut anyway). Engagement is measured by [`measure`] at [`sample_spacing`], on every
+/// the limit by more than [`slow_tolerance`] (cut anyway, its feed slowed). Engagement is measured by [`measure`] at [`sample_spacing`], on every
 /// front and the finish ring, so no stretch longer than a sample is missed.
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
     let spacing = sample_spacing(r);
@@ -1435,8 +1743,24 @@ fn findings_of<K: Regions>(
         plan.no_entry.iter().map(|n| Finding { at: at3(n.at), kind: FindingKind::NoEntry { helix_diameter: n.helix_diameter } }).collect();
     let limit = side_cut_angle(ae, r);
     let over = |angle: f64| angle > limit + ANGLE_SLACK;
+    // A stretch is named where the feed is slowed for it ([`slow_stretches`]): a curved front
+    // bites a hair more than a straight side cut all the way round, which is no problem spot.
+    let named = |angle: f64| angle > limit + slow_tolerance(limit);
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
+    // A set helix that didn't fit was made smaller to fit (George's screenshot 2026-12-09: a
+    // whole area left uncut for want of room for the asked helix).
+    if let Some(asked) = plan.asked_helix {
+        for piece in plan.pieces.iter().filter(|p| p.helix < asked - TOL) {
+            out.push(Finding {
+                at: at3(piece.centre),
+                kind: FindingKind::note(
+                    "Entry helix made smaller to fit here: it cuts a {} hole, not the {} set",
+                    &[2.0 * (piece.helix + r), 2.0 * (asked + r)],
+                ),
+            });
+        }
+    }
     for (piece, samples) in plan.pieces.iter().zip(measured) {
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
@@ -1473,7 +1797,7 @@ fn findings_of<K: Regions>(
             }
         };
         for sm in samples {
-            let counts = over(sm.angle) && in_zone(sm.at).is_none();
+            let counts = named(sm.angle) && in_zone(sm.at).is_none();
             match (&mut run, counts) {
                 (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {
                     *last = *sm;
@@ -1491,6 +1815,72 @@ fn findings_of<K: Regions>(
         flush(&mut run, &mut out);
     }
     Ok(out)
+}
+
+/// The findings of several levels cut over one another (3D adaptive's levels, one
+/// [`clear_level`] each) as one list: a spot named the same way on more than one level is listed
+/// once (the first, the highest level; a sharp corner keeps its worst angle), and the
+/// engagement-over-limit spans become one ([`grouped`]). George's screenshot (2026-12-09): the same
+/// corners listed again on every level. Only corners and notes are merged: an area left uncut
+/// ([`FindingKind::Unreached`], [`FindingKind::NoEntry`]) on a lower level at the same spot is a
+/// different floor, so each is kept (Vera).
+pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
+    const SAME_SPOT: f64 = 0.01;
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    for f in grouped(found) {
+        let same = out.iter_mut().find(|k| {
+            std::mem::discriminant(&k.kind) == std::mem::discriminant(&f.kind)
+                && (k.at[0] - f.at[0]).hypot(k.at[1] - f.at[1]) <= SAME_SPOT
+                && match (&k.kind, &f.kind) {
+                    (FindingKind::CornerEngagement { .. }, _) => true,
+                    (a @ FindingKind::Note { .. }, b) => a == b,
+                    _ => false,
+                }
+        });
+        match same {
+            Some(kept) => {
+                if let (FindingKind::CornerEngagement { angle: worst, .. }, FindingKind::CornerEngagement { angle, .. }) = (&kept.kind, &f.kind)
+                    && angle > worst
+                {
+                    kept.kind = f.kind.clone();
+                }
+            }
+            None => out.push(f),
+        }
+    }
+    out
+}
+
+/// The findings of one clearing with its [`FindingKind::EngagementOverLimit`] stretches folded
+/// into one: the worst angle, at its place, and the stretches' whole length. A big open area at
+/// a small width has a stretch on nearly every pass (hundreds a level), which would bury every
+/// other finding; the per-stretch list stays with [`findings`]. The one finding stands where the
+/// first stretch stood.
+pub fn grouped(found: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    let mut one: Option<usize> = None;
+    for f in found {
+        let FindingKind::EngagementOverLimit { angle, length, .. } = f.kind else {
+            out.push(f);
+            continue;
+        };
+        match one.and_then(|i| out.get_mut(i)) {
+            Some(kept) => {
+                if let FindingKind::EngagementOverLimit { angle: worst, length: total, .. } = &mut kept.kind {
+                    *total += length;
+                    if angle > *worst {
+                        *worst = angle;
+                        kept.at = f.at;
+                    }
+                }
+            }
+            None => {
+                one = Some(out.len());
+                out.push(f);
+            }
+        }
+    }
+    out
 }
 
 /// Engagement above the limit by more than this (radians) is over it: rounding, not geometry.
@@ -1518,4 +1908,36 @@ fn boundary_segs(regions: &[Region2]) -> Vec<Seg2> {
 
 fn disk(c: Vec2, r: f64) -> Region2 {
     Region2 { outer: Loop2::circle(c, r), holes: Vec::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
+        Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    #[test]
+    fn the_entry_is_found_deep_in_the_piece_by_exact_distances() {
+        // A square: the middle, half the side deep.
+        let square = Region2 { outer: rect(0.0, 0.0, 40.0, 40.0), holes: vec![] };
+        let found = deepest_point(&square, 3.0, Stop::NEVER).unwrap();
+        let (c, d) = found[0];
+        assert!(c.dist(Vec2::new(20.0, 20.0)) < 0.5 && (d - 20.0).abs() < 0.5, "{c:?} {d}");
+        assert!(found.iter().all(|&(p, d)| (depth_in(&square, &square.outer.segs, p) - d).abs() < 1e-12));
+        // A long strip: the middle of its centre line, not an end of it.
+        let strip = Region2 { outer: rect(0.0, 0.0, 200.0, 4.0), holes: vec![] };
+        let (c, d) = deepest_point(&strip, 1.0, Stop::NEVER).unwrap()[0];
+        assert!((c.x - 100.0).abs() < 2.0 && (d - 2.0).abs() < 0.1, "{c:?} {d}");
+        // A plate with a round island in the middle: beside the island, never in it.
+        let plate = Region2 { outer: rect(0.0, 0.0, 100.0, 60.0), holes: vec![Loop2::circle(Vec2::new(50.0, 30.0), 20.0).reversed()] };
+        for (c, d) in deepest_point(&plate, 3.0, Stop::NEVER).unwrap() {
+            assert!(c.dist(Vec2::new(50.0, 30.0)) > 20.0 + d - 1e-9 && d > 10.0, "{c:?} {d}");
+        }
+        // The helix radius: the first that fits; none fits a strip narrower than the smallest.
+        assert_eq!(entry(&strip, 1.0, &[3.0, 1.5], Stop::NEVER).unwrap().1, 1.5);
+        let narrow = Region2 { outer: rect(0.0, 0.0, 200.0, 2.0), holes: vec![] };
+        assert!(matches!(entry(&narrow, 1.0, &[3.0, 1.5], Stop::NEVER), Err(ToolpathError::NoEntry { .. })));
+    }
 }

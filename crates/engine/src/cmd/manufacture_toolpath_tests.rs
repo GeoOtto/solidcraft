@@ -264,6 +264,36 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     assert!(not_generated(&mut s, &face).contains("not in the program"));
 }
 
+#[test]
+fn a_setups_toolpaths_key_is_set_once_all_are_made_and_changes_with_any_of_them() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "nothing made yet");
+    run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "the pocket is not made yet");
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let made = setup_toolpaths_key(&s, &setup).expect("all made");
+    // Asked again with nothing changed, and a generate that reuses them: the same.
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), Some(made));
+    // An edit puts it out of date until made again, then it is a new key.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}}),
+    );
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let again = setup_toolpaths_key(&s, &setup).expect("made again");
+    assert_ne!(again, made);
+    // Suppressing one leaves the other's: a new key at once.
+    run(&mut s, "cam.operation.update", json!({"operation": face, "suppressed": true}));
+    assert!(setup_toolpaths_key(&s, &setup).is_some_and(|k| k != again));
+    assert_eq!(setup_toolpaths_key(&s, "no such setup"), None);
+}
+
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
     Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
