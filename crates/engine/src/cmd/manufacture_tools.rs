@@ -42,7 +42,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("folder; machine: id (its tool_library is read) → library, age_seconds, tools: [{tool, number, status, fields, library_number?}], clashes, left_out"),
 ];
 
-fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
+pub(super) fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
     let dir = Path::new(folder);
     if folder.trim().is_empty() || !dir.is_dir() {
         return Err(bad(cmd, format!("{folder:?} is not a folder")));
@@ -65,12 +65,12 @@ fn list(dir: &Path) -> Vec<String> {
 }
 
 /// A library read from the folder, and how long ago its file was saved.
-struct Loaded {
-    imported: Imported,
-    age_seconds: Option<u64>,
+pub(super) struct Loaded {
+    pub(super) imported: Imported,
+    pub(super) age_seconds: Option<u64>,
 }
 
-fn load(cmd: &str, dir: &Path, name: &str) -> Result<Loaded> {
+pub(super) fn load(cmd: &str, dir: &Path, name: &str) -> Result<Loaded> {
     let file = mfg::library_file_name(name).map_err(|e| bad(cmd, e))?;
     let path = dir.join(file);
     let bytes = crate::slicer_icon::read_capped(&path, library::MAX_FILE_BYTES as u64)

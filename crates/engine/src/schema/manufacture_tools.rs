@@ -55,3 +55,59 @@ pub struct ToolsChecked {
     /// Tools left out of the library because of an error, as text.
     pub left_out: Vec<String>,
 }
+
+/// Read the master of every linked job tool (George, 2026-12-09: show what differs, never apply
+/// it by itself).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolsDriftParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+}
+
+/// How each linked job tool stands against its master.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolsDriftListing {
+    /// One entry per linked job tool, in the job's order: `{tool, number, library, master,
+    /// status, job, master_changed, conflict, reason?}`. `status` is `same` (settings match the
+    /// master), `job_changed`, `master_changed`, `both_changed` (different settings on each side),
+    /// `conflict` (the same setting changed on both sides, named in `conflict`), `master_gone`
+    /// (the library holds no tool with that id) or `unread` (the library can't be read here;
+    /// `reason` says why). `job` and `master_changed` name the settings each side changed.
+    #[schemars(with = "Vec<Value>")]
+    pub tools: Vec<Value>,
+}
+
+/// One linked job tool and the shared library folder its master is in.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolMasterParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+    /// The job tool's id.
+    pub tool: String,
+}
+
+/// The master's changes taken into the job tool.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolMasterTaken {
+    /// The job tool's id.
+    pub tool: String,
+    /// The settings taken from the master (a setting changed on both sides takes the master's).
+    pub fields: Vec<String>,
+    /// Settings changed in the job only, kept.
+    pub kept: Vec<String>,
+}
+
+/// The job tool's changes written into its master library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolMasterSent {
+    /// The job tool's id.
+    pub tool: String,
+    /// The library written.
+    pub library: String,
+    /// The settings written to the master.
+    pub fields: Vec<String>,
+    /// The copy of the library file as it was before the write.
+    pub backup: String,
+}

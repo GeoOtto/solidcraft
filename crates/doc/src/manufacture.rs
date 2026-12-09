@@ -942,7 +942,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
     Ok(())
 }
 
-/// Checks a tool's sizes and presets.
+/// Longest library in a job tool's link (a shared library's name or a design file's path).
+pub const MAX_TOOL_LIBRARY_LINK_CHARS: usize = 1024;
+
+/// Checks a tool's sizes and presets, and its library link.
 pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     if t.id.trim().is_empty() || t.id.chars().count() > MAX_NAME_CHARS {
         return Err("a tool needs an `id`".into());
@@ -1020,6 +1023,19 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
                 non_negative_length("holder segment", v).map_err(|e| format!("tool {id}: {e}"))?;
             }
         }
+    }
+    if let Some(src) = &t.source {
+        if src.library.trim().is_empty() || src.library.chars().count() > MAX_TOOL_LIBRARY_LINK_CHARS {
+            return Err(format!("tool {id}: its library link needs a library of at most {MAX_TOOL_LIBRARY_LINK_CHARS} characters"));
+        }
+        if src.tool.trim().is_empty() || src.tool.chars().count() > MAX_NAME_CHARS {
+            return Err(format!("tool {id}: its library link needs the library tool's id"));
+        }
+        // The snapshot of the master is never linked itself, so links can't nest.
+        if src.synced.source.is_some() {
+            return Err(format!("tool {id}: its library link's copy of the master is linked itself"));
+        }
+        check_tool(&src.synced).map_err(|e| format!("tool {id}, library copy: {e}"))?;
     }
     Ok(())
 }
