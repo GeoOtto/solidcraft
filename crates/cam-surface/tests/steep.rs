@@ -679,6 +679,11 @@ impl solidcraft_cam_surface::search::Surface for Counted<'_> {
     fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
         self.inner.bounds()
     }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
+        self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
+    }
+}
+
 /// A plate with a round boss filleted R4 at its base, and a wall across +X filleted R4 that runs
 /// out through the boundary, for the edge band ("Blend", George 2026-12-06).
 fn boss_and_block() -> Part3d {

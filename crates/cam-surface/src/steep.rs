@@ -1503,6 +1503,7 @@ mod window_tests {
             feed: 1000.0,
             plunge_feed: 300.0,
             smoothing: None,
+            edge_band: None,
         };
         // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
         let passes: Vec<Vec<[f64; 3]>> = (0..60)
