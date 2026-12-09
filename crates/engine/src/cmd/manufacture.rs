@@ -632,6 +632,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         // Made from the form's own zero: picks are not carried, so they can never disagree
         // with the origin stored here.
         zero_from: None,
+        made_by: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -779,7 +780,12 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
-    let gone = manufacture(s).setups.remove(i);
+    let m = manufacture(s);
+    let gone = m.setups.remove(i);
+    // A setup whose stock it made keeps its own box and tenon; only the link goes.
+    for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
+        x.made_by = None;
+    }
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -820,6 +826,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
+        S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
         S::ManualNc(_) => "Manual NC",
     }
