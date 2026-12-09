@@ -1,5 +1,5 @@
 //! The generated toolpaths of a setup checked against the part and the setup's fixture bodies,
-//! exactly (cam-sim's `check_part` on cam-part's `PartSolid`), for Simulate and Post to show.
+//! exactly (cam-sim's `check_part_on_cores` on cam-part's `PartSolid`), for Simulate and Post to show.
 //! A strategy cuts a picked floor's outline without looking for material above it, so a floor
 //! under an overhang, a lip or a T-slot would be cut through: this is what finds it.
 //!
@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_cancellable};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -48,7 +48,7 @@ pub struct PartCheck {
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
 pub(crate) struct Framed<'a> {
-    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) inner: &'a (dyn Obstacle + Sync),
     pub(crate) frame: Frame,
 }
 
@@ -258,7 +258,15 @@ fn check_inner(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part_cancellable(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options, cancel) {
+        // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
+        match check_part_on_cores(
+            t,
+            tool,
+            Some(&placed as &(dyn Obstacle + Sync)),
+            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
+            &options,
+            cancel,
+        ) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
