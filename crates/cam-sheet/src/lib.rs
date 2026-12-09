@@ -14,8 +14,10 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+pub mod filing;
 pub mod job;
 pub mod motion;
+pub mod open;
 pub mod pictures;
 
 use std::collections::BTreeMap;
@@ -26,7 +28,7 @@ use solidcraft_cam_model::{
     Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -920,7 +922,7 @@ pub fn from_json(text: &str) -> Result<SetupSheet, String> {
 }
 
 /// Names Windows keeps for devices, with or without an extension (`CON`, `nul.txt`, `COM1`).
-fn windows_reserved(stem: &str) -> bool {
+pub(crate) fn windows_reserved(stem: &str) -> bool {
     let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))

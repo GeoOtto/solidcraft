@@ -128,6 +128,7 @@ pub mod loft_handles;
 pub mod machinability;
 pub mod manufacture;
 pub mod manufacture_fixtures;
+pub mod manufacture_job;
 pub mod manufacture_machines;
 pub mod manufacture_materials;
 pub mod manufacture_output;

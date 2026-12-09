@@ -29,6 +29,9 @@ macro_rules! unpaged_preferences {
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
             cam_fixture_library: String = String::new();
+            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
+            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
+            cam_jobs_folder: String = String::new();
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

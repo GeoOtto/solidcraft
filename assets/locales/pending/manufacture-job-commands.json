@@ -1,0 +1,32 @@
+{
+  "en": {
+    "cmd.cam.job.find_part": "Open Job",
+    "cmd.cam.job.work_order": "Open Work Order",
+    "cmd.cam.setups.name": "Name Setups",
+    "cmd.cam.setups.name.preview": "Show Setup Names",
+    "help.cam.job.work_order": "Opens this job's Work Order page in your browser. It works when the part was opened from the Work Order, which sends its page along.",
+    "help.cam.setups.name": "Names each setup for an op on the Work Order, such as 7501-201_OP50-1A, and sets its OP number. You see every new name first; setups already named for an op are left alone.",
+    "manufacture.job.browse": "Browse…",
+    "manufacture.job.changed_days": "changed {days} days ago",
+    "manufacture.job.changed_today": "changed today",
+    "manufacture.job.changed_yesterday": "changed yesterday",
+    "manufacture.job.find": "Open",
+    "manufacture.job.jobs_folder": "Jobs folder",
+    "manufacture.job.jobs_folder_hint": "The folder with a folder for each customer",
+    "manufacture.job.left_alone": "{name} stays as it is: {why}",
+    "manufacture.job.no_link": "Open this part from the Work Order to link its page.",
+    "manufacture.job.none": "No folder for {part} in the jobs folder.",
+    "manufacture.job.nothing_to_open": "{folder} has no design or model to open yet.",
+    "manufacture.job.nothing_to_rename": "Every setup already has its name.",
+    "manufacture.job.open_title": "Open a job by part number",
+    "manufacture.job.opened_design": "Opening {file} ({when}).",
+    "manufacture.job.opened_model": "No design yet: opening the model {file} ({when}).",
+    "manufacture.job.part": "Part number",
+    "manufacture.job.part_hint": "Such as 7501-201",
+    "manufacture.job.rename": "Rename",
+    "manufacture.job.rename_line": "{from} → {to}",
+    "manufacture.job.renamed": "{count} setups renamed.",
+    "manufacture.job.several": "That part number is in more than one customer's folder. Pick one:",
+    "manufacture.job.work_order_hover": "Opens the Work Order page at {host}"
+  }
+}
