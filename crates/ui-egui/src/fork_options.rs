@@ -99,8 +99,88 @@ pub(crate) fn hides(id: &str) -> bool {
     !RENDER_WORKSPACE && matches!(id, "ui.workspace.render" | "plus.render")
 }
 
+/// Where the MANUFACTURE tab sits in the ribbon's tab row. George (2026-12-06) wants it near the
+/// front, after SURFACE, rather than last with the specialty tabs; the tab row can't be dragged.
+pub(crate) const MANUFACTURE_AFTER_SURFACE: bool = SHOP_BUILD;
+
+/// Move MANUFACTURE to just after SURFACE in a row of tabs (left as it is when either is missing).
+pub(crate) fn manufacture_after_surface(tabs: &mut Vec<&'static str>) {
+    let Some(from) = tabs.iter().position(|t| *t == "MANUFACTURE") else { return };
+    let tab = tabs.remove(from);
+    match tabs.iter().position(|t| *t == "SURFACE") {
+        Some(at) => tabs.insert(at + 1, tab),
+        None => tabs.insert(from, tab),
+    }
+}
+
+/// The units every opened or imported design is shown in. George (2026-12-06): "I'd like all files
+/// to automatically open in inches"; the shop works in inches only. The geometry never changes:
+/// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
+/// is not marked changed by it, and it is saved in inches the next time it is saved.
+pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
+
+/// Show a design just opened in `units`, as if it had been saved so: nothing to undo, and still
+/// saved when it was. A design that can't take them is left as it is.
+pub(crate) fn show_in_units(session: &mut solidcraft_engine::Session, units: &str) {
+    if session.doc.units == units {
+        return;
+    }
+    let saved = !session.is_dirty();
+    if session.execute("document.units", &serde_json::json!({ "units": units })).is_ok() {
+        session.undo.pop();
+        if saved {
+            session.mark_saved();
+        }
+    }
+}
+
+/// [`show_in_units`] in [`OPEN_IN_UNITS`], when this build has them.
+pub(crate) fn opened(session: &mut solidcraft_engine::Session) {
+    if let Some(units) = OPEN_IN_UNITS {
+        show_in_units(session, units);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manufacture_moves_to_just_after_surface() {
+        let mut tabs = vec!["MODEL", "SURFACE", "ASSEMBLE", "INSERT", "SHEET METAL", "MANUFACTURE"];
+        super::manufacture_after_surface(&mut tabs);
+        assert_eq!(tabs, ["MODEL", "SURFACE", "MANUFACTURE", "ASSEMBLE", "INSERT", "SHEET METAL"]);
+        let mut hidden = vec!["MODEL", "ASSEMBLE", "MANUFACTURE"];
+        super::manufacture_after_surface(&mut hidden);
+        assert_eq!(hidden, ["MODEL", "ASSEMBLE", "MANUFACTURE"], "no SURFACE: it stays where it was");
+    }
+
+    #[test]
+    fn a_metric_design_shows_in_inches_unchanged_and_still_saved() {
+        let mut s = solidcraft_engine::Session::default();
+        s.execute("document.units", &serde_json::json!({"units": "mm"})).unwrap();
+        s.execute("solid.box", &serde_json::json!({"length": 25.4, "width": 10, "height": 5, "body_name": "Part"})).unwrap();
+        s.mark_saved();
+        let undo = s.undo.len();
+        let corners = |s: &solidcraft_engine::Session| {
+            let st = s.world_state().unwrap();
+            let b = &st.bodies[0].body;
+            let mut far = [0.0f64; 3];
+            for v in 0..8 {
+                if let Some(p) = b.vertex_point(v) {
+                    far = [far[0].max(p.x), far[1].max(p.y), far[2].max(p.z)];
+                }
+            }
+            far
+        };
+        let before = corners(&s);
+        super::show_in_units(&mut s, "in");
+        assert_eq!(s.doc.units, "in");
+        assert!(!s.is_dirty(), "opening never marks the design changed");
+        assert_eq!(s.undo.len(), undo, "nothing to undo");
+        let after = corners(&s);
+        assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-9), "the geometry is the same: {before:?} {after:?}");
+        assert!((before[0] - 25.4).abs() < 1e-9, "{before:?}");
+    }
+
     #[test]
     fn hides_only_the_render_entries_when_off() {
         // The names below are the ids the switcher and the "+" menu use, checked so a rename
