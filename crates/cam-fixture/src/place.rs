@@ -323,13 +323,17 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
         _ if def.kind == FixtureKind::Dovetail => Some(def.dovetail),
         _ => None,
     };
-    // Set when dovetail jaws hold the tenon: its height, so the stock's step (the tenon's root)
-    // sits on the jaws' top (George, 2026-12-09: "if we have dt stock selected ... that dt step is
+    // Set for dovetail stock: the tenon's height, so the stock's step (the tenon's root) sits on
+    // the jaws' top (George, 2026-12-09: "if we have dt stock selected ... that dt step is
     // what we want it sitting on").
-    let mut on_step = None;
+    // Plain jaws on dovetail stock too (the vise's dovetail jaws not in the library: a finding
+    // says so): only the tenon is between them.
+    let on_step = match stock {
+        Stock::Box { tenon: Some(t), .. } => Some(t.height),
+        _ => None,
+    };
     let (lo, hi) = match (dovetail, stock) {
         (Some(Some(rule)), Stock::Box { tenon: Some(tenon), .. }) => {
-            on_step = Some(tenon.height);
             if tenon_fit(id, tenon, &rule, s_dir, findings)? {
                 // The tenon runs along the jaws, centred across the box: the jaws meet it at its
                 // top, `width` wide. `s_dir` is then ±1 along the axis across the tenon.
@@ -347,6 +351,21 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
             findings.push(SetupFinding::TenonDoesNotFit { fixture: id.to_string(), reason: "the stock has no dovetail tenon".into() });
             extent(b, s_dir)
         }
+        // Plain jaws on a tenon that runs along them close on the tenon's far face, its widest.
+        (None, Stock::Box { tenon: Some(tenon), .. }) => {
+            let across = match tenon.along {
+                StockAxis::X => 1,
+                StockAxis::Y => 0,
+            };
+            let along_jaws = (s_dir.dot(axis_vec(across)).abs() - 1.0).abs() < FRAME_TOL;
+            if along_jaws {
+                let c = s_dir.dot(axis_vec(across)) * (b.0[across] + b.1[across]) / 2.0;
+                let w = tenon.far_width();
+                (c - w / 2.0, c + w / 2.0)
+            } else {
+                extent(b, s_dir)
+            }
+        }
         (None, _) => extent(b, s_dir),
     };
     // A centering vise holds the stock on the middle line between its jaws, where its seat's
@@ -356,9 +375,9 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
-    // Dovetail jaws hold the stock by its step, whatever grip or parallels were typed (they are
-    // for plain jaws) and even when the tenon is taller or shorter than the jaws: the step on the
-    // jaws' top, the tenon down between them. Else the stock's bottom `grip` below the jaws' top.
+    // Dovetail stock is held by its step, whatever grip or parallels were typed, and even when
+    // the tenon is taller or shorter than the jaws: the step on the jaws' top, the tenon down
+    // between them. Else the stock's bottom `grip` below the jaws' top.
     let (oz, grip) = match on_step {
         Some(h) => (b.0[2] + h - seat.jaw_height, h.min(seat.jaw_height)),
         None => (b.0[2] - (seat.jaw_height - grip), grip),

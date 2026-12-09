@@ -237,6 +237,21 @@ fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
 }
 
 #[test]
+fn dovetail_stock_in_plain_jaws_is_held_by_its_tenon_on_its_step() {
+    // The vise's dovetail jaws are not in the library: the plain jaws close on the tenon's far
+    // face (its widest) and the step sits on their top, never the whole blank deep in the jaws.
+    let mut v = vise();
+    v.min_grip = None;
+    let t = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X };
+    let p = place(&[uses(v, config(QuarterTurn::R0, Some(25.0)))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert!((p.fixtures[0].opening.unwrap() - t.far_width()).abs() < EPS, "{:?}", p.fixtures[0].opening);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    // The step (-30 + 4) on the jaws' top (40 above their floor, which is 50 up the model).
+    let z = p.fixtures[0].frame.origin[2];
+    assert!((z - (-30.0 + 4.0 - 40.0 - 50.0)).abs() < EPS, "{z}");
+}
+
+#[test]
 fn a_tenon_that_does_not_match_the_fixture_is_named() {
     let reasons = |s: Stock, turn| -> Vec<String> {
         place(&[uses(dovetail(), config(turn, None))], &s, None)
@@ -631,8 +646,10 @@ fn jaws_wanted_but_missing_or_without_a_seat_leave_the_plain_jaws_and_say_so() {
     let q = place(&[uses(vise_with_jaws(false), config(QuarterTurn::R0, None))], &tenon, None).unwrap();
     assert_eq!(q.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into(), why: "the dt jaws have no seat set".into() }]);
     assert_eq!(q.fixtures[0].jaw_set, None);
-    // Against the stock's side, as plain jaws hold a box.
-    assert_frame(&q.fixtures[0].frame, [40.0, 0.0, -80.0], X);
+    // The plain jaws hold the tenon by its far face (15.61 wide, centred on y 30), the step
+    // (-30 + 4) on their top (40 above their floor, 50 up the model).
+    let far = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X }.far_width();
+    assert_frame(&q.fixtures[0].frame, [40.0, 30.0 - far / 2.0, -116.0], X);
 }
 
 #[test]
