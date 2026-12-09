@@ -169,7 +169,10 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
 fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
     crate::i18n::install();
     let why = "Face 1 is not checked against the part: no part body to check against";
-    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}));
+    let o = posted(
+        "s",
+        &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}),
+    );
     assert!(!o.held && o.hits.is_empty());
     assert_eq!(o.tone, Tone::Error);
     assert!(o.text.contains("a.nc"), "{}", o.text);
@@ -180,7 +183,10 @@ fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
 #[test]
 fn a_stopped_post_says_nothing_was_written() {
     crate::i18n::install();
-    let o = posted("s", &json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"], "alerts": ["stopped before the program was written"]}));
+    let o = posted(
+        "s",
+        &json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"], "alerts": ["stopped before the program was written"]}),
+    );
     assert!(o.held);
     assert_eq!((o.tone, o.text.as_str()), (Tone::Error, &*tr!("manufacture.output.post_stopped")));
 }
@@ -205,7 +211,10 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
 fn stock_hits_are_listed_with_the_part_hits() {
     crate::i18n::install();
     let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
-    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}));
+    let o = posted(
+        "s",
+        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}),
+    );
     assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
     assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
 }
@@ -220,13 +229,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running {
-            setup: "s".into(),
-            command: "cam.post".into(),
-            stop: Arc::new(AtomicBool::new(false)),
-            done: rx,
-            step: Arc::default(),
-        }
+        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
     };
     let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
     tick(&mut state);
