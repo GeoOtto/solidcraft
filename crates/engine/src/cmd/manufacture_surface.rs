@@ -36,6 +36,7 @@ use super::manufacture_toolpath::{Frame, RefKind, locate};
 
 /// The largest square a section of the stock left is sampled in when the stock is too big for
 /// the tolerance asked (mm): 4 million squares of it cover 100 m x 100 m.
+#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 const MAX_SAMPLE: f64 = 50.0;
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
