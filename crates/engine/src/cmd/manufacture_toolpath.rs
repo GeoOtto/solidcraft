@@ -109,11 +109,13 @@ pub(crate) fn locate<'a>(
     };
     let what = if kind == RefKind::Face { "face" } else { "edge" };
     if let Some(body) = body {
-        let b = st.body(body).ok_or_else(|| format!("`{reference}`: no body named {body:?}"))?;
+        let b = st.body(body).ok_or_else(|| format!("`{reference}`: body {body:?} is no longer in the design"))?;
         if b.body.is_mesh() {
             return Err(format!("`{reference}`: body {body:?} is a mesh, which has no exact faces to machine"));
         }
-        return index_on(b).map(|i| (b, i)).ok_or_else(|| format!("`{reference}`: body {body:?} has no {what} named {name:?}"));
+        return index_on(b).map(|i| (b, i)).ok_or_else(|| {
+            format!("`{reference}`: that {what} ({name}) is no longer on body {body:?}; the model changed since it was picked, so pick it again")
+        });
     }
     let mut found = None;
     for b in bodies.iter().filter_map(|n| st.body(n)) {
@@ -130,7 +132,7 @@ pub(crate) fn locate<'a>(
             found = Some((b, i));
         }
     }
-    found.ok_or_else(|| format!("no part body of the setup has a {what} named {name:?}"))
+    found.ok_or_else(|| format!("no part body of the setup has that {what} ({name}); the model changed since it was picked, so pick it again"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -611,7 +613,14 @@ fn geometry(
     let mut used = Vec::new();
     let mut left = Vec::new();
     let mut g = Geometry::default();
+    // The readers name the pick by its stored reference; the shop reads "this pick" (the view
+    // shows which).
     let mut leave_out = |reference: &str, why: String| {
+        let why = why.replace(&format!("`{reference}`"), "this pick");
+        let why = match why.strip_prefix("this pick") {
+            Some(rest) => format!("This pick{rest}"),
+            None => why,
+        };
         left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
     };
     match strategy {
@@ -695,6 +704,22 @@ fn geometry(
         }
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
+    }
+    // A pick left out has no place of its own: it is shown where the operation's geometry
+    // starts, else at the frame's zero.
+    use solidcraft_math::prelude::*;
+    let start = g
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| g.holes.first().map(|h| h.at))
+        .or_else(|| g.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map(|p| [p.x, p.y, g.top.or_else(|| g.holes.first().map(|h| h.top)).unwrap_or(0.0)]);
+    if let Some(at) = start {
+        for f in &mut left {
+            f.at = at;
+        }
     }
     Ok((g, used, left))
 }
@@ -918,7 +943,10 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
             let mut raw = match (unread, strategy) {
                 (Some(why), _) => solidcraft_cam_toolpath::nothing_made(op, tool, &geometry, format!("No toolpath made: {why}"), Vec::new()),
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
-                (_, Strategy::Engrave(_)) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
+                (_, Strategy::Engrave(_)) => match solidcraft_cam_engrave::toolpath(op) {
+                    Ok(t) => t,
+                    Err(e) => solidcraft_cam_toolpath::nothing_made(op, tool, &geometry, format!("No toolpath made: {e}"), Vec::new()),
+                },
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
                 (_, Strategy::Scribe { .. }) => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
