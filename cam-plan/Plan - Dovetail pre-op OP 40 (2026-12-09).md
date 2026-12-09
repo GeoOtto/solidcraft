@@ -44,3 +44,37 @@ Owner: fixtures thread (Felix). Builders: Wren (setups), Theo (2.5D). Review: Ve
 - Do the strips beside the tenon need a region type of their own, or can they be a boundary from the tenon geometry?
 - Whether DovetailMill records carry a neck diameter and a reach; the shop's 1/4" and 1-3/4" in the library show what the import gives.
 - Defaults from George's Fusion template, once it is read.
+
+## Vera's ruling (2026-12-09, review 6258769459 on #361)
+
+The plan is OK with these conditions. The ruling is a new `Strategy::DovetailFlanks`, not Contour2d with a DovetailMill.
+
+1. **The op carries its own `Tenon`.**
+   - Shape: `DovetailFlanks { tenon, radial_stock, axial_stock, radial_passes, direction }`, in OP 40's own frame.
+   - It never reads the other setup's stock at Generate.
+   - If the two tenons differ, that is a yellow finding on both setups.
+2. **`Tenon.width` is the width at the root, where the tenon meets the stock.** Add `Tenon::far_width() = width + 2·height·tan(angle)`.
+3. **Roughing** stays outside `far_width` plus radial stock, down to the step plus axial stock.
+4. **Flanks.**
+   - The tip runs at step height. Its center is offset from the root edge by the tip radius.
+   - The flanks are cut at full height. Radial passes come in from outside.
+   - An angle that differs by more than 0.1° is a finding, and the cut still runs.
+   - Short reach is a finding.
+   - Any tool other than a DovetailMill gives an empty toolpath with NotGenerated.
+5. **Entry and exit run along the tenon axis from beyond the stock.**
+   - No plunge, and no lift while under the overhang.
+   - Links between passes go the same way.
+   - A test checks that there is no upward Z move while the tool is inside the footprint ⊕ tip radius.
+6. **Sim and part check model the DovetailMill's real solid of revolution, never a cylinder.** Until they do, show a red "not checked: dovetail cutter shape".
+7. **`cam.setup.dovetail_preop`** is one undo step, with no fixture.
+   - It updates an existing OP 40 rather than adding a second.
+   - If that OP 40 was renamed or changed by hand, it refuses by name.
+   - The dovetail setup's stock becomes "from setup OP 40".
+8. **Post:** Computer comp only. Control comp gives a red warning, and the op posts as computed.
+9. **ProShop:** OP 40 matches the Work Order's op 40 by number. It is never renumbered.
+
+**Build order:**
+1. Contract (1, 2) to Vera.
+2. Theo's flanks with tests for 3-5.
+3. Sim shape (6).
+4. Wren's button.
