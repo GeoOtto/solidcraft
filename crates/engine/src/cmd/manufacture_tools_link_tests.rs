@@ -193,6 +193,9 @@ fn a_hostile_link_is_refused() {
         linked("t", 1, base.clone(), "lib", " ", base.clone()),
         linked("t", 1, base.clone(), "lib", "m", with(base.clone(), json!({"diameter": -1.0}))),
         linked("t", 1, base.clone(), "lib", "m", linked("m", 1, base.clone(), "lib", "m", base.clone())),
+        linked("t", 1, base.clone(), "li\nb", "m", base.clone()),
+        linked("t", 1, base.clone(), "lib", "m\u{7}", base.clone()),
+        linked("t", 1, base.clone(), "lib", "m", with(base.clone(), json!({"diameter": null}))),
     ] {
         assert!(s.execute("cam.tools.add", &json!({"tools": [bad]})).is_err());
     }
@@ -280,5 +283,53 @@ fn another_job_file_is_a_library_its_tools_are_taken_or_copied_never_written() {
     assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("job.sc").to_string_lossy()})).is_err());
     assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("shared.json").to_string_lossy()})).is_err());
     assert!(s.execute("cam.tools.design_library", &json!({"path": dir.join("missing.sc").to_string_lossy()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_a_change_of_cutting_settings_makes_toolpaths_out_of_date() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    let dir = folder("stale");
+    let (mut s, setup) = plate();
+    let f = dir.to_string_lossy().to_string();
+    write_library(&dir, "lib", vec![]);
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let reused = |s: &mut Session| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"].clone();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    // Saving the job's tool into a library links it: nothing it cuts changes.
+    run(&mut s, "cam.tools.library_copy", json!({"folder": f, "to": "lib", "tools": ["T1"]}));
+    assert!(job_tool(&mut s, "T1")["source"].is_object());
+    assert_eq!(reused(&mut s), json!(true), "linking leaves the toolpath current");
+    // A change sent to the library: the job's tool cuts as it did.
+    let resharpened = with(job_tool(&mut s, "T1"), json!({"description": "10 mm 3 flute (resharpened)"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [resharpened]}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    run(&mut s, "cam.tools.send_master", json!({"folder": f, "tool": "T1"}));
+    assert_eq!(reused(&mut s), json!(true), "sending leaves the toolpath current");
+    // The library's tool gets more flutes; taking it changes what the job's tool cuts with.
+    let mut lib = library_tools(&dir, "lib");
+    lib[0]["flutes"] = json!(4);
+    write_library(&dir, "lib", lib);
+    let r = run(&mut s, "cam.tools.take_master", json!({"folder": f, "tool": "T1"}));
+    assert_eq!((r["fields"].clone(), r["replaced"].clone()), (json!(["flutes"]), json!([])));
+    assert_eq!(reused(&mut s), json!(false), "taking the master's settings makes it out of date");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_library_name_a_windows_share_would_take_for_a_device_is_never_written() {
+    let dir = folder("device");
+    let mut s = Session::default();
+    let f = dir.to_string_lossy().to_string();
+    run(&mut s, "cam.tools.add", json!({"tools": [tool("j", 9, "BM .25", 6.35)]}));
+    for name in ["NUL", "com1", "LPT9.json", "Con.txt", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "lib.", "lib "] {
+        assert!(s.execute("cam.tools.library_copy", &json!({"folder": f, "to": name, "tools": ["j"]})).is_err(), "{name:?}");
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [linked("t", 1, tool("x", 0, "EM", 6.0), "NUL", "m", tool("m", 1, "EM", 6.0))]}));
+    let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
+    assert_eq!(status(&d, "t")["status"], json!("unread"));
+    assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "t"})).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing was written");
     let _ = std::fs::remove_dir_all(&dir);
 }

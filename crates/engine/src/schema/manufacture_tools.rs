@@ -95,6 +95,8 @@ pub struct ToolMasterTaken {
     pub tool: String,
     /// The settings taken from the master (a setting changed on both sides takes the master's).
     pub fields: Vec<String>,
+    /// Of those, the settings the job had changed too: the job's change was replaced.
+    pub replaced: Vec<String>,
     /// Settings changed in the job only, kept.
     pub kept: Vec<String>,
 }
