@@ -30,7 +30,18 @@ pub(crate) const RENDER_OFF: &str = "The Render workspace is turned off in this 
 /// SolidCraft's brand licence (LICENSE-BRAND) needs the maintainers' written permission to hand a
 /// modified build to anyone under the SolidCraft name or logo, which is why the shop's copy carries
 /// its own name. Without `shop-build` the name is SolidCraft's, so upstream's tests pass unchanged.
-pub const APP_NAME: &str = if SHOP_BUILD { "Millmold" } else { "SolidCraft" };
+pub const APP_NAME: &str = if PREVIEW {
+    "Millmold Preview"
+} else if SHOP_BUILD {
+    "Millmold"
+} else {
+    "SolidCraft"
+};
+
+/// Whether this is the shop's Preview build (`preview`, which turns `shop-build` on too): new
+/// features to try before review. Its settings and data live in folders of their own
+/// (`solidcraft_engine::fork_folders`), and its name says "Preview".
+pub const PREVIEW: bool = cfg!(feature = "preview");
 
 /// Whether this build shows a name other than SolidCraft's.
 pub const RENAMED: bool = SHOP_BUILD;
@@ -205,7 +216,8 @@ mod tests {
     fn the_name_follows_the_shop_build() {
         // Upstream's tests look for "SolidCraft" in titles and menus; only the shop's build renames.
         if super::SHOP_BUILD {
-            assert_eq!((super::APP_NAME, super::about_label().as_str()), ("Millmold", "About Millmold"));
+            let name = if super::PREVIEW { "Millmold Preview" } else { "Millmold" };
+            assert_eq!((super::APP_NAME, super::about_label()), (name, format!("About {name}")));
         } else {
             assert_eq!((super::APP_NAME, super::about_label().as_str()), ("SolidCraft", "About SolidCraft"));
         }
