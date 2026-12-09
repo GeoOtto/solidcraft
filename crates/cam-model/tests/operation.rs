@@ -236,6 +236,67 @@ fn a_locked_toolpath_without_its_optional_fields_reads_unchecked() {
     assert_eq!((l.model, l.comp_side, l.spindle_ccw, l.checked, l.source.as_str()), (None, None, false, None, ""));
 }
 
+fn library_tool() -> solidcraft_cam_model::Tool {
+    serde_json::from_value(serde_json::json!({
+        "id": "lib-em-500", "number": 7, "length_offset": 7, "diameter_offset": 7, "kind": "flat_end_mill",
+        "description": "EM .5", "vendor": null, "product_id": null, "diameter": 12.7,
+        "corner_radius": 0.0, "tip_angle": null, "flute_length": 25.0, "shoulder_length": 25.0,
+        "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 12.7, "flutes": 3,
+        "thread_pitch": null, "material": null, "coolant": "flood", "holder": null
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_tool_saved_before_links_reads_unlinked_and_an_unlinked_tool_writes_no_source() {
+    let t = library_tool();
+    assert_eq!(t.source, None);
+    let v = serde_json::to_value(&t).unwrap();
+    assert!(v.get("source").is_none(), "{v}");
+    assert!(t.drift(Some(&t)).is_empty(), "an unlinked tool has nothing to compare");
+}
+
+/// George (2026-12-09): job tools stay linked to the library tool they came from; a change on
+/// either side is shown, never carried over by itself.
+#[test]
+fn a_linked_tool_tells_a_job_change_from_a_master_change() {
+    use solidcraft_cam_model::Tool;
+    let master = library_tool();
+    let mut job = Tool::linked_copy(&master, "Shop end mills");
+    let src = job.source.clone().unwrap();
+    assert_eq!((src.library.as_str(), src.tool.as_str(), src.synced.source.clone()), ("Shop end mills", "lib-em-500", None));
+    let back: Tool = serde_json::from_value(serde_json::to_value(&job).unwrap()).unwrap();
+    assert_eq!(back, job, "the link survives a round trip");
+
+    // Where it sits in the job is the job's own: a new T number is no difference.
+    job.number = 12;
+    job.length_offset = 12;
+    assert!(job.drift(Some(&master)).is_empty());
+
+    // A stick-out change in the job, a diameter change in the master.
+    job.body_length = 30.0;
+    let mut newer = master.clone();
+    newer.diameter = 12.0;
+    let d = job.drift(Some(&newer));
+    assert_eq!((d.job.clone(), d.master.clone(), d.master_gone), (vec!["body_length".to_string()], vec!["diameter".to_string()], false));
+    assert!(d.both().is_empty());
+
+    // Both changed the stick-out: sending the job's would overwrite the master's.
+    newer.body_length = 35.0;
+    assert_eq!(job.drift(Some(&newer)).both(), vec!["body_length".to_string()]);
+
+    // A shaft section added in the library (a flare above the neck) is a master change.
+    let mut flared = master.clone();
+    flared.shaft = vec![solidcraft_cam_model::HolderSegment { height: 1.6, lower_diameter: 3.9, upper_diameter: 6.35 }];
+    let mut plain = Tool::linked_copy(&master, "Shop end mills");
+    plain.number = 12;
+    assert_eq!(plain.drift(Some(&flared)).master, vec!["shaft".to_string()]);
+
+    // The master tool is gone from its library.
+    let gone = job.drift(None);
+    assert!(gone.master_gone && gone.job == vec!["body_length".to_string()]);
+}
+
 /// A dovetail flanks operation carries its own tenon and place, round trips under its own tag,
 /// and reads its optional settings' defaults when they are left out.
 #[test]

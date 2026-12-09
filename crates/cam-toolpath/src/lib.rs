@@ -128,6 +128,10 @@ impl Feeds {
 pub struct Cutter {
     /// Cutting radius, mm.
     pub radius: f64,
+    /// Whether the tool cuts at its centre (the tool record's `centre_cutting`; `None` = not
+    /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
+    /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
+    pub centre_cutting: Option<bool>,
 }
 
 impl Cutter {
@@ -144,7 +148,7 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r })
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
     }
 }
 
