@@ -447,15 +447,27 @@ fn a_tenon_with_no_width_is_two_thirds_of_the_stock_across_it() {
     // Along X the width is across Y (40 mm), along Y across X (60 mm).
     run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 2.032, "angle": angle, "along": "x"}}}));
     assert!((width(&mut s, 0) - 40.0 * 2.0 / 3.0).abs() < 1e-9);
-    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": null, "height": 2.032, "angle": angle, "along": "y"}}}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": null, "height": 2.032, "angle": angle, "along": "y"}}}),
+    );
     assert!((width(&mut s, 1) - 40.0).abs() < 1e-9);
     // Stock around the part: the width follows the stock made, not the part.
-    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": {"height": 2.032, "angle": angle, "along": "x"}}}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": {"height": 2.032, "angle": angle, "along": "x"}}}),
+    );
     let st = stock_of(&mut s, 2);
     let across = st["max"][1].as_f64().unwrap_or(f64::NAN) - st["min"][1].as_f64().unwrap_or(f64::NAN);
     assert!((width(&mut s, 2) - across * 2.0 / 3.0).abs() < 1e-9);
     // A typed width is kept as typed.
-    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": 12.7, "height": 2.032, "angle": angle, "along": "x"}}}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": 12.7, "height": 2.032, "angle": angle, "along": "x"}}}),
+    );
     assert_eq!(width(&mut s, 3), 12.7);
 }
 
