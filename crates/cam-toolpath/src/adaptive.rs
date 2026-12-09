@@ -106,6 +106,9 @@ pub struct NoEntry {
 pub struct Plan {
     pub pieces: Vec<Piece>,
     pub no_entry: Vec<NoEntry>,
+    /// The entry helix's centre-path radius asked for, if any: a piece entered by a smaller one
+    /// (the asked one didn't fit) is named in the findings.
+    pub asked_helix: Option<f64>,
 }
 
 impl Piece {
@@ -183,12 +186,24 @@ pub fn plan_with<K: Regions>(
             value: 2.0 * (h + r),
         });
     }
-    let radii: Vec<f64> = match helix {
-        Some(h) => vec![h],
-        None => HELIX_RADII.iter().map(|f| f * r).collect(),
-    };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {}, spreader())
+    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter), style, stop, &|_| {}, spreader())?;
+    plan.asked_helix = helix;
+    Ok(plan)
+}
+
+/// The entry helix radii tried in turn: the one asked for, then each of [`HELIX_RADII`] smaller
+/// than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
+/// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
+/// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
+/// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
+fn helix_radii(helix: Option<f64>, cutter: Cutter) -> Vec<f64> {
+    let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
+    match helix {
+        Some(h) if cutter.centre_cutting == Some(false) => vec![h],
+        Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
+        None => smaller.collect(),
+    }
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
@@ -286,7 +301,7 @@ fn plan_centres<K: Regions>(
         p
     });
     // In the pieces' order, as one after another would give it.
-    let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new() };
+    let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new(), asked_helix: None };
     let mut first_refusal = None;
     for m in made {
         match m {
@@ -1382,11 +1397,9 @@ pub fn clear_level_spread<K: Regions>(
                     value: 2.0 * (h + r),
                 });
             }
-            let radii: Vec<f64> = match helix {
-                Some(h) => vec![h],
-                None => HELIX_RADII.iter().map(|f| f * r).collect(),
-            };
-            let plan = plan_centres(kernel, t.to_vec(), r, ae, &radii, style, stop, &|share| progress(PLAN_SHARE * share), spread)?;
+            let mut plan =
+                plan_centres(kernel, t.to_vec(), r, ae, &helix_radii(helix, cutter), style, stop, &|share| progress(PLAN_SHARE * share), spread)?;
+            plan.asked_helix = helix;
             (plan, grow(kernel, t, r, stop)?)
         }
     };
@@ -1755,6 +1768,19 @@ fn findings_of<K: Regions>(
     let named = |angle: f64| angle > limit + slow_tolerance(limit);
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
+    // A set helix that didn't fit was made smaller to fit (George's screenshot 2026-12-09: a
+    // whole area left uncut for want of room for the asked helix).
+    if let Some(asked) = plan.asked_helix {
+        for piece in plan.pieces.iter().filter(|p| p.helix < asked - TOL) {
+            out.push(Finding {
+                at: at3(piece.centre),
+                kind: FindingKind::note(
+                    "Entry helix made smaller to fit here: it cuts a {} hole, not the {} set",
+                    &[2.0 * (piece.helix + r), 2.0 * (asked + r)],
+                ),
+            });
+        }
+    }
     for (piece, samples) in plan.pieces.iter().zip(measured) {
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
@@ -1809,6 +1835,40 @@ fn findings_of<K: Regions>(
         flush(&mut run, &mut out);
     }
     Ok(out)
+}
+
+/// The findings of several levels cut over one another (3D adaptive's levels, one
+/// [`clear_level`] each) as one list: a spot named the same way on more than one level is listed
+/// once (the first, the highest level; a sharp corner keeps its worst angle), and the
+/// engagement-over-limit spans become one ([`grouped`]). George's screenshot (2026-12-09): the same
+/// corners listed again on every level. Only corners and notes are merged: an area left uncut
+/// ([`FindingKind::Unreached`], [`FindingKind::NoEntry`]) on a lower level at the same spot is a
+/// different floor, so each is kept (Vera).
+pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
+    const SAME_SPOT: f64 = 0.01;
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    for f in grouped(found) {
+        let same = out.iter_mut().find(|k| {
+            std::mem::discriminant(&k.kind) == std::mem::discriminant(&f.kind)
+                && (k.at[0] - f.at[0]).hypot(k.at[1] - f.at[1]) <= SAME_SPOT
+                && match (&k.kind, &f.kind) {
+                    (FindingKind::CornerEngagement { .. }, _) => true,
+                    (a @ FindingKind::Note { .. }, b) => a == b,
+                    _ => false,
+                }
+        });
+        match same {
+            Some(kept) => {
+                if let (FindingKind::CornerEngagement { angle: worst, .. }, FindingKind::CornerEngagement { angle, .. }) = (&kept.kind, &f.kind)
+                    && angle > worst
+                {
+                    kept.kind = f.kind.clone();
+                }
+            }
+            None => out.push(f),
+        }
+    }
+    out
 }
 
 /// The findings of one clearing with its [`FindingKind::EngagementOverLimit`] stretches folded
