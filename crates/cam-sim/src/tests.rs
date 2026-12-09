@@ -43,6 +43,7 @@ pub(crate) fn tool(kind: ToolKind, diameter: f64, corner: f64, flute: f64, stick
         manual_tool_change: false,
         presets: Vec::new(),
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -1084,6 +1085,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock_rule: None,
         fixture_bodies: Vec::new(),
         zero_from: None,
+        made_by: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
