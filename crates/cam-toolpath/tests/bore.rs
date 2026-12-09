@@ -41,6 +41,7 @@ fn mill(diameter: f64) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 

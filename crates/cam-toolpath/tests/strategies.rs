@@ -1131,6 +1131,7 @@ fn tool() -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 

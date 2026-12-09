@@ -42,6 +42,7 @@ fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 

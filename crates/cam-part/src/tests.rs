@@ -101,6 +101,7 @@ fn flat(d: f64) -> Tool {
         manual_tool_change: false,
         presets: Vec::new(),
         extra: Default::default(),
+        source: None,
     }
 }
 

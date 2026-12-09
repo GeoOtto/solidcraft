@@ -51,6 +51,7 @@ fn end_mill() -> Tool {
             coolant: Coolant::Flood,
         }],
         extra: Default::default(),
+        source: None,
     }
 }
 
