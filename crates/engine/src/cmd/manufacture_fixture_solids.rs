@@ -446,15 +446,20 @@ pub(crate) fn jaw_version_fits(
         }
         Ok(out)
     };
+    // The set must stand where the jaws it replaces stood; a set that replaces nothing (plates
+    // added onto the vise) must at least touch the vise's own bodies. Either way a wrong frame
+    // that puts the jaws somewhere clear of the vise is never read as checked.
     let replaced: Vec<&Body> = vise.bodies.iter().filter(|i| set.replaces.contains(&i.name)).map(|i| &i.body).collect();
-    if !replaced.is_empty() {
-        let mine = boxes(&mut plates.iter().map(|(_, b)| b))?;
-        let theirs = boxes(&mut replaced.iter().copied())?;
-        if let (Some((l1, h1)), Some((l2, h2))) = (mine, theirs)
-            && (0..3).any(|k| l1[k] > h2[k] + JAW_VERSION_GAP || l2[k] > h1[k] + JAW_VERSION_GAP)
-        {
-            return Err(format!("its {name} jaws stand away from the jaws they replace: check the jaw set's place (frame) in the fixture library"));
-        }
+    let (theirs, what) = if replaced.is_empty() {
+        (boxes(&mut vise.bodies.iter().map(|i| &i.body))?, "the vise they go on")
+    } else {
+        (boxes(&mut replaced.iter().copied())?, "the jaws they replace")
+    };
+    let mine = boxes(&mut plates.iter().map(|(_, b)| b))?;
+    if let (Some((l1, h1)), Some((l2, h2))) = (mine, theirs)
+        && (0..3).any(|k| l1[k] > h2[k] + JAW_VERSION_GAP || l2[k] > h1[k] + JAW_VERSION_GAP)
+    {
+        return Err(format!("its {name} jaws stand away from {what}: check the jaw set's place (frame) in the fixture library"));
     }
     for (b, plate) in &plates {
         let Some((pl, ph)) = boxes(&mut std::iter::once(plate))? else { continue };

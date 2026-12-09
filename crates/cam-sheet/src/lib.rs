@@ -525,8 +525,6 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
         .collect()
 }
 
-/// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
-/// an unknown one as a plain warning.
 /// The setup's own findings, then what placing its workholding found, each said once.
 fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: DisplayUnits) -> Vec<SheetFinding> {
     let mut out: Vec<SheetFinding> = Vec::new();
@@ -539,6 +537,8 @@ fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: DisplayUnits) -
     out
 }
 
+/// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
+/// an unknown one as a plain warning.
 pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
