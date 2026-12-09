@@ -302,7 +302,8 @@ fn only_a_change_of_cutting_settings_makes_toolpaths_out_of_date() {
     assert!(job_tool(&mut s, "T1")["source"].is_object());
     assert_eq!(reused(&mut s), json!(true), "linking leaves the toolpath current");
     // A change sent to the library: the job's tool cuts as it did.
-    run(&mut s, "cam.tools.add", json!({"tools": [with(job_tool(&mut s, "T1"), json!({"description": "10 mm 3 flute (resharpened)"}))]}));
+    let resharpened = with(job_tool(&mut s, "T1"), json!({"description": "10 mm 3 flute (resharpened)"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [resharpened]}));
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     run(&mut s, "cam.tools.send_master", json!({"folder": f, "tool": "T1"}));
     assert_eq!(reused(&mut s), json!(true), "sending leaves the toolpath current");
