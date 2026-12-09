@@ -1588,11 +1588,51 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
     assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
     assert!((pieces[0].helix - 2.5).abs() < 1e-12);
-    // A set helix that doesn't fit is refused, naming it: a 20 mm wide slot leaves the centre 10
-    // mm of room, and a 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across).
+    // A set helix that doesn't fit is made smaller to fit, with a note, never the area left uncut
+    // (George's screenshot 2026-12-09): a 19 mm wide strip leaves the centre 9 mm of room, and a
+    // 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across); half the tool radius fits.
     let strip = [region(rect(0.0, 0.0, 19.0, 80.0), vec![])];
-    let e = adaptive::plan(&K, &strip, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap_err();
-    assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 19.5).abs() < 1e-9), "{e:?}");
+    let plan = adaptive::plan(&K, &strip, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap();
+    assert!(plan.no_entry.is_empty() && (plan.pieces[0].helix - 2.5).abs() < 1e-12, "{plan:?}");
+    let mut q = p.clone();
+    q.ramp_angle = Some(3f64.to_radians());
+    q.helix_diameter = Some(19.5);
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+    let strip_geo = Geometry { regions: strip.to_vec(), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &strip_geo).unwrap();
+    assert!(!tp.moves.is_empty() && !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "{:?}", tp.findings);
+    assert!(
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, lengths } if text.starts_with("Entry helix made smaller")
+            && (lengths[0] - 15.0).abs() < 1e-9 && (lengths[1] - 19.5).abs() < 1e-9)),
+        "{:?}",
+        tp.findings
+    );
+    // Even the smallest helix (a quarter of the tool radius, a 12.5 mm hole) needs 2.5 mm of
+    // room: a 12 mm strip leaves 2, so that piece is left uncut, named by the smallest tried.
+    let narrow = [region(rect(0.0, 0.0, 12.0, 80.0), vec![])];
+    let e = adaptive::plan(&K, &narrow, Cutter { radius: 5.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap_err();
+    assert!(matches!(e, ToolpathError::NoEntry { helix_diameter, .. } if (helix_diameter - 12.5).abs() < 1e-9), "{e:?}");
+}
+
+#[test]
+fn findings_named_again_on_each_level_are_listed_once() {
+    use solidcraft_cam_model::Finding;
+    let at = |x: f64, z: f64| [x, 0.0, z];
+    let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
+    let over = |l: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l };
+    let levels = vec![
+        Finding { at: at(10.0, -2.0), kind: corner(60.0) },
+        Finding { at: at(30.0, -2.0), kind: corner(45.0) },
+        Finding { at: at(50.0, -2.0), kind: over(4.0) },
+        Finding { at: at(10.0, -4.0), kind: corner(75.0) },
+        Finding { at: at(30.0, -4.0), kind: corner(45.0) },
+        Finding { at: at(50.0, -4.0), kind: over(4.0) },
+        Finding { at: at(70.0, -4.0), kind: FindingKind::NoEntry { helix_diameter: 12.5 } },
+    ];
+    let once = adaptive::across_levels(levels);
+    assert_eq!(once.len(), 4, "{once:?}");
+    assert!(matches!(once[0].kind, FindingKind::CornerEngagement { angle, .. } if (angle - 75f64.to_radians()).abs() < 1e-12));
+    assert!(matches!(once[2].kind, FindingKind::EngagementOverLimit { length, .. } if (length - 8.0).abs() < 1e-12));
 }
 
 /// The four parts the rounded fronts were measured on (`Plan - 2D adaptive rounded fronts`):
