@@ -130,7 +130,7 @@ fn apply(m: &Matrix, p: [f64; 2]) -> [f64; 2] {
 fn number(o: &Object) -> Option<f64> {
     match o {
         Object::Integer(i) => Some(*i as f64),
-        Object::Real(r) => Some(f64::from(*r)),
+        Object::Real(r) => Some(*r),
         _ => None,
     }
     .filter(|v| v.is_finite())

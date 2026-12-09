@@ -476,7 +476,7 @@ fn default_tolerance(line: &str) -> Option<DefaultTolerance> {
     if places.is_none() && !angular && !fractional {
         return None;
     }
-    let tolerance = line.split([':', ' ', '\u{00B1}']).filter_map(|w| number(w.trim_end_matches('\u{00B0}'))).last()?;
+    let tolerance = line.split([':', ' ', '\u{00B1}']).filter_map(|w| number(w.trim_end_matches('\u{00B0}'))).next_back()?;
     Some(DefaultTolerance { places: if fractional { Some(0) } else { places }, angular, fractional, tolerance })
 }
 
