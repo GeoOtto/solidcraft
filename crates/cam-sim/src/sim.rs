@@ -1015,7 +1015,11 @@ impl PartPlan {
                     if let Some(obstacle) = part {
                         let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
-                        let near = overlaps(bounds, obstacle.bounds(), limit + grown);
+                        // The whole tool's box (grown by the stock to leave) held at least
+                        // `limit` off the solid: the search could only answer `limit`.
+                        let g = Vec3::new(grown, grown, grown);
+                        let clear = || matches!(obstacle.box_bounds(bounds.0 - g, bounds.1 + g), Some(Ok((low, _))) if low >= limit);
+                        let near = overlaps(bounds, obstacle.bounds(), limit + grown) && !clear();
                         let d = if near {
                             match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells) {
                                 Ok(d) => d,
