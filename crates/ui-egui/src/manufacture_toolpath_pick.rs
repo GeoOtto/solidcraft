@@ -232,7 +232,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
     if primary
         && app.tool.is_none()
         && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
-        && crate::manufacture_toolpath_view::shown(&resp.ctx)
+        && crate::manufacture_toolpath_view::drawn(&resp.ctx)
         && let Some(sel) = measure_pick(&shown_toolpaths(&app.session), proj, p)
     {
         if let Some(d) = app.dialog.as_mut() {
@@ -241,7 +241,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         resp.flags.remove(egui::response::Flags::CLICKED);
         return resp;
     }
-    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::shown(&resp.ctx) {
+    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::drawn(&resp.ctx) {
         return resp;
     }
     let ctx = resp.ctx.clone();
