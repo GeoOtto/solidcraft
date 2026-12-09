@@ -252,7 +252,9 @@ pub fn flanks(spec: &Flanks, stock: &Stock, tool: &Tool, feeds: &Feeds) -> (Vec<
         let (a, b) = (cutter.angle.to_degrees(), t.angle.to_degrees());
         findings.push(note(&format!("The cutter's side angle ({a:.2}°) is not the tenon's ({b:.2}°): the flanks follow the cutter"), &[]));
     }
-    let centre = t.width / 2.0 + cutter.radius + spec.radial_stock;
+    // The tip runs `axial_stock` up, so the centre goes out by the cone's rise over it as well:
+    // the cone's line then passes `radial_stock` off the flank (across) at every height.
+    let centre = t.width / 2.0 + cutter.radius + spec.radial_stock + spec.axial_stock * cutter.angle.tan();
     // The stock beside the flank reaches out to the far face's edge (the roughing stops outside
     // it): at the tip that is this far past the cone's line on the last pass.
     let far_gap = t.far_width() / 2.0 - (centre - cutter.radius);
@@ -273,10 +275,12 @@ pub fn flanks(spec: &Flanks, stock: &Stock, tool: &Tool, feeds: &Feeds) -> (Vec<
     };
     let (start, end) = (s_lo - cutter.radius - RUN_OUT, s_hi + cutter.radius + RUN_OUT);
     // Links go back over the stock: at the retract height when it is over the stock's top.
-    let link = if spec.retract >= hi[2] {
+    // Strictly above the stock's top: a link at the top itself would drag the cutter's widest
+    // point over the stock and the tenon.
+    let link = if spec.retract > hi[2] + crate::geom2::TOL {
         spec.retract
     } else {
-        findings.push(note("The retract height is below the stock's top: the links go back over the stock at the clearance height", &[]));
+        findings.push(note("The retract height is not above the stock's top: the links go back over the stock higher up", &[]));
         spec.clearance.max(hi[2] + crate::drill::DEFAULT_RETRACT_ABOVE)
     };
     let clearance = spec.clearance.max(link);

@@ -1984,3 +1984,37 @@ fn a_dovetail_cutters_body_above_its_flutes_rubs_the_tenon_and_its_fluted_flare_
     assert!((broken[0][0] - 0.017 * 2.575 * inch).abs() < 1e-6 && (broken[0][1] - 0.017 * inch).abs() < 1e-6, "{broken:?}");
     assert!(!tp.findings.iter().any(|f| f.kind.holds_post()));
 }
+
+/// Verify Vera on #370: the stock to leave is across the flank at every height, the axial stock
+/// lifting the tip without moving the cone's line into the tenon; and links never run at the
+/// stock's top.
+#[test]
+fn dovetail_stock_is_left_across_the_flank_at_every_height_and_links_clear_the_stock_top() {
+    let r = 6.35 / 2.0;
+    for (radial, axial) in [(0.0, 0.5), (0.2, 0.3)] {
+        let mut o = flanks_op(1, 0.0, CutDirection::Climb);
+        if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, .. }) = &mut o.kind {
+            *radial_stock = radial;
+            *axial_stock = axial;
+        }
+        let tp = generate(&K, &dovetail_setup(), &o, &dovetail_tool(), &Geometry::default()).unwrap();
+        for (a, _) in flat_runs(&tp.moves) {
+            let tip = a[2];
+            assert!((tip - (DT_FLOOR + axial)).abs() < 1e-12);
+            // The cone's edge at height z above the floor against the tenon's line there.
+            for z in [axial, 1.0, 2.032] {
+                let edge = a[1].abs() - (r - (z - axial));
+                let line = 12.7 + z;
+                assert!((edge - line - radial).abs() < 1e-9, "radial {radial} axial {axial} z {z}: edge {edge} line {line}");
+            }
+        }
+    }
+    // Retract at the stock's top: the links go higher, with a note.
+    let mut o = flanks_op(1, 0.0, CutDirection::Climb);
+    if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { passes, .. }) = &mut o.kind {
+        passes.retract_height = 0.0;
+    }
+    let tp = generate(&K, &dovetail_setup(), &o, &dovetail_tool(), &Geometry::default()).unwrap();
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("retract"))), "{:?}", tp.findings);
+    assert!(tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).all(|m| m.to[2] > 0.0 || m.to[0] < -r || m.to[0] > 100.0 + r), "{:?}", tp.moves);
+}
