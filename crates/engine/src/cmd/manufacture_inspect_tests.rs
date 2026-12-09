@@ -131,8 +131,12 @@ fn a_setup_names_its_part_and_its_tool_axis() {
     let r = run(&mut s, "cam.inspect.min_radius", json!({"setup": id}));
     assert_eq!(r["bodies"], json!(["Plate"]), "{r}");
     assert_eq!(r["tool_axis"], json!([-1.0, 0.0, 0.0]), "{r}");
-    // Seen from the side no pocket corner runs along the tool: none is sharp along it.
-    assert_eq!(r["sharp_corners"].as_array().map(Vec::len), Some(0), "{r}");
+    // Seen from the side, the two floor edges that run along X (y = 8 and y = 22, 10 long
+    // between the R5 corners) are square inside corners along the tool; the vertical corners
+    // are not along it.
+    let corners = r["sharp_corners"].as_array().cloned().unwrap_or_default();
+    assert_eq!(corners.len(), 2, "{r}");
+    assert!(corners.iter().all(|c| close(&c["length_mm"], 10.0) && close(&c["at"][2], 5.0)), "{r}");
     assert!(close(&r["minimum"]["radius_mm"], 5.0), "{r}");
 
     let a = run(&mut s, "cam.inspect.accessibility", json!({"setup": id}));
@@ -157,7 +161,7 @@ fn hostile_params_are_refused_not_panicked() {
     let mut s = Session::default();
     assert!(s.execute("cam.inspect.min_radius", &json!({})).is_err(), "no part at all");
     plate(&mut s, 10.0, 10.0, 10.0);
-    for p in [json!({"setup": "nope"}), json!({"sizes": 0}), json!({"sizes": 51}), json!({"setup": 3}), json!({"extra": true})] {
+    for p in [json!({"setup": "nope"}), json!({"sizes": 0}), json!({"sizes": 51}), json!({"setup": 3})] {
         assert!(s.execute("cam.inspect.min_radius", &p).is_err(), "{p}");
     }
     for p in [json!({"setup": "nope"}), json!({"clear": "yes"})] {

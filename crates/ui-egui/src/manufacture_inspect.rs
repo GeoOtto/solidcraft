@@ -16,9 +16,9 @@
 use std::cell::RefCell;
 
 use serde_json::{Value, json};
-use solidcore_record::Vec3;
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::display_units::format_length;
+use solidcraft_kernel::api::record::Vec3;
 
 use crate::{SolveApp, ui_kit};
 

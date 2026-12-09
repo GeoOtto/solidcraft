@@ -4,12 +4,14 @@
 //!
 //! - `cam.inspect.min_radius`: the smallest inside (concave) radius of the part, the biggest
 //!   round cutter that fits everywhere, with nothing to type. Every radius is read from the exact
-//!   surface ([`solidcraft_kernel::body::Body::face_principal_curvatures_at`]); the display
-//!   mesh only chooses where on a face to measure, as `inspect.thickness` does. A cylinder or a
-//!   sphere is measured at one point (its radius is the same everywhere); a cone, torus, spline
-//!   or blend at each of its display-mesh points. A concave cylinder or cone that goes all the
-//!   way round its axis is a hole (a drill or a boring bar makes it): it is listed on its own and
-//!   is not the minimum. Sharp inside corners along the tool axis (radius 0) come from
+//!   surface ([`solidcraft_kernel::body::Body::face_principal_curvatures_at`]) at points on the
+//!   exact geometry, never a mesh: a cylinder or a sphere at one point (its radius is the same
+//!   everywhere); a cone, torus, spline or blend at its edges' exact samples and on a grid over
+//!   its surface's parameters, kept where the face holds the point (so a spline's tightest spot
+//!   between grid points can read a little larger than it is). Concave cylinders or cones on one
+//!   axis that together go all the way round are a hole (a drill or a boring bar makes it): listed
+//!   on their own, they are not the minimum.
+//!   Sharp inside corners along the tool axis (radius 0) come from
 //!   `inspect.machinability`'s corner finder, run along the setup's tool axis alone.
 //! - `cam.inspect.accessibility`: upstream's Accessibility analysis (`inspect.accessibility`, a
 //!   depth map seen from a direction) turned on from the setup's tool axis.
@@ -62,9 +64,6 @@ pub static COMMANDS: &[CommandSpec] = &[
 
 /// Most bodies one call measures.
 const MAX_BODIES: usize = 64;
-/// Most display-mesh points measured on one body: past this, faces are measured at every
-/// `n`-th point (still including each face's first), and the report counts the points.
-const MAX_POINTS: usize = 400_000;
 /// Most sizes listed.
 const MAX_SIZES: usize = 50;
 /// Sizes listed when none is asked for.
@@ -73,8 +72,8 @@ const DEFAULT_SIZES: usize = 6;
 const FLAT: f64 = 1e-6;
 /// Radii are one size to this many to the millimetre: a thousandth of a millimeter.
 const SIZE_SCALE: f64 = 1000.0;
-/// A face whose points cover every one of these slices of a turn round its axis goes all the
-/// way round: a hole.
+/// Concave cylinders or cones on one axis that together cover every one of these slices of a
+/// turn go all the way round: a hole.
 const TURN_SLICES: usize = 12;
 
 /// One body's faces as the measuring reads them.
@@ -148,42 +147,28 @@ pub(crate) fn measure(bodies: &[&ModelBody], axis: Vec3, keep: usize) -> MinRadi
         row.faces.push(FaceAt { body: body.to_string(), face, at: m.at });
     };
     for b in bodies {
-        let mesh = b.mesh();
-        let n = mesh.positions.len();
-        // Each face's display-mesh points, by the triangles that use them.
-        let faces = b.body.face_count();
-        let mut points: Vec<Vec<u32>> = vec![Vec::new(); faces];
-        let mut seen = vec![false; n];
-        for (t, f) in mesh.triangle_indices().iter().zip(&mesh.tri_face) {
-            for &v in t {
-                if let (Some(slot), Some(list)) = (seen.get_mut(v as usize), points.get_mut(*f as usize))
-                    && !*slot
-                {
-                    *slot = true;
-                    list.push(v);
-                }
-            }
-        }
-        let step = n.div_ceil(MAX_POINTS).max(1);
-        for (f, list) in points.iter().enumerate() {
+        let q = solidcraft_kernel::query::Query::of(&b.body);
+        let accept = (b.body.ray_tolerance().max(b.body.size() * 1e-9) * 10.0).max(1e-9);
+        // Concave cylinders and cones, by their axis line and radius: the slices of a turn each
+        // face covers, so a hole kept as two half faces still reads as one that goes round.
+        let mut rounds: Vec<Round> = Vec::new();
+        let mut found: Vec<(usize, FaceMin)> = Vec::new();
+        for f in 0..b.body.face_count() {
             let surface = solidcraft_kernel::face_surface(&b.body, f);
             let one_point = match surface {
                 Some(FaceSurface::Plane { .. }) => continue,
                 Some(FaceSurface::Cylinder { .. } | FaceSurface::Sphere { .. }) => true,
                 _ => false,
             };
-            if list.is_empty() {
-                unchecked.push(Unchecked { body: b.name.clone(), face: Some(f), why: "the face has no display points to measure at".into() });
+            let points = samples(b, &q, f, one_point, accept);
+            if points.is_empty() {
+                unchecked.push(Unchecked { body: b.name.clone(), face: Some(f), why: "no point of the face could be read".into() });
                 continue;
             }
             faces_measured += 1;
             let mut best: Option<FaceMin> = None;
             let mut failed: Option<String> = None;
-            for (k, &v) in list.iter().enumerate() {
-                if k % step != 0 {
-                    continue;
-                }
-                let Some(&at) = mesh.positions.get(v as usize) else { continue };
+            for &at in &points {
                 points_measured += 1;
                 match b.body.face_principal_curvatures_at(f, at) {
                     Ok(Some([k1, k2])) => {
@@ -211,12 +196,42 @@ pub(crate) fn measure(bodies: &[&ModelBody], axis: Vec3, keep: usize) -> MinRadi
                 continue;
             }
             let Some(m) = best else { continue };
-            let hole = match surface {
-                Some(FaceSurface::Cylinder { origin, axis: a, .. }) => goes_round(&mesh.positions, list, origin, a.vec()),
-                Some(FaceSurface::Cone { apex, axis: a, .. }) => goes_round(&mesh.positions, list, apex, a.vec()),
-                _ => false,
+            let line = match surface {
+                Some(FaceSurface::Cylinder { origin, axis: a, radius }) => Some((origin, a.vec(), radius)),
+                Some(FaceSurface::Cone { apex, axis: a, .. }) => Some((apex, a.vec(), f64::NAN)),
+                _ => None,
             };
-            put(if hole { &mut holes } else { &mut sizes }, &b.name, f, &m);
+            if let Some((origin, dir, radius)) = line {
+                let turn = turn_slices(&boundary(b, f), origin, dir);
+                let same = |r: &Round| {
+                    let along = r.dir.dot(dir).abs() >= 1.0 - 1e-9;
+                    let d = origin - r.origin;
+                    let off = (d - r.dir * d.dot(r.dir)).length();
+                    let radius_same = (r.radius.is_nan() && radius.is_nan()) || (r.radius - radius).abs() <= 1e-6;
+                    along && off <= 1e-6 && radius_same
+                };
+                match rounds.iter_mut().find(|r| same(r)) {
+                    Some(r) => {
+                        r.turn |= turn;
+                        r.faces.push(found.len());
+                    }
+                    None => rounds.push(Round { origin, dir, radius, turn, faces: vec![found.len()] }),
+                }
+            }
+            found.push((f, m));
+        }
+        let mut hole = vec![false; found.len()];
+        for r in &rounds {
+            if r.turn == FULL_TURN {
+                for &i in &r.faces {
+                    if let Some(h) = hole.get_mut(i) {
+                        *h = true;
+                    }
+                }
+            }
+        }
+        for ((f, m), is_hole) in found.iter().zip(hole) {
+            put(if is_hole { &mut holes } else { &mut sizes }, &b.name, *f, m);
         }
         match machinability_body::analyse(&b.body, &[arr(axis)], 0.0, 0.0) {
             Ok(r) => {
@@ -243,28 +258,96 @@ pub(crate) fn measure(bodies: &[&ModelBody], axis: Vec3, keep: usize) -> MinRadi
     }
 }
 
-/// Whether the points `list` of a face round the line through `origin` along `axis` fill every
-/// slice of a turn: a face that goes all the way round (a hole, or the half of one a split face
-/// leaves is not: half a turn leaves slices empty).
-fn goes_round(positions: &[Vec3], list: &[u32], origin: Vec3, axis: Vec3) -> bool {
-    let Some(a) = axis.normalized() else { return false };
-    let Some(u) = (if a.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).cross(a).normalized() else { return false };
+/// Concave faces on one axis line with one radius (a cone's radius is `NAN`: cones on one line
+/// are one), and the slices of a turn round it they cover together.
+struct Round {
+    origin: Vec3,
+    dir: Vec3,
+    radius: f64,
+    turn: u32,
+    /// Indices into the body's measured faces.
+    faces: Vec<usize>,
+}
+
+/// Every slice of [`TURN_SLICES`] covered.
+const FULL_TURN: u32 = (1 << TURN_SLICES) - 1;
+
+/// The points face `f`'s edges are sampled at, on the exact edge curves.
+fn boundary(b: &ModelBody, f: usize) -> Vec<Vec3> {
+    b.body.face_edge_polylines(f).into_iter().flatten().collect()
+}
+
+/// Where on face `f` to read its curvature, all on the exact geometry: its edges' samples, and
+/// for a face whose curvature changes inside it (a spline, a blend, a torus), a grid over its
+/// surface's parameters kept where the face holds the point. A cylinder or a sphere is the same
+/// everywhere: one point.
+fn samples(b: &ModelBody, q: &solidcraft_kernel::query::Query<'_>, f: usize, one_point: bool, accept: f64) -> Vec<Vec3> {
+    let mut points = boundary(b, f);
+    if one_point {
+        points.truncate(1);
+        return points;
+    }
+    let Some(exact) = b.body.face_exact(f) else { return points };
+    let Ok(eval) = solidcraft_geom::brep::eval::SurfaceEval::new(exact.form.as_ref().unwrap_or(&exact.surface)) else { return points };
+    let [Some((u0, u1)), Some((v0, v1))] = eval.domain().range else { return points };
+    if !(u0.is_finite() && u1.is_finite() && v0.is_finite() && v1.is_finite()) {
+        return points;
+    }
+    let step = |a: f64, z: f64, i: usize| a + (z - a) * (i as f64 + 0.5) / GRID as f64;
+    for i in 0..GRID {
+        for j in 0..GRID {
+            if let Some(p) = eval.point([step(u0, u1, i), step(v0, v1, j)])
+                && q.face_contains(f, p, accept)
+            {
+                points.push(p);
+            }
+        }
+    }
+    points
+}
+
+/// Points per side of the parameter grid a curved face is read on.
+const GRID: usize = 12;
+
+/// The slices of a turn round the line through `origin` along `axis` that `points` fall in.
+fn turn_slices(points: &[Vec3], origin: Vec3, axis: Vec3) -> u32 {
+    let Some(a) = axis.normalized() else { return 0 };
+    let Some(u) = (if a.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).cross(a).normalized() else { return 0 };
     let w = a.cross(u);
-    let mut filled = [false; TURN_SLICES];
-    for &v in list {
-        let Some(&p) = positions.get(v as usize) else { continue };
+    let mut filled = 0u32;
+    // Consecutive edge samples on a circle can sit more than a slice apart: the slices between
+    // two neighbors are covered too, the short way round.
+    let mut last: Option<f64> = None;
+    for &p in points {
         let d = p - origin;
         let (x, y) = (d.dot(u), d.dot(w));
         if x.hypot(y) <= f64::EPSILON {
             continue;
         }
         let turn = (y.atan2(x) / std::f64::consts::TAU).rem_euclid(1.0);
-        let i = ((turn * TURN_SLICES as f64) as usize).min(TURN_SLICES - 1);
-        if let Some(slot) = filled.get_mut(i) {
-            *slot = true;
+        filled |= slice_bit(turn);
+        if let Some(prev) = last {
+            let mut gap = turn - prev;
+            if gap > 0.5 {
+                gap -= 1.0;
+            } else if gap < -0.5 {
+                gap += 1.0;
+            }
+            if gap.abs() < 0.25 {
+                let n = (gap.abs() * TURN_SLICES as f64).ceil() as usize;
+                for k in 1..n {
+                    filled |= slice_bit((prev + gap * k as f64 / n as f64).rem_euclid(1.0));
+                }
+            }
         }
+        last = Some(turn);
     }
-    filled.iter().all(|f| *f)
+    filled
+}
+
+fn slice_bit(turn: f64) -> u32 {
+    let i = ((turn * TURN_SLICES as f64) as usize).min(TURN_SLICES - 1);
+    1 << i
 }
 
 fn accessibility(s: &mut Session, p: &Value) -> Result<Value> {
