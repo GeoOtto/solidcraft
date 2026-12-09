@@ -870,6 +870,20 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
+    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
+    // setup and nothing picked, on that one.
+    let target = match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(op)) => setups
+            .iter()
+            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
+            .map(|s| text(&s["id"]).to_string()),
+        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
+        None => None,
+    };
+    if let Some(setup) = &target {
+        crate::manufacture_actions::show(app, ui, setup);
+    }
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
