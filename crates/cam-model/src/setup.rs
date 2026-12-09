@@ -366,6 +366,12 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
                 *z -= d[2];
             }
         }
+        // The tenon's place is a WCS point; its clearance and retract are distances (as Scribe).
+        S::DovetailFlanks { at, .. } => {
+            for (a, d) in at.iter_mut().zip(d) {
+                *a -= d;
+            }
+        }
         // Its retract is measured from `top`, so it follows by itself.
         S::Engrave(e) => {
             e.start = [e.start[0] - d[0], e.start[1] - d[1]];
@@ -382,6 +388,8 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Contour3d { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
+        // A Manual NC entry has no place or height.
+        S::ManualNc(_) => {}
         // Refused by `shift_operation` before it gets here (its moves are a stored item).
         S::Locked(_) => {}
     }

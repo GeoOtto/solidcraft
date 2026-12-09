@@ -285,7 +285,47 @@ fn a_linked_tool_tells_a_job_change_from_a_master_change() {
     newer.body_length = 35.0;
     assert_eq!(job.drift(Some(&newer)).both(), vec!["body_length".to_string()]);
 
+    // A shaft section added in the library (a flare above the neck) is a master change.
+    let mut flared = master.clone();
+    flared.shaft = vec![solidcraft_cam_model::HolderSegment { height: 1.6, lower_diameter: 3.9, upper_diameter: 6.35 }];
+    let mut plain = Tool::linked_copy(&master, "Shop end mills");
+    plain.number = 12;
+    assert_eq!(plain.drift(Some(&flared)).master, vec!["shaft".to_string()]);
+
     // The master tool is gone from its library.
     let gone = job.drift(None);
     assert!(gone.master_gone && gone.job == vec!["body_length".to_string()]);
+}
+
+/// A dovetail flanks operation carries its own tenon and place, round trips under its own tag,
+/// and reads its optional settings' defaults when they are left out.
+#[test]
+fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
+    use solidcraft_cam_model::{CutDirection, StockAxis, Tenon};
+    let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    let flanks = Strategy::DovetailFlanks {
+        tenon,
+        at: [0.0, 0.0, -2.032],
+        radial_stock: 0.1,
+        axial_stock: 0.0,
+        radial_passes: 2,
+        stepover: 0.5,
+        direction: CutDirection::Conventional,
+        passes: passes(),
+    };
+    let flat = OperationKind::ThreeAxis(flanks.clone());
+    let json = serde_json::to_value(&flat).unwrap();
+    assert_eq!(json["strategy"].as_str(), Some("dovetail_flanks"), "{json}");
+    assert_eq!(json["tenon"]["along"], "x");
+    assert_eq!(serde_json::from_value::<OperationKind>(json.clone()).unwrap(), flat);
+    let mut bare = json;
+    for k in ["radial_stock", "axial_stock", "radial_passes", "stepover", "direction"] {
+        bare.as_object_mut().unwrap().remove(k);
+    }
+    let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, radial_passes, stepover, direction, .. }) =
+        serde_json::from_value::<OperationKind>(bare).unwrap()
+    else {
+        panic!("not a dovetail flanks operation");
+    };
+    assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
 }
