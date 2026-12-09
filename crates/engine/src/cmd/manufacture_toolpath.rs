@@ -849,7 +849,39 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
+
+/// A rebuilt operation's own red findings ([`Operation::imported`]): one per line of what did not
+/// carry over, and "not yet compared with the original" until the compare runs. They depend only
+/// on the operation, so they are kept with its toolpath.
+fn import_findings(op: &Operation, toolpath: &mut Toolpath) {
+    let Some(i) = &op.imported else { return };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
+    toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared });
+}
+
+/// `toolpath` with a [`FindingKind::ImportOriginalActive`] added when its operation was rebuilt from
+/// an imported job and it and the original imported toolpath kept beside it are both on (both
+/// would cut). Asked every time a toolpath is handed out, because suppressing the original changes
+/// no key of this operation.
+fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some((setup, op)) = mfg.find_operation(op_id).and_then(|(si, oi)| mfg.setups.get(si).and_then(|su| Some((su, su.operations.get(oi)?))))
+    else {
+        return toolpath;
+    };
+    let original = op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    match original {
+        Some(o) if !op.suppressed && !o.suppressed => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
+            Arc::new(held)
+        }
+        _ => toolpath,
+    }
 }
 
 /// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
@@ -914,10 +946,11 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         raw
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
-    let toolpath = match (tool, &frame) {
+    let mut toolpath = match (tool, &frame) {
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
+    import_findings(op, &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);

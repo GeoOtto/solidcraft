@@ -668,6 +668,29 @@ pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refu
     Ok(())
 }
 
+/// Checks where a rebuilt operation came from: texts within their caps, and `original` a name.
+/// Whether `original` is still in the setup is not checked here: the programmer deletes it once
+/// happy, and an operation it names that is gone is simply no longer compared with.
+pub fn check_imported(i: &solidcraft_cam_model::ImportedFrom) -> Result<(), Refusal> {
+    use solidcraft_cam_model::ImportedFrom;
+    if i.source.chars().count() > ImportedFrom::MAX_TEXT_CHARS {
+        return Err(format!("`imported.source` must be at most {} characters", ImportedFrom::MAX_TEXT_CHARS));
+    }
+    if let Some(o) = &i.original
+        && !name_is_valid(o)
+    {
+        return Err(format!("`imported.original` must name an operation (at most {MAX_NAME_CHARS} characters)"));
+    }
+    if i.gaps.len() > ImportedFrom::MAX_GAPS || i.gaps.iter().any(|g| g.trim().is_empty() || g.chars().count() > ImportedFrom::MAX_TEXT_CHARS) {
+        return Err(format!(
+            "`imported.gaps` holds at most {} lines, each set and at most {} characters",
+            ImportedFrom::MAX_GAPS,
+            ImportedFrom::MAX_TEXT_CHARS
+        ));
+    }
+    Ok(())
+}
+
 /// Under the control's comp an imported toolpath is a nominal path, and the control must be told
 /// which side: `Outside` or `Inside`, and none under computer comp.
 fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_cam_model::Compensation) -> Result<(), Refusal> {
@@ -745,6 +768,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
     check_edits(&op.edits)?;
+    if let Some(i) = &op.imported {
+        check_imported(i)?;
+    }
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
         | OperationKind::Positional { strategy: Strategy::Locked(l), .. }

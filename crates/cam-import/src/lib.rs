@@ -27,6 +27,12 @@
 //! None`, whatever the folder says, and only the engine records a check, after a pass in its own
 //! session. A source's stated stock to leave is kept only as display text in `settings`.
 //!
+//! An operation may also carry a `rebuild` block ([`Rebuild`]): the source operation in Millmold's
+//! own terms (strategy kind, heights, step-downs, picks in model coordinates), mapped by the
+//! exporter, for the caller to rebuild as a live operation beside the locked one (plan
+//! `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`). A block that can't be read
+//! leaves the operation locked only, and the report says why.
+//!
 //! Every folder is hostile input: a whole-job problem refuses the job; an operation's problem
 //! refuses that operation, names why in the report, and the rest still import. Nothing panics.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -34,6 +40,7 @@
 
 mod files;
 mod moves;
+mod rebuild;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +52,7 @@ use solidcraft_cam_model::{
 };
 
 pub use files::{BundleFiles, FolderBundle, MemoryBundle};
+pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
@@ -97,6 +105,8 @@ pub enum Note {
     /// A setup came with no stock: its imported toolpaths stay "not checked" until stock is set and
     /// the part check is run.
     NoStock { setup: String },
+    /// An operation's `rebuild` block could not be read: it imported as a locked toolpath only.
+    RebuildRefused { operation: String, why: String },
 }
 
 impl std::fmt::Display for Note {
@@ -106,6 +116,9 @@ impl std::fmt::Display for Note {
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
             Note::NoStock { setup } => write!(f, "Setup {setup} has no stock: set the stock before the part check"),
+            Note::RebuildRefused { operation, why } => {
+                write!(f, "Operation {operation} came in as an imported toolpath only, not rebuilt: {why}")
+            }
         }
     }
 }
@@ -135,6 +148,10 @@ pub struct ImportedOperation {
     pub bytes: Vec<u8>,
     /// What the source stated about the operation's settings, shown read-only; never decides.
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// What the exporter says the operation is in Millmold's terms, for the caller to rebuild it
+    /// as a live operation beside the locked one; `None` when the job gave none (or it could not
+    /// be read, which the report says).
+    pub rebuild: Option<Rebuild>,
 }
 
 impl ImportedOperation {
@@ -256,6 +273,8 @@ struct OpIn {
     source: String,
     #[serde(default)]
     settings: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    rebuild: Option<serde_json::Value>,
 }
 
 fn name_ok(s: &str) -> bool {
@@ -398,7 +417,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
                 continue;
             }
         };
-        match operation(op, k, &setup_ids, &by_id, &mut op_ids, files, &mut total) {
+        match operation(op, k, &setup_ids, &by_id, &mut op_ids, files, &mut total, &mut notes) {
             Ok(o) => operations.push(o),
             Err(why) => notes.push(Note::OperationRefused { operation: label, why }),
         }
@@ -409,6 +428,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
     Ok(ImportedJob { source: job.source, model: job.model, setups, tools, operations, notes })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn operation(
     op: OpIn,
     k: f64,
@@ -417,6 +437,7 @@ fn operation(
     ids: &mut BTreeSet<String>,
     files: &dyn BundleFiles,
     total: &mut u64,
+    notes: &mut Vec<Note>,
 ) -> Result<ImportedOperation, String> {
     if !name_ok(&op.id) || !name_ok(&op.name) {
         return Err(format!("its id and name must be set and at most {MAX_NAME_CHARS} characters"));
@@ -507,6 +528,15 @@ fn operation(
         suppressed: false,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        imported: None,
     };
-    Ok(ImportedOperation { setup: op.setup, operation, moves, bytes, settings: op.settings })
+    let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
+        None => None,
+        Some(Ok(r)) => Some(r),
+        Some(Err(why)) => {
+            notes.push(Note::RebuildRefused { operation: operation.name.clone(), why });
+            None
+        }
+    };
+    Ok(ImportedOperation { setup: op.setup, operation, moves, bytes, settings: op.settings, rebuild })
 }

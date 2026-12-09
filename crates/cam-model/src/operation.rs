@@ -31,6 +31,39 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// Set when the operation was rebuilt from another CAM program's job (plan
+    /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
+    /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
+    /// made here. Every rebuilt operation's toolpath carries red findings until it is compared with
+    /// the source's; it still posts (George's go-through rule, 2026-12-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportedFrom>,
+}
+
+/// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision
+/// reads the source program's name or words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportedFrom {
+    /// The exporter's words for the source operation ("SurfCAM 2014: 2D Pocket, op 3").
+    pub source: String,
+    /// The id of the suppressed operation in the same setup holding the source's own moves as a
+    /// [`Strategy::Locked`] toolpath, kept to compare with and deleted by the programmer once
+    /// happy. `None`: no original was kept, or it was deleted. Both unsuppressed is a finding (both
+    /// would cut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    /// What did not carry over, one line each in shop words ("2 of 5 picked edges are not on this
+    /// model", "SurfCAM's cusp height has no Millmold setting; step-over used"). Each is a red
+    /// finding on the toolpath.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+}
+
+impl ImportedFrom {
+    /// At most this many gap lines are kept.
+    pub const MAX_GAPS: usize = 200;
+    /// Longest `source` or gap line, in characters.
+    pub const MAX_TEXT_CHARS: usize = 2000;
 }
 
 /// Where an operation's speeds and feeds came from.

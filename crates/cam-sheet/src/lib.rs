@@ -703,6 +703,11 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         }
         FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
         FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
+        FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
+        FindingKind::ImportNotCompared => ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string()),
+        FindingKind::ImportOriginalActive { original } => {
+            ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
+        }
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

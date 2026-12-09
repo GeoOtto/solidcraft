@@ -402,6 +402,13 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::LockedHolderUnproved { reason } => {
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
+                FindingKind::ImportGap { text } => format!("{op} was rebuilt from an imported job without this: {text}"),
+                FindingKind::ImportNotCompared => {
+                    format!("{op} was rebuilt from an imported job and is not yet compared with its original toolpath")
+                }
+                FindingKind::ImportOriginalActive { original } => {
+                    format!("{op} and its original imported toolpath {original} are both on, so both would cut")
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {
