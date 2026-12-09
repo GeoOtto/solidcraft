@@ -97,6 +97,8 @@ struct State {
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
     marks: Option<Marks>,
+    /// The operation the playback starts at once it is read (Simulate on an operation's row).
+    start_at: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -144,8 +146,20 @@ pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks:
 
 /// Opens the playback of `setup`, as its own button does (for a Simulate button elsewhere).
 pub(crate) fn open_for(app: &SolveApp, ctx: &egui::Context, setup: &str) {
+    open_at(app, ctx, setup, None);
+}
+
+/// [`open_for`], starting at the start of `operation` (one of the setup's) when it is given and
+/// has moves to play; else at the setup's start.
+pub(crate) fn open_at(app: &SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     if let Ok(mut st) = state(ctx).lock() {
         open(app, ctx, &mut st, setup);
+        st.start_at = operation.map(str::to_string);
+        // Read in place (the browser): the player is already there.
+        if let (Some(op), Some((_, player))) = (st.start_at.clone(), st.player.clone()) {
+            st.at = player.time_of(&op, 0).unwrap_or(0.0);
+            st.start_at = None;
+        }
     }
 }
 
@@ -192,7 +206,7 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
 
 fn ready(st: &mut State, key: Key, player: Player) {
     st.speed = first_speed(player.duration());
-    st.at = 0.0;
+    st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
     st.moved = None;
     st.player = Some((key, Arc::new(player)));
