@@ -81,10 +81,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
         FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is gone".into() },
         // A changed engraved mark is a wrong part (George's card, 2026-12-07: "Hold at Post").
-        FindingKind::EngraveCharsLeftOut {
-            cut: "A-123".into(),
-            left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }],
-        },
+        FindingKind::EngraveCharsLeftOut { cut: "A-123".into(), left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }] },
         FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
         FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
         FindingKind::LockedNotChecked,
@@ -115,6 +112,9 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::EditLeftUncut { edit: "e1".into(), length: 3.0 },
         FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
         FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
+        FindingKind::ManualPassThrough { lines: 1, moves: false },
+        // Typed lines never hold, even ones that can move the machine (George's card 2026-12-08).
+        FindingKind::ManualPassThrough { lines: 2, moves: true },
     ];
     for k in &warns {
         assert!(!k.holds_post(), "{k:?} posts with a warning");

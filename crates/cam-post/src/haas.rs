@@ -71,6 +71,8 @@ struct Engraving<'m> {
 }
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
+/// Why a Manual NC entry is refused until the posts write them.
+pub(crate) const MANUAL_NOT_YET: &str = "Manual NC entries (stops, dwells, comments, typed lines) are not posted yet";
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
@@ -224,7 +226,7 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     let mut runs: Vec<Run> = Vec::new();
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            // A toolpath whose tool is missing, or that has no moves, is left out when posted;
+            // A toolpath whose tool is missing (a Manual NC entry has none), or that has no moves, is left out when posted;
             // it splits nothing.
             let key = if has_no_moves(tp) {
                 runs.last().and_then(|r| r.hand_loaded)
@@ -535,6 +537,11 @@ impl<'a> Haas<'a> {
             for tp in s.toolpaths {
                 if has_no_moves(tp) {
                     order.push(Err(no_moves_why(tp)));
+                    continue;
+                }
+                // Manual NC entries are written from the next post change on; until then left out.
+                if tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. })) {
+                    order.push(Err(MANUAL_NOT_YET.into()));
                     continue;
                 }
                 let Ok(tool) = find_tool(job.tools, tp) else {
@@ -1319,6 +1326,8 @@ impl<'a> Haas<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("a probe move outside a probing toolpath".into()));
             }
+            // Refused by `runs` before any line is written.
+            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
                 let e = Engraving {
@@ -1644,7 +1653,12 @@ impl<'a> Haas<'a> {
             Frame::plane_to_wcs(plane, Vec3::from(m.axis), false).normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
         match &m.kind {
             // Probe moves never reach here: a toolpath holding one is posted by `probe_toolpath`.
-            MoveKind::Section { .. } | MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {}
+            MoveKind::Section { .. }
+            | MoveKind::Cycle { .. }
+            | MoveKind::TextEngrave { .. }
+            | MoveKind::ProbeMove
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. } => {}
             MoveKind::Rapid | MoveKind::Linear => {
                 let p = Frame::plane_to_wcs(plane, to, true);
                 let angles = self.solve(kin, tp, axis_end)?;
