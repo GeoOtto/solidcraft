@@ -260,6 +260,22 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
         c.warning("flutes", "is 0");
     }
 
+    // The shaft above the neck.
+    if tool.shaft.len() > MAX_HOLDER_SEGMENTS {
+        c.error("shaft", format!("has {} segments, the limit is {MAX_HOLDER_SEGMENTS}", tool.shaft.len()));
+    } else {
+        for (i, s) in tool.shaft.iter().enumerate() {
+            c.length(&format!("shaft[{i}].height"), s.height);
+            c.length(&format!("shaft[{i}].lower_diameter"), s.lower_diameter);
+            c.length(&format!("shaft[{i}].upper_diameter"), s.upper_diameter);
+        }
+        // The sections sit above the shoulder; reaching past the stick-out puts them in the holder.
+        let top = tool.shoulder_length + tool.shaft.iter().map(|s| s.height).sum::<f64>();
+        if !tool.shaft.is_empty() && longer(top, tool.body_length) {
+            c.warning("shaft", format!("runs to {top:.3} mm, past the stick-out ({:.3} mm), into the holder", tool.body_length));
+        }
+    }
+
     // The holder.
     if let Some(holder) = &tool.holder {
         c.text("holder.description", &holder.description);
