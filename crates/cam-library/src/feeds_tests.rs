@@ -39,6 +39,7 @@ fn tool(kind: ToolKind, diameter: f64, flutes: u32, stick_out: f64) -> Tool {
         overall_length: 80.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes,
         thread_pitch: None,

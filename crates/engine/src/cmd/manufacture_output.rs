@@ -1,0 +1,868 @@
+//! What the Manufacture workspace makes from a setup: its simulation (`cam.simulate`), its posted
+//! program with the setup sheet beside it (`cam.post`), and the shop job the design was opened for
+//! (`cam.job`, `cam.job.set`), which names the files and the folder they are filed in.
+//!
+//! Simulate runs `crates/cam-sim` on the setup's stock ([`check_toolpaths`]); Post runs the
+//! machine's post from `crates/cam-post` ([`post_program`]). The toolpaths come from
+//! [`setup_toolpaths`], a stand-in until the toolpath command is in `cam`: until then no
+//! operation has one, Simulate reports nothing checked and Post writes the setup sheet only, and
+//! both say so in `warnings`, never silently.
+//!
+//! Filing (George, GeoOtto/proshop-project issue #8): the job's sheet folder is the part's
+//! `G-Code` folder, and each setup's program and sheet go in its `OP<n>` folder inside it, which
+//! is made when missing. The sheet folder itself is never made: a missing one is refused.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
+use solidcraft_doc::manufacture::{Manufacture, model};
+
+use model::{FindingKind, Setup, Toolpath};
+use solidcraft_cam_kinematics as cam_kinematics;
+use solidcraft_cam_post as cam_post;
+use solidcraft_cam_sim as cam_sim;
+
+use super::CommandSpec;
+use super::manufacture_pictures::Pictures;
+use crate::params::bad;
+use crate::schema::manufacture_output::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const SIMULATE: TypedContract<SimulateParams> = TypedContract::new();
+const POST: TypedContract<PostParams> = TypedContract::new();
+const JOB: TypedContract<JobParams> = TypedContract::new();
+const JOB_SET: TypedContract<JobSetParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.simulate", "Simulate", crate::checked!("cam.simulate", simulate))
+        .icon("play")
+        .contract(&SIMULATE)
+        .output(output_schema_for::<SimulateResult>)
+        .noundo()
+        .read_only()
+        .params("setup: id → operations [{operation, name, generated, cutting_distance, rapid_distance, feed_time, rapid_time, min_z, max_z}], totals, cycle_time, checked, issues [{operation, kind, message, at}], warnings"),
+    CommandSpec::new("cam.post", "Post", crate::checked!("cam.post", post))
+        .icon("export")
+        .contract(&POST)
+        .output(output_schema_for::<PostResult>)
+        .noundo()
+        .read_only()
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<OP<n> part WO>.nc); machine?: machine id; program_number?: 1-99999 (default the op number) → folder, program, sheet, lines, warnings"),
+    CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
+        .contract(&JOB)
+        .output(output_schema_for::<Job>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("→ job: {work_order, part_number, revision, op_number, sheet_folder}; title"),
+    CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set))
+        .contract(&JOB_SET)
+        .output(output_schema_for::<Job>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("work_order?; part?; rev?; op?; sheet_folder? (each left out is cleared; checked like the command line's job options) → job; title"),
+];
+
+/// The most a program number may be (Haas: `O00001` to `O99999`, the mill programming manual).
+pub const MAX_PROGRAM_NUMBER: u32 = 99_999;
+
+/// The ending of a posted program's file name when the caller names none.
+pub const PROGRAM_EXT: &str = "nc";
+
+/// The ending of a program for a machine's post when the caller names none: the shop standard
+/// (ProShop issue #14) files Haas programs as `.nc` and Mazak programs as `.eia`.
+pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
+    let post = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
+    if post == Some("mazak-smooth") { "eia" } else { PROGRAM_EXT }
+}
+
+/// The longest program path accepted, in bytes.
+const MAX_PATH_BYTES: usize = 1024;
+
+use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
+/// What an event is called in `cam.simulate`'s `issues`, and in words.
+pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIssue {
+    use cam_sim::{EventKind as K, ToolPart};
+    let part = |p: ToolPart| match p {
+        ToolPart::Flutes => "the flutes",
+        ToolPart::Shank => "the shank",
+        ToolPart::Holder => "the holder",
+    };
+    let (kind, what) = match e.kind {
+        K::RapidIntoStock { part: p } => ("rapid_into_stock", format!("a rapid move takes {} through material", part(p))),
+        K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
+        K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
+        K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
+        K::FixtureCollision { part: p } => ("fixture", format!("{} hits a fixture", part(p))),
+        K::OutOfTravel { axis, value } => ("travel", format!("axis {axis} goes past its travel ({value:.3})")),
+        K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
+    };
+    SimulationIssue {
+        operation: operation.into(),
+        kind: kind.into(),
+        message: format!("{name}, move {}: {what}, {:.3} mm deep", e.move_index + 1, e.depth),
+        at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
+        depth: e.depth.is_finite().then_some(e.depth),
+        design_at: None,
+    }
+}
+
+/// The most part and fixture hits a result lists; the rest are counted in a warning.
+pub const MAX_PART_HITS: usize = 50;
+
+/// What the part check found on a setup's toolpaths.
+#[derive(Default)]
+struct PartIssues {
+    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`].
+    hits: Vec<SimulationIssue>,
+    /// Notes that hold nothing back (how many more hits there are).
+    notes: Vec<String>,
+    /// What was not checked, and why. Said in red like a hit (Bench Ben's review: a
+    /// check that did not run must not read as clear).
+    unchecked: Vec<String>,
+}
+
+/// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
+/// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> PartIssues {
+    let mut warnings = Vec::new();
+    if toolpaths.is_empty() {
+        return PartIssues::default();
+    }
+    // Each operation's check said as it starts (the check of one operation can be long).
+    let started = |k: usize| {
+        if let Some((op, _)) = toolpaths.get(k) {
+            let m = &s.doc.manufacture;
+            let named = m.find_operation(op).and_then(|(si, oi)| m.setups.get(si).and_then(|x| x.operations.get(oi)));
+            let operation = named.map_or_else(|| op.clone(), |o| o.name.clone());
+            (w.progress)(OutputStep::Part { done: k, of: toolpaths.len(), operation });
+        }
+    };
+    let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started) {
+        Ok(c) => c,
+        Err(e) => {
+            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
+        }
+    };
+    let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let mut hits = check.hits;
+    hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    let total = hits.len();
+    let issues: Vec<SimulationIssue> = hits
+        .iter()
+        .take(MAX_PART_HITS)
+        .map(|h| {
+            let design = [h.at.x, h.at.y, h.at.z];
+            let event = cam_sim::SimEvent {
+                move_index: h.move_index,
+                kind: h.kind,
+                depth: h.depth,
+                at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
+                within_erosion: false,
+            };
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event);
+            issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
+            issue
+        })
+        .collect();
+    if total > MAX_PART_HITS {
+        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
+    }
+    let mut unchecked = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (op, why) in check.unchecked {
+        if seen.insert((op.clone(), why.clone())) {
+            unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+        }
+    }
+    if check.cancelled {
+        unchecked.push("the part check was stopped before every operation was checked".into());
+    }
+    PartIssues { hits: issues, notes: warnings, unchecked }
+}
+
+/// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
+/// more when a tool is loaded by hand (each such tool gets a program of its own).
+fn post_program(
+    m: &Manufacture,
+    setup: &Setup,
+    program_number: u32,
+    comment: &str,
+    toolpaths: &[Toolpath],
+) -> std::result::Result<Vec<cam_post::Program>, String> {
+    let id = setup.machine.as_deref().ok_or("the setup has no machine: give it one (or `machine`) to post")?;
+    let machine = m.machines.iter().find(|x| x.id == id).ok_or_else(|| format!("machine {id:?} is not in the program"))?;
+    // Rotary axes need the machine's kinematics to tilt the tool; a machine the kinematics crate
+    // cannot model posts without, and the post refuses any toolpath that would need it.
+    let rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.kind == model::AxisKind::Rotary);
+    let tilted = |t: &Toolpath| t.work_plane.is_some() || t.moves.iter().any(|mv| mv.axis[0].abs() > 1e-9 || mv.axis[1].abs() > 1e-9);
+    if !rotary && let Some(t) = toolpaths.iter().find(|t| tilted(t)) {
+        let name = setup.operations.iter().find(|o| o.id == t.operation).map_or(t.operation.as_str(), |o| o.name.as_str());
+        return Err(format!(
+            "{} has no rotary axes, so it cannot tilt the tool for {name} (3+2 or 5-axis): post this setup for a 5-axis machine",
+            machine.name
+        ));
+    }
+    let kinematics = rotary.then(|| cam_kinematics::TableTable::new(machine, cam_kinematics::table_table::WorkOffset::default()).ok()).flatten();
+    let job = cam_post::PostJob {
+        program_number,
+        comment: comment.to_string(),
+        machine,
+        tools: &m.tools,
+        setups: vec![cam_post::PostSetup { setup, toolpaths }],
+        kinematics: kinematics.as_ref().map(|k| k as &dyn cam_post::RotaryKinematics),
+        options: machine.post_defaults.clone(),
+        program_names: Vec::new(),
+    };
+    cam_post::post_programs(&job).map_err(|e| e.to_string())
+}
+
+/// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
+/// control has no correct form for), with a line per one left out. Refused as a whole only when
+/// nothing can be posted for a reason that is not one operation's (no machine).
+fn post_what_can_be(
+    m: &Manufacture,
+    setup: &Setup,
+    program_number: u32,
+    comment: &str,
+    toolpaths: &[Toolpath],
+) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
+    if toolpaths.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let whole = match post_program(m, setup, program_number, comment, toolpaths) {
+        Ok(p) => return Ok((p, Vec::new())),
+        Err(e) => e,
+    };
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    // Which operations the post refuses, each asked alone.
+    let mut kept = Vec::new();
+    let mut left_out = Vec::new();
+    for t in toolpaths {
+        match post_program(m, setup, program_number, comment, std::slice::from_ref(t)) {
+            Ok(_) => kept.push(t.clone()),
+            Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
+        }
+    }
+    if kept.is_empty() {
+        // Nothing posts alone either: a reason of the whole setup (its machine), so refused.
+        return Err(whole);
+    }
+    match post_program(m, setup, program_number, comment, &kept) {
+        Ok(p) => Ok((p, left_out)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `seconds` after 1970-01-01 as ISO 8601 UTC (`2026-12-05T21:30:00Z`); the civil date from the
+/// day count is the proleptic Gregorian one (H. Hinnant's `civil_from_days`).
+pub(crate) fn iso_utc(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, (rest / 60) % 60, rest % 60)
+}
+
+/// Now, for the sheet's `created`; `None` when the clock is before 1970.
+fn utc_now() -> Option<String> {
+    let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?;
+    Some(iso_utc(since.as_secs()))
+}
+
+fn display_units(s: &Session) -> DisplayUnits {
+    if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
+}
+
+fn generator() -> String {
+    format!("SolidCraft {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The sheet of one setup (the program's other setups are left out, but count for its index).
+fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
+    build_sheet_with(s, setup, toolpaths, program, None)
+}
+
+/// [`build_sheet`] naming the pictures written beside it.
+fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
+    let m = &s.doc.manufacture;
+    let generator = generator();
+    let mut extras = std::collections::BTreeMap::new();
+    let mut tool_pictures = std::collections::BTreeMap::new();
+    if let Some(p) = pictures {
+        extras.insert(setup.id.clone(), sheet::SetupExtras { picture: p.setup.clone(), plan_picture: p.top.clone(), ..Default::default() });
+        tool_pictures = p.tools.clone();
+    }
+    let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
+    let created = utc_now();
+    let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
+    sheet::build(&SheetInput {
+        generator: &generator,
+        display_units: display_units(s),
+        job: &s.cam_job,
+        design,
+        program,
+        setups: std::slice::from_ref(setup),
+        tools: &m.tools,
+        toolpaths,
+        machines: &m.machines,
+        created: created.as_deref(),
+        setup_order: &order,
+        extras: &extras,
+        tool_pictures: &tool_pictures,
+    })
+}
+
+/// The simulation report from the setup's sheet numbers and the stock check.
+pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], stock: StockCheck) -> SimulateResult {
+    let mut out = SimulateResult { setup: setup.id.clone(), ..SimulateResult::default() };
+    let Some(sh) = sheet.setups.first() else {
+        return out;
+    };
+    out.operations = sh
+        .operations
+        .iter()
+        .map(|o| SimulatedOperation {
+            operation: o.id.clone(),
+            name: o.name.clone(),
+            generated: o.generated,
+            cutting_distance: o.cutting_distance,
+            rapid_distance: o.rapid_distance,
+            feed_time: o.feed_time,
+            rapid_time: o.rapid_time,
+            min_z: o.min_z,
+            max_z: o.max_z,
+        })
+        .collect();
+    out.cutting_distance = sh.cutting_distance;
+    out.rapid_distance = sh.rapid_distance;
+    out.feed_time = sh.feed_time;
+    out.rapid_time = sh.rapid_time;
+    out.cycle_time = sh.cycle_time;
+    out.warnings = sheet.warnings.clone();
+    for o in out.operations.iter().filter(|o| !o.generated) {
+        out.issues.push(SimulationIssue {
+            operation: o.operation.clone(),
+            kind: "not_generated".into(),
+            message: format!("{} has no toolpath yet", o.name),
+            at: None,
+            depth: None,
+            design_at: None,
+        });
+    }
+    if toolpaths.is_empty() {
+        out.warnings.push("no operation has a toolpath yet, so nothing was checked".into());
+    } else {
+        out.checked = stock.unchecked.is_empty();
+        out.issues.extend(stock.issues);
+        out.warnings.extend(stock.notes);
+        out.unchecked.extend(stock.unchecked);
+    }
+    if out.cycle_time.is_none() {
+        out.warnings.push("no machine is set for this setup, so rapid and cycle times are unknown".into());
+    }
+    out
+}
+
+fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
+    s.doc.manufacture.setup(id).cloned().ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+}
+
+/// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
+/// each kind that once held the post ([`FindingKind::holds_post`]). Each is said in red like an
+/// unchecked part check (Verify Vera, 2026-12-07).
+pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<String> {
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
+    let mut out = Vec::new();
+    for (op, t) in toolpaths {
+        for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
+            let op = name_of(op);
+            let line = match &f.kind {
+                FindingKind::FixtureUnchecked { fixture, reason } => {
+                    format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
+                }
+                FindingKind::HeightUnresolved { height, why } => {
+                    format!("{op}'s {height} height could not be worked out ({why}), so it was made from its last heights")
+                }
+                FindingKind::EditSkipped { edit, .. } => {
+                    format!("{op}: the hand edit {edit} could not be made, so the toolpath is not the one that was edited")
+                }
+                // The setup's, not the operation's: said once whichever toolpaths carry it.
+                kind @ FindingKind::ZeroPicksMoved { .. } => zero_line(kind, units).unwrap_or_default(),
+                FindingKind::LockedNotChecked => {
+                    format!("{op} is an imported toolpath not yet checked against the part, fixtures and stock as they are now")
+                }
+                FindingKind::LockedModelChanged { import } => {
+                    format!("{op} is an imported toolpath made for an older version of model {import}")
+                }
+                FindingKind::LockedMovesMissing => format!("{op} is an imported toolpath whose moves are missing or damaged"),
+                FindingKind::LockedHolderUnproved { reason } => {
+                    format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
+                }
+                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
+                _ => format!("{op} has a finding this version does not know, so it is not checked"),
+            };
+            if !line.is_empty() && !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
+/// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
+pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in &setup.findings {
+        let line = sheet::setup_finding(f, units).text;
+        if !line.is_empty() && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// What the post said about `programs`, in red lines: the operations it left out (the control
+/// has no correct code for one of their moves or codes; a comment stands in the program where
+/// each would have been), then its other warnings, each named by its operation.
+pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) -> (Vec<String>, Vec<String>) {
+    let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let (mut left_out, mut notes) = (Vec::new(), Vec::new());
+    for w in programs.iter().flat_map(|p| &p.warnings) {
+        let line = match (&w.operation, w.left_out) {
+            (Some(op), true) => format!("{} is left out of the program: {}", name_of(op), w.text),
+            (None, true) => format!("left out of the program: {}", w.text),
+            (Some(op), false) => format!("{}: {}", name_of(op), w.text),
+            (None, false) => w.text.clone(),
+        };
+        let list = if w.left_out { &mut left_out } else { &mut notes };
+        if !list.contains(&line) {
+            list.push(line);
+        }
+    }
+    (left_out, notes)
+}
+
+/// The red line for a setup whose zero picks no longer give its stored zero, in the design's
+/// units; `None` for any other finding.
+pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
+    let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
+    Some(if why.is_empty() {
+        let by = match units {
+            DisplayUnits::Inches => format!("{:.4}\"", by / 25.4),
+            DisplayUnits::Millimetres => format!("{by:.3} mm"),
+        };
+        format!("the zero is not confirmed: the faces it was picked from have moved {by} since it was set; set the zero again")
+    } else {
+        format!("the zero is not confirmed: {why}; set the zero again")
+    })
+}
+
+/// The toolpath of every operation of `setup` that is not suppressed, in program order. One that
+/// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
+/// go through; the programmer takes responsibility for what is sent out).
+pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    let st = s.world_state()?;
+    let mut made = Vec::new();
+    let mut left_out = Vec::new();
+    for op in setup.operations.iter().filter(|o| !o.suppressed) {
+        match super::manufacture_toolpath::toolpath_of(s, &st, &op.id) {
+            Ok((t, _, _)) => made.push((op.id.clone(), t)),
+            Err(e) => left_out.push(format!("{} has no toolpath, so it is left out: {e}", op.name)),
+        }
+    }
+    Ok((made, left_out))
+}
+
+/// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
+/// once held a post (hits, what was not checked, operations left out). Nothing is held for them
+/// any more (George, 2026-12-08); they are said first, in red, so they are read.
+pub(crate) fn alerts_of(
+    part_hits: &[SimulationIssue],
+    stock_hits: &[SimulationIssue],
+    unchecked: &[String],
+    left_out: &[String],
+    post_notes: &[String],
+) -> Vec<String> {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let mut out: Vec<String> = left_out.to_vec();
+    out.extend(post_notes.iter().cloned());
+    if let Some(first) = part_hits.first() {
+        let n = part_hits.len();
+        out.push(format!("a tool meets the part or a fixture in {n} place{} (the first: {})", plural(n), first.message));
+    }
+    if let Some(first) = stock_hits.first() {
+        let n = stock_hits.len();
+        out.push(format!("a rapid or the holder meets the stock in {n} place{} (the first: {})", plural(n), first.message));
+    }
+    out.extend(unchecked.iter().cloned());
+    out
+}
+
+fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
+    paths.into_iter().map(|(_, t)| Arc::unwrap_or_clone(t)).collect()
+}
+
+/// The stock check of `setup` with `own` toolpaths: the setups its stock comes from are made and
+/// cut first. One that cannot be made leaves the stock unchecked (said in red).
+fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> StockCheck {
+    (w.progress)(OutputStep::Stock);
+    let mut chain = match earlier_toolpaths(s, &setup.id) {
+        Ok(chain) => chain,
+        Err(e) => return StockCheck { unchecked: vec![format!("the stock is not checked: {e}")], ..StockCheck::default() },
+    };
+    chain.push((setup.id.clone(), own.to_vec()));
+    stock_check(s, &chain, w.cancel)
+}
+
+fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
+    simulate_with(s, p, &Watch::NONE)
+}
+
+/// `cam.simulate`, asking `cancel` between pieces of work.
+fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
+    const CMD: &str = "cam.simulate";
+    let r: SimulateParams = crate::schema::read(CMD, p)?;
+    let setup = the_setup(CMD, s, &r.setup)?;
+    (w.progress)(OutputStep::Toolpaths);
+    let (shared, left_out) = made_toolpaths(s, &setup)?;
+    let stock = stock_issues(s, &setup, &shared, w);
+    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w);
+    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
+    unchecked.extend(setup_lines(&setup, display_units(s)));
+    let toolpaths = owned(shared);
+    let sheet = build_sheet(s, &setup, &toolpaths, None);
+    let mut out = report(&setup, &sheet, &toolpaths, stock);
+    out.unchecked.splice(0..0, unchecked);
+    out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
+    out.issues.splice(0..0, hits);
+    out.warnings.extend(notes);
+    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The setup's op number: its own, else `OP<n>` in its name, else the job's.
+pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
+    setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
+}
+
+/// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
+/// sheet folder's `OP<n>` folder, with the file named like the sheet.
+pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
+    if let Some(path) = path {
+        let path = path.trim();
+        if path.is_empty() || path.len() > MAX_PATH_BYTES || path.chars().any(char::is_control) {
+            return Err(bad(cmd, format!("`path` must be a file path of at most {MAX_PATH_BYTES} bytes")));
+        }
+        let file = PathBuf::from(path);
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.is_empty() || name.to_ascii_lowercase().ends_with(sheet::SHEET_FILE_SUFFIX) {
+            return Err(bad(cmd, "`path` must name the program file (the sheet is written beside it)"));
+        }
+        let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        return Ok((folder, file));
+    }
+    let base = job
+        .sheet_folder
+        .as_deref()
+        .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
+    let op = op.ok_or_else(|| bad(cmd, "the setup has no op number: give it one (or OP<n> in its name), or give `path`"))?;
+    let folder = Path::new(base).join(format!("OP{op}"));
+    let file = folder.join(format!("{stem}.{ext}"));
+    Ok((folder, file))
+}
+
+fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
+    EngineError::Other(format!("{}: {e}", path.display()))
+}
+
+/// Makes the `OP<n>` folder when it is missing (`make`); its parent (the sheet folder) must
+/// exist. A folder the caller named in `path` is never made.
+fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
+    if !folder_can_be_had(cmd, folder, make)? {
+        return Ok(());
+    }
+    std::fs::create_dir(folder).map_err(|e| io_error(folder, e))
+}
+
+/// Whether `folder` is missing and may be made (Ok(true)), is there already (Ok(false)), or is
+/// refused; nothing is made.
+fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
+    if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
+        return Ok(false);
+    }
+    if !make {
+        return Err(bad(cmd, format!("the folder {} does not exist", folder.display())));
+    }
+    match folder.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => {
+            return Err(bad(cmd, format!("the folder {} does not exist", parent.display())));
+        }
+        _ => {}
+    }
+    solidcraft_io::vfs::check_new(&folder.to_string_lossy()).map_err(|e| io_error(folder, e))?;
+    Ok(true)
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let text = path.to_string_lossy();
+    solidcraft_io::vfs::check_new(&text).map_err(|e| io_error(path, e))?;
+    solidcraft_io::write_atomic(path, bytes, false).map_err(|e| io_error(path, e))
+}
+
+fn post(s: &mut Session, p: &Value) -> Result<Value> {
+    post_with(s, p, &Watch::NONE)
+}
+
+/// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
+fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
+    const CMD: &str = "cam.post";
+    let r: PostParams = crate::schema::read(CMD, p)?;
+    let mut setup = the_setup(CMD, s, &r.setup)?;
+    if let Some(machine) = &r.machine {
+        if !s.doc.manufacture.machines.iter().any(|m| m.id == *machine) {
+            return Err(bad(CMD, format!("`machine`: no machine {machine:?} in the program")));
+        }
+        setup.machine = Some(machine.clone());
+    }
+    if !setup.operations.iter().any(|o| !o.suppressed) {
+        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+    }
+    let op = op_number(&setup, &s.cam_job);
+    let number = match r.program_number.or(op) {
+        Some(n) if (1..=MAX_PROGRAM_NUMBER).contains(&n) => n,
+        Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
+        None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
+    };
+    (w.progress)(OutputStep::Toolpaths);
+    let (shared, mut left_out) = made_toolpaths(s, &setup)?;
+    let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
+    // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
+    let draft = build_sheet(s, &setup, &toolpaths, None);
+    let named = sheet::file_name(&draft);
+    let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
+    let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
+    let mut warnings = Vec::new();
+    // What the control can't be given is left out, said in red, and the rest is posted.
+    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    left_out.extend(refused);
+    // What the post itself says about the programs (#314): operations it left out first, then
+    // the rest, each in red.
+    let (post_left_out, post_notes) = post_warning_lines(&setup, &programs);
+    left_out.extend(post_left_out);
+    // The part check last: it is the slow step, so whatever the post refuses is said first.
+    folder_can_be_had(CMD, &folder, r.path.is_none())?;
+    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
+    // The stock check too: a rapid through material, or the shank or holder in it, is said in red
+    // like a gouge (Verify Vera, 2026-12-06).
+    let stock = stock_issues(s, &setup, &shared, w);
+    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+    unchecked.extend(stock.unchecked);
+    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
+    unchecked.extend(setup_lines(&setup, display_units(s)));
+    // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
+    // changed after it was made.
+    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, display_units(s)))
+        && !unchecked.contains(&line)
+    {
+        unchecked.push(line);
+    }
+    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
+    // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
+    // responsibility for what gets sent out"): what once held it is said in red at the top.
+    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+    // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
+    // is written, since the person asked it to stop.
+    if (w.cancel)() {
+        unchecked.push("stopped before the program was written".into());
+        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+        let out = PostResult {
+            setup: setup.id,
+            folder: folder.to_string_lossy().into_owned(),
+            held: true,
+            part_hits,
+            stock_hits,
+            alerts,
+            unchecked,
+            warnings,
+            ..PostResult::default()
+        };
+        return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+    }
+    // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
+    // named with its program number.
+    let ext = file.extension().map_or_else(|| program_ext(&s.doc.manufacture, &setup).to_string(), |e| e.to_string_lossy().into_owned());
+    let file_stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| stem.clone());
+    let files: Vec<PathBuf> = programs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| if i == 0 { file.clone() } else { folder.join(format!("{file_stem} O{}.{ext}", p.number)) })
+        .collect();
+    let program_record = sheet::Program {
+        number: Some(number),
+        comment: (!programs.is_empty()).then(|| stem.clone()),
+        file: files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        post: (!programs.is_empty())
+            .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
+            .flatten(),
+    };
+    // Checked before anything is written: a sheet that can't be made writes nothing.
+    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
+    ensure_folder(CMD, &folder, r.path.is_none())?;
+    let mut lines = 0;
+    for (path, program) in files.iter().zip(&programs) {
+        write_file(path, program.text.as_bytes())?;
+        lines += program.text.lines().count();
+        if let Some(t) = program.hand_loaded_tool {
+            warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
+        }
+    }
+    // The pictures beside the programs, before the sheet that names them (George, 2026-12-06).
+    // A picture never stops the post: one that can't be drawn or written is a warning.
+    let mut pictures = super::manufacture_pictures::make_pictures(s, &setup, &file_stem, w.cancel);
+    for (name, bytes) in std::mem::take(&mut pictures.files) {
+        match write_file(&folder.join(&name), &bytes) {
+            Ok(()) => pictures.files.push((name, Vec::new())),
+            Err(e) => {
+                pictures.warnings.push(format!("The picture {name} was not written: {e}"));
+                pictures.drop_file(&name);
+            }
+        }
+    }
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    warnings.extend(built.warnings.iter().cloned());
+    // A picture left out is said on the sheet too, where the operator looks for it.
+    built.warnings.extend(pictures.warnings.iter().cloned());
+    warnings.extend(pictures.warnings);
+    // The machinist reading the sheet sees the same red lines first.
+    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
+    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
+    write_file(&sheet_path, json.as_bytes())?;
+    let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let out = PostResult {
+        setup: setup.id,
+        folder: folder.to_string_lossy().into_owned(),
+        program: written.first().cloned(),
+        programs: written,
+        sheet: sheet_path.to_string_lossy().into_owned(),
+        lines,
+        warnings,
+        held: false,
+        part_hits,
+        stock_hits,
+        unchecked,
+        alerts,
+    };
+    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+}
+
+fn job_value(job: &JobContext) -> Value {
+    json!({ "job": job, "title": job.title() })
+}
+
+fn job(s: &mut Session, _p: &Value) -> Result<Value> {
+    Ok(job_value(&s.cam_job))
+}
+
+/// The job from `cam.job.set`'s fields, checked by the same rules as the command line's options.
+pub(crate) fn job_from(cmd: &str, r: &JobSetParams) -> Result<JobContext> {
+    let mut args = Vec::new();
+    for (option, value) in [("--work-order", &r.work_order), ("--part", &r.part), ("--rev", &r.rev), ("--sheet-folder", &r.sheet_folder)] {
+        if let Some(v) = value {
+            args.push(format!("{option}={v}"));
+        }
+    }
+    if let Some(op) = r.op {
+        args.push(format!("--op={op}"));
+    }
+    let (job, rest) = sheet::take_job_args(args).map_err(|e| bad(cmd, e))?;
+    if !rest.is_empty() {
+        return Err(bad(cmd, "a job value could not be read"));
+    }
+    Ok(job)
+}
+
+fn job_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.job.set";
+    let r: JobSetParams = crate::schema::read(CMD, p)?;
+    s.cam_job = job_from(CMD, &r)?;
+    Ok(job_value(&s.cam_job))
+}
+
+/// `cam.simulate` or `cam.post` made off the window's thread, from a copy of the session (which
+/// shares the session's toolpaths and job): the part and stock checks are slow on a real part,
+/// and the window must never wait on them. Stopped, nothing is written: the person asked it to stop.
+pub struct OutputJob {
+    session: Session,
+    command: &'static str,
+    params: Value,
+}
+
+/// Starts `command` (`cam.simulate` or `cam.post`) with `params` for a worker thread: refused at
+/// once, like the command, when its parameters or setup are wrong.
+pub fn begin_output(s: &Session, command: &str, params: &Value) -> Result<OutputJob> {
+    let (command, setup) = match command {
+        "cam.simulate" => ("cam.simulate", crate::schema::read::<SimulateParams>("cam.simulate", params)?.setup),
+        "cam.post" => ("cam.post", crate::schema::read::<PostParams>("cam.post", params)?.setup),
+        other => return Err(bad(other, "only cam.simulate and cam.post run as a job")),
+    };
+    the_setup(command, s, &setup)?;
+    Ok(OutputJob { session: s.scratch(), command, params: params.clone() })
+}
+
+impl OutputJob {
+    /// The command it runs.
+    pub fn command(&self) -> &str {
+        self.command
+    }
+
+    /// Runs it, on any thread; `stop` is asked between pieces of work and `progress` told what
+    /// it is doing.
+    pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
+        let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        let w = Watch { cancel: &cancel, progress };
+        if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
+    }
+}
+
+/// What a running [`OutputJob`] is doing, for its progress line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputStep {
+    /// Making (or taking the session's) toolpaths.
+    Toolpaths,
+    /// Cutting the stock, the earlier setups' first.
+    Stock,
+    /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
+    /// fixtures.
+    Part { done: usize, of: usize, operation: String },
+}
+
+/// How a run is asked to stop and told what is happening.
+struct Watch<'a> {
+    cancel: &'a dyn Fn() -> bool,
+    progress: &'a dyn Fn(OutputStep),
+}
+
+impl Watch<'static> {
+    /// Never stopped, told nothing: the command run in place.
+    const NONE: Self = Watch { cancel: &|| false, progress: &|_| {} };
+}
+
+#[cfg(test)]
+#[path = "manufacture_output_tests.rs"]
+mod tests;

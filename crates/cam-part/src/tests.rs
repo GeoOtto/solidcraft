@@ -88,6 +88,7 @@ fn flat(d: f64) -> Tool {
         overall_length: 50.0,
         shaft_diameter: d,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -178,6 +179,27 @@ fn outside_the_value_is_never_above_the_true_distance() {
     assert!(n > 600);
 }
 
+/// Many points asked together give what each asked alone gives (one classification of the body
+/// for the batch instead of one a point), across two bodies, inside, outside, on a face and far.
+#[test]
+fn points_asked_together_measure_as_each_alone() {
+    let bar = cylinder(Vec3::new(100.0, 0.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap();
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(), bar]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..40 {
+        let t = f64::from(i) / 40.0;
+        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).sin(), 25.0 * (t * 5.0).cos()));
+    }
+    points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(25.0, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(108.0, 0.0, 5.0)]);
+    let together = part.signed_distances(&points).unwrap();
+    assert_eq!(together.len(), points.len());
+    for (p, got) in points.iter().zip(together) {
+        let alone = part.signed_distance(*p).unwrap();
+        assert!((got - alone).abs() < 1e-12, "{p:?}: {got} together, {alone} alone");
+    }
+    assert!(part.signed_distances(&[Vec3::new(f64::NAN, 0.0, 0.0)]).is_err());
+}
+
 /// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
 fn pass_at(y: f64, z: f64) -> Toolpath {
     let mut t = wall_pass(y);
@@ -236,4 +258,38 @@ fn a_box_reaching_into_a_corner_is_bounded_by_its_least_reach_and_never_above_th
         let d = part.signed_distance(Vec3::new(p[0], p[1], p[2])).unwrap();
         assert!(d < 0.0 && bound <= d + 1e-9, "{p:?}: {d} under the bound {bound}");
     }
+}
+
+#[test]
+fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_sim::check_part_on_cores;
+    // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
+    // raster lines: the kind of pass George's plate sat on in Simulate.
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
+    for k in 0..24 {
+        let y = 5.0 + 0.8 * k as f64;
+        let (a, b) = if k % 2 == 0 { (5.0, 45.0) } else { (45.0, 5.0) };
+        moves.push(m(MoveKind::Linear, [a, y, 20.0], 1000.0));
+        moves.push(m(MoveKind::Linear, [b, y, 20.0], 1000.0));
+    }
+    moves.push(m(MoveKind::Rapid, [5.0, 25.0, 30.0], 0.0));
+    let t = Toolpath { moves, ..wall_pass(0.0) };
+    let part = block();
+    let opts = PartCheckOptions { max_events: 50, ..PartCheckOptions::default() };
+    let timed = |cores: usize| {
+        let at = std::time::Instant::now();
+        let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), None, &opts, &|| false)).unwrap();
+        (r, at.elapsed())
+    };
+    let one = check_part(&t, &ball, Some(&part), None, &opts).unwrap();
+    assert!(one.events.is_empty() && !one.cancelled, "{one:?}");
+    let (r1, t1) = timed(1);
+    let (r4, t4) = timed(4);
+    assert_eq!(r1, one);
+    assert_eq!(r4, one);
+    // Seen, not asserted: a test never rests on the clock.
+    eprintln!("finishing pass part check: 1 core {t1:?}, 4 cores {t4:?}, {} cells", one.cells_searched);
 }

@@ -318,27 +318,41 @@ pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
 }
 
 /// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
-/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
-/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+/// bottom `height`, `width` wide at its root (where it meets the stock) and widening away from it
+/// at `angle`; its far face ([`solidcraft_cam_model::Tenon::far_width`]) must fit across the box,
+/// so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
 fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
-    length("stock.tenon.width", t.width)?;
-    length("stock.tenon.height", t.height)?;
-    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
-        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
-    }
-    if t.width <= 1e-9 {
-        return Err("`stock.tenon.width` must be above 0".into());
-    }
-    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+    check_tenon_sizes("stock.tenon", t)?;
+    if t.height > max[2] - min[2] {
         return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
     }
     let across = match t.along {
         solidcraft_cam_model::StockAxis::X => max[1] - min[1],
         solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
     };
-    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    let foot = t.far_width();
     if !(foot.is_finite() && foot <= across) {
         return Err("the dovetail tenon is wider at its foot than the stock across it".into());
+    }
+    Ok(())
+}
+
+/// A tenon's own sizes, wherever it is (`name` is the field it is under): a width and height
+/// above 0 and an angle from 0 up to a right angle.
+fn check_tenon_sizes(name: &str, t: &solidcraft_cam_model::Tenon) -> Result<(), Refusal> {
+    length(&format!("{name}.width"), t.width)?;
+    length(&format!("{name}.height"), t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err(format!("`{name}.angle` must be from 0 up to a right angle (radians)"));
+    }
+    if t.width <= 1e-9 {
+        return Err(format!("`{name}.width` must be above 0"));
+    }
+    if t.height <= 1e-9 {
+        return Err(format!("`{name}.height` must be above 0"));
+    }
+    if !t.far_width().is_finite() || t.far_width() > MAX_LENGTH {
+        return Err(format!("`{name}` is wider at its far face than {MAX_LENGTH} mm"));
     }
     Ok(())
 }
@@ -436,6 +450,9 @@ pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if is_manual_nc(op) {
+        return Err(format!("a Manual NC entry has no tool; tool {} can't be given to it", tool.id));
+    }
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
@@ -651,8 +668,58 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("depth", *depth)?;
             check_passes(passes)
         }
+        Strategy::DovetailFlanks { tenon, at, radial_stock, axial_stock, radial_passes, stepover, direction, passes } => {
+            check_tenon_sizes("tenon", tenon)?;
+            for v in at {
+                length("at", *v)?;
+            }
+            non_negative_length("radial_stock", *radial_stock)?;
+            non_negative_length("axial_stock", *axial_stock)?;
+            if *radial_passes == 0 || *radial_passes > 100 {
+                return Err("`radial_passes` must be from 1 to 100".into());
+            }
+            if *radial_passes > 1 {
+                positive_length("stepover", *stepover)?;
+            } else {
+                non_negative_length("stepover", *stepover)?;
+            }
+            if *direction == CutDirection::Both {
+                return Err("a dovetail flank is cut one way: `direction` is climb or conventional".into());
+            }
+            check_passes(passes)
+        }
         Strategy::Locked(l) => check_locked(l),
+        Strategy::ManualNc(m) => m.check(),
     }
+}
+
+/// Whether `op` is a Manual NC entry (in any kind, so a tilted one is found and refused).
+pub fn is_manual_nc(op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
+}
+
+/// What a Manual NC entry may not carry (plan "Manual NC"): it has no tool, no speeds or feeds,
+/// no coolant, no hand edits and no work plane.
+fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
+    if matches!(op.kind, OperationKind::Positional { .. }) {
+        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+    }
+    if !op.tool.trim().is_empty() || op.preset.is_some() {
+        return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
+    }
+    if op.spindle_rpm != 0.0 || op.cutting_feed != 0.0 || op.plunge_feed != 0.0 {
+        return Err("a Manual NC entry has no speeds or feeds: `spindle_rpm`, `cutting_feed` and `plunge_feed` must be 0".into());
+    }
+    if op.coolant != solidcraft_cam_model::Coolant::Off {
+        return Err("a Manual NC entry has no coolant: `coolant` must be off".into());
+    }
+    if op.compensation != solidcraft_cam_model::Compensation::Computer {
+        return Err("a Manual NC entry has no cutter compensation".into());
+    }
+    if !op.edits.is_empty() {
+        return Err("a Manual NC entry has nothing to edit: `edits` must be empty".into());
+    }
+    Ok(())
 }
 
 /// Most moves one imported (locked) toolpath holds.
@@ -792,6 +859,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if is_manual_nc(op) {
+        check_manual_op(op)?;
+    }
     check_edits(&op.edits)?;
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
@@ -1059,6 +1129,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             rate(name, v).map_err(|e| format!("tool {id}, preset {}: {e}", p.name))?;
         }
     }
+    if t.shaft.len() > 1000 {
+        return Err(format!("tool {id}: too many shaft segments"));
+    }
+    for s in &t.shaft {
+        for v in [s.height, s.lower_diameter, s.upper_diameter] {
+            non_negative_length("shaft segment", v).map_err(|e| format!("tool {id}: {e}"))?;
+        }
+    }
     if let Some(h) = &t.holder {
         if h.segments.len() > 1000 {
             return Err(format!("tool {id}: too many holder segments"));
@@ -1145,7 +1223,15 @@ mod tests {
     fn a_probe_operation_needs_a_probe_and_positive_settings() {
         use solidcraft_cam_model::{Probe, ProbeKind, Tool};
         let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
-            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false, update: Default::default() })
+            Strategy::Probe(Probe {
+                probe: ProbeKind::SurfaceZ,
+                target: vec![target.into()],
+                overtravel,
+                feed,
+                clearance,
+                from_stock: false,
+                update: Default::default(),
+            })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
         for bad in [
@@ -1201,6 +1287,58 @@ mod tests {
         let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+    }
+
+    /// Plan "Manual NC": no tool, no speeds, feeds, coolant, comp, edits or work plane.
+    #[test]
+    fn a_manual_nc_entry_carries_no_tool_and_no_cutting_settings() {
+        use solidcraft_cam_model::{ManualAction, ManualNc};
+        let manual = |action: ManualAction| -> Operation {
+            serde_json::from_value(serde_json::json!({
+                "id": "m", "name": "Stop", "tool": "", "preset": null, "spindle_rpm": 0.0, "cutting_feed": 0.0,
+                "plunge_feed": 0.0, "coolant": "off", "kind": OperationKind::ThreeAxis(Strategy::ManualNc(ManualNc { action })),
+                "suppressed": false
+            }))
+            .unwrap()
+        };
+        let stop = || manual(ManualAction::Stop { text: "flip part".into() });
+        assert!(check_operation(&mut stop()).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 2.0 })).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 0.0 })).is_err());
+        assert!(check_operation(&mut manual(ManualAction::PassThrough { lines: vec!["M30".into()] })).is_err());
+        let mut tooled = stop();
+        tooled.tool = "t".into();
+        assert!(check_operation(&mut tooled).is_err());
+        let mut fast = stop();
+        fast.spindle_rpm = 1000.0;
+        assert!(check_operation(&mut fast).is_err());
+        let mut wet = stop();
+        wet.coolant = solidcraft_cam_model::Coolant::Flood;
+        assert!(check_operation(&mut wet).is_err());
+        let mut comp = stop();
+        comp.compensation = solidcraft_cam_model::Compensation::Wear;
+        assert!(check_operation(&mut comp).is_err());
+        let mut tilted = stop();
+        tilted.kind = OperationKind::Positional {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            strategy: Strategy::ManualNc(ManualNc { action: ManualAction::OptionalStop }),
+        };
+        assert!(check_operation(&mut tilted).is_err());
+        assert!(
+            check_operation_tool(
+                &stop(),
+                &serde_json::from_value(serde_json::json!({
+                    "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "",
+                    "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null,
+                    "flute_length": 10.0, "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0,
+                    "shaft_diameter": 6.0, "flutes": 3, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1379,6 +1517,57 @@ mod tests {
         let deep = check_strategy(&scribe(&["3::SCRIBE-1"], -0.1)).unwrap_err();
         assert!(deep.contains("depth"), "{deep}");
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn a_dovetail_flanks_op_needs_a_tenon_one_direction_and_a_stepover_for_more_passes() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::Y };
+        let flanks = |tenon: Tenon, radial_passes: u32, stepover: f64, direction: CutDirection| Strategy::DovetailFlanks {
+            tenon,
+            at: [0.0, 0.0, -2.032],
+            radial_stock: 0.0,
+            axial_stock: 0.0,
+            radial_passes,
+            stepover,
+            direction,
+            passes: passes.clone(),
+        };
+        assert!(check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Climb)).is_ok());
+        assert!(check_strategy(&flanks(tenon, 3, 0.5, CutDirection::Conventional)).is_ok());
+        let both = check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Both)).unwrap_err();
+        assert!(both.contains("one way"), "{both}");
+        assert!(check_strategy(&flanks(tenon, 0, 0.0, CutDirection::Climb)).is_err());
+        assert!(check_strategy(&flanks(tenon, 2, 0.0, CutDirection::Climb)).is_err());
+        for bad in [
+            Tenon { width: 0.0, ..tenon },
+            Tenon { height: -1.0, ..tenon },
+            Tenon { angle: std::f64::consts::FRAC_PI_2, ..tenon },
+            Tenon { width: f64::NAN, ..tenon },
+        ] {
+            assert!(check_strategy(&flanks(bad, 1, 0.0, CutDirection::Climb)).is_err(), "{bad:?}");
+        }
+        let mut lost = flanks(tenon, 1, 0.0, CutDirection::Climb);
+        if let Strategy::DovetailFlanks { at, .. } = &mut lost {
+            at[0] = f64::INFINITY;
+        }
+        assert!(check_strategy(&lost).is_err());
     }
 
     #[test]

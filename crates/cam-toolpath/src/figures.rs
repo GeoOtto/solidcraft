@@ -129,6 +129,11 @@ pub fn figures(t: &Toolpath) -> Figures {
         match &m.kind {
             // A probe cycle is already its expanded lines (`followed`).
             MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
+            // A Manual NC entry moves nothing here; where the tool is after it is not known.
+            MoveKind::Manual { .. } => {
+                at = None;
+                continue;
+            }
             MoveKind::Rapid => {
                 if let Some(p) = at {
                     f.rapid_length += len(sub(m.to, p));
@@ -229,6 +234,10 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
     for (i, m) in followed(&t.moves) {
         match &m.kind {
             MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => continue,
+            MoveKind::Manual { .. } => {
+                at = None;
+                continue;
+            }
             MoveKind::Rapid | MoveKind::Linear | MoveKind::ProbeMove => {
                 if let Some(p) = at {
                     push(&mut out, i, matches!(m.kind, MoveKind::Rapid), m.feed, vec![p, m.to]);
