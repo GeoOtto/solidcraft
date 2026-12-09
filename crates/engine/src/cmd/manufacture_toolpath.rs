@@ -1067,7 +1067,11 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
-    let mfg = &s.doc.manufacture;
+    key_in(&s.doc.manufacture, op_id)
+}
+
+/// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
+fn key_in(mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -1713,6 +1717,61 @@ impl GenerateJob {
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
+}
+
+/// The program with an open form's unsaved operation in it: in place of the saved operation of
+/// that id in `setup`, or added at the end of `setup` when it is new. `None` when the setup is gone.
+fn with_draft(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &str, draft: &Operation) -> Option<solidcraft_doc::manufacture::Manufacture> {
+    let mut mfg = mfg.clone();
+    let su = mfg.setups.iter_mut().find(|su| su.id == setup)?;
+    match su.operations.iter_mut().find(|o| o.id == draft.id) {
+        Some(o) => *o = draft.clone(),
+        None => su.operations.push(draft.clone()),
+    }
+    Some(mfg)
+}
+
+/// Generation numbers for drafts' session copies, counted down from the top so they never match
+/// a design's revision: a draft's toolpath is never taken as current for the saved operation by
+/// the revision alone, only by its key.
+static DRAFT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Generate for an open operation form, before it is saved (George, 2026-12-09: "it should
+/// generate while you have the operation open. Not when saved."): the toolpath of `draft` (the
+/// form's operation as it stands, in `setup`) made off the window's thread like
+/// [`begin_generate`]. The design is never touched; the toolpath joins the session's toolpaths
+/// under the draft's key, so it shows through [`shown_draft`], and once OK saves the same values
+/// it is the operation's current toolpath without being made again.
+pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let mfg = with_draft(&s.doc.manufacture, setup, draft).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+    let state = s.world_state()?;
+    let mut session = s.scratch();
+    Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
+    session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
+    let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, dependents: false };
+    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
+}
+
+/// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
+/// the design: what the view draws for that operation while its form is open.
+pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
+    let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
+    let (key, setup_id) = key_in(&mfg, &draft.id)?;
+    let st = s.world_state().ok()?;
+    let kept = store();
+    let e = kept
+        .iter()
+        .rev()
+        .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies))?;
+    Some(ShownToolpath {
+        operation: e.operation.clone(),
+        setup: e.setup.clone(),
+        paths: e.paths.clone(),
+        axis: e.axis,
+        findings: e.findings.clone(),
+        generate_time_s: e.stats.generate_time_s,
+    })
 }
 
 fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
