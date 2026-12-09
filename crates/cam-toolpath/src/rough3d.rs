@@ -11,13 +11,13 @@
 //! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
 use solidcraft_cam_model::{Finding, FindingKind, Move};
-use solidcraft_cam_surface::{search::Surface, Stack, SurfaceError, verify::verify, waterline};
+use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::adaptive::{Area, Entry, FrontStyle, clear_level_reporting};
+use crate::adaptive::{Area, Entry, FrontStyle, clear_level_spread};
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Region2, Seg2, Stop, ToolpathError};
@@ -165,7 +165,7 @@ pub fn rough<K: Regions + Sync>(
     remaining: Option<&dyn Remaining>,
     surface_stop: solidcraft_cam_surface::Stop<'_>,
 ) -> Result<Roughed, Rough3dError> {
-    rough_spread(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, None)
+    rough_spread(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, None, None)
 }
 
 /// [`rough`], with the levels worked out at the same time where `spread` runs its jobs on
@@ -190,6 +190,7 @@ pub fn rough_spread<K: Regions + Sync>(
     remaining: Option<&dyn Remaining>,
     surface_stop: solidcraft_cam_surface::Stop<'_>,
     spread: Option<Spread<'_>>,
+    pieces: Option<crate::adaptive::Spread<'_>>,
 ) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
@@ -210,7 +211,7 @@ pub fn rough_spread<K: Regions + Sync>(
     // What a job on another thread is given: the flag without the progress report, which stays on
     // this thread.
     let flag = surface_stop.flag();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent };
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces };
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -323,6 +324,9 @@ struct Job<'a, K: Regions + Sync> {
     feeds: &'a Feeds,
     remaining: Option<&'a dyn Remaining>,
     extent: ([f64; 2], [f64; 2]),
+    /// How a level's separate pieces are planned at the same time (see
+    /// [`crate::adaptive::clear_level_spread`]); `None`, one after another.
+    pieces: Option<crate::adaptive::Spread<'a>>,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -338,7 +342,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi) } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
@@ -429,7 +433,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // share shown holds still until it passes where the first got to.
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
-            match clear_level_reporting(
+            match clear_level_spread(
                 kernel,
                 Area::ToolCentre(&area),
                 material.as_deref(),
@@ -441,6 +445,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 s.style,
                 stop,
                 &clearing,
+                pieces,
             ) {
                 Ok((moves, findings)) => {
                     // Every move of the level is proved before it is kept (George: avoided faces

@@ -504,7 +504,8 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
     let heard = std::cell::RefCell::new(Vec::new());
     let report = |f: f64| heard.borrow_mut().push(f);
     let all =
-        rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads)).unwrap();
+        rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads), None)
+            .unwrap();
     assert!(one.moves.len() > 100);
     assert_eq!(one, all);
     let heard = heard.into_inner();
@@ -517,13 +518,13 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
         let ring = Ring::new(20.0, 28.0, bottom, top);
         let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER).unwrap();
         let ring = Ring::new(20.0, 28.0, bottom, top);
-        let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER, Some(&on_threads)).unwrap();
+        let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER, Some(&on_threads), None).unwrap();
         assert_eq!(one, all, "material from {bottom} to {top}");
     }
 
     // A stop set before it starts ends it, at once or from inside a level.
     let flag = AtomicBool::new(true);
-    let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads));
+    let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads), None);
     assert!(stopped.is_err());
 }
 
@@ -555,7 +556,8 @@ fn big_plate_timing() {
         style: FrontStyle::Sharp,
     };
     let t0 = std::time::Instant::now();
-    let all = rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads)).unwrap();
+    let all =
+        rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads), None).unwrap();
     eprintln!("at once: {:.1} s, {} moves, {} findings", t0.elapsed().as_secs_f64(), all.moves.len(), all.findings.len());
     let t0 = std::time::Instant::now();
     let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();

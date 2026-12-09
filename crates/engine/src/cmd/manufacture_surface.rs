@@ -55,6 +55,14 @@ fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync), 
     solidcraft_kernel::map_on_threads_watched(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)), wait)
 }
 
+/// A level's separate pieces planned at the same time, on the kernel's threads (their clearing
+/// calls the kernel), with the cores [`levels_at_once`] left to each level (George, 2026-12-08:
+/// his plate's 3D Adaptive used a third of his PC).
+fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    let items: Vec<usize> = (0..n).collect();
+    solidcraft_kernel::map_on_threads(&items, solidcraft_cam_par::threads().max(1), |&i| job(i));
+}
+
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
@@ -194,7 +202,7 @@ fn make_3d(
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
+            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once), Some(&pieces_at_once))
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
