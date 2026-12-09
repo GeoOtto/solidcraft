@@ -117,6 +117,11 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
             at = Some(r_point);
             continue;
         }
+        // A Manual NC entry moves nothing; where the tool is after it is not known.
+        if matches!(mv.kind, MoveKind::Manual { .. }) {
+            at = None;
+            continue;
+        }
         // A probe cycle: its expanded path (cam-model `Move::probe_path`), each touch to its full
         // overtravel. A cycle whose values cannot make one is skipped, like any unreadable move.
         if let Some(path) = mv.probe_path() {
@@ -180,7 +185,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
         }
         at = Some(mv.to);
     }
