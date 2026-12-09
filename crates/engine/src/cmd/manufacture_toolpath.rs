@@ -966,6 +966,9 @@ fn strategy_toolpath(
     tool: &Tool,
     frame: &Frame,
 ) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
+    // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
+    // planned on the kernel's threads at once. Told once; later calls do nothing.
+    solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
     let op_id = op.id.as_str();
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
@@ -999,12 +1002,7 @@ fn strategy_toolpath(
                     }
                     None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
-                _ => {
-                    // A 2D adaptive level's separate pockets are planned on the kernel's threads at
-                    // once (told once; later calls do nothing).
-                    solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
-                    solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?
-                }
+                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
             };
             Ok((Arc::new(raw), used, None))
         }
