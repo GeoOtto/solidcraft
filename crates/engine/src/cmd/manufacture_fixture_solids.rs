@@ -194,6 +194,7 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             min_grip,
             dovetail,
             configs: _,
+            datums: _,
             proshop: _,
         } = def.clone();
         (id, kind, model, parts, slide, jaw_sets, seat, mounts, stations, min_grip, dovetail)
