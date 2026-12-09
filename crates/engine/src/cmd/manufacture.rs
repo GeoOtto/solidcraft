@@ -434,7 +434,7 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
 /// The stock `around` asks for, with the rule the setup keeps.
 fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
-    let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
+    let (tenon, blank) = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
     let rule = match shape {
         StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to },
         StockShape::Cylinder | StockShape::Tube => model::StockRule::RelativeCylinder { side, top, bottom, round_to },
@@ -446,25 +446,51 @@ fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: St
         (_, Some(_)) => return Err(bad(cmd, "`stock_around.inner_diameter` is only for a tube")),
         (_, None) => None,
     };
-    let stock =
+    let mut stock =
         rule.stock_around(part_bounds(cmd, s, wcs, bodies)?, inner, tenon).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
+    tenon_width_from_stock(&mut stock, blank);
     mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("the part bodies make no stock: {e}")))?;
     Ok((stock, rule))
 }
 
-/// A dovetail blank's tenon from `field.tenon`, only on a box.
-fn read_tenon(cmd: &str, field: &str, shape: StockShape, v: Option<&Value>) -> Result<Option<model::Tenon>> {
+/// The share of the stock across a tenon that a tenon with no width given takes (George,
+/// 2026-12-09: "a dovetail should by default be 2/3 of the stock in that direction").
+pub(crate) const TENON_DEFAULT_SHARE: f64 = 2.0 / 3.0;
+
+/// A dovetail blank's tenon from `field.tenon`, only on a box, and whether its width was left out
+/// (or null), so it is still to be set from the stock by [`tenon_width_from_stock`].
+fn read_tenon(cmd: &str, field: &str, shape: StockShape, v: Option<&Value>) -> Result<(Option<model::Tenon>, bool)> {
     match v {
-        None => Ok(None),
+        None => Ok((None, false)),
         Some(_) if shape != StockShape::Box => Err(bad(cmd, format!("`{field}.tenon` is only for a box"))),
-        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(cmd, format!("`{field}.tenon`: {e}"))),
+        Some(v) => {
+            let blank = v.is_object() && v.get("width").is_none_or(Value::is_null);
+            let mut v = v.clone();
+            if blank {
+                // A stand-in until the stock's size is known.
+                v["width"] = json!(0.0);
+            }
+            let tenon = serde_json::from_value(v).map_err(|e| bad(cmd, format!("`{field}.tenon`: {e}")))?;
+            Ok((Some(tenon), blank))
+        }
+    }
+}
+
+/// Gives a tenon whose width was left out [`TENON_DEFAULT_SHARE`] of the box across it.
+fn tenon_width_from_stock(stock: &mut Stock, blank: bool) {
+    if let (true, Stock::Box { min, max, tenon: Some(t) }) = (blank, stock) {
+        let across = match t.along {
+            model::StockAxis::X => 1,
+            model::StockAxis::Y => 0,
+        };
+        t.width = (max[across] - min[across]) * TENON_DEFAULT_SHARE;
     }
 }
 
 /// The stock `fixed` asks for, centred on the part bodies.
 fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: StockFixed) -> Result<Stock> {
     let StockFixed { shape, size, diameter, length, inner_diameter, top, ref tenon } = fixed;
-    let tenon = read_tenon(cmd, "stock_fixed", shape, tenon.as_ref())?;
+    let (tenon, blank) = read_tenon(cmd, "stock_fixed", shape, tenon.as_ref())?;
     let wrong = |what: &str| {
         bad(
             cmd,
@@ -483,7 +509,7 @@ fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: Stoc
     }
     let (min, max) = part_bounds(cmd, s, wcs, bodies)?;
     let (cx, cy, z_max) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2] + top);
-    let stock = match shape {
+    let mut stock = match shape {
         StockShape::Box => {
             if diameter.is_some() || length.is_some() || inner_diameter.is_some() {
                 return Err(wrong("diameter, length and inner_diameter"));
@@ -508,6 +534,7 @@ fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: Stoc
             }
         }
     };
+    tenon_width_from_stock(&mut stock, blank);
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     Ok(stock)
 }

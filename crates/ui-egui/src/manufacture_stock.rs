@@ -486,13 +486,19 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
     }
 }
 
-/// A dovetail blank's tenon parameter: lengths in mm, the angle in radians.
+/// A dovetail blank's tenon parameter: lengths in mm, the angle in radians; no width when the
+/// width box is blank.
 fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
     let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
     let angle =
         if f.tenon_angle.trim().is_empty() { 0.0 } else { length_input::eval(doc, &f.tenon_angle, Kind::Angle).map_err(|e| e.to_string())? };
     let along = if f.tenon_along == 1 { "y" } else { "x" };
-    Ok(json!({ "width": mm(&f.tenon_width)?, "height": mm(&f.tenon_height)?, "angle": angle, "along": along }))
+    let mut t = json!({ "height": mm(&f.tenon_height)?, "angle": angle, "along": along });
+    // Left blank, the engine makes it 2/3 of the stock across the tenon.
+    if !f.tenon_width.trim().is_empty() {
+        t["width"] = json!(mm(&f.tenon_width)?);
+    }
+    Ok(t)
 }
 
 /// A number without trailing zeros.
@@ -506,6 +512,9 @@ fn trim_number(v: f64) -> String {
 fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
     ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
     ui_kit::expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width);
+    if f.tenon_width.trim().is_empty() {
+        ui_kit::text(ui, tr!("ui.cam.tenon_width_blank"), ui_kit::Text::Note("cam_tenon_width_blank"));
+    }
     ui_kit::expr_row(ui, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
     ui_kit::expr_row(ui, tr!("ui.cam.tenon_angle"), &mut f.tenon_angle);
     let along = [tr!("ui.cam.along_x").to_string(), tr!("ui.cam.along_y").to_string()];
