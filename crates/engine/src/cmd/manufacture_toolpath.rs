@@ -1334,7 +1334,11 @@ fn toolpath_made(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
                 let mut toolpath = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
-                    _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                    _ => {
+                        // A 2D adaptive level's separate pockets are planned on the kernel's threads at once.
+                        solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
+                        solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?
+                    }
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 toolpath.findings.extend(picks);
@@ -1804,6 +1808,15 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
     Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
+}
+
+/// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate
+/// pieces: `solidcraft_cam_toolpath::adaptive::use_spreader`). Each job writes its own answer, so
+/// the toolpath is the same on any number of cores.
+fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    let items: Vec<usize> = (0..n).collect();
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    solidcraft_kernel::map_on_threads(&items, threads, |&i| job(i));
 }
 
 #[cfg(test)]

@@ -188,7 +188,7 @@ pub fn plan_with<K: Regions>(
         None => HELIX_RADII.iter().map(|f| f * r).collect(),
     };
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {}, None)
+    plan_centres(kernel, l0, r, ae, &radii, style, stop, &|_| {}, spreader())
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
@@ -197,6 +197,24 @@ pub fn plan_with<K: Regions>(
 /// in the engine), never plain ones; a job that panics is simply left unrun. Each job writes its
 /// own answer, so which thread ran it never shows: the toolpath is the same on any core count.
 pub type Spread<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
+/// How the application runs jobs on the kernel's own threads ([`Spread`]), told once with
+/// [`use_spreader`]; until then (and in tests that never tell it) each level's pieces are
+/// planned one after another. The toolpath is the same either way.
+static SPREADER: std::sync::OnceLock<fn(usize, &(dyn Fn(usize) + Sync))> = std::sync::OnceLock::new();
+
+/// Tells this crate how to run a level's separate pieces at the same time in [`plan_with`] and
+/// [`adaptive_with`] (the 2D adaptive operation): `run(n, job)` runs `job(0..n)` on the kernel's
+/// own threads (`solidcraft_kernel::map_on_threads` in the engine) and returns once all have run.
+/// The first call wins; later ones are ignored.
+pub fn use_spreader(run: fn(usize, &(dyn Fn(usize) + Sync))) {
+    let _ = SPREADER.set(run);
+}
+
+/// The spreader told with [`use_spreader`], if any.
+fn spreader() -> Option<Spread<'static>> {
+    SPREADER.get().map(|run| run as Spread<'static>)
+}
 
 /// `job(i)` for each `i` in `0..n`, in order, through `spread` when given (else here, one after
 /// another): the answers in order, an error for a job that was lost (it panicked).
@@ -1032,27 +1050,12 @@ pub fn adaptive_with<K: Regions>(
     };
     let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
     let levels = depth_levels(passes)?;
-    cut_plan(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop)
+    cut_plan_spread(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop, spreader())
 }
 
 /// The moves that cut `plan` at each of `levels` (from `passes.top` down), and its findings at
-/// the lowest, with the engagement measured against `material`.
-#[allow(clippy::too_many_arguments)]
-fn cut_plan<K: Regions>(
-    kernel: &K,
-    plan: &Plan,
-    material: &[Region2],
-    cutter: Cutter,
-    passes: &Passes,
-    levels: &[f64],
-    ae: f64,
-    feeds: &Feeds,
-    stop: Stop,
-) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    cut_plan_spread(kernel, plan, material, cutter, passes, levels, ae, feeds, stop, None)
-}
-
-/// [`cut_plan`], each piece's engagement measured as a job of `spread` (they are independent).
+/// the lowest, with the engagement measured against `material`; each piece's engagement
+/// measured as a job of `spread` when given (they are independent).
 #[allow(clippy::too_many_arguments)]
 fn cut_plan_spread<K: Regions>(
     kernel: &K,
