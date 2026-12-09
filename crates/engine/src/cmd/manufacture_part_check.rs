@@ -135,6 +135,14 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Locked(_) => None,
         }
     }
+    // Its stock to leave is its own, not its passes' (Verify Vera on the plan "Dovetail pre-op
+    // OP 40"): the flanks are left `radial_stock` off and the floor `axial_stock` up.
+    if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, .. })
+    | OperationKind::Positional { strategy: Strategy::DovetailFlanks { radial_stock, axial_stock, .. }, .. } = &op.kind
+    {
+        let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
+        return (finite(*radial_stock), finite(*axial_stock));
+    }
     let passes = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => strategy_passes(st),
         OperationKind::MultiAxis(MultiAxisStrategy::Swarf { passes, .. }) => Some(passes),

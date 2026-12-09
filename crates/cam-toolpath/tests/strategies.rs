@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind,
+    Passes, Setup, Side, Stock, StockAxis, Strategy, Tenon, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1773,4 +1773,152 @@ fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
     p.feed_height = Some(2.54);
     let s = Strategy::Pocket2d { faces: vec![], passes: p };
     assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+}
+
+// Dovetail flanks (plan "Dovetail pre-op OP 40"). The blank is 100 x 50 mm, its top at Z 0; the
+// tenon runs along X, 25.4 mm wide at its root on the step floor at Z -2.032 and 2.032 mm tall,
+// with 45° flanks, so it is 25.4 + 2 x 2.032 = 29.464 mm wide at its top.
+
+const DT_FLOOR: f64 = -2.032;
+
+fn dovetail_tool() -> Tool {
+    // The shop's 1/4" "DT .25 90 Deg": 45° a side, a 0.080" cone (2.032 mm) and the neck the
+    // cone ends at.
+    let d = 6.35;
+    let cone = 2.032;
+    Tool {
+        kind: ToolKind::DovetailMill,
+        diameter: d,
+        taper_angle: Some(std::f64::consts::FRAC_PI_4),
+        flute_length: cone,
+        neck_diameter: Some(d - 2.0 * cone),
+        ..tool()
+    }
+}
+
+fn dovetail_setup() -> Setup {
+    Setup { stock: Stock::Box { min: [0.0, -25.0, -20.0], max: [100.0, 25.0, 0.0], tenon: None }, ..setup() }
+}
+
+fn flanks_op(radial_passes: u32, stepover: f64, direction: CutDirection) -> Operation {
+    let mut p = passes(0.0, DT_FLOOR, 5.0, 1.0);
+    p.retract_height = 2.0;
+    p.clearance_height = 10.0;
+    op(Strategy::DovetailFlanks {
+        tenon: Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X },
+        at: [50.0, 0.0, DT_FLOOR],
+        radial_stock: 0.0,
+        axial_stock: 0.0,
+        radial_passes,
+        stepover,
+        direction,
+        passes: p,
+    })
+}
+
+/// The cutting runs: (from, to) of every feed move that stays at one height.
+fn flat_runs(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
+    moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && (w[0].to[2] - w[1].to[2]).abs() < 1e-12).map(|w| (w[0].to, w[1].to)).collect()
+}
+
+#[test]
+fn dovetail_flanks_run_along_the_tenon_at_the_tip_and_never_go_down_or_up_under_the_overhang() {
+    let tp = generate(&K, &dovetail_setup(), &flanks_op(1, 0.0, CutDirection::Climb), &dovetail_tool(), &Geometry::default()).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let runs = flat_runs(&tp.moves);
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    // The tip centre is width / 2 + D / 2 out from the middle line: 12.7 + 3.175 = 15.875.
+    let r = 6.35 / 2.0;
+    for (a, b) in &runs {
+        assert!((a[2] - DT_FLOOR).abs() < 1e-12 && (b[2] - DT_FLOOR).abs() < 1e-12);
+        assert!((a[1].abs() - 15.875).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-12, "{a:?} {b:?}");
+        // From beyond one end of the stock to beyond the other, the whole tool clear of it.
+        let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+        assert!(lo <= -r - 1.0 && hi >= 100.0 + r + 1.0, "{a:?} {b:?}");
+    }
+    // Climb with the spindle clockwise keeps the flank on the tool's right: the flank on -Y
+    // (across = -Y for a tenon along X) is cut going -X, the one on +Y going +X.
+    for (a, b) in &runs {
+        assert_eq!(a[1] > 0.0, b[0] > a[0], "{a:?} {b:?}");
+    }
+    // Every move that changes height happens past the stock's ends, the tool's whole width out:
+    // nothing goes down or up while under the overhang (or over the stock).
+    let mut at = tp.moves[0].to;
+    for m in &tp.moves[1..] {
+        if (m.to[2] - at[2]).abs() > 1e-12 {
+            assert!((m.to[0] - at[0]).abs() < 1e-12 && (m.to[1] - at[1]).abs() < 1e-12, "a height change moves sideways: {at:?} -> {m:?}");
+            assert!(m.to[0] <= -r - 1.0 || m.to[0] >= 100.0 + r + 1.0, "height change over the stock: {at:?} -> {m:?}");
+        }
+        // Sideways moves over the stock are at the floor (cutting) or above the stock's top.
+        if m.to[0] > -r && m.to[0] < 100.0 + r || at[0] > -r && at[0] < 100.0 + r {
+            assert!((m.to[2] - DT_FLOOR).abs() < 1e-12 || m.to[2] >= 0.0, "{at:?} -> {m:?}");
+        }
+        at = m.to;
+    }
+    // Conventional turns both runs round.
+    let conv = generate(&K, &dovetail_setup(), &flanks_op(1, 0.0, CutDirection::Conventional), &dovetail_tool(), &Geometry::default()).unwrap();
+    for (a, b) in flat_runs(&conv.moves) {
+        assert_eq!(a[1] > 0.0, b[0] < a[0], "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn dovetail_radial_passes_come_in_from_outside_one_stepover_apart_with_the_stock_left() {
+    let mut o = flanks_op(3, 1.27, CutDirection::Climb);
+    if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { radial_stock, axial_stock, .. }) = &mut o.kind {
+        *radial_stock = 0.356;
+        *axial_stock = 0.1;
+    }
+    let tp = generate(&K, &dovetail_setup(), &o, &dovetail_tool(), &Geometry::default()).unwrap();
+    let runs = flat_runs(&tp.moves);
+    let last = 12.7 + 3.175 + 0.356;
+    let want = [last + 2.0 * 1.27, last + 1.27, last];
+    let side: Vec<f64> = runs.iter().filter(|(a, _)| a[1] < 0.0).map(|(a, _)| -a[1]).collect();
+    let other: Vec<f64> = runs.iter().filter(|(a, _)| a[1] > 0.0).map(|(a, _)| a[1]).collect();
+    for got in [side, other] {
+        assert_eq!(got.len(), 3);
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{got:?}");
+        }
+    }
+    assert!(runs.iter().all(|(a, _)| (a[2] - (DT_FLOOR + 0.1)).abs() < 1e-12));
+}
+
+#[test]
+fn dovetail_flanks_say_what_is_wrong_and_cut_what_is_safe() {
+    let made = |o: &Operation, t: &Tool| generate(&K, &dovetail_setup(), o, t, &Geometry::default()).unwrap();
+    let red = |tp: &solidcraft_cam_model::Toolpath| {
+        tp.moves.is_empty() && tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotGenerated { .. }) && f.kind.holds_post())
+    };
+    let notes = |tp: &solidcraft_cam_model::Toolpath| tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::Note { .. })).count();
+    // Not a dovetail cutter, or control compensation: nothing cut, in red.
+    assert!(red(&made(&flanks_op(1, 0.0, CutDirection::Climb), &tool())));
+    let mut control = flanks_op(1, 0.0, CutDirection::Climb);
+    control.compensation = Compensation::Control;
+    assert!(red(&made(&control, &dovetail_tool())));
+    // A cone shorter than the tenon whose neck reaches the top edge: the flank would be hit.
+    let short = Tool { flute_length: 1.5, neck_diameter: Some(6.35 - 3.0), ..dovetail_tool() };
+    assert!(red(&made(&flanks_op(1, 0.0, CutDirection::Climb), &short)));
+    // The same cone on a thin neck that clears the top edge: cut, the top left uncut and said.
+    let thin = Tool { flute_length: 1.5, neck_diameter: Some(1.0), ..dovetail_tool() };
+    let tp = made(&flanks_op(1, 0.0, CutDirection::Climb), &thin);
+    assert_eq!((flat_runs(&tp.moves).len(), notes(&tp)), (2, 1), "{:?}", tp.findings);
+    // A 40° cutter on a 45° tenon: cut, with a warning.
+    let steep = Tool { taper_angle: Some(40f64.to_radians()), ..dovetail_tool() };
+    let tp = made(&flanks_op(1, 0.0, CutDirection::Climb), &steep);
+    assert_eq!((flat_runs(&tp.moves).len(), notes(&tp)), (2, 1), "{:?}", tp.findings);
+    // A tenon whose top is not the stock's top, and one wider than the stock: cut, with warnings.
+    let mut low = flanks_op(1, 0.0, CutDirection::Climb);
+    let mut wide = flanks_op(1, 0.0, CutDirection::Climb);
+    if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { at, .. }) = &mut low.kind {
+        at[2] -= 1.0;
+    }
+    if let OperationKind::ThreeAxis(Strategy::DovetailFlanks { tenon, .. }) = &mut wide.kind {
+        tenon.width = 60.0;
+    }
+    for o in [&low, &wide] {
+        let tp = made(o, &dovetail_tool());
+        assert_eq!((flat_runs(&tp.moves).len(), notes(&tp)), (2, 1), "{:?}", tp.findings);
+        assert!(!tp.findings.iter().any(|f| f.kind.holds_post()));
+    }
 }
