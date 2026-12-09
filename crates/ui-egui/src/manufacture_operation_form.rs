@@ -1542,7 +1542,6 @@ impl OperationForm {
     /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
     /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
     /// key; a new one is `draft`. Nothing is written to the design.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
     pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
         let mut form = self.clone();
         // A depth or size warning that asks again on Save doesn't stop the preview.

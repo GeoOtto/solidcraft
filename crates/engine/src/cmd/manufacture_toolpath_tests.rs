@@ -148,6 +148,42 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
 }
 
 #[test]
+fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // The form changes the feed: nothing made for it yet.
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1200.0;
+    assert!(shown_draft(&s, &setup, &draft).is_none());
+    let revision = s.doc_revision();
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    // Shown for the form; the design and the saved operation's toolpath are untouched.
+    assert!(shown_draft(&s, &setup, &draft).is_some_and(|t| t.operation == op && !t.paths.is_empty()));
+    assert_eq!(s.doc_revision(), revision);
+    assert!(shown_toolpaths(&s).is_empty(), "the saved operation is not made by its draft");
+    assert!(shown_draft(&s, &setup, &saved).is_none());
+    // OK saves the same values: the draft's toolpath is the operation's, not made again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
+    // A new operation's draft (id "draft") is made the same way, and the design has no such operation.
+    let mut new = draft.clone();
+    new.id = "draft".into();
+    new.name = String::new();
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    assert!(shown_draft(&s, &setup, &new).is_some());
+    assert!(s.doc.manufacture.find_operation("draft").is_none());
+    // A stopped draft keeps nothing.
+    new.cutting_feed = 900.0;
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(done.stopped, vec!["draft".to_string()]);
+    assert!(shown_draft(&s, &setup, &new).is_none());
+}
+
+#[test]
 fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
     let (mut s, setup) = plate();
     let hole = hole_face(&s);

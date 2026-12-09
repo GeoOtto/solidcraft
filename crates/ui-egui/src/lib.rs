@@ -193,6 +193,7 @@ pub mod manufacture_feeds;
 mod manufacture_fixture_library;
 mod manufacture_fixture_view;
 mod manufacture_generate;
+mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
