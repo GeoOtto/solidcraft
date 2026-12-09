@@ -370,7 +370,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     use solidcraft_cam_model::pre_op_findings;
     let tenon = Tenon { width: 20.0, height: 5.0, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
     // Held tenon down; OP 40 turned over (Z down, X the same), tenon up.
-    let mut held = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [100.0, 50.0, 0.0], tenon: Some(tenon.clone()) }, vec![]);
+    let mut held = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [100.0, 50.0, 0.0], tenon: Some(tenon) }, vec![]);
     held.id = "op50".into();
     held.name = "OP 50".into();
     held.made_by = Some("op40".into());
@@ -378,7 +378,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     pre.id = "op40".into();
     pre.name = "OP 40".into();
     pre.wcs.z_axis = [0.0, 0.0, -1.0];
-    pre.operations = vec![dovetail_flanks(tenon.clone())];
+    pre.operations = vec![dovetail_flanks(tenon)];
     let all = vec![pre.clone(), held.clone()];
     assert!(pre_op_findings(&all, &held).is_empty());
     assert!(pre_op_findings(&all, &pre).is_empty());
@@ -386,7 +386,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     assert!(serde_json::to_string(&held).unwrap().contains(r#""made_by":"op40""#));
     assert!(!serde_json::to_string(&pre).unwrap().contains("made_by"));
     // A wider tenon in OP 40 and a shorter blank: both setups say so.
-    let mut wide = tenon.clone();
+    let mut wide = tenon;
     wide.width = 22.0;
     let mut pre2 = pre.clone();
     pre2.operations = vec![dovetail_flanks(wide)];
@@ -396,7 +396,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     assert_eq!(on_held, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "blank size, tenon width".into() }]);
     assert_eq!(pre_op_findings(&all, &pre2), vec![SetupFinding::PreOpDiffers { other: "OP 50".into(), what: "blank size, tenon width".into() }]);
     // A tenon turned across: its direction differs.
-    let mut turned = tenon.clone();
+    let mut turned = tenon;
     turned.along = StockAxis::Y;
     let mut pre3 = pre.clone();
     pre3.operations = vec![dovetail_flanks(turned)];
