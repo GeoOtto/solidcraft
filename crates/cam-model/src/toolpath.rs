@@ -145,6 +145,12 @@ pub enum FindingKind {
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
     /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
+    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
+    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
+    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
+    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
+    NotGenerated { why: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -179,6 +185,7 @@ impl FindingKind {
             | Self::LockedModelChanged { .. }
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
+            | Self::NotGenerated { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
