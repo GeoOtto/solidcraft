@@ -1,6 +1,6 @@
 //! The Fixture section: its rows make the fixtures' setups in mm, a saved setup keeps its name
 //! only while it is left as saved, an edit sends the workholding only when it changed, and a new
-//! setup starts with the library's default fixture.
+//! setup starts with no fixture, its Add list on the library's default.
 
 use serde_json::json;
 use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, ModelRef, PartRole, Seat, Slide};
@@ -111,7 +111,7 @@ fn library_with_a_vise(dir: &std::path::Path) {
 }
 
 #[test]
-fn a_new_setup_starts_in_the_librarys_default_fixture() {
+fn a_new_setup_starts_with_no_fixture_and_the_add_list_on_the_librarys_default() {
     let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-form-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -123,7 +123,11 @@ fn a_new_setup_starts_in_the_librarys_default_fixture() {
     let mut f = new_fields();
     refresh(&mut h.app, &mut f);
     assert_eq!(f.library_note, None);
-    assert_eq!(f.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
+    assert!(f.uses.is_empty(), "no vise until one is picked: {:?}", f.uses);
+    assert_eq!(f.library.get(f.add).map(|d| d.id.as_str()), Some("kurt6"), "Add starts on the default");
+    // Picked, it goes in the setup.
+    let def = f.library[f.add].clone();
+    f.uses.push(fresh_use(&h.app.session.doc, &def));
     let mut p = json!({});
     p["workholding"] = workholding_param(&h.app.session.doc, &f).unwrap().unwrap();
     h.app.run("cam.setup.create", p).unwrap();

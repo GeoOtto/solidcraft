@@ -63,7 +63,8 @@ pub struct WorkholdingFields {
     pub folder: String,
     /// The library has been read (on the form's first frame, and again when the folder changes).
     pub read: bool,
-    /// A new setup: the first read puts the library's default fixture in it.
+    /// Puts the library's default fixture in on the first read. New setups leave it off (they start
+    /// with no fixture).
     pub start_with_default: bool,
     pub library: Vec<FixtureDef>,
     pub default_fixture: Option<String>,
@@ -198,10 +199,11 @@ fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
     }
 }
 
-/// Fields for a new setup. Its first frame reads the library and puts in the library's default
-/// fixture, in its first saved setup.
+/// Fields for a new setup: no fixture until one is picked (George 2026-12-09: "I don't like the
+/// setups having the Kurt vise in there by default"). The library's default fixture is only the
+/// one the Add list starts on; a template the user picks brings its own fixtures.
 pub fn new_fields() -> WorkholdingFields {
-    WorkholdingFields { start_with_default: true, ..WorkholdingFields::default() }
+    WorkholdingFields::default()
 }
 
 /// Fields showing setup `s` (the program's JSON) as it was made.
