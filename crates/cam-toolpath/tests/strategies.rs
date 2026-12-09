@@ -2064,7 +2064,7 @@ fn stay_down_links_cut_lifts_keep_the_tool_in_cut_material_and_never_slow_a_cycl
         let (l, m) = lifts_and_minutes(&moves, 5.0);
         let mut pp = passes(0.0, -6.0, 3.0, 4.0);
         pp.ramp_angle = Some(3f64.to_radians());
-        let pm = pocket::pocket(&K, &floor, Cutter { radius: 5.0 }, &pp, &feeds(), Stop::NEVER).unwrap();
+        let pm = pocket::pocket(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, &pp, &feeds(), Stop::NEVER).unwrap();
         let (pl, pmin) = lifts_and_minutes(&pm, pp.retract_height);
         eprintln!("{name}: adaptive lifts {a_lifts} -> {l}, min {a_min:.4} -> {m:.4}; pocket lifts {p_lifts} -> {pl}, min {p_min:.4} -> {pmin:.4}");
         assert!(l <= a_lifts && m <= a_min + 1e-4, "{name} adaptive");
@@ -2183,7 +2183,7 @@ fn no_stay_down_link_buries_the_tool_in_uncut_stock() {
     let mut bad = Vec::new();
     for (r, stepover, ae) in [(5.0, 4.0, 1.0), (3.0, 2.5, 1.0), (2.0, 1.5, 0.8)] {
         for (name, floor) in reference_floors() {
-            let cutter = Cutter { radius: r };
+            let cutter = Cutter { radius: r, centre_cutting: None };
             let mut p = passes(0.0, -6.0, 3.0, stepover);
             p.ramp_angle = Some(3f64.to_radians());
             let pm = pocket::pocket(&K, &floor, cutter, &p, &feeds(), Stop::NEVER).unwrap();
