@@ -264,6 +264,11 @@ const BLOCK_WORDS: &[&str] = &[
     "NAME",
     "SIGNATURE",
     "COMMENTS",
+    "ECN",
+    "NEXT",
+    "ASSY",
+    "USED",
+    "APPLICATION",
 ];
 /// How many block words one corner needs before its block is taken as found.
 const BLOCK_WORDS_NEEDED: usize = 4;
@@ -282,7 +287,7 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
     let mut corners: [(usize, [[f64; 2]; 2]); 4] = [(0, [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]]); 4];
     for s in &page.spans {
         let words = s.text.to_uppercase();
-        let hits = words.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|t| BLOCK_WORDS.contains(t)).count();
+        let hits = words.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|t| BLOCK_WORDS.contains(&t.trim_end_matches('.'))).count();
         if hits == 0 {
             continue;
         }
@@ -578,7 +583,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     };
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;
-        c.defaults = texts.iter().filter_map(|t| default_tolerance(t)).collect();
+        c.defaults = texts.iter().flat_map(|t| default_tolerances(t)).collect();
         return c;
     }
     // A sentence (a general note) reads as a note whatever numbers are in it.
@@ -770,17 +775,39 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     c
 }
 
-/// "THREE PLACE DECIMAL: .005", "TWO PL. DEC. ± .010", "FRACTIONAL ± 1/16", "ANGULAR ± .5°".
-fn default_tolerance(line: &str) -> Option<DefaultTolerance> {
-    let up = line.to_ascii_uppercase();
-    let places = [("ONE", 1u8), ("TWO", 2), ("THREE", 3), ("FOUR", 4)].iter().find(|(w, _)| up.contains(w)).map(|(_, n)| *n);
-    let angular = up.contains("ANGULAR");
-    let fractional = up.contains("FRACTIONAL");
-    if places.is_none() && !angular && !fractional {
-        return None;
+/// "THREE PLACE DECIMAL: .005", "TWO PL. DEC. ± .010", "FRACTIONAL ± 1/16", "ANGULAR ± .5°". A
+/// title block's inch and metric columns can stand on one line ("THREE PL. DEC. ± .005 THREE PL.
+/// DEC. ± .025"): each starts where its own words start, and takes the first value after them.
+fn default_tolerances(line: &str) -> Vec<DefaultTolerance> {
+    const STARTS: [&str; 7] = ["ONE", "TWO", "THREE", "FOUR", "FRACTIONAL", "ANGULAR", "DWL"];
+    let key = |w: &str| w.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_uppercase();
+    let mut segments: Vec<Vec<&str>> = Vec::new();
+    for w in line.split_whitespace() {
+        match segments.last_mut() {
+            Some(seg) if !STARTS.contains(&key(w).as_str()) => seg.push(w),
+            _ if STARTS.contains(&key(w).as_str()) => segments.push(vec![w]),
+            _ => {}
+        }
     }
-    let tolerance = line.split([':', ' ', '\u{00B1}']).filter_map(|w| number(w.trim_end_matches('\u{00B0}'))).next_back()?;
-    Some(DefaultTolerance { places: if fractional { Some(0) } else { places }, angular, fractional, tolerance })
+    let mut out = Vec::new();
+    for seg in segments {
+        let head = key(seg[0]);
+        let (places, angular, fractional) = match head.as_str() {
+            "ONE" => (Some(1), false, false),
+            "TWO" => (Some(2), false, false),
+            "THREE" => (Some(3), false, false),
+            "FOUR" => (Some(4), false, false),
+            "FRACTIONAL" => (Some(0), false, true),
+            "ANGULAR" => (None, true, false),
+            // A dowel position tolerance is not a default for sizes.
+            _ => continue,
+        };
+        let value = seg[1..].iter().flat_map(|w| w.split([':', '\u{00B1}'])).filter_map(|w| number(w.trim_end_matches('\u{00B0}'))).next();
+        if let Some(tolerance) = value {
+            out.push(DefaultTolerance { places, angular, fractional, tolerance });
+        }
+    }
+    out
 }
 
 #[cfg(test)]

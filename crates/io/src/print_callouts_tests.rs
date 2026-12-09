@@ -258,3 +258,36 @@ fn tags_are_names_not_sizes() {
         assert_eq!(c[0].value, None);
     }
 }
+
+#[test]
+fn inch_and_metric_tolerance_columns_on_one_line_stay_apart() {
+    let lines = [
+        "THREE PL. DEC. \u{00B1} .005 THREE PL. DEC. \u{00B1} .025 PART NUMBER",
+        "FRACTIONAL \u{00B1} 1/16 ONE PL. DEC. \u{00B1} .3 STAMP OR ETCH",
+        "FOUR PL. DEC. \u{00B1} .001 DWL POSITION \u{00B1} .015",
+        "ANGULAR \u{00B1} .5\u{00B0} 3mm HIGH MIN",
+    ];
+    let d: Vec<DefaultTolerance> = lines.iter().flat_map(|l| default_tolerances(l)).collect();
+    let find = |places: Option<u8>, angular: bool, fractional: bool| {
+        d.iter().filter(|x| x.places == places && x.angular == angular && x.fractional == fractional).map(|x| x.tolerance).collect::<Vec<f64>>()
+    };
+    assert_eq!(find(Some(3), false, false), [0.005, 0.025], "{d:#?}");
+    assert_eq!(find(Some(1), false, false), [0.3]);
+    assert_eq!(find(Some(0), false, true), [1.0 / 16.0]);
+    assert_eq!(find(Some(4), false, false), [0.001]);
+    assert_eq!(find(None, true, false), [0.5]);
+    assert_eq!(d.len(), 6);
+}
+
+#[test]
+fn a_revision_table_in_a_corner_is_not_on_the_views() {
+    let mut spans = vec![span("2.000", 150.0, 150.0, 3.0, 0.0)];
+    for (i, t) in ["ECN", "REV.", "DESCRIPTION", "DATE", "APPROVED"].iter().enumerate() {
+        spans.push(span(t, 300.0 + 20.0 * i as f64, 260.0, 2.5, 0.0));
+    }
+    spans.push(span("A", 300.0, 254.0, 2.5, 0.0));
+    spans.push(span("12345", 320.0, 254.0, 2.5, 0.0));
+    let c = read(spans);
+    let on_views: Vec<&Callout> = c.iter().filter(|c| c.place == Place::Drawing).collect();
+    assert_eq!(on_views.len(), 1, "{c:#?}");
+}
