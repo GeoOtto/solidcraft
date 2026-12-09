@@ -596,6 +596,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         let Some(top) = o.stock.top() else { return Ok(None) };
         // What the tool must stay out of on its way down: each part grown by its own radius.
         let mut cover: Vec<Region2> = Vec::new();
+        // The fixtures alone: the tool may cut in beside the stock but never into them.
+        let mut fixture_cover: Vec<Region2> = Vec::new();
         let add = |grown: Vec<Region2>, cover: &mut Vec<Region2>| -> Result<(), ToolpathError> {
             if grown.is_empty() {
                 return Ok(());
@@ -617,7 +619,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                         let low = z + p.lift - FIXTURE_CLEARANCE;
                         if low < ftop {
                             for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
-                                add(offset_regions(kernel, &[region], p.radius + FIXTURE_CLEARANCE)?, &mut cover)?;
+                                let grown = offset_regions(kernel, &[region], p.radius + FIXTURE_CLEARANCE)?;
+                                add(grown.clone(), &mut fixture_cover)?;
+                                add(grown, &mut cover)?;
                             }
                         }
                     }
@@ -629,11 +633,23 @@ impl<K: Regions + Sync> Job<'_, K> {
         // The air within reach of the boundary, clear of the part at this height.
         let near = offset_regions(kernel, bounds, reach)?;
         let near = kernel.region_boolean(&near, here, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let air = if cover.is_empty() { near } else { kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+        let air = if cover.is_empty() { near.clone() } else { kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
         if air.is_empty() {
             return Ok(None);
         }
-        let joined = kernel.region_boolean(area, &air, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        // The tool cuts in from the air through the band between it and the area (the stock's
+        // edge, where the tool centre stands outside the boundary but the tool is in the stock),
+        // so the whole reach joins the area, less any fixture. Rest roughing keeps to the air
+        // that meets its area: the band was cut by the earlier roughing, and the conservative
+        // stock's skin there (a superset) would only be cut over again.
+        let open = if self.remaining.is_some() {
+            air.clone()
+        } else if fixture_cover.is_empty() {
+            near
+        } else {
+            kernel.region_boolean(&near, &fixture_cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+        };
+        let joined = kernel.region_boolean(area, &open, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
         // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
         let mut kept = Vec::new();
         for piece in joined {
