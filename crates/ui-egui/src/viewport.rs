@@ -7532,6 +7532,8 @@ pub(crate) fn sel_hit(app: &SolveApp, sel: &Sel) -> Option<Hit> {
             let cloud_name = app.session.doc.point_clouds.iter().find(|c| c.id == *cloud).map(|c| c.name.clone()).unwrap_or_default();
             Hit::PointCloudPoint { cloud: *cloud, cloud_name, index: *index, point: *point }
         }
+        // A toolpath is drawn and picked by the toolpath view, not as a model hit.
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => return None,
         Sel::SketchCurve { id, sketch } => curve((*sketch).or(active)?, id)?,
         Sel::ExternalSketchCurve { sketch, id } => curve(*sketch, id)?,
         Sel::ExternalSketchPoint { sketch, id } => Hit::SketchPoint { sketch: *sketch, id: id.clone(), at: point(*sketch, id)? },
@@ -8355,6 +8357,18 @@ fn hash_sel(sel: &Sel, h: &mut impl Hasher) {
             cloud.hash(h);
             index.hash(h);
             hash_vec3(*point, h);
+        }
+        Sel::ToolpathPoint { operation, index, point } => {
+            19u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            hash_vec3(*point, h);
+        }
+        Sel::ToolpathMove { operation, index, points } => {
+            20u8.hash(h);
+            operation.hash(h);
+            index.hash(h);
+            points.iter().for_each(|p| hash_vec3(*p, h));
         }
     }
 }
@@ -10901,6 +10915,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     if let Some(p) = hover.filter(|_| inside && !finger_double_tap) {
+        // A click on a drawn toolpath picks its pass or the whole toolpath (Manufacture), not what lies under it.
+        let resp = crate::manufacture_toolpath_pick::take_click(app, &proj, p, resp.clone());
         let pen_select = resp.clicked_by(egui::PointerButton::Primary) && crate::pencil::is_pen_release(app.pen_release, p);
         if app.tool.is_some() && !freehand {
             crate::tools::on_hover(app, &proj, p, mods.shift);
@@ -11523,6 +11539,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::shell::covered(app, a)
             && !axes.contains(a)
             && !crate::joint_handles::start_drag(app, &proj, a)
+            && !crate::manufacture_engrave_view::start_drag(app, &proj, a)
+            && !crate::manufacture_saw_cut_view::start_drag(app, &proj, a)
             && !crate::plane_resize::drag_start(app, &proj, a)
             && !crate::occurrence_drag::start(app, &proj, a)
             && !crate::joint_drag::start(app, &proj, a)
@@ -11659,7 +11677,11 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::manufacture_stock_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
+    crate::manufacture_setup::paint(app, &painter, &proj);
+    crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
+    crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);

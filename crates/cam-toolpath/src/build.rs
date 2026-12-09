@@ -28,6 +28,10 @@ impl Path {
         self.pos
     }
 
+    pub fn plunge_feed(&self) -> f64 {
+        self.feeds.plunge
+    }
+
     pub fn section(&mut self, name: &str, finishing: bool) {
         let Some(to) = self.pos else {
             self.pending = Some((name.to_owned(), finishing));

@@ -81,13 +81,22 @@ solidcraft-geom = { workspace = true }
 solidcraft-sketch = { workspace = true }
 solidcraft-kernel = { workspace = true }
 solidcraft-feature-cam = { workspace = true }
+solidcraft-cam-post = { workspace = true }
+solidcraft-cam-sheet = { workspace = true }
 # machining (CAM): the 2.5D toolpath strategies, run on the design's exact faces through kernel-api's regions
 solidcraft-cam-toolpath = { workspace = true }
-solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-engrave = { workspace = true }
+# scribing imported curves on the part's exact faces (cam-surface reads the faces)
+solidcraft-cam-scribe = { workspace = true }
+solidcraft-cam-surface = { workspace = true }
+solidcraft-cam-edit = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
 solidcraft-cam-par = { workspace = true }
+# the shop's machines a new program starts with (cam.machines.shop)
+solidcraft-cam-kinematics = { workspace = true }
+# the shop's materials file the setup form's Material row lists (cam.materials)
+solidcraft-cam-library = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }

@@ -74,6 +74,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("sketch", Class::Layer(1)),
     // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
     ("cam-library", Class::Layer(1)),
+    // CAM: reads a neutral imported-job folder (setups, tools, locked toolpaths) a shop's exporter wrote, on cam-model and cam-library
+    ("cam-import", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
@@ -107,8 +109,13 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-toolpath", Class::Layer(1)),
     // CAM: 3D milling on exact surfaces (the tool lowered onto a body's faces, proved-clear moves), through kernel-api
     ("cam-surface", Class::Layer(1)),
+    // CAM shop calculators: thread wires, percent of thread, tap drills and thread mill depth, on the
+    // app's thread service through kernel-api (no thread table of its own)
+    ("cam-calc", Class::Layer(1)),
     // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
     ("cam-smooth", Class::Layer(1)),
+    // CAM: scribing (imported curves followed on the part's exact surface at a set depth), on cam-surface through kernel-api
+    ("cam-scribe", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -194,6 +201,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)
     &["cam-sim", "cam-edit"],
+    // an imported job's tools are checked by the tool library's own rules
+    &["cam-library", "cam-import"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
@@ -220,6 +229,11 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-smooth", "cam-surface"],
     // cam-toolpath's 3D adaptive roughing reads waterline levels and the last check from cam-surface
     &["cam-surface", "cam-toolpath"],
+    // cam-scribe lowers the tool with cam-surface; its tests evaluate curves with the adapter (a dev-dependency)
+    &["cam-surface", "cam-scribe"],
+    &["kernel", "cam-scribe"],
+    // cam-calc reads threads through kernel-api; its tests read them from the adapter (a dev-dependency)
+    &["kernel", "cam-calc"],
     &["kernel", "feature-sheet-metal"],
     &["feature-holes", "feature-fabrication"],
     &["feature-sheet-metal", "feature-plastic"],

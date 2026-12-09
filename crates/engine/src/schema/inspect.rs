@@ -124,6 +124,16 @@ pub enum ClassifiedPoint {
 #[schemars(deny_unknown_fields)]
 pub struct ModelThreadsParams {}
 
+/// List the curves the design's imported files give on their own, outside any solid: scribe
+/// lines, marking and layout curves.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ModelCurvesParams {
+    /// Only the curves of this Import feature (its id). Left out: every import's.
+    #[serde(default)]
+    pub feature: Option<u64>,
+}
+
 /// List the timeline features that built each body (#11945).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -358,6 +368,52 @@ pub struct FaceCylinder {
     pub axis: [f64; 3],
     /// The radius (mm).
     pub radius: f64,
+}
+
+/// What `model.curves` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ModelCurves {
+    /// The curves, in timeline order of their imports and in each file's own order.
+    pub curves: Vec<ModelCurve>,
+    /// What an import that could not be read for its curves said, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
+/// A curve on its own from an imported file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ModelCurve {
+    /// How to name it elsewhere: `<feature id>::<name>`.
+    pub reference: String,
+    /// The id of the Import feature that owns it.
+    pub feature: u64,
+    /// Its name within that import: the file's own name for it when no other curve shares it,
+    /// else `#` and the number of the file's record of it.
+    pub name: String,
+    /// Curves with the same number here are pieces of one chain, listed in the chain's order.
+    pub chain: u64,
+    /// What it is: `line`, `arc`, `circle`, `ellipse`, `polyline`, `spline` or `other`.
+    pub kind: String,
+    /// Where it starts, as the file runs it (mm).
+    pub start: [f64; 3],
+    /// Where it ends (mm); the start again for a closed curve.
+    pub end: [f64; 3],
+    /// It ends where it starts.
+    pub closed: bool,
+    /// Its length (mm), measured along a drawing of it fine to a micron.
+    pub length: f64,
+    /// The colour the file gives it, red, green and blue from 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    /// The layer (or IGES level) the file puts it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// The file marks it hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// What `model.threads` returns.

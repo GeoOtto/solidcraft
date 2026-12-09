@@ -78,7 +78,7 @@ pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, fr
     let mut seen: Vec<&str> = vec![setup.id.as_str()];
     loop {
         match &owner.stock {
-            Stock::FromSetup { setup: earlier } => {
+            Stock::FromSetup { setup: earlier, .. } => {
                 if seen.contains(&earlier.as_str()) {
                     return Err(format!("the stock of setup {:?} comes back round to itself through setup {earlier:?}", setup.name));
                 }
@@ -114,7 +114,7 @@ pub(crate) fn hash_ceiling_inputs(setups: &[Setup], setup: &Setup, h: &mut impl 
     for _ in 0..=setups.len() {
         serde_json::to_string(&owner.stock).unwrap_or_default().hash(h);
         serde_json::to_string(&owner.wcs).unwrap_or_default().hash(h);
-        let Stock::FromSetup { setup: earlier } = &owner.stock else { break };
+        let Stock::FromSetup { setup: earlier, .. } = &owner.stock else { break };
         match setups.iter().find(|s| s.id == *earlier) {
             Some(s) => owner = s,
             None => break,

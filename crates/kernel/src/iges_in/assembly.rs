@@ -40,6 +40,47 @@ pub(super) struct Assembly {
     instances: HashMap<usize, Instance>,
     referenced: HashSet<usize>,
     surface_references: HashSet<usize>,
+    /// Curves another entity is made of (a composite curve's pieces, a surface's boundary,
+    /// generatrix or directrix): never curves on their own.
+    curve_references: HashSet<usize>,
+}
+
+/// The curve entities read as curves on their own: arcs, composite curves, conics, copious
+/// data paths, lines and rational B-splines.
+const CURVE_TYPES: [i64; 6] = [100, 102, 104, 106, 110, 126];
+/// Most curves on their own written from one file.
+const MAX_CURVES: usize = 100_000;
+
+/// The parameter fields of an entity that point at curves it is made of (IGES 5.3: 102
+/// composite curve, 118 ruled surface, 120 surface of revolution, 122 tabulated cylinder,
+/// 130 offset curve, 141 boundary, 142 curve on a parametric surface, 504 edge list).
+fn curve_pointers(typ: i64, p: &[String]) -> Vec<usize> {
+    let at = |i: usize| p.get(i).and_then(|s| int(s)).and_then(|x| usize::try_from(x).ok()).filter(|x| *x > 0);
+    let count = |i: usize| at(i).filter(|n| *n <= MAX_LIST).unwrap_or(0);
+    let mut fields: Vec<usize> = Vec::new();
+    match typ {
+        102 => fields.extend((0..count(1)).map(|k| 2 + k)),
+        118 | 120 => fields.extend([1, 2]),
+        122 | 130 => fields.push(1),
+        142 => fields.extend([3, 4]),
+        // An edge list: N, then per edge its curve, start list and vertex, end list and vertex.
+        504 => fields.extend((0..count(1)).map(|k| 2 + 5 * k)),
+        141 => {
+            // TYPE, PREF, SPTR, N, then per curve: CRVPT, SENSE, K and K parameter curves.
+            let mut i = 5;
+            for _ in 0..count(4) {
+                fields.push(i);
+                let k = count(i + 2);
+                fields.extend((0..k).map(|j| i + 3 + j));
+                i = i.saturating_add(3 + k);
+                if i >= p.len() {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+    fields.into_iter().filter_map(at).collect()
 }
 
 impl Assembly {
@@ -50,6 +91,7 @@ impl Assembly {
             instances: HashMap::new(),
             referenced: HashSet::new(),
             surface_references: HashSet::new(),
+            curve_references: HashSet::new(),
         };
         let mut references = 0usize;
         let watch = crate::watch::current();
@@ -109,6 +151,9 @@ impl Assembly {
             if watch.as_ref().is_some_and(|w| w.cancelled()) {
                 return Err("IGES import cancelled".into());
             }
+            if let Some(d) = t.f.des.get(&seq) {
+                out.curve_references.extend(curve_pointers(d.typ, params).into_iter().filter(|id| *id != seq));
+            }
             let Some(field) = t.f.des.get(&seq).and_then(|d| surface_pointer(d.typ)) else { continue };
             if let Some(id) = params.get(field).and_then(|s| int(s)).and_then(|x| usize::try_from(x).ok())
                 && id != seq
@@ -163,6 +208,7 @@ impl Assembly {
         let mut list = String::new();
         let mut fallback = String::new();
         let mut made = 0usize;
+        let mut curves_made = 0usize;
         let f = t.f;
         let mut faces = Vec::new();
         let mut sewer = Sewer { tol: t.tol, verts: Vec::new(), grid: HashMap::new(), edges: Vec::new(), by_ends: HashMap::new() };
@@ -203,6 +249,39 @@ impl Assembly {
                 }
             }
             items.extend(sew_surfaces(t, surfaces.into_iter(), if seq == 0 { "Body1" } else { name }, styles, &mut faces, &mut sewer)?);
+            // Curves on their own (scribe lines, layout curves): geometry no entity is made of.
+            let mut wires = Vec::new();
+            let mut blanked = 0usize;
+            for &s in members.iter().filter(|s| seq != 0 || !self.referenced.contains(*s)) {
+                let Some(d) = f.des.get(&s) else { continue };
+                if !CURVE_TYPES.contains(&d.typ) || d.subordinate != 0 || d.usage != 0 || self.curve_references.contains(&s) {
+                    continue;
+                }
+                if d.blank == 1 {
+                    blanked += 1;
+                    continue;
+                }
+                if curves_made + wires.len() >= MAX_CURVES {
+                    t.warn(format!("more than {MAX_CURVES} curves: the rest are left out"));
+                    break;
+                }
+                match wire(t, s) {
+                    Ok(Some(id)) => wires.push(id),
+                    Ok(None) => {}
+                    Err(e) => t.warn(format!("curve {}: not read: {e}", t.describe(s))),
+                }
+            }
+            if blanked > 0 {
+                t.warn(format!("{blanked} curves the file marks as not displayed are left out"));
+            }
+            if !wires.is_empty() {
+                curves_made += wires.len();
+                let mut set = String::new();
+                for w in &wires {
+                    let _ = write!(set, "{}#{w}", if set.is_empty() { "" } else { "," });
+                }
+                items.push(t.o.add(format!("GEOMETRIC_CURVE_SET('',({set}))")));
+            }
             made += items.len();
             list.clear();
             let _ = write!(list, "#{origin}");
@@ -249,6 +328,51 @@ impl Assembly {
         }
         Ok(())
     }
+}
+
+/// The curve entity `seq` as a STEP curve on its own: a `TRIMMED_CURVE` between its ends, or
+/// a `COMPOSITE_CURVE` of its pieces, named by its label and styled in its colour. `None`: it
+/// has no length.
+fn wire(t: &mut Tr, seq: usize) -> R<Option<u64>> {
+    let segs = t.curve(seq as i64, &Xf::ID, 0)?;
+    let name = entity_name(t.f, seq).unwrap_or("").replace('\'', "''");
+    let mut pieces = Vec::with_capacity(segs.len().min(64));
+    let single = segs.len() == 1;
+    for s in &segs {
+        if !s.a.iter().chain(&s.b).all(|c| c.is_finite()) {
+            return Err("an end is not finite".into());
+        }
+        // A piece runs from `a` to `b`; its curve runs the other way when `rev`.
+        let (pa, pb) = (t.o.point(s.a), t.o.point(s.b));
+        let sense = if s.rev { "F" } else { "T" };
+        let label = if single { name.as_str() } else { "" };
+        pieces.push(t.o.add(format!("TRIMMED_CURVE('{label}',#{},(#{pa}),(#{pb}),.{sense}.,.CARTESIAN.)", s.curve)));
+    }
+    let id = match pieces.as_slice() {
+        [] => return Ok(None),
+        [one] => *one,
+        many => {
+            let mut list = String::new();
+            for p in many {
+                let seg = t.o.add(format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{p})"));
+                let _ = write!(list, "{}#{seg}", if list.is_empty() { "" } else { "," });
+            }
+            t.o.add(format!("COMPOSITE_CURVE('{name}',({list}),.U.)"))
+        }
+    };
+    if let Some(c) = color_of(t, seq as i64) {
+        let rgb = t.o.add(format!("COLOUR_RGB('',{},{},{})", r(c[0] as f64), r(c[1] as f64), r(c[2] as f64)));
+        let font = t.o.add("DRAUGHTING_PRE_DEFINED_CURVE_FONT('continuous')");
+        let style = t.o.add(format!("CURVE_STYLE('',#{font},POSITIVE_LENGTH_MEASURE(0.1),#{rgb})"));
+        let psa = t.o.add(format!("PRESENTATION_STYLE_ASSIGNMENT((#{style}))"));
+        t.o.add(format!("STYLED_ITEM('color',(#{psa}),#{id})"));
+    }
+    // A level number is the curve's layer. A negative level points at a list of levels, which
+    // names no single layer, so it is left out.
+    if let Some(level) = t.f.des.get(&seq).map(|d| d.level).filter(|l| *l > 0) {
+        t.o.add(format!("PRESENTATION_LAYER_ASSIGNMENT('Level {level}','',(#{id}))"));
+    }
+    Ok(Some(id))
 }
 
 fn transformation(out: &mut Out, xf: Xf) -> R<u64> {

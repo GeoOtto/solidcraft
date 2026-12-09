@@ -26,6 +26,24 @@ pub struct Operation {
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<crate::edit::ToolpathEdit>,
+    /// Where the speeds and feeds came from, so the post check and the setup sheet can say
+    /// "calculated, no shop preset". Kept in step with `preset`: `Preset` exactly when `preset`
+    /// is set. Older designs read `Typed`.
+    #[serde(default)]
+    pub feeds_source: FeedsSource,
+}
+
+/// Where an operation's speeds and feeds came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedsSource {
+    /// Typed by the programmer (or from a design saved before this was kept).
+    #[default]
+    Typed,
+    /// The tool's preset named by `Operation::preset`.
+    Preset,
+    /// Worked out from the materials file for the setup's material.
+    Calculated,
 }
 
 /// How the tool is oriented for the whole operation.
@@ -75,19 +93,108 @@ pub enum Strategy {
         edges: Vec<String>,
         passes: Passes,
     },
+    /// A chamfer mill's flank on the picked `edges`, `width` wide (mm), the tip `tip_offset`
+    /// below the chamfer's lower edge. Depth is measured from the operation's top.
+    ///
+    /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
+    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
+    /// (#237, integrator 2026-12-07).
     Chamfer2d {
         edges: Vec<String>,
         width: f64,
         tip_offset: f64,
+        /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
+        /// goes straight down beside the edge as before; new operations start with
+        /// [`Leads::for_tool`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leads: Option<Leads>,
     },
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
+        /// Chamfer each hole's top edge with a pointed tool (chamfer mill, spot drill,
+        /// countersink) plunged in `cycle` (George, 2026-12-07): the depth is worked out from the
+        /// tool's tip angle and tip diameter so the chamfer comes out the size asked. `None`: an
+        /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chamfer: Option<HoleChamfer>,
     },
+    /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
+    /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
+    /// serde default, so files saved before read; a `None` length is taken from the hole (or the
+    /// named thread) when the toolpath is made.
     ThreadMill {
         holes: Vec<String>,
         internal: bool,
+        /// Thread pitch, mm (crest to crest, not the lead).
         pitch: f64,
+        /// The thread as named on the drawing or the hole (`1/2-13 UNC-2B`, `M8x1.25-6H`), read
+        /// through the app's thread service; `None` when the fields below are typed alone.
+        #[serde(default)]
+        thread: Option<String>,
+        #[serde(default)]
+        hand: ThreadHand,
+        /// Number of starts; the lead is `starts * pitch`.
+        #[serde(default = "one")]
+        starts: u32,
+        /// Major diameter, mm (internal: the groove root; external: the stock diameter).
+        #[serde(default)]
+        major_diameter: Option<f64>,
+        /// Radial depth of the profile, mm; `None` for the named thread's or the 60° default.
+        #[serde(default)]
+        thread_depth: Option<f64>,
+        /// Thread start and end heights, mm in the setup's WCS (or the work plane).
+        #[serde(default)]
+        top: Option<f64>,
+        #[serde(default)]
+        bottom: Option<f64>,
+        /// How many of a multi-tooth mill's teeth each axial step uses; `None` uses as many as
+        /// fit (one step where the teeth cover the thread).
+        #[serde(default)]
+        teeth_per_step: Option<u32>,
+        /// Radial passes to full depth, equal chip area per pass.
+        #[serde(default = "one")]
+        radial_passes: u32,
+        /// Repeat the last pass at full depth.
+        #[serde(default)]
+        spring_pass: bool,
+        #[serde(default)]
+        direction: ThreadDirection,
+    },
+    /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
+    /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
+    /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
+    /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
+    /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `direction` is Climb or Conventional (Both is refused). Plan
+    /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
+    Bore {
+        holes: Vec<String>,
+        #[serde(default = "yes")]
+        internal: bool,
+        passes: Passes,
+        #[serde(default)]
+        pitch: Option<f64>,
+        #[serde(default = "one_pass")]
+        finishing_passes: u32,
+        #[serde(default)]
+        spring_pass: bool,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// The tool's centre along picked edges and curves (`<owner>::<name>` refs, as Scribe), joined
+    /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.
+    /// `axial_offset` lowers the tip further (mm; negative raises it). `chamfer` puts a chamfer
+    /// mill's flank on the curve at `width`, the tip `tip_offset` below it, as `Chamfer2d`.
+    /// Same plan.
+    Trace {
+        curves: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        axial_offset: f64,
+        #[serde(default)]
+        chamfer: Option<TraceChamfer>,
     },
     /// 3D strategies (made by cam-surface; `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`).
     /// For each: `faces` are the faces to machine, and empty means every face of the setup's part
@@ -202,6 +309,78 @@ pub enum Strategy {
         edge_band: f64,
     },
     Engrave(Engrave),
+    /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
+    /// always its own). Its toolpath holds `ProbeMove` and `Probe` moves only, with no spindle
+    /// speed and no coolant.
+    Probe(crate::probe::Probe),
+    /// Follow curves an imported file gives on their own (scribe lines) with the tool tip, on
+    /// the part's surface under them, at a fixed tool axis. `curves` are imported-curve
+    /// references (`<Import feature id>::<curve name>`, INTERFACES.md); at least one. `depth`
+    /// (mm, zero or more) is how far below the surface point the tip runs, along the tool axis.
+    /// From `passes` only `clearance_height` and `retract_height` are read, as distances above
+    /// the top of the stock and part in the operation's frame (so a rapid between cuts is above
+    /// everything, however tall the part is elsewhere); its top, bottom, steps and stock to
+    /// leave are not. Made by `solidcraft-cam-scribe`. Decided 2026-12-06 (integrator).
+    Scribe {
+        curves: Vec<String>,
+        depth: f64,
+        passes: Passes,
+    },
+    /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
+    /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
+    Locked(LockedToolpath),
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A thread's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
+/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
+/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDirection {
+    #[default]
+    Climb,
+    Conventional,
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
+}
+
+/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
+/// the chamfer (mm), as `Strategy::Chamfer2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceChamfer {
+    pub width: f64,
+    pub tip_offset: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one_pass() -> u32 {
+    1
 }
 
 /// The widest edge band a steep and shallow operation may ask for, as a share of the tool's
@@ -261,18 +440,6 @@ pub enum SurfaceRole {
     Ride { offset: f64 },
 }
 
-/// Which way a 3D finishing pass cuts. Decided 2026-12-05 (integrator); the 2.5D strategies and
-/// `Engrave` do not read it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CutDirection {
-    #[default]
-    Climb,
-    Conventional,
-    /// Both ways, the tool staying down between passes where it can.
-    Both,
-}
-
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
 /// own font; any other control gets the same text as plain moves in SolidCraft's single-line
 /// font. Lengths are in the setup's WCS (or the work plane for 3+2).
@@ -320,9 +487,95 @@ pub enum EngraveContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum MultiAxisStrategy {
-    Swarf { faces: Vec<String>, passes: Passes },
-    MultiAxisContour { edges: Vec<String> },
-    Flow { faces: Vec<String>, stepover: f64 },
+    Swarf {
+        faces: Vec<String>,
+        passes: Passes,
+    },
+    MultiAxisContour {
+        edges: Vec<String>,
+    },
+    Flow {
+        faces: Vec<String>,
+        stepover: f64,
+    },
+    /// Imported moves whose tool axis changes along the path. The rotary solution (which B and C
+    /// reach each axis) is always worked out by our kinematics, never taken from the source.
+    Locked(LockedToolpath),
+}
+
+/// An imported toolpath (plan "Imported jobs and locked toolpaths (2026-12-07)"). The moves were
+/// made by another program and reach a real machine, so nothing here is trusted:
+///
+/// - The moves are never regenerated. Generate returns the stored moves with findings.
+/// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
+///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
+/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
+///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
+///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
+/// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
+///   it re-holds; nothing touches another operation's item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LockedToolpath {
+    /// Key of the stored move list in the design's CAM store.
+    pub moves: String,
+    /// SHA-256 (lower-case hex) of the stored item's uncompressed bytes.
+    pub moves_hash: String,
+    /// How many moves the item holds; at most `doc::manufacture::MAX_LOCKED_MOVES`.
+    pub move_count: u32,
+    /// Lowest and highest corner of every move's `to` (mm, the operation's frame).
+    pub bounds: [Vec3; 2],
+    /// The imported model the moves were made against: the import feature and its stored file's
+    /// hash. `None` when the source gave no model (then the part check can't pass).
+    #[serde(default)]
+    pub model: Option<LockedModel>,
+    /// The side the control offsets to under `Compensation::Control`, `Wear` or `InverseWear`
+    /// (the moves are then a nominal path). Must be `Outside` or `Inside` for those, `None` for
+    /// `Computer`.
+    #[serde(default)]
+    pub comp_side: Option<Side>,
+    /// Spindle turns counter-clockwise (M04), as the source stated (left-hand tools).
+    #[serde(default)]
+    pub spindle_ccw: bool,
+    /// The key the part check last passed under; `None` = never checked. Cleared by any change
+    /// to what the key holds ([`LockedCheckKey`]). It only drives the "not checked" display:
+    /// a saved file can carry a forged key, so Post runs the part check on every locked operation
+    /// every time and never skips it for this. Only the engine writes it, after a pass in the same
+    /// session; an importer never writes one and refuses or clears any it meets.
+    #[serde(default)]
+    pub checked: Option<LockedCheckKey>,
+    /// Free text from the exporter, shown in the tree and on the setup sheet ("SurfCAM 2014
+    /// Z Rough, OP50"). Never parsed and never decides anything.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// The imported model a locked toolpath belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedModel {
+    /// The import feature's id.
+    pub import: String,
+    /// SHA-256 (lower-case hex) of the import's stored file when the job was imported.
+    pub hash: String,
+}
+
+/// What a locked toolpath's part check passed under. Each field is a SHA-256 (lower-case hex) of
+/// that thing's saved JSON (or bytes), worked out by the engine the same way at check and at Post.
+/// Any field differing from the current value means not checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedCheckKey {
+    /// The moves item (equals `LockedToolpath::moves_hash`).
+    pub moves: String,
+    /// The model's stored file.
+    pub model: String,
+    /// The tool as used: geometry, holder and stick-out (the stick-out the setup sheet prints).
+    pub tool: String,
+    /// The setup's WCS and work offset.
+    pub wcs: String,
+    /// The setup's stock (and saw cuts).
+    pub stock: String,
+    /// The setup's fixtures as placed.
+    pub fixtures: String,
 }
 
 /// Depths, stock to leave and linking shared by most strategies (mm).
@@ -346,6 +599,153 @@ pub struct Passes {
     /// 2026-12-05 (integrator, with Verify Vera).
     #[serde(default)]
     pub helix_diameter: Option<f64>,
+    /// Feed height (mm above `top`): the tool rapids down to it, then goes on down at the plunge
+    /// feed (plunge, ramp or helix). The rapid stops at the higher of this height and the highest
+    /// material under the move plus clearance, read from the stock top or the in-process stock.
+    /// `None` is 5.08 mm (0.2 in, what CAM programmers expect when nothing is set). Must be
+    /// finite and not negative. Decided 2026-12-06 (integrator, Toolpath Theo).
+    #[serde(default)]
+    pub feed_height: Option<f64>,
+    /// Where each height comes from, when the person chose a reference (George, 2026-12-06:
+    /// "selected surface, model top, model bottom, stock top, stock bottom", each with an offset).
+    /// `None` (older files, or heights only typed): the absolute values above are the heights.
+    /// With refs, the absolute values stay the ones every strategy reads; the engine re-resolves
+    /// them from the refs before generating and before the part check, so a changed model or
+    /// stock moves them. A ref that can't be resolved (a face gone) is a finding, and the last
+    /// absolute values are kept. Decided 2026-12-07 (integrator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_refs: Option<Box<HeightRefs>>,
+    /// Arc on and arc off at each start and end of a cut along a wall (contour, chamfer, trace,
+    /// the wall ring of pocket and adaptive). `Some` wins over `lead_radius`; `None` (older
+    /// files) keeps what `lead_radius` alone did. New operations start with
+    /// [`Leads::for_tool`]. George, 2026-12-07: "usually not something that you have to touch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Leads>,
+}
+
+/// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
+/// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.
+/// A strategy that finds no room shrinks the arc, then drops it, and says so in a finding; it
+/// never drops the straight run under cutter compensation (the control turns comp on there).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Leads {
+    /// Radius of the tool centre's arc onto the wall; 0 is no arc (the straight still applies).
+    pub radius: f64,
+    /// How far the arc turns, radians, above 0 and at most a half turn.
+    pub sweep: f64,
+    /// Straight run before the arc (and after the arc off), 0 for none.
+    pub straight: f64,
+    /// Arc off the wall at the end as well as on at the start.
+    pub lead_out: bool,
+}
+
+impl Leads {
+    /// The shop default for a tool of this diameter: arc radius a quarter of the diameter, a
+    /// quarter turn, a straight run a tenth of the diameter, arc off on. The form and the engine
+    /// both start new operations from this, so they never disagree. A diameter that isn't finite
+    /// or above 0 gives zero lengths (no arc, no straight).
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
+}
+
+/// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
+/// along the tool axis in the operation's own work plane: on a 3+2 operation, the tilted plane's
+/// Z (as `cam.geometry.measure` answers it for that `work_plane`), not the WCS Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightRefs {
+    pub top: HeightRef,
+    pub bottom: HeightRef,
+    pub clearance: HeightRef,
+    pub retract: HeightRef,
+}
+
+/// One height: a level to measure from and a signed offset from it (mm, up the tool axis).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightRef {
+    pub from: HeightFrom,
+    pub offset: f64,
+}
+
+/// What a height is measured from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HeightFrom {
+    /// The work plane's origin: `offset` is the height itself.
+    Absolute,
+    /// The operation's own top (after it is resolved). Not for `top` itself: a depth below the
+    /// top for `bottom`, a distance above it for `clearance` and `retract`.
+    Top,
+    /// The highest point of the setup's part bodies.
+    ModelTop,
+    /// The lowest point of the setup's part bodies.
+    ModelBottom,
+    StockTop,
+    StockBottom,
+    /// A face picked on the part (`"<body>::<persistent name>"`): its highest point for a flat
+    /// face, as `cam.geometry.measure` gives `z_max`.
+    Face {
+        face: String,
+    },
+}
+
+/// The levels a [`HeightRefs`] is resolved against, measured in the operation's work plane.
+/// `None`: not known (a stock with no top, a face not found).
+pub struct HeightLevels<'a> {
+    pub model_top: Option<f64>,
+    pub model_bottom: Option<f64>,
+    pub stock_top: Option<f64>,
+    pub stock_bottom: Option<f64>,
+    /// A picked face's level, by its reference.
+    pub face: &'a dyn Fn(&str) -> Option<f64>,
+}
+
+/// The four heights a [`HeightRefs`] gives, mm: top, bottom, clearance, retract.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedHeights {
+    pub top: f64,
+    pub bottom: f64,
+    pub clearance: f64,
+    pub retract: f64,
+}
+
+/// Which height could not be resolved, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnresolvedHeight {
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: &'static str,
+    pub from: HeightFrom,
+}
+
+impl HeightRefs {
+    /// The four heights against `levels`: the top first, since the others may be measured from
+    /// it. The first height that can't be resolved is the error; the caller keeps its last
+    /// absolute values and says which.
+    pub fn resolve(&self, levels: &HeightLevels<'_>) -> Result<ResolvedHeights, UnresolvedHeight> {
+        let level = |name: &'static str, r: &HeightRef, top: Option<f64>| -> Result<f64, UnresolvedHeight> {
+            let base = match &r.from {
+                HeightFrom::Absolute => Some(0.0),
+                HeightFrom::Top => top,
+                HeightFrom::ModelTop => levels.model_top,
+                HeightFrom::ModelBottom => levels.model_bottom,
+                HeightFrom::StockTop => levels.stock_top,
+                HeightFrom::StockBottom => levels.stock_bottom,
+                HeightFrom::Face { face } => (levels.face)(face),
+            };
+            match base {
+                Some(z) if z.is_finite() && r.offset.is_finite() => Ok(z + r.offset),
+                _ => Err(UnresolvedHeight { height: name, from: r.from.clone() }),
+            }
+        };
+        let top = level("top", &self.top, None)?;
+        Ok(ResolvedHeights {
+            top,
+            bottom: level("bottom", &self.bottom, Some(top))?,
+            clearance: level("clearance", &self.clearance, Some(top))?,
+            retract: level("retract", &self.retract, Some(top))?,
+        })
+    }
 }
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
@@ -381,6 +781,17 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum HoleChamfer {
+    /// The chamfer's width across the top face, measured out from the hole's edge (mm; a
+    /// 0.5 mm chamfer on a 6 mm hole is 7 mm across at the top).
+    Width { width: f64 },
+    /// The chamfer's diameter where it meets the top face (mm).
+    TopDiameter { diameter: f64 },
 }
 
 /// Canned drilling cycles; the post maps each to the control's own code (G81, G83, G84, ...).
