@@ -186,7 +186,7 @@ impl Frame {
     }
 
     /// The frame an operation's toolpath is in: the WCS, or its work plane given in the WCS.
-    fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
         let wcs = Frame::of_wcs(w)?;
         match &op.kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => {
@@ -875,6 +875,10 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
+    // Heights given as references are worked out again now; one that can't be keeps the last
+    // absolute heights and becomes a finding.
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let op = resolved.as_ref().unwrap_or(op);
     let tool = mfg.tool(&op.tool);
     let frame = Frame::of_operation(&setup.wcs, op);
     let made = match (tool, &frame) {
@@ -885,6 +889,24 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let (raw, mut used, bodies_read) = match made {
         Ok(made) => made,
         Err(why) => (Arc::new(not_generated(op, why)), Vec::new(), None),
+    };
+    // Made just now (not kept from before): what the heights and the stock read go with it.
+    let raw = if bodies_read.is_none() {
+        used.extend(super::manufacture_heights::bodies_read(op));
+        if let Stock::Body { body } = &setup.stock {
+            used.push(body.clone());
+        }
+        match unresolved {
+            Some(u) => {
+                let mut raw = (*raw).clone();
+                let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                raw.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+                Arc::new(raw)
+            }
+            None => raw,
+        }
+    } else {
+        raw
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`).
     let toolpath = match (tool, &frame) {
@@ -1177,7 +1199,7 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
-fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
+pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {
