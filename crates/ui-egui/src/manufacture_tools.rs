@@ -450,11 +450,17 @@ pub struct ToolsWindow {
     /// "Add from library", open over the list.
     pub picker: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
     pub error: Option<String>,
+    /// How each linked tool stands against its library (`cam.tools.drift`, by tool id), and what
+    /// it was read for (the folder and the job's tools), so it is read again only when they change.
+    pub drift: Option<(u64, std::collections::BTreeMap<String, Value>)>,
+    /// The shared libraries' names, read with `drift`, and the one a job tool is saved into.
+    pub libraries: Vec<String>,
+    pub save_to: usize,
 }
 
 impl ToolsWindow {
     fn new(app: &crate::SolveApp, floating: bool) -> Self {
-        ToolsWindow { document: app.session.document_id.clone(), floating, pick: None, form: None, picker: None, error: None }
+        ToolsWindow { document: app.session.document_id.clone(), floating, pick: None, form: None, picker: None, error: None, drift: None, libraries: Vec::new(), save_to: 0 }
     }
 }
 
@@ -627,7 +633,7 @@ fn length_cell(doc: &Document, v: &Value) -> String {
 }
 
 /// One tool row, its cells as the setup sheet's tool table. Returns whether it was clicked.
-fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, picked: bool) -> bool {
+fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, picked: bool, mark: Option<String>) -> bool {
     let id = t["id"].as_str().unwrap_or_default();
     let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
     let style = || if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
@@ -639,7 +645,10 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, pi
     solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), kind_icon(kind), 1.0);
     let texts = [
         format!("T{}", t["number"]),
-        t["description"].as_str().unwrap_or_default().to_string(),
+        match mark {
+            Some(m) => format!("{}  ({m})", t["description"].as_str().unwrap_or_default()),
+            None => t["description"].as_str().unwrap_or_default().to_string(),
+        },
         kind_label(kind).to_string(),
         length_cell(doc, &t["diameter"]),
         length_cell(doc, &t["corner_radius"]),
@@ -689,6 +698,113 @@ pub fn free_number(program: &Value, wanted: u32) -> u32 {
     crate::manufacture_tool_picker::free_number(&used, wanted)
 }
 
+/// A tool setting's name for people, by its field name in the tool record.
+pub fn setting_label(field: &str) -> String {
+    let label = match field {
+        "kind" => tr!("ui.cam_tool_kind"),
+        "description" => tr!("ui.cam_tool_description"),
+        "diameter" => tr!("ui.cam_tool_diameter"),
+        "corner_radius" => tr!("ui.cam_tool_corner_radius"),
+        "tip_angle" => tr!("ui.cam_tool_tip_angle"),
+        "flute_length" => tr!("ui.cam_tool_flute_length"),
+        "body_length" => tr!("ui.cam_tool_stick_out"),
+        "shaft_diameter" => tr!("ui.cam_tool_shank_diameter"),
+        "flutes" => tr!("ui.cam_tool_flutes"),
+        "centre_cutting" => tr!("ui.cam_tool_centre_cutting"),
+        "thread_pitch" => tr!("ui.cam_tool_thread_pitch"),
+        "tip_diameter" => tr!("ui.cam_tool_tip_diameter"),
+        "coolant" => tr!("ui.cam_op_coolant"),
+        "manual_tool_change" => tr!("ui.cam_tool_manual_change"),
+        "holder" => tr!("ui.cam_tools_column_holder"),
+        "presets" => tr!("ui.cam_tools_link_field_presets"),
+        other => return other.replace('_', " "),
+    };
+    label.to_string()
+}
+
+fn settings(fields: &Value) -> String {
+    fields.as_array().into_iter().flatten().filter_map(Value::as_str).map(setting_label).collect::<Vec<_>>().join(", ")
+}
+
+/// The short mark beside a linked tool in the list, or `None` when it matches its library.
+pub fn drift_mark(entry: &Value) -> Option<String> {
+    let mark = match entry["status"].as_str()? {
+        "job_changed" => tr!("ui.cam_tools_link_mark_here"),
+        "master_changed" => tr!("ui.cam_tools_link_mark_library"),
+        "both_changed" | "conflict" => tr!("ui.cam_tools_link_mark_both"),
+        "master_gone" => tr!("ui.cam_tools_link_mark_gone"),
+        "unread" => tr!("ui.cam_tools_link_mark_unread"),
+        _ => return None,
+    };
+    Some(mark.to_string())
+}
+
+/// The lines saying what differs between a linked tool and its library, and whether its
+/// library's changes can be taken and its own sent.
+pub fn drift_lines(entry: &Value) -> (Vec<String>, bool, bool) {
+    let library = entry["library"].as_str().unwrap_or_default();
+    let mut lines = Vec::new();
+    let has = |k: &str| entry[k].as_array().is_some_and(|a| !a.is_empty());
+    match entry["status"].as_str().unwrap_or_default() {
+        "master_gone" => lines.push(tr!("ui.cam_tools_link_gone", library = library).to_string()),
+        "unread" => {
+            lines.push(tr!("ui.cam_tools_link_unread", library = library, reason = entry["reason"].as_str().unwrap_or_default()).to_string())
+        }
+        _ => {
+            if has("job") {
+                lines.push(tr!("ui.cam_tools_link_here", library = library, fields = &settings(&entry["job"])).to_string());
+            }
+            if has("master_changed") {
+                lines.push(tr!("ui.cam_tools_link_library", library = library, fields = &settings(&entry["master_changed"])).to_string());
+            }
+            if has("conflict") {
+                lines.push(tr!("ui.cam_tools_link_both", library = library, fields = &settings(&entry["conflict"])).to_string());
+            }
+        }
+    }
+    let readable = !matches!(entry["status"].as_str(), Some("master_gone" | "unread"));
+    let take = readable && (has("master_changed") || has("conflict"));
+    let send = readable && has("job") && !has("conflict");
+    (lines, take, send)
+}
+
+/// Read how the linked tools stand against their libraries, when the folder or the job's tools
+/// changed since the last read. Libraries are files on the shop's shared drive, so never every
+/// frame.
+fn read_drift(app: &mut crate::SolveApp, w: &mut ToolsWindow, tools: &[Value]) {
+    use std::hash::{Hash, Hasher};
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    let linked: Vec<&Value> = tools.iter().filter(|t| t.get("source").is_some_and(|s| !s.is_null())).collect();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    folder.hash(&mut h);
+    for t in &linked {
+        t.to_string().hash(&mut h);
+    }
+    let key = h.finish();
+    if w.drift.as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let mut by_tool = std::collections::BTreeMap::new();
+    w.libraries = if folder.is_empty() {
+        Vec::new()
+    } else {
+        app.session
+            .execute("cam.tools.library", &json!({ "folder": folder }))
+            .map(|v| v["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    if !linked.is_empty() && !folder.is_empty() {
+        if let Ok(v) = app.session.execute("cam.tools.drift", &json!({ "folder": folder })) {
+            for e in v["tools"].as_array().into_iter().flatten() {
+                if let Some(id) = e["tool"].as_str() {
+                    by_tool.insert(id.to_string(), e.clone());
+                }
+            }
+        }
+    }
+    w.drift = Some((key, by_tool));
+}
+
 /// What one frame of the list works from, and what its clicks asked for.
 struct Pass {
     program: Value,
@@ -712,6 +828,7 @@ fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) 
     {
         w.pick = None;
     }
+    read_drift(app, w, &tools);
     Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
 }
 
@@ -746,7 +863,8 @@ fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass:
                 for t in tools {
                     let id = t["id"].as_str().unwrap_or_default().to_string();
                     let picked = w.pick.as_deref() == Some(id.as_str());
-                    if tool_row(app, ui, t, pass.used.get(&id).copied().unwrap_or(0), picked) {
+                    let mark = w.drift.as_ref().and_then(|(_, d)| d.get(&id)).and_then(drift_mark);
+                    if tool_row(app, ui, t, pass.used.get(&id).copied().unwrap_or(0), picked, mark) {
                         w.pick = Some(id);
                     }
                 }
@@ -778,6 +896,44 @@ fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass:
             pass.import = true;
         }
     });
+    // A job tool not linked to a library can be saved into one, and is then linked to it.
+    let unlinked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str())).filter(|t| t.get("source").is_none_or(Value::is_null));
+    if let (Some(t), false) = (unlinked, w.libraries.is_empty()) {
+        let names: Vec<&str> = w.libraries.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam_tools_save_to"), "cam_tools_save_to", &mut w.save_to, &names);
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_save"), "export", true, false).on_hover_text(tr!("ui.cam_tools_save_help")).clicked()
+            && let Some(to) = w.libraries.get(w.save_to)
+        {
+            let folder = app.preferences.cam_tool_library.trim().to_string();
+            pass.run = Some(("cam.tools.library_copy", json!({ "folder": folder, "to": to, "tools": [t["id"].clone()] })));
+        }
+    }
+    // The picked tool against its library: what differs, and the user's pick of which way.
+    let entry = w.pick.as_ref().and_then(|id| w.drift.as_ref().and_then(|(_, d)| d.get(id)));
+    if let (Some(id), Some(entry)) = (w.pick.clone(), entry) {
+        let (lines, take, send) = drift_lines(entry);
+        for line in &lines {
+            ui_kit::text(ui, line, ui_kit::Text::Note("cam_tools_link_line"));
+        }
+        let folder = app.preferences.cam_tool_library.trim().to_string();
+        ui.horizontal_wrapped(|ui| {
+            if take
+                && ui_kit::icon_label_button(ui, tr!("ui.cam_tools_link_take"), "import", true, false)
+                    .on_hover_text(tr!("ui.cam_tools_link_take_help"))
+                    .clicked()
+            {
+                pass.run = Some(("cam.tools.take_master", json!({ "folder": folder, "tool": id })));
+            }
+            let can_send = send;
+            let has_job = entry["job"].as_array().is_some_and(|a| !a.is_empty());
+            if has_job {
+                let help = if can_send { tr!("ui.cam_tools_link_send_help") } else { tr!("ui.cam_tools_link_send_clash") };
+                if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_link_send"), "export", can_send, false).on_hover_text(help).clicked() && can_send {
+                    pass.run = Some(("cam.tools.send_master", json!({ "folder": folder, "tool": id })));
+                }
+            }
+        });
+    }
 }
 
 /// After drawing: open the picker, read the library, keep the order, run the command asked
@@ -795,10 +951,21 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
     }
     if let Some((id, params)) = pass.run {
         match app.run(id, params.clone()) {
+            Ok(_) if id == "cam.tools.library_copy" => {
+                // The picker stays open on the libraries as they are now.
+                w.error = None;
+                w.drift = None;
+                if let Some(p) = w.picker.as_mut() {
+                    p.ticked.clear();
+                    p.reload = true;
+                }
+            }
             Ok(_) => {
                 w.error = None;
                 w.form = None;
                 w.picker = None;
+                // A library file may have changed with the job (a send): read them again.
+                w.drift = None;
                 if id == "cam.tools.add" {
                     w.pick = params["tools"][0]["id"].as_str().map(str::to_string);
                 }

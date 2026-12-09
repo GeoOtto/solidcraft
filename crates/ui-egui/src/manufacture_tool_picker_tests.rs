@@ -82,3 +82,44 @@ fn every_library_shows_together_or_one_at_a_time() {
     let p = LibraryPicker { library: 2, ..p };
     assert_eq!(ids(&p), ["b@UMC-750"]);
 }
+
+#[test]
+fn tools_taken_from_a_library_stay_linked_to_it() {
+    let p = LibraryPicker {
+        libraries: vec!["VF-2SS".into(), "UMC-750".into()],
+        tools: vec![tool("a", 5, "EM 1/2"), tool("b", 1, "DR #7")],
+        tool_library: vec![0, 1],
+        ..Default::default()
+    };
+    let added = additions(&[], &p.tools, &ticked(&["b"]), &pockets(&[("b", "9")])).unwrap();
+    let linked = p.linked(added);
+    assert_eq!(linked.len(), 1);
+    let t = &linked[0];
+    assert_eq!(t["number"], json!(9), "the job's pocket");
+    assert_eq!(t["source"]["library"], json!("UMC-750"));
+    assert_eq!(t["source"]["tool"], json!("b"));
+    assert_eq!(t["source"]["synced"]["number"], json!(1), "the copy is the library's record as read");
+    assert!(t["source"]["synced"].get("source").is_none(), "the copy is never linked itself");
+}
+
+#[test]
+fn ticked_tools_are_copied_or_moved_from_one_library_at_a_time() {
+    let mut p = LibraryPicker {
+        folder: Some("K:/tools".into()),
+        libraries: vec!["VF-2SS".into(), "UMC-750".into()],
+        tools: vec![tool("a", 5, "EM 1/2"), tool("b", 1, "DR #7"), tool("c", 3, "BM 1/8")],
+        tool_library: vec![0, 1, 0],
+        copy_to: 1,
+        ..Default::default()
+    };
+    assert!(p.copy_command(false).is_err(), "nothing ticked");
+    p.ticked = ticked(&["a", "c"]);
+    assert_eq!(p.ticked_library(), Some("VF-2SS"));
+    let c = p.copy_command(true).unwrap();
+    assert_eq!(c, json!({"folder": "K:/tools", "from": "VF-2SS", "to": "UMC-750", "tools": ["a", "c"], "remove": true}));
+    p.copy_to = 0;
+    assert!(p.copy_command(false).is_err(), "into the library they are in");
+    p.ticked = ticked(&["a", "b"]);
+    assert_eq!(p.ticked_library(), None);
+    assert!(p.copy_command(false).is_err(), "from two libraries");
+}

@@ -39,6 +39,8 @@ pub struct LibraryPicker {
     pub error: Option<String>,
     /// The library changed: read again after drawing.
     pub reload: bool,
+    /// The library ticked tools are copied or moved into (an index in `libraries`).
+    pub copy_to: usize,
 }
 
 /// Most libraries read from one folder.
@@ -117,6 +119,19 @@ pub fn additions(job: &[Value], library: &[Value], ticked: &BTreeSet<String>, po
         return Err(tr!("ui.cam_tools_pick_none").to_string());
     }
     Ok(out)
+}
+
+/// A job copy of library tool `tool` from `library`, linked to it (George, 2026-12-09): the
+/// library's record is kept as the link's copy, so a later change on either side shows in the
+/// job's tool list.
+pub fn linked(tool: &Value, library: &str) -> Value {
+    let mut synced = tool.clone();
+    if let Some(o) = synced.as_object_mut() {
+        o.remove("source");
+    }
+    let mut t = synced.clone();
+    t["source"] = json!({ "library": library, "tool": tool["id"], "synced": synced });
+    t
 }
 
 /// Whether `tool` matches the typed filter: in its description, type or number.
@@ -209,6 +224,48 @@ impl LibraryPicker {
             .collect();
         out.sort_by(|a, b| num(&a.0["number"]).total_cmp(&num(&b.0["number"])));
         out
+    }
+
+    /// `additions` linked to the libraries they were read from, at their job pocket numbers.
+    pub fn linked(&self, additions: Vec<Value>) -> Vec<Value> {
+        additions
+            .into_iter()
+            .map(|t| {
+                let from = self.tools.iter().position(|x| x["id"] == t["id"]);
+                let library = from.and_then(|i| self.tool_library.get(i)).and_then(|l| self.libraries.get(*l));
+                match (from.and_then(|i| self.tools.get(i)), library) {
+                    (Some(original), Some(library)) => {
+                        let mut l = linked(original, library);
+                        l["number"] = t["number"].clone();
+                        l
+                    }
+                    _ => t,
+                }
+            })
+            .collect()
+    }
+
+    /// The one library every ticked tool was read from; `None` when none is ticked or they come
+    /// from more than one (a copy or move is from one library at a time).
+    pub fn ticked_library(&self) -> Option<&str> {
+        let mut from = self.tools.iter().zip(&self.tool_library).filter(|(t, _)| t["id"].as_str().is_some_and(|id| self.ticked.contains(id))).map(|(_, l)| *l);
+        let first = from.next()?;
+        if from.any(|l| l != first) {
+            return None;
+        }
+        self.libraries.get(first).map(String::as_str)
+    }
+
+    /// `cam.tools.library_copy` for the ticked tools into the library picked to copy to, or why
+    /// it can't be asked.
+    pub fn copy_command(&self, remove: bool) -> Result<Value, String> {
+        let from = self.ticked_library().ok_or_else(|| tr!("ui.cam_tools_copy_one_library").to_string())?;
+        let to = self.libraries.get(self.copy_to).ok_or_else(|| tr!("ui.cam_tools_pick_no_libraries").to_string())?;
+        if from == to {
+            return Err(tr!("ui.cam_tools_copy_same", library = to).to_string());
+        }
+        let ids: Vec<&str> = self.ticked.iter().map(String::as_str).collect();
+        Ok(json!({ "folder": self.folder.clone().unwrap_or_default(), "from": from, "to": to, "tools": ids, "remove": remove }))
     }
 
     /// Keep the library shown for next time.
@@ -305,7 +362,7 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
         let label = tr!("ui.cam_tools_pick_add", count = &p.ticked.len().to_string());
         if ui_kit::icon_label_button(ui, &label, "check", !p.ticked.is_empty(), false).clicked() {
             match additions(job, &p.tools, &p.ticked, &p.pockets) {
-                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": tools }))),
+                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": p.linked(tools) }))),
                 Err(e) => p.error = Some(e),
             }
         }
@@ -313,6 +370,25 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
             open = false;
         }
     });
+    // Copy or move the ticked tools into another library (George, 2026-12-09).
+    if p.libraries.len() > 1 {
+        let names: Vec<&str> = p.libraries.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam_tools_copy_to"), "cam_tools_copy_to", &mut p.copy_to, &names);
+        ui.horizontal_wrapped(|ui| {
+            let ready = p.copy_command(false);
+            let help = |text: &'static str| ready.as_ref().err().cloned().unwrap_or_else(|| text.to_string());
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_copy"), "copy", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_copy_help"))).clicked()
+                && let Ok(params) = p.copy_command(false)
+            {
+                *run = Some(("cam.tools.library_copy", params));
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_move"), "move", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_move_help"))).clicked()
+                && let Ok(params) = p.copy_command(true)
+            {
+                *run = Some(("cam.tools.library_copy", params));
+            }
+        });
+    }
     open
 }
 

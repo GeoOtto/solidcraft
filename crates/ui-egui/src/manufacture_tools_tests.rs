@@ -323,3 +323,28 @@ fn the_operation_form_lists_job_tools_first_then_the_library() {
     assert_eq!(free_number(&program, 1), 2);
     assert_eq!(free_number(&json!({}), 7), 7);
 }
+
+#[test]
+fn a_linked_tool_says_what_differs_and_which_way_it_can_go() {
+    let entry = |status: &str, job: Value, master: Value, conflict: Value| {
+        json!({"tool": "t", "library": "VF-2SS", "status": status, "job": job, "master_changed": master, "conflict": conflict})
+    };
+    let same = entry("same", json!([]), json!([]), json!([]));
+    assert_eq!(drift_mark(&same), None);
+    assert_eq!(drift_lines(&same), (vec![], false, false));
+    let here = entry("job_changed", json!(["body_length"]), json!([]), json!([]));
+    let (lines, take, send) = drift_lines(&here);
+    assert_eq!((lines.len(), take, send), (1, false, true));
+    assert!(lines[0].contains("VF-2SS") && lines[0].contains(&setting_label("body_length")), "{lines:?}");
+    let both = entry("both_changed", json!(["coolant"]), json!(["presets"]), json!([]));
+    assert_eq!(drift_lines(&both).1, true);
+    assert_eq!(drift_lines(&both).2, true);
+    let clash = entry("conflict", json!(["coolant"]), json!([]), json!(["flutes"]));
+    let (lines, take, send) = drift_lines(&clash);
+    assert_eq!((lines.len(), take, send), (2, true, false), "a clash can be taken, never sent");
+    assert!(drift_mark(&clash).is_some());
+    let gone = entry("master_gone", json!(["coolant"]), json!([]), json!([]));
+    assert_eq!(drift_lines(&gone).1, false);
+    assert_eq!(drift_lines(&gone).2, false);
+    assert_eq!(setting_label("shoulder_length"), "shoulder length");
+}
