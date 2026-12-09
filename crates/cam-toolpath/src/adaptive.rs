@@ -44,7 +44,7 @@ use crate::build::{Path, v3};
 use crate::engagement::{engagement, engagement_after, side_cut_angle, uncut_area};
 use crate::geom2::{TOL, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
-use crate::pocket::link_inside;
+use crate::pocket::{link_inside, stay_down};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
 /// The entry helix's centre-path radius, as fractions of the tool radius, tried in turn.
@@ -1189,7 +1189,9 @@ fn cut_plan_spread<K: Regions>(
             };
             if linked {
                 path.line(v3(hs, z_above), feeds.cutting);
-            } else {
+            } else if !(piece.unreached.is_none()
+                && stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds)?)
+            {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
             descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
@@ -1205,6 +1207,11 @@ fn cut_plan_spread<K: Regions>(
                         && link_inside(kernel, &front.region, h, q)?
                     {
                         path.line(v3(q, z), feeds.cutting);
+                        path.segs_at_slowed(&chain.segs, z, slowed);
+                    } else if down && stay_down(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds)? {
+                        // Routed through the front before (all swept), its first and last legs
+                        // inside this front's region as a straight link's are, when that beats
+                        // a lift.
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if !chain.closed {
                         // An open chain starts on floor an earlier front cut at this level.
@@ -1225,7 +1232,11 @@ fn cut_plan_spread<K: Regions>(
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
                     Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
-                    _ => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
+                    _ => {
+                        if !stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, feeds)? {
+                            path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
+                        }
+                    }
                 }
                 path.segs_at_slowed(&chain.segs, z, slowed);
             }
@@ -1403,6 +1414,15 @@ pub fn clear_level_spread<K: Regions>(
     let made = cut_plan_spread(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop, spread)?;
     progress(1.0);
     Ok(made)
+}
+
+/// The tool-centre region swept before front `k` of `piece` is cut: the front before's, or the
+/// entry helix's disc for the first.
+fn swept_before(piece: &Piece, k: usize) -> Vec<Region2> {
+    match k.checked_sub(1).and_then(|j| piece.fronts.get(j)) {
+        Some(f) => f.region.clone(),
+        None => vec![Region2 { outer: Loop2::circle(piece.centre, piece.helix), holes: Vec::new() }],
+    }
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
