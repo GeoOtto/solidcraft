@@ -370,16 +370,48 @@ fn george_plate_timing() {
         }
         None => &part,
     };
-    let got = steep_shallow(surface, &stack, &region, &s, Stop::NEVER).unwrap();
+    let counted = Counted { inner: surface, n: Default::default(), ns: Default::default() };
+    let got = steep_shallow(&counted, &stack, &region, &s, Stop::NEVER).unwrap();
+    eprintln!("questions asked: {}", counted.report());
     // The last word stays with the exact faces: every move checked on them.
     let t1 = std::time::Instant::now();
-    let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
-    eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
+    if std::env::var("GP_VERIFY").is_ok() {
+        let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
+        eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
+    }
     let mut kinds = std::collections::BTreeMap::new();
     for f in &got.findings {
         *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
     }
     eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
+    // What was cut: passes (stretches of feed moves between rapids), feed length, arcs, and how
+    // much of the plate's top and steep sides the cutting moves visit (a 1 mm grid of XY, and Z).
+    let (mut passes, mut len, mut arcs, mut lines, mut cutting) = (0, 0.0, 0, 0, false);
+    let mut at: Option<[f64; 3]> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut by_z = std::collections::BTreeMap::new();
+    for m in &got.moves {
+        let feed = !matches!(m.kind, MoveKind::Rapid);
+        if feed && !cutting {
+            passes += 1;
+        }
+        cutting = feed;
+        if feed && let Some(a) = at {
+            let d = ((m.to[0] - a[0]).powi(2) + (m.to[1] - a[1]).powi(2) + (m.to[2] - a[2]).powi(2)).sqrt();
+            len += d;
+            if matches!(m.kind, MoveKind::Arc { .. }) { arcs += 1 } else { lines += 1 }
+            let n = (d / 0.5).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let u = k as f64 / n as f64;
+                let p = [a[0] + u * (m.to[0] - a[0]), a[1] + u * (m.to[1] - a[1]), a[2] + u * (m.to[2] - a[2])];
+                seen.insert(((p[0]).floor() as i64, (p[1]).floor() as i64));
+                *by_z.entry((p[2] * 2.0).round() as i64).or_insert(0usize) += 1;
+            }
+        }
+        at = Some(m.to);
+    }
+    eprintln!("passes {passes}, feed length {len:.0} mm, lines {lines}, arcs {arcs}, 1 mm squares visited {}", seen.len());
+    eprintln!("samples by height (0.5 mm): {by_z:?}");
 }
 
 #[test]
@@ -548,5 +580,83 @@ fn facets_bench() {
             }
         }
         eprintln!("  clear moves: deepest sample below the facet drop {worst:.2e}");
+    }
+}
+
+/// The fast part's promise (`facets.rs`): its tip height is never below the exact one, and no
+/// higher than the exact height of the tool grown by twice the facets' bound.
+#[test]
+fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
+    use solidcraft_cam_surface::search::drop;
+    let body = george_plate();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let bound = 0.0025;
+    let facets = facets_of(&body, bound);
+    let exact_tol = 0.0005;
+    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)] {
+        let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
+        let fat = Stack::of(&tool(kind, d, corner), 2.0 * bound + 1e-6).unwrap();
+        for i in 0..20 {
+            for j in 0..15 {
+                // Spread over the plate, off any tidy spacing.
+                let (x, y) = (-1.0 + i as f64 * 5.137, -1.0 + j as f64 * 5.219);
+                let got = facets.drop_at(&stack, x, y).unwrap().z;
+                let low = drop(&part, &stack, x, y, exact_tol, Stop::NEVER).unwrap();
+                let high = drop(&part, &fat, x, y, exact_tol, Stop::NEVER).unwrap();
+                match (got, low.z) {
+                    // The exact answer may itself stand its tolerance above the true height.
+                    (Some(g), Some(l)) => assert!(g >= l - exact_tol, "{kind:?} at ({x}, {y}): facets {g} below exact {l}"),
+                    (None, Some(l)) => panic!("{kind:?} at ({x}, {y}): facets found nothing, exact {l}"),
+                    _ => {}
+                }
+                if let (Some(g), Some(h), true) = (got, high.z, high.settled) {
+                    assert!(g <= h + 1e-9, "{kind:?} at ({x}, {y}): facets {g} above the grown tool's {h}");
+                }
+            }
+        }
+    }
+}
+
+/// A surface that counts its questions and the time they take (summed over threads).
+#[derive(Debug)]
+struct Counted<'a> {
+    inner: &'a dyn solidcraft_cam_surface::search::Surface,
+    n: [std::sync::atomic::AtomicU64; 3],
+    ns: [std::sync::atomic::AtomicU64; 3],
+}
+
+impl Counted<'_> {
+    fn tick<T>(&self, k: usize, f: impl FnOnce() -> T) -> T {
+        let t = std::time::Instant::now();
+        let v = f();
+        self.n[k].fetch_add(1, Ordering::Relaxed);
+        self.ns[k].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        v
+    }
+    fn report(&self) -> String {
+        ["drop", "fits", "check_move"]
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let (n, ns) = (self.n[k].load(Ordering::Relaxed), self.ns[k].load(Ordering::Relaxed));
+                format!("{name} {n} x {:.1} us = {:.2} s", ns as f64 / n.max(1) as f64 / 1e3, ns as f64 / 1e9)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl solidcraft_cam_surface::search::Surface for Counted<'_> {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Drop, SurfaceError> {
+        self.tick(0, || self.inner.drop(stack, x, y, tolerance, stop))
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Fit, SurfaceError> {
+        self.tick(1, || self.inner.fits(stack, x, y, z, tolerance, stop))
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
+        self.tick(2, || self.inner.check_move(stack, a, b, resolve, stop))
+    }
+    fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
+        self.inner.bounds()
     }
 }
