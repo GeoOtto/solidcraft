@@ -502,6 +502,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        proshop: None,
     };
     let config = FixtureConfig {
         name: String::new(),
