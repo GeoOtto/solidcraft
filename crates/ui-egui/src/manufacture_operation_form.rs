@@ -1355,6 +1355,8 @@ impl OperationForm {
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
+            // The form doesn't show what the measurement updates yet: the work offset.
+            update: Default::default(),
         })
     }
 

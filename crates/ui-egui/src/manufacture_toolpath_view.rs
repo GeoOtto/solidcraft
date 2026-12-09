@@ -412,7 +412,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
         // One sentence quoting the text as cut, shared with the setup sheet (cam-model).
         FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),
-        FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &length(*by)).to_string(),
+        FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &write(*by)).to_string(),
         FindingKind::ZeroPicksMoved { why, .. } => tr!("ui.cam.finding.zero_picks_unread", why = why).to_string(),
         FindingKind::LockedNotChecked => tr!("ui.cam.finding.locked_not_checked").to_string(),
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),

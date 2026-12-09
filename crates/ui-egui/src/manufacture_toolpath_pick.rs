@@ -232,8 +232,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
     if primary
         && app.tool.is_none()
         && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
-        && crate::manufacture_toolpath_view::shown(&resp.ctx)
-        && let Some(sel) = measure_pick(&shown_toolpaths(&app.session), proj, p)
+        && let Some(sel) = measure_pick(&pickable(app, &resp.ctx), proj, p)
     {
         if let Some(d) = app.dialog.as_mut() {
             d.pick(&app.session, sel);
@@ -241,7 +240,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         resp.flags.remove(egui::response::Flags::CLICKED);
         return resp;
     }
-    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::shown(&resp.ctx) {
+    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() {
         return resp;
     }
     let ctx = resp.ctx.clone();
@@ -257,10 +256,19 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
     resp
 }
 
+/// The toolpaths drawn in the view that can be picked: hidden ones can't be clicked, nor an open
+/// form's draft (its operation isn't saved, so there is nothing to inspect yet).
+fn pickable(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+    crate::manufacture_toolpath_view::drawn_toolpaths(app, ctx)
+        .into_iter()
+        .filter(|t| app.session.doc.manufacture.find_operation(&t.operation).is_some())
+        .collect()
+}
+
 /// Picks the drawn toolpath at `p`, its pass or (`double`) all of it: false when no toolpath is
 /// drawn there.
 pub(crate) fn pick_at(app: &mut SolveApp, ctx: &egui::Context, proj: &Proj, p: Pos2, double: bool) -> bool {
-    let toolpaths = shown_toolpaths(&app.session);
+    let toolpaths = pickable(app, ctx);
     let Some((operation, index, at)) = hit(&toolpaths, proj, p) else { return false };
     let info = app.session.execute("cam.toolpath.inspect", &json!({"operation": operation, "move": index, "part": false})).unwrap_or(Value::Null);
     let (moves, pass) = picked_moves(&info, index, double);
