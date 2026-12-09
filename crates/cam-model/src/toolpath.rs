@@ -109,6 +109,12 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
+    /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
+    /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
+    /// operation's last absolute heights. `at` is the toolpath's first point. Post holds a
+    /// program with one until the reference is fixed.
+    HeightUnresolved { height: String, why: String },
     /// An engraving's text had characters the engraving cycle can't cut (a pasted `\`, a `(`,
     /// a `°`): they were left out and the rest is cut, so the part will read `cut`, not what was
     /// typed. `left_out` names each character and its place in the typed text; `at` is the point
@@ -167,6 +173,7 @@ impl FindingKind {
     pub fn holds_post(&self) -> bool {
         match self {
             Self::FixtureUnchecked { .. }
+            | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
             | Self::LockedNotChecked
             | Self::LockedModelChanged { .. }
