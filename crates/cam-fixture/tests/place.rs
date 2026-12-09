@@ -218,6 +218,25 @@ fn a_dovetail_fixture_grips_the_tenon_at_its_top() {
 }
 
 #[test]
+fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
+    // George (2026-12-09): with dovetail stock, the step is what it sits on. A grip or parallels
+    // typed (they are for plain jaws) don't move it, and the grip is the tenon.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, Some(1.5)))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    let mut on_parallels = config(QuarterTurn::R0, None);
+    on_parallels.parallels = Some(Parallels { height: 2.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None });
+    let p = place(&[uses(dovetail(), on_parallels)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert!(p.parallels.is_empty());
+    // A tenon shorter than the jaws still has its step on the jaws' top (named as not matching):
+    // the stock 1 mm lower than a 4 mm tenon's.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
+    assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. })), "{:?}", p.findings);
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -51.0], X);
+}
+
+#[test]
 fn a_tenon_that_does_not_match_the_fixture_is_named() {
     let reasons = |s: Stock, turn| -> Vec<String> {
         place(&[uses(dovetail(), config(turn, None))], &s, None)

@@ -298,14 +298,6 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
         (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
         (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", id, seat.jaw_height)),
     };
-    if let Some(min) = def.min_grip {
-        if !(min.is_finite() && min >= 0.0) {
-            return bad(format!("`{}`: the least grip must be a length of at least 0", id));
-        }
-        if grip < min {
-            findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
-        }
-    }
 
     // The seat's frame in the WCS: turned about Z, its Y along the slide.
     let turn = turn_about_z(u.config.turn);
@@ -331,8 +323,13 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
         _ if def.kind == FixtureKind::Dovetail => Some(def.dovetail),
         _ => None,
     };
+    // Set when dovetail jaws hold the tenon: its height, so the stock's step (the tenon's root)
+    // sits on the jaws' top (George, 2026-12-09: "if we have dt stock selected ... that dt step is
+    // what we want it sitting on").
+    let mut on_step = None;
     let (lo, hi) = match (dovetail, stock) {
         (Some(Some(rule)), Stock::Box { tenon: Some(tenon), .. }) => {
+            on_step = Some(tenon.height);
             if tenon_fit(id, tenon, &rule, s_dir, findings)? {
                 // The tenon runs along the jaws, centred across the box: the jaws meet it at its
                 // top, `width` wide. `s_dir` is then ±1 along the axis across the tenon.
@@ -359,7 +356,21 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
-    let oz = b.0[2] - (seat.jaw_height - grip);
+    // Dovetail jaws hold the stock by its step, whatever grip or parallels were typed (they are
+    // for plain jaws) and even when the tenon is taller or shorter than the jaws: the step on the
+    // jaws' top, the tenon down between them. Else the stock's bottom `grip` below the jaws' top.
+    let (oz, grip) = match on_step {
+        Some(h) => (b.0[2] + h - seat.jaw_height, h.min(seat.jaw_height)),
+        None => (b.0[2] - (seat.jaw_height - grip), grip),
+    };
+    if let Some(min) = def.min_grip {
+        if !(min.is_finite() && min >= 0.0) {
+            return bad(format!("`{}`: the least grip must be a length of at least 0", id));
+        }
+        if grip < min {
+            findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
+        }
+    }
     // The seat's origin along the turned axes: x the stock's middle, y the fixed jaw side (`lo` is
     // along the slide, `sigma` times y; the middle line on a centering vise), z the floor of the
     // jaws.
@@ -398,7 +409,7 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
     };
     // Parallels: on the jaw floor, one against each jaw, as long as the stock along the jaws.
     let mut parallels = Vec::new();
-    if let Some(p) = &u.config.parallels {
+    if let (None, Some(p)) = (on_step, &u.config.parallels) {
         let gap = opening.unwrap_or(hi - lo);
         // The fixed jaw's face along the slide.
         let face = if centering { mid - gap / 2.0 } else { lo };
