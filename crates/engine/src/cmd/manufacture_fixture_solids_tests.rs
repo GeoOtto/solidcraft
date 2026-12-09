@@ -481,3 +481,27 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
     assert!(table_place(&s, &params, "kurt", None).unwrap_err().contains("kurt"));
 }
+
+#[test]
+fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_name() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut def = vise(&hash);
+    // Its bodies are named as the vise's own jaws are.
+    def.jaw_sets = vec![solidcraft_doc::manufacture::model::JawSet {
+        name: "Soft".into(),
+        fixed_bodies: vec!["Fixed".into()],
+        moving_bodies: vec!["Moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "jaws.step".into(), sha256: "a".repeat(64) }),
+        frame: None,
+        replaces: vec!["Fixed".into(), "Moving".into()],
+    }];
+    let config = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, def, config);
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty(), "{:?}", solids.solids.iter().map(|s| &s.body).collect::<Vec<_>>());
+    assert_eq!(solids.unchecked.len(), 1);
+    assert!(solids.unchecked[0].reason.contains("comes from its own file"), "{:?}", solids.unchecked);
+}

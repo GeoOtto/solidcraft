@@ -318,6 +318,13 @@ fn solids_where(
                 why = Some(CANCELLED.to_string());
                 break;
             }
+            // A jaw version drawn in its own file: never taken from the fixture's model by a
+            // name the two files may share (Verify Vera, #380). Read once the readers land.
+            if b.model.is_some() {
+                let set = placed.fixtures.iter().find(|f| &f.id == id).and_then(|f| f.jaw_set.clone()).unwrap_or_default();
+                why = Some(format!("jaw version {set:?} comes from its own file, which this build doesn't read yet"));
+                break;
+            }
             let same = imported.bodies.iter().filter(|i| i.name == b.body).count();
             if same > 1 {
                 why = Some(format!("{same} bodies of its model are named {:?}; give each its own name", b.body));
