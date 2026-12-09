@@ -795,6 +795,85 @@ fn a_level_cleared_with_progress_reports_upwards_to_one_and_cuts_the_same() {
     assert_eq!(told, plain);
 }
 
+/// Runs the jobs on the kernel's own threads, as the engine does.
+fn kernel_spread(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    let items: Vec<usize> = (0..n).collect();
+    solidcraft_kernel::map_on_threads(&items, 4, |&i| job(i));
+}
+
+/// Separate pockets of one level (the tool-centre areas of `n` by 2 islands of floor).
+fn pockets(n: usize, w: f64) -> Vec<Region2> {
+    (0..n)
+        .flat_map(|i| (0..2).map(move |j| (i, j)))
+        .map(|(i, j)| region(rect(i as f64 * (w + 10.0), j as f64 * (w + 10.0), i as f64 * (w + 10.0) + w, j as f64 * (w + 10.0) + w), vec![]))
+        .collect()
+}
+
+#[test]
+fn a_level_of_separate_pieces_cut_on_several_threads_is_the_same_as_on_one() {
+    // Six separate pockets: planned and measured at the same time, they give the very moves and
+    // findings one thread gives, and the progress still climbs to 1 without going back.
+    let area = pockets(3, 24.0);
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+    let cutter = Cutter { radius: 3.0 };
+    let clear = |spread: Option<adaptive::Spread<'_>>, progress: &(dyn Fn(f64) + Sync)| {
+        adaptive::clear_level_spread(
+            &K,
+            adaptive::Area::ToolCentre(&area),
+            None,
+            cutter,
+            -3.0,
+            1.0,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::Sharp,
+            Stop::NEVER,
+            progress,
+            spread,
+        )
+        .unwrap()
+    };
+    let one = clear(None, &|_| {});
+    let seen = std::sync::Mutex::new(Vec::new());
+    let many = clear(Some(&kernel_spread), &|share| seen.lock().unwrap().push(share));
+    assert_eq!(one, many);
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.windows(2).all(|w| w[1] >= w[0]) && seen.last() == Some(&1.0), "{seen:?}");
+    assert!(one.0.iter().filter(|m| m.to[2] < -3.0 + 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count() > 50);
+}
+
+/// `cargo test -p solidcraft-cam-toolpath --release --test strategies separate_pieces_timing -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn separate_pieces_timing() {
+    let area = pockets(4, 60.0);
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+    let cutter = Cutter { radius: 3.175 };
+    let clear = |spread: Option<adaptive::Spread<'_>>| {
+        let t = std::time::Instant::now();
+        let made = adaptive::clear_level_spread(
+            &K,
+            adaptive::Area::ToolCentre(&area),
+            None,
+            cutter,
+            -3.0,
+            0.635,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::Sharp,
+            Stop::NEVER,
+            &|_| {},
+            spread,
+        )
+        .unwrap();
+        (made, t.elapsed().as_secs_f64())
+    };
+    let (one, t1) = clear(None);
+    let (many, t4) = clear(Some(&kernel_spread));
+    assert_eq!(one, many);
+    println!("8 pockets 60 mm, D 6.35, ae 0.635: one thread {t1:.1} s, four {t4:.1} s");
+}
+
 #[test]
 fn adaptive_leaves_a_piece_with_no_room_for_the_helix_and_names_it() {
     // A 40 mm square beside an 11 mm slot: the slot's tool-centre strip is 1 mm wide and the
