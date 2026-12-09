@@ -1,5 +1,5 @@
 //! The generated toolpaths of a setup checked against the part and the setup's fixture bodies,
-//! exactly (cam-sim's `check_part` on cam-part's `PartSolid`), for Simulate and Post to show.
+//! exactly (cam-sim's `check_part_on_cores` on cam-part's `PartSolid`), for Simulate and Post to show.
 //! A strategy cuts a picked floor's outline without looking for material above it, so a floor
 //! under an overhang, a lip or a T-slot would be cut through: this is what finds it.
 //!
@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_cancellable};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -48,7 +48,7 @@ pub struct PartCheck {
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
 pub(crate) struct Framed<'a> {
-    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) inner: &'a (dyn Obstacle + Sync),
     pub(crate) frame: Frame,
 }
 
@@ -63,6 +63,27 @@ fn a(v: Vec3) -> [f64; 3] {
 impl Obstacle for Framed<'_> {
     fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
         self.inner.signed_distance(v(self.frame.point_out(a(p))))
+    }
+
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        // Asked together, as the check asks: a part answers a batch with one set-up of the kernel.
+        let out: Vec<Vec3> = points.iter().map(|&p| v(self.frame.point_out(a(p)))).collect();
+        self.inner.signed_distances(&out)
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
+        // The box, moved into the design, held in the axis-aligned box around it (the same box
+        // when the frame turns by quarter turns): bounds over a box that holds it hold over it.
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in 0..8 {
+            let c = [if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }];
+            let q = self.frame.point_out(c);
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        self.inner.box_bounds(v(lo), v(hi))
     }
 
     fn bounds(&self) -> (Vec3, Vec3) {
@@ -109,6 +130,7 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Scribe { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             | Strategy::Locked(_) => None,
         }
     }
@@ -227,6 +249,10 @@ fn check_inner(
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
+        if solidcraft_doc::manufacture::is_manual_nc(op) {
+            continue;
+        }
         let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
@@ -237,7 +263,15 @@ fn check_inner(
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part_cancellable(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options, cancel) {
+        // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
+        match check_part_on_cores(
+            t,
+            tool,
+            Some(&placed as &(dyn Obstacle + Sync)),
+            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
+            &options,
+            cancel,
+        ) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).

@@ -368,6 +368,7 @@ pub fn generate_until<K: Regions>(
         Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
+        Strategy::ManualNc(_) => return Err(ToolpathError::Unsupported("a Manual NC entry here (cam-model's `ManualNc::toolpath` makes it)")),
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
