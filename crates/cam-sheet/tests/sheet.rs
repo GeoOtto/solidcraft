@@ -83,6 +83,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         overall_length: 60.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -96,6 +97,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
@@ -325,6 +327,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock_rule: None,
         fixture_bodies: Vec::new(),
         zero_from: None,
+        made_by: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -361,7 +364,7 @@ fn machine() -> Machine {
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
         op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
-        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
+        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(
             "contour",
             "Profile",
@@ -373,6 +376,8 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 stepovers: 1,
                 finish_passes: 0,
                 finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
             },
         ),
         op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),

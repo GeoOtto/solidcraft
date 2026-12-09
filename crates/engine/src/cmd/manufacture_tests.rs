@@ -212,6 +212,21 @@ fn a_setup_used_as_stock_is_kept() {
 }
 
 #[test]
+fn deleting_a_dovetail_pre_op_clears_the_link_to_it() {
+    let mut s = session_with_part();
+    let pre = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let held = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    for x in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
+        if x.id == held {
+            x.made_by = Some(pre.clone());
+        }
+    }
+    run(&mut s, "cam.setup.delete", json!({"setup": pre}));
+    let left = s.doc.manufacture.setup(&held).unwrap();
+    assert_eq!(left.made_by, None);
+}
+
+#[test]
 fn hostile_calls_are_refused_and_change_nothing() {
     let mut s = session_with_part();
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
@@ -805,7 +820,11 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     let (min, max) = stock_box(&mut s, 0);
     assert!(close(min, [0.0, -30.0, -20.0]) && close(max, [40.0, 0.0, 0.0]), "{min:?} {max:?}");
     // Zero typed, put on the stock box, or turned: each drops the picks.
-    for wcs in [json!({"origin": [1, 2, 3]}), json!({"origin_at": {"at": "design"}}), json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}})] {
+    for wcs in [
+        json!({"origin": [1, 2, 3]}),
+        json!({"origin_at": {"at": "design"}}),
+        json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}),
+    ] {
         run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
         assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
         run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": wcs}));
@@ -817,7 +836,11 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
 
     // The part's body goes away: the stored zero stays where it was, and the check says the
     // picks no longer resolve.
-    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": picks}}}));
+    run(
+        &mut s,
+        "cam.setup.update",
+        json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": picks}}}),
+    );
     let stored = origin(&mut s, 0);
     assert_eq!(check_setup(&s, &s.doc.manufacture.setups[0]), ZeroCheck::Holds);
     let mut gone = s.doc.manufacture.setups[0].clone();

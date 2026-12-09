@@ -40,6 +40,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
             | Strategy::Scribe { passes, .. }
+            | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
             | Strategy::SteepShallow3d { passes, .. } => Some(passes),
@@ -51,6 +52,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
@@ -70,6 +72,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
             | Strategy::Scribe { passes, .. }
+            | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
             | Strategy::SteepShallow3d { passes, .. } => Some(passes),
@@ -81,6 +84,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },

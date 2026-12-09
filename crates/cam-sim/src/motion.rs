@@ -90,7 +90,8 @@ pub(crate) fn r_point(index: usize, to: Vec3, axis: Vec3, r_plane: f64) -> Resul
 
 /// The toolpath as straight spans in its setup's WCS. `start` is where the tool is before the first
 /// move (a pose with axis +Z), in the toolpath's own frame; without one the first move's end is
-/// taken as the start and that move sweeps nothing.
+/// taken as the start and that move sweeps nothing, except a first cycle, which is drilled from
+/// its R plane as the posts begin it.
 ///
 /// A 3+2 toolpath (`work_plane` set) is followed in its work plane, where its moves and its
 /// cycles' R plane are given, and every span is then placed in the WCS by the plane's frame
@@ -156,9 +157,13 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
     };
     // Whether the move before could not be followed, so the tool's place is unknown.
     let mut lost = false;
+    let first_move = toolpath.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. }));
     for (index, m) in toolpath.moves.iter().enumerate() {
         let mut spans = Vec::new();
-        match follow(index, m, at, chord_tol, &mut spans) {
+        // A toolpath that begins with a cycle: the posts write `G43 Z<R>` there, so the cycle's
+        // initial level (where G98 returns) is its R plane.
+        let first_cycle = first_move == Some(index) && matches!(m.kind, MoveKind::Cycle { .. });
+        match follow(index, m, at, first_cycle, chord_tol, &mut spans) {
             Ok(next) => {
                 if lost && at.is_none() && !matches!(m.kind, MoveKind::Section { .. }) && next.is_some() {
                     // The first move after a lost place only says where the tool is again.
@@ -191,8 +196,16 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
     Ok((out, left_out))
 }
 
-/// One move's spans pushed onto `out`, and where the tool is after it.
-fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, out: &mut Vec<Span>) -> Result<Option<(Vec3, Vec3)>, SimError> {
+/// One move's spans pushed onto `out`, and where the tool is after it. `first_cycle`: the move is
+/// a cycle that begins the toolpath (its initial level is its R plane).
+fn follow(
+    index: usize,
+    m: &Move,
+    mut at: Option<(Vec3, Vec3)>,
+    first_cycle: bool,
+    chord_tol: f64,
+    out: &mut Vec<Span>,
+) -> Result<Option<(Vec3, Vec3)>, SimError> {
     let push = |out: &mut Vec<Span>, span: Span| -> Result<(), SimError> {
         if span.from != span.to || span.axis_from != span.axis_to {
             out.push(span);
@@ -220,6 +233,12 @@ fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, 
         }
         return Ok(Some((prev, axis)));
     }
+    // A Manual NC entry: no motion of its own. Before it the post took Z to machine home and
+    // stopped the spindle; where the tool is after it is not known here, so the next move
+    // starts afresh (the program's join puts the tool at machine Z home between toolpaths).
+    if matches!(m.kind, MoveKind::Manual { .. }) {
+        return Ok(None);
+    }
     // Engraved text runs as its strokes (cam-model: rapids and lines only, in this move's
     // frame); a control's own engraving cycle draws its own font, close to these.
     if let MoveKind::TextEngrave { strokes, .. } = &m.kind {
@@ -241,6 +260,11 @@ fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, 
     }
     let to = point(index, m.to)?;
     let axis = unit(index, m.axis)?;
+    // With no start, a cycle is still drilled, from its R plane.
+    let at = match (at, &m.kind) {
+        (None, MoveKind::Cycle { retract, .. }) if retract.is_finite() => Some((r_point(index, to, axis, *retract)?, axis)),
+        _ => at,
+    };
     let Some((from, axis_from)) = at else {
         return Ok(Some((to, axis)));
     };
@@ -255,7 +279,7 @@ fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, 
         feed: if rapid { 0.0 } else { feed },
     };
     match &m.kind {
-        MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+        MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
         MoveKind::Rapid => push(out, span(from, to, axis_from, axis, true))?,
         // A protected probe move is a feed move the control stops on a touch.
         MoveKind::Linear | MoveKind::ProbeMove => push(out, span(from, to, axis_from, axis, false))?,
@@ -305,6 +329,17 @@ fn follow(index: usize, m: &Move, mut at: Option<(Vec3, Vec3)>, chord_tol: f64, 
             push(out, span(across, r_plane, axis, axis, true))?;
             push(out, span(r_plane, bottom, axis, axis, false))?;
             push(out, span(bottom, r_plane, axis, axis, true))?;
+            // The posts write cycles with G98: the tool goes back up to the height it came in
+            // at, then across to the next hole (never a diagonal from the R plane). This
+            // mirrors the posts' start of a toolpath (`G43 Z<R>` when the first move is a
+            // cycle, so that cycle's level is its R plane): whoever changes one changes the
+            // other (Vera, #208).
+            let rise = if first_cycle { 0.0 } else { (from - r_plane).dot(axis) };
+            if rise > 0.0 {
+                let up = r_plane + axis * rise;
+                push(out, span(r_plane, up, axis, axis, true))?;
+                return Ok(Some((up, axis)));
+            }
             return Ok(Some((r_plane, axis)));
         }
     }

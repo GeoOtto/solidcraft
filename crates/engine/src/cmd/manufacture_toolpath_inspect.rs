@@ -93,6 +93,11 @@ impl Obstacle for Stoppable<'_> {
         self.inner.signed_distance(p)
     }
 
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distances(points)
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         self.inner.bounds()
     }
@@ -213,6 +218,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Section { .. } => "section",
         MoveKind::ProbeMove => "probe_move",
         MoveKind::Probe { .. } => "probe",
+        MoveKind::Manual { .. } => "manual",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);
     let pass = ranges.iter().position(|g| g.contains(&r.index));
