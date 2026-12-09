@@ -200,12 +200,24 @@ impl SetupStock {
     }
 }
 
+/// A setup [`run`] could not simulate, and why in plain words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupNotRun {
+    pub setup: String,
+    pub why: String,
+}
+
 /// The in-process stock of a whole job.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcessStock {
     pub setups: Vec<SetupStock>,
     /// False when the run was cancelled: the setups and operations listed are those finished.
     pub complete: bool,
+    /// Setups whose stock could not be made, in the order they run: none of their operations was
+    /// simulated, so each must be shown as a problem, never as clear. The run went on past them
+    /// (a later setup whose stock comes from one of them is listed here too).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<SetupNotRun>,
 }
 
 impl ProcessStock {
@@ -376,12 +388,15 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 /// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
-/// An operation whose simulation fails keeps the stock as cut so far and its error; the run goes
-/// on, so later operations are still shown.
+/// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and
+/// marks every problem). An operation whose simulation fails keeps the stock as it was and its
+/// error; a move that cannot be followed is listed in its report's `left_out`; a setup whose stock
+/// cannot be made (or whose WCS is not a frame) is listed in [`ProcessStock::not_run`]. The run
+/// goes on past each, so later operations and setups are still shown.
 ///
 /// # Errors
-/// [`SimError`] for a setup whose stock cannot be made (it names the setup) or whose WCS is not
-/// a frame.
+/// [`SimError::TooMuchWork`] when a setup's stock would need more columns than the cap at this
+/// cell: nothing can be made, and a coarser cell may do.
 pub fn run(
     setups: &[SetupRun<'_>],
     bodies: &[(&str, &dyn Obstacle)],
@@ -389,17 +404,33 @@ pub fn run(
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
     let mut done: Vec<SetupStock> = Vec::new();
+    let mut not_run: Vec<SetupNotRun> = Vec::new();
     for s in setups {
         if cancel() {
-            return Ok(ProcessStock { setups: done, complete: false });
+            return Ok(ProcessStock { setups: done, complete: false, not_run });
         }
-        let start = start_stock(s.setup, &done, bodies, options)?;
+        let start = match start_stock(s.setup, &done, bodies, options) {
+            Ok(start) => start,
+            // A grid past the work cap: nothing can be made at this cell, and the caller may try
+            // a coarser one.
+            Err(e @ SimError::TooMuchWork(_)) => return Err(e),
+            Err(e) => {
+                let why = match &s.setup.stock {
+                    Stock::FromSetup { setup: earlier, .. } if not_run.iter().any(|n| &n.setup == earlier) => {
+                        format!("its stock comes from setup {earlier}, which could not be simulated")
+                    }
+                    _ => e.to_string(),
+                };
+                not_run.push(SetupNotRun { setup: s.setup.id.clone(), why });
+                continue;
+            }
+        };
         let mut current = start.clone();
         let mut ops = Vec::new();
         for op in &s.operations {
             if cancel() {
                 done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
-                return Ok(ProcessStock { setups: done, complete: false });
+                return Ok(ProcessStock { setups: done, complete: false, not_run });
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
@@ -414,7 +445,7 @@ pub fn run(
         }
         done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
     }
-    Ok(ProcessStock { setups: done, complete: true })
+    Ok(ProcessStock { setups: done, complete: true, not_run })
 }
 
 /// A stock read in another frame.

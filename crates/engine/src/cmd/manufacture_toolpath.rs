@@ -186,7 +186,7 @@ impl Frame {
     }
 
     /// The frame an operation's toolpath is in: the WCS, or its work plane given in the WCS.
-    fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
+    pub(crate) fn of_operation(w: &Wcs, op: &Operation) -> std::result::Result<Frame, String> {
         let wcs = Frame::of_wcs(w)?;
         match &op.kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => {
@@ -371,6 +371,116 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo }, 2.0 * radius))
 }
 
+/// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
+fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bool> {
+    let (origin, axis, cylinder) = match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Cylinder { origin, axis, .. } => (origin, axis, true),
+        FaceSurface::Cone { apex, axis, .. } => (apex, axis, false),
+        _ => return None,
+    };
+    let o = frame.point_in(arr(origin));
+    let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
+    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+}
+
+/// The faces of `b` that share an edge with `face`, with that edge's points.
+fn neighbours(b: &ModelBody, face: usize) -> Vec<(usize, Vec<Vec3>)> {
+    b.body
+        .edge_faces_and_points()
+        .into_iter()
+        .filter(|(fs, _)| fs.iter().any(|f| *f as usize == face))
+        .flat_map(|(fs, pts)| fs.into_iter().map(|f| f as usize).filter(|f| *f != face).map(move |f| (f, pts.clone())).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The top of a modelled countersink (a cone round the hole's axis) sitting on `wall`'s top
+/// edge at `top`, if there is one: the height where it meets the face above.
+fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64) -> Option<f64> {
+    neighbours(b, wall)
+        .into_iter()
+        .find(|(f, pts)| pts.iter().all(|p| (frame.height(*p) - top).abs() < 1e-6) && round_about(frame, b, *f, at) == Some(false))
+        .and_then(|(cone, _)| span(face_edge_points(&b.body, cone).into_iter().map(|p| frame.height(p))))
+        .map(|(_, hi)| hi)
+}
+
+/// A hole a drill operation names (George, 2026-12-07): a round wall face along the tool
+/// axis, or the hole's round top edge. A top edge stands for the wall it tops (or, over a
+/// modelled countersink, the wall under the countersink), with the hole's top at the edge. For a
+/// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
+/// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
+/// body it is on.
+fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+    if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
+        let (mut h, d) = hole(frame, b, face, reference)?;
+        if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {
+            h.depth += top - h.top;
+            h.top = top;
+        }
+        return Ok((h, d, b.name.clone()));
+    }
+    let (b, edge) = locate(st, bodies, reference, RefKind::Edge)?;
+    let (at, top, _) = hole_rim(frame, b, edge, reference)?;
+    let faces: Vec<usize> = b.body.edge_faces_and_points().get(edge).map(|(fs, _)| fs.iter().map(|f| *f as usize).collect()).unwrap_or_default();
+    // The wall this edge tops: its own top edge, or an edge of a countersink sitting on that top
+    // edge. A rim lower down (a through hole's exit, an exit chamfer, a step) is refused (Vera,
+    // on #270), since the hole would be read from there.
+    let lower = || format!("`{reference}` is not the hole's top edge: pick the hole's round top edge");
+    if let Some(wall) = faces.iter().copied().find(|f| round_about(frame, b, *f, at) == Some(true)) {
+        let (mut h, d) = hole(frame, b, wall, reference)?;
+        if (top - h.top).abs() > 1e-6 {
+            return Err(lower());
+        }
+        // As for a picked wall: a chamfering drill sizes at a modelled countersink's top.
+        if chamfer && let Some(up) = countersink_top(frame, b, wall, h.at, h.top) {
+            h.depth += up - h.top;
+            h.top = up;
+        }
+        return Ok((h, d, b.name.clone()));
+    }
+    let mut below = false;
+    for cone in faces.iter().copied().filter(|f| round_about(frame, b, *f, at) == Some(false)) {
+        for (wall, pts) in neighbours(b, cone) {
+            if round_about(frame, b, wall, at) != Some(true) {
+                continue;
+            }
+            let (mut h, d) = hole(frame, b, wall, reference)?;
+            // The cone sits on the wall's top edge, and the picked edge is at or above it.
+            if pts.iter().all(|p| (frame.height(*p) - h.top).abs() < 1e-6) && top >= h.top - 1e-6 {
+                h.depth += top - h.top;
+                h.top = top;
+                return Ok((h, d, b.name.clone()));
+            }
+            // Another wall round the same axis may still be the one this cone sits on (a
+            // chamfered step between two bores): the answer must not depend on face order (Vera).
+            below = true;
+        }
+    }
+    if below {
+        return Err(lower());
+    }
+    Err(format!("`{reference}`: no hole wall meets this edge: pick the hole's wall or its round top edge"))
+}
+
+/// A hole's (or a boss's) round rim picked as an edge: a circle or arc round the tool axis, read
+/// off the edge's own exact curve. Its centre in `frame`'s XY plane, its height and diameter.
+pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<(Vec2, f64, f64), String> {
+    use solidcraft_kernel::api::record::brep::Curve;
+    let exact =
+        b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
+    let Curve::Circle { frame: c, radius } = &exact.curve else {
+        return Err(format!("`{reference}` is not round: pick a hole's round top edge"));
+    };
+    let axis = unit(cross(c.x_axis, c.y_axis))
+        .ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
+    if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
+        return Err(format!(
+            "`{reference}`: this hole's top edge is tilted to the tool: pick a hole that goes straight down the tool, or use a 3+2 setup"
+        ));
+    }
+    let centre = frame.point_in(c.origin);
+    Ok((Vec2::new(centre[0], centre[1]), centre[2], 2.0 * radius))
+}
+
 /// A picked face as a probing target in `frame` (`cam_toolpath::probe`): a flat face facing up
 /// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
 /// (a bore when its outward normal points at its axis).
@@ -523,7 +633,17 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
                 used.push(b.name.clone());
             }
         }
-        Strategy::Drill { holes, .. } | Strategy::ThreadMill { holes, .. } => {
+        Strategy::Drill { holes, chamfer, .. } => {
+            if holes.is_empty() {
+                return Err("pick the holes".into());
+            }
+            for reference in holes {
+                let (h, _, body) = drill_hole(st, bodies, frame, reference, chamfer.is_some())?;
+                g.holes.push(h);
+                used.push(body);
+            }
+        }
+        Strategy::ThreadMill { holes, .. } => {
             if holes.is_empty() {
                 return Err("pick the holes".into());
             }
@@ -792,6 +912,10 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     let tool = mfg.tool(&op.tool).ok_or_else(|| format!("its tool {:?} is not in the program", op.tool))?;
+    // Heights given as references are worked out again now; one that can't be keeps the last
+    // absolute heights and becomes a finding.
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let op = resolved.as_ref().unwrap_or(op);
     let frame = Frame::of_operation(&setup.wcs, op)?;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
@@ -813,20 +937,30 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         Some((raw, bodies)) => (raw, Vec::new(), Some(bodies)),
         None => {
             let (geometry, mut used) = geometry(st, setup, &frame, strategy)?;
-            let raw = match strategy {
+            let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // So has scribing: imported curves followed on the part's exact faces.
+                // It never refuses: what it can't scribe is named in its findings.
                 Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, tool, &frame) {
-                    Some(made) => {
-                        let (toolpath, read) = made?;
+                    Some((toolpath, read)) => {
                         used.extend(read);
                         toolpath
                     }
-                    None => return Err("this scribe operation is not a fixed-axis one".into()),
+                    None => {
+                        super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis")
+                    }
                 },
                 _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
             };
+            if let Some(u) = unresolved {
+                let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                raw.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
+            }
+            used.extend(super::manufacture_heights::bodies_read(op));
+            if let Stock::Body { body } = &setup.stock {
+                used.push(body.clone());
+            }
             (Arc::new(raw), used, None)
         }
     };
@@ -1049,7 +1183,7 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
-fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
+pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {

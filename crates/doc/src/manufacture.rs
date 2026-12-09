@@ -607,6 +607,10 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             if p.feed <= 0.0 {
                 return Err("`feed` must be above zero".into());
             }
+            p.update.check(p.probe)?;
+            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
+                non_negative_length("update.null_band", *null_band)?;
+            }
             Ok(())
         }
         Strategy::Scribe { curves, depth, passes } => {
@@ -1108,7 +1112,7 @@ mod tests {
     fn a_probe_operation_needs_a_probe_and_positive_settings() {
         use solidcraft_cam_model::{Probe, ProbeKind, Tool};
         let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
-            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false })
+            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false, update: Default::default() })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
         for bad in [
@@ -1116,6 +1120,29 @@ mod tests {
             probe(10.16, 0.0, 5.08, "part::top"),
             probe(10.16, 1016.0, f64::NAN, "part::top"),
             probe(10.16, 1016.0, 5.08, " "),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        // A tool offset is updated only from a bore or a boss, by a named tool, with a null band
+        // that is a length not below 0.
+        let updating = |probe: ProbeKind, tool: &str, null_band: f64| {
+            Strategy::Probe(Probe {
+                probe,
+                target: vec!["part::hole".into()],
+                overtravel: 10.16,
+                feed: 1016.0,
+                clearance: 5.08,
+                from_stock: false,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+            })
+        };
+        assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
+        assert!(check_strategy(&updating(ProbeKind::Boss, "t6", 0.0127)).is_ok());
+        for bad in [
+            updating(ProbeKind::SurfaceZ, "t6", 0.0),
+            updating(ProbeKind::Bore, "", 0.0),
+            updating(ProbeKind::Bore, "t6", -1.0),
+            updating(ProbeKind::Bore, "t6", f64::INFINITY),
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
         }

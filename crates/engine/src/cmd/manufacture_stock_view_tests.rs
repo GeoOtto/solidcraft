@@ -69,3 +69,43 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!(shown.notes[0].contains("is suppressed"), "{:?}", shown.notes);
     assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
 }
+
+#[test]
+fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes() {
+    use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
+    use solidcraft_doc::manufacture::model::{Move, MoveKind, Stock};
+
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let st = s.world_state().unwrap();
+    let (made, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    // An arc whose ends are not on one circle, put in the middle of the pocket's moves.
+    let mut bad = (*made).clone();
+    let k = bad.moves.len() / 2;
+    let at = bad.moves[k - 1].to;
+    let mut arc = bad.moves[k].clone();
+    arc.kind = MoveKind::Arc { center: [at[0] + 3.0, at[1], at[2]], normal: [0.0, 0.0, 1.0], ccw: true };
+    arc.to = [at[0] + 3.0, at[1] + 1.0, at[2]];
+    let back = Move { kind: MoveKind::Linear, to: at, ..arc.clone() };
+    bad.moves.splice(k..k, [arc, back]);
+    let mfg = &s.doc.manufacture;
+    let su = mfg.setup(&setup).unwrap();
+    let tool = mfg.tool(&su.operations[0].tool).unwrap();
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
+    let notes = super::run_notes(mfg, &done);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(&format!("move {} could not be followed and is not cut", k + 1)) && notes[0].contains("arc"), "{notes:?}");
+    // The good toolpath leaves nothing to say.
+    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
+    assert!(super::run_notes(mfg, &done).is_empty());
+    // A setup whose stock body is not given is named, and the run goes on.
+    let mut gone = su.clone();
+    gone.stock = Stock::Body { body: "Gone".into() };
+    let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    let notes = super::run_notes(mfg, &done);
+    assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
+}
