@@ -270,7 +270,36 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
     stop.report(1.0);
+    out.findings = held_once(std::mem::take(&mut out.findings));
     Ok(out)
+}
+
+/// The findings with every "holder or shank kept the tool up" folded into one, at the worst
+/// (George, 2026-12-09: 103 near-identical lines on one Steep & Shallow).
+pub(crate) fn held_once(found: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    let mut one: Option<usize> = None;
+    for f in found {
+        let FindingKind::HolderLimited { lift } = f.kind else {
+            out.push(f);
+            continue;
+        };
+        match one.and_then(|i| out.get_mut(i)) {
+            Some(kept) => {
+                if let FindingKind::HolderLimited { lift: worst } = &mut kept.kind
+                    && lift > *worst
+                {
+                    *worst = lift;
+                    kept.at = f.at;
+                }
+            }
+            None => {
+                one = Some(out.len());
+                out.push(f);
+            }
+        }
+    }
+    out
 }
 
 /// The box of the region's loops.
@@ -340,15 +369,94 @@ fn apply(kept: Kept, out: &mut Planned, at: &mut Option<[f64; 3]>) {
 
 /// The section for `pts` (a pass, its first point where it starts): the link from `at`, then
 /// the pass at the feed. With where its cut starts.
-fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow) -> (Vec<Move>, usize) {
+fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow, how: Link) -> (Vec<Move>, usize) {
     let mut section = Vec::new();
     let Some(&first) = pts.first() else { return (section, 0) };
-    link(at, first, link_z, s, &mut section);
+    match (how, at) {
+        (Link::Stay, Some(_)) => section.push(mv(MoveKind::Linear, first, s.feed)),
+        // At the feed, not a rapid: the roughing may have left stock above the part this
+        // close to it, and only the part is proved here.
+        (Link::Low(h), Some(end)) if h < link_z => {
+            if end[2] < h {
+                section.push(mv(MoveKind::Linear, [end[0], end[1], h], s.feed));
+            }
+            section.push(mv(MoveKind::Linear, [first[0], first[1], h], s.feed));
+            section.push(mv(MoveKind::Linear, first, s.plunge_feed));
+        }
+        _ => link(at, first, link_z, s, &mut section),
+    }
     let cut_from = section.len();
     for &p in &pts[1..] {
         section.push(mv(MoveKind::Linear, p, s.feed));
     }
     (section, cut_from)
+}
+
+/// How a pass is reached from where the tool is.
+#[derive(Clone, Copy, Debug)]
+enum Link {
+    /// Straight on at the feed (the next pass close by, both ways).
+    Stay,
+    /// Up to this height, across and down at the feed: just over both ends.
+    Low(f64),
+    /// Up to the link height, across and down.
+    High,
+}
+
+/// The least rise of a low hop over the higher end (mm).
+const LOW_HOP: f64 = 1.0;
+
+/// The longest gap a low hop crosses, in tool diameters.
+const LOW_HOP_TOOLS: f64 = 4.0;
+
+/// Whether the pass starting at `first` may be reached from `at` by staying down (George,
+/// 2026-12-09: cutting both ways "it lifts every time ... instead of doing a small arc"): both
+/// ways, the next pass close by (within two stepovers across and two stepdowns up or down), and
+/// the move between them inside the region. The move itself is proved with the pass.
+fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, first: Option<&[f64; 3]>) -> bool {
+    let (Some(end), Some(to)) = (at, first) else { return false };
+    s.direction == CutDirection::Both
+        && (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
+        && (to[2] - end[2]).abs() <= 2.0 * s.stepdown.max(s.stepover)
+        && crate::parallel::inside(region, [end[0], end[1]], [to[0], to[1]])
+}
+
+/// The pass `pts` from `at`, proved: staying down onto it where [`may_stay`] allows and the
+/// whole section then proves clear, else up across the link height and down.
+#[allow(clippy::too_many_arguments)]
+fn prove_pass(
+    part: &dyn Surface,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    pts: &[[f64; 3]],
+    link_z: f64,
+    check: &[f64],
+    at: Option<[f64; 3]>,
+    stop: Stop,
+) -> Result<Kept, SurfaceError> {
+    let mut tries = Vec::new();
+    if may_stay(region, s, at, pts.first()) {
+        tries.push(Link::Stay);
+    }
+    // Else, both ways, a hop just over both ends (George: over a hole "staying low", not to
+    // the retract).
+    // Only over a short gap (a hole, a slot): a long one goes faster at the rapid up top.
+    let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
+    if let (Some(end), Some(to)) = (at, pts.first())
+        && s.direction == CutDirection::Both
+        && (to[0] - end[0]).hypot(to[1] - end[1]) <= LOW_HOP_TOOLS * 2.0 * reach + 2.0 * s.stepover
+    {
+        tries.push(Link::Low(end[2].max(to[2]) + s.plunge_from.max(LOW_HOP)));
+    }
+    for how in tries {
+        let (section, cut_from) = section_of(at, pts, link_z, s, how);
+        if let Kept::Moves(m) = prove(part, stack, region, s, section, cut_from, check, at, stop)? {
+            return Ok(Kept::Moves(m));
+        }
+    }
+    let (section, cut_from) = section_of(at, pts, link_z, s, Link::High);
+    prove(part, stack, region, s, section, cut_from, check, at, stop)
 }
 
 /// The passes, each with its link, smoothed, checked and kept (or left out and named) in turn,
@@ -421,8 +529,7 @@ fn keep_all(
         let n = order.len().min(window);
         let made = solidcraft_cam_par::try_map(n, |i| {
             let (Some(pts), Some(&g)) = (order.get(i), guesses.get(i)) else { return Ok(Kept::Nothing) };
-            let (section, cut_from) = section_of(g, pts, link_z, s);
-            prove(part, stack, region, s, section, cut_from, check, g, Stop::quiet(flag))
+            prove_pass(part, stack, region, s, pts, link_z, check, g, Stop::quiet(flag))
         })?;
         let mut redo = None;
         for (i, kept) in made.into_iter().enumerate() {
@@ -460,8 +567,7 @@ fn keep_all(
             if g.is_empty() {
                 left.pop_front();
             }
-            let (section, cut_from) = section_of(*at, &piece, link_z, s);
-            let kept = prove(part, stack, region, s, section, cut_from, check, *at, stop)?;
+            let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, stop)?;
             apply(kept, out, at);
         }
     }

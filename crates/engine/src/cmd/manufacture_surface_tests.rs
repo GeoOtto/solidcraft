@@ -466,6 +466,25 @@ fn adaptive_roughing_comes_down_beside_the_stock_and_warns_that_the_sides_were_n
     let (mut s, setup) = boss();
     let op = add_op(&mut s, &setup, adaptive(json!([])));
     let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// Rest roughing comes in from outside too (George, 2026-12-09: "we want to avoid these little
+/// circles when it is open"): its area and its air are both read from the conservative stock,
+/// a link tolerance apart, and must still meet.
+#[test]
+fn rest_adaptive_roughing_also_comes_down_beside_the_stock() {
+    let (mut s, setup) = boss();
+    let mut op = adaptive(json!([]));
+    op["rest"] = json!(true);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// Every level's first descent is straight down and a tool radius clear of the stock (-2..42),
+/// and the sides are flagged once as not checked.
+fn first_entries_stand_beside_the_stock(t: &Toolpath) {
     let mut last: Option<[f64; 3]> = None;
     let mut levels: Vec<f64> = Vec::new();
     for m in &t.moves {

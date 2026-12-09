@@ -643,7 +643,14 @@ impl<K: Regions + Sync> Job<'_, K> {
         // that meets its area: the band was cut by the earlier roughing, and the conservative
         // stock's skin there (a superset) would only be cut over again.
         let open = if self.remaining.is_some() {
-            air.clone()
+            // The air stands TOL_LINK clear of the rest area (both grown from the same section),
+            // so it is grown across that gap to meet it; the gap is air too (the tool there
+            // still stands clear of the conservative stock), and nothing of the band is recut.
+            // Without it no level of a rest roughing ever met its air, and each fell back to
+            // the helix and rings (George, 2026-12-09: "we want to avoid these little circles
+            // when it is open").
+            let grown = offset_regions(kernel, &air, 2.0 * TOL_LINK)?;
+            kernel.region_boolean(&grown, &near, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
         } else if fixture_cover.is_empty() {
             near
         } else {
