@@ -216,7 +216,7 @@ fn deleting_a_dovetail_pre_op_clears_the_link_to_it() {
     let mut s = session_with_part();
     let pre = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
     let held = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
-    for x in &mut s.doc.manufacture.setups {
+    for x in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
         if x.id == held {
             x.made_by = Some(pre.clone());
         }
