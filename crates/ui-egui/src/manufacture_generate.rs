@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_generate_that_fails_ends_at_once_and_leaves_no_progress_showing() {
+    fn a_generate_that_cannot_make_its_operation_ends_at_once_and_leaves_no_progress_showing() {
         let mut h = Harness::new();
         let (setup, _) = faced(&mut h);
         let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
@@ -384,7 +384,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let (_, answer, stopped) = done.expect("the generate ended");
-        assert!(answer.is_err() && stopped.is_empty(), "{answer:?}");
+        // Generate never refuses (George, 2026-12-08): the operation is answered with an empty
+        // toolpath whose finding says why.
+        let answer = answer.expect("answered");
+        assert_eq!(answer["generated"][0]["findings"][0]["kind"], json!("not_generated"), "{answer}");
+        assert!(stopped.is_empty());
         // Taken up: nothing left being generated, so no progress line or Stop.
         assert!(job.is_none());
     }
