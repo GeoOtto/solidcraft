@@ -98,6 +98,8 @@ const MAX_ADDITIONAL_OFFSET: u16 = 300;
 const MAX_DWELL_MS: f64 = 99_999_999.0;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
+/// Why a Manual NC entry is refused here.
+const MANUAL_NOT_YET: &str = "this post does not write Manual NC entries (stops, dwells, comments, typed lines) yet";
 
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
@@ -453,6 +455,9 @@ impl<'a> Mazak<'a> {
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
                     _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(tp)),
+                    // Needs a Mazak manual page for each code first: left out, and a stop says the
+                    // program does not stop there.
+                    _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
                     _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
@@ -785,8 +790,8 @@ impl<'a> Mazak<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
-            // Refused by `runs` before any line is written.
-            MoveKind::Manual { .. } => return Err(err(crate::haas::MANUAL_NOT_YET.into())),
+            // Refused by `post_one` before any line is written.
+            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);

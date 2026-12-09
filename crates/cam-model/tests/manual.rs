@@ -120,7 +120,8 @@ fn typed_lines_are_refused_only_for_what_ends_or_breaks_the_program() {
     assert!(ManualNc { action: ManualAction::PassThrough { lines: vec!["M50".into(); 51] } }.check().is_err());
 }
 
-/// Verify Vera: lines that can move the machine or change the tool hold Post.
+/// Verify Vera: lines that can move the machine, change the tool, or change where zero is or how
+/// numbers read are found (the warning then says to run them single block first).
 #[test]
 fn lines_that_can_move_the_machine_or_change_the_tool_are_found() {
     let m = |ls: &[&str]| moves(&ls.iter().map(|l| (*l).to_string()).collect::<Vec<_>>());
@@ -135,6 +136,14 @@ fn lines_that_can_move_the_machine_or_change_the_tool_are_found() {
         &["M06"],
         &["M6"],
         &["G65 P9853 T5"],
+        &["G92"],
+        &["G10 L2 P1"],
+        &["G52"],
+        &["G21"],
+        &["G20"],
+        &["G68 R30."],
+        &["G51 P2."],
+        &["G93"],
         &["M97 P100"],
         &["M98 P1000"],
         &["x1."],
