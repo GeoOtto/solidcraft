@@ -257,6 +257,10 @@ fn every_shaft_section_above_the_neck_is_read_checked_and_kept() {
     assert!(plain.get("shaft").is_none());
     let old: Tool = serde_json::from_value(plain).unwrap_or_else(|_| t.clone());
     assert!(old.shaft.is_empty());
+    // Sections that run past the stick-out reach into the holder: a warning.
+    let mut deep = t.clone();
+    deep.shaft[0].height = deep.body_length;
+    assert_eq!(fields(&deep, Severity::Warning), vec!["shaft"]);
     // A section that is not a length, or too many of them, is an error.
     t.shaft[0].upper_diameter = f64::NAN;
     assert_eq!(fields(&t, Severity::Error), vec!["shaft[0].upper_diameter"]);
