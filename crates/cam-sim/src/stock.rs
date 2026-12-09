@@ -44,6 +44,8 @@ impl DexelStock {
         match stock {
             // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
             // over-reports contact (the conservative side, `cam_model::Tenon`).
+            // This whole box is also what keeps a held setup's stock a superset of the tenon its
+            // dovetail pre-op leaves (tenon + that op's stock to leave): see `cam_model::pre_op`.
             Stock::Box { min, max, .. } => DexelStock::boxed(*min, *max, cell),
             Stock::Cylinder { center, radius, z_min, z_max } => DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell),
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
