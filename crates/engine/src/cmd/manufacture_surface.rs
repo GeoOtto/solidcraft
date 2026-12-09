@@ -173,7 +173,15 @@ fn make_3d(
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
             // them (with only a radius there would be no room beside a wall).
-            let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
+            // Finishing stops at the part's top edge (George, 2026-12-09: "this should just go
+            // around"): its centre goes a radius (and the stock and tolerance) outside the
+            // outline, where the tool still rests on the edge, and the outside walls are finished
+            // by passes round them; past that its passes would drop down beside the part.
+            let grow = if matches!(strategy, Strategy::Adaptive3d { .. }) {
+                tool.diameter + passes.radial_stock_to_leave.max(0.0)
+            } else {
+                0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
+            };
             let loops = solidcraft_cam_surface::silhouette::outline(part, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
