@@ -1,6 +1,13 @@
-//! The Simulate and Post buttons of a setup in the Manufacture window, and the line under them that
-//! says what the last press did. Both are commands (`cam.simulate`, `cam.post`); this file only
-//! builds their parameters and words their answers.
+//! The Simulate and Post buttons of a setup in the Manufacture window, and the lines under them
+//! that say what the checks found and what the last post did. Both are commands (`cam.simulate`,
+//! `cam.post`); this file only builds their parameters and words their answers.
+//!
+//! Simulate opens the playback, where the tool is watched cutting (George, 2026-12-08: "simulate
+//! is watching it"). The check itself (`cam.simulate`: the stock, part and fixture check) runs by
+//! itself in the background: a moment after the design stops changing, on the setup shown, unless
+//! its switch is off. What it finds is listed here, marked red on the playback's timeline, and
+//! counted under each operation in the tree. An edit while it runs stops it; the next quiet moment
+//! starts it again.
 //!
 //! Post files into the job's sheet folder (`cam.job`: the part's `G-Code` folder, each setup in its
 //! `OP<n>` folder) when the design was opened for a job; otherwise it asks where to save the
@@ -18,6 +25,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 
+use crate::manufacture_playback_view::PlayMark;
 use crate::{SolveApp, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
@@ -26,6 +34,40 @@ use crate::{SolveApp, tr, ui_kit};
 pub(crate) struct State {
     pub(crate) last: Option<Outcome>,
     pub(crate) running: Option<Running>,
+    /// The check that runs in the background.
+    pub(crate) check: Check,
+}
+
+/// A design as a check saw it: the session and its revision.
+pub(crate) type Revision = (u64, u64);
+
+/// How long the design must stay unchanged before the background check starts, seconds: typing a
+/// value or dragging a height then starts one check, not one per keystroke.
+pub(crate) const CHECK_AFTER: f64 = 1.0;
+
+/// The background check: the one running, the last one finished and when the design last changed.
+#[derive(Default)]
+pub(crate) struct Check {
+    /// The switch is off: the check runs only when Simulate or Check now is pressed.
+    pub(crate) off: bool,
+    /// The check running now, and the design it was started on.
+    pub(crate) running: Option<(Running, Revision)>,
+    /// The last check that ended.
+    pub(crate) done: Option<Checked>,
+    /// The design last seen, and the frame time it was first seen at.
+    pub(crate) seen: Option<(Revision, f64)>,
+}
+
+/// A finished background check.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Checked {
+    pub(crate) setup: String,
+    /// The design it checked.
+    pub(crate) revision: Revision,
+    /// What it found, in words.
+    pub(crate) outcome: Outcome,
+    /// How many problems each operation has (operation id, count), for the tree.
+    pub(crate) problems: Vec<(String, usize)>,
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -293,22 +335,13 @@ fn outcome_of(setup: &str, command: &str, answer: Result<Value, String>) -> Outc
     }
 }
 
-/// Starts `command` with `params` beside the window; in the browser, or when no thread can
-/// start, runs it at once.
-fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
-    if app.manufacture_actions.running.is_some() {
-        return;
-    }
+/// Starts `command` with `params` beside the window. `Ok(None)`: no thread can start here (the
+/// browser), so the caller runs it at once.
+fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value) -> Result<Option<Running>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use solidcraft_engine::cmd::manufacture_output::begin_output;
-        let job = match begin_output(&app.session, command, &params) {
-            Ok(job) => job,
-            Err(e) => {
-                app.manufacture_actions.last = Some(failed(setup, e.to_string()));
-                return;
-            }
-        };
+        let job = begin_output(&app.session, command, params).map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let worker_stop = stop.clone();
@@ -324,12 +357,28 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
             let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            app.manufacture_actions.running = Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step });
-            return;
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step }));
         }
     }
-    let answer = app.run(command, params);
-    app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, setup, command, params);
+    Ok(None)
+}
+
+/// Starts `command` with `params` beside the window; in the browser, or when no thread can
+/// start, runs it at once.
+fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
+    if app.manufacture_actions.running.is_some() {
+        return;
+    }
+    match spawn(app, setup, command, &params) {
+        Ok(Some(r)) => app.manufacture_actions.running = Some(r),
+        Ok(None) => {
+            let answer = app.run(command, params);
+            app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
+        }
+        Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
+    }
 }
 
 /// Takes up a finished run: its words become the last answer. A worker lost without an answer
@@ -346,9 +395,144 @@ pub(crate) fn tick(state: &mut State) {
     }
 }
 
-/// Runs `cam.simulate` on `setup` beside the window.
-pub(crate) fn simulate(app: &mut SolveApp, setup: &str) {
-    launch(app, setup, "cam.simulate", json!({ "setup": setup }));
+/// The playback marks for `cam.simulate`'s answer: each issue at a move, red for a gouge or a
+/// collision with the part or a fixture, else a warning.
+pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
+    let Some(list) = v.get("issues").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|i| {
+            let move_index = usize::try_from(i.get("move_index")?.as_u64()?).ok()?;
+            let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
+            Some(PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+        })
+        .collect()
+}
+
+/// How many issues each operation has in `cam.simulate`'s answer, in the order first met.
+pub(crate) fn problems_of(v: &Value) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for i in v.get("issues").and_then(Value::as_array).into_iter().flatten() {
+        let op = text(i, "operation");
+        if op.is_empty() {
+            continue;
+        }
+        match out.iter_mut().find(|(o, _)| *o == op) {
+            Some((_, n)) => *n = n.saturating_add(1),
+            None => out.push((op, 1)),
+        }
+    }
+    out
+}
+
+/// Whether the background check should start on `setup` now: the switch on, the setup has
+/// something to cut, nothing running, this design not checked yet, and it has not changed for
+/// [`CHECK_AFTER`].
+pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: bool, now: (Revision, f64)) -> bool {
+    let (revision, time) = now;
+    let Some(setup) = setup else { return false };
+    !check.off
+        && has_operations
+        && check.running.is_none()
+        && !check.done.as_ref().is_some_and(|d| d.setup == setup && d.revision == revision)
+        && check.seen.is_some_and(|(r, t)| r == revision && time - t >= CHECK_AFTER)
+}
+
+/// The design as the window sees it now.
+fn revision(app: &SolveApp) -> Revision {
+    (app.session.uid, app.session.doc_revision())
+}
+
+/// A check of `setup` on `revision` ended with `answer`: it becomes the last check, and when the
+/// design is still the one it checked, its marks go on the playback's timeline.
+fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, answer: Result<Value, String>) {
+    if at != revision(app) {
+        // The design changed while it ran: its findings are of another design.
+        return;
+    }
+    let (marks, problems) = match &answer {
+        Ok(v) => (Some(marks_of(v)), problems_of(v)),
+        Err(_) => (None, Vec::new()),
+    };
+    let outcome = outcome_of(setup, "cam.simulate", answer);
+    app.manufacture_actions.check.done = Some(Checked { setup: setup.into(), revision: at, outcome, problems });
+    // A check that failed found nothing either way: the playback keeps saying "Not checked".
+    if let Some(marks) = marks {
+        crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
+    }
+}
+
+/// Starts the check of `setup` on the design as it is now (Simulate, Check now, or the quiet
+/// moment after an edit). In the browser it runs at once.
+pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
+    let at = revision(app);
+    let params = json!({ "setup": setup });
+    app.manufacture_actions.check.running = None;
+    match spawn(app, setup, "cam.simulate", &params) {
+        Ok(Some(r)) => app.manufacture_actions.check.running = Some((r, at)),
+        Ok(None) => {
+            let answer = app.run("cam.simulate", params);
+            checked(app, ctx, setup, at, answer);
+        }
+        Err(e) => checked(app, ctx, setup, at, Err(e)),
+    }
+}
+
+/// The background check, once a frame: takes up a finished one, stops one whose design or setup
+/// is no longer the one shown, and starts one after a quiet moment.
+pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
+    let at = revision(app);
+    let time = ctx.input(|i| i.time);
+    let c = &mut app.manufacture_actions.check;
+    if c.seen.map(|(r, _)| r) != Some(at) {
+        c.seen = Some((at, time));
+    }
+    let mut finished = None;
+    if let Some((r, started)) = c.running.as_ref() {
+        match r.done.try_recv() {
+            Ok(answer) => finished = Some((r.setup.clone(), *started, answer)),
+            Err(mpsc::TryRecvError::Disconnected) => finished = Some((r.setup.clone(), *started, Err(tr!("manufacture.output.lost").to_string()))),
+            // Dropping it stops its worker.
+            Err(mpsc::TryRecvError::Empty) if *started != at || Some(r.setup.as_str()) != setup || c.off => c.running = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if let Some((done_setup, started, answer)) = finished {
+        app.manufacture_actions.check.running = None;
+        checked(app, ctx, &done_setup, started, answer);
+    }
+    let c = &app.manufacture_actions.check;
+    if let Some(id) = setup
+        && should_start(c, setup, has_operations, (at, time))
+    {
+        check_now(app, ctx, id);
+    } else if !c.off && c.running.is_none() && c.seen.is_some_and(|(r, _)| r == at) && setup.is_some() && has_operations {
+        // Asked again once the quiet moment is over, so the check starts without a mouse move.
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_AFTER));
+    }
+}
+
+/// Stop pressed on the background check: it ends, and starts again only after the next edit.
+pub(crate) fn check_stopped(app: &mut SolveApp) {
+    let at = revision(app);
+    let c = &mut app.manufacture_actions.check;
+    let Some((r, _)) = c.running.take() else { return };
+    let outcome = Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.check_stopped").to_string()) };
+    c.done = Some(Checked { setup: r.setup.clone(), revision: at, outcome, problems: Vec::new() });
+}
+
+/// How many problems the last background check found in `operation`, while the design is still
+/// the one it checked.
+pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
+    let at = revision(app);
+    app.manufacture_actions
+        .check
+        .done
+        .as_ref()
+        .filter(|d| d.revision == at)
+        .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
+        .map_or(0, |(_, n)| *n)
 }
 
 /// Whether the design was opened for a job with a folder to file into.
@@ -408,25 +592,27 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup` and the last answer for it under them. With no setup picked
-/// (several setups, none chosen) the buttons are greyed and say to pick one, and a Simulate or
-/// Post already running still shows its line and Stop.
+/// Draws the two buttons for `setup`, what the background check found, and the last post's
+/// answer under them. With no setup picked (several setups, none chosen) the buttons are greyed
+/// and say to pick one, and a Post already running still shows its line and Stop.
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
     let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     tick(&mut app.manufacture_actions);
+    check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations && !busy));
+        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
+            .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
         if let Some(why) = &pick_first {
             simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
         }
         if let Some(id) = setup
             && simulate_button.clicked()
         {
-            simulate(app, id);
+            simulate(app, ui.ctx(), id);
         }
         let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
         if let Some(why) = &pick_first {
@@ -473,38 +659,100 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
-    let Some(last) = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup) else {
+    check_lines(app, ui, setup);
+    if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
+        outcome_lines(app, ui, &last);
+    }
+}
+
+/// Simulate pressed on `setup`: the playback opens, and the check starts now when this design
+/// has not been checked and none is running (the switch off, or pressed before the quiet moment).
+pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
+    crate::manufacture_playback_view::open_for(app, ctx, setup);
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    let checked = c.done.as_ref().is_some_and(|d| d.setup == setup && d.revision == at);
+    let running = c.running.as_ref().is_some_and(|(r, started)| r.setup == setup && *started == at);
+    if !checked && !running {
+        check_now(app, ctx, setup);
+    }
+}
+
+/// The background check's switch and its lines for `setup`: running (with Stop), what it found,
+/// or that it waits for the next quiet moment.
+fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
+    let mut on = !app.manufacture_actions.check.off;
+    if ui_kit::checkbox(ui, tr!("manufacture.output.check_background"), &mut on)
+        .on_hover_text(tr!("manufacture.output.check_background_hover").to_string())
+        .changed()
+    {
+        app.manufacture_actions.check.off = !on;
+    }
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    if let Some((r, _)) = c.running.as_ref().filter(|(r, _)| r.setup == setup) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        let words = match r.step() {
+            Some(s) => format!("{} {}", tr!("manufacture.output.checking"), step_words(&s)),
+            None => tr!("manufacture.output.checking").to_string(),
+        };
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            stop = ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
+        });
+        if stop {
+            check_stopped(app);
+        }
         return;
-    };
+    }
+    if let Some(done) = c.done.clone().filter(|d| d.setup == setup && d.revision == at) {
+        outcome_lines(app, ui, &done.outcome);
+        return;
+    }
+    let off = c.off;
+    let mut now = false;
+    ui.horizontal(|ui| {
+        if off {
+            now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, tr!("manufacture.output.check_off"), ui_kit::StatusTone::Dim);
+        } else {
+            ui_kit::status_line(ui, tr!("manufacture.output.check_soon"), ui_kit::StatusTone::Dim);
+        }
+    });
+    if now {
+        check_now(app, ui.ctx(), setup);
+    }
+}
+
+/// An answer's lines: its red lines at the top, its words, its warnings and where a tool meets
+/// the part or a fixture.
+fn outcome_lines(app: &mut SolveApp, ui: &mut egui::Ui, last: &Outcome) {
     let tone = match last.tone {
         Tone::Done => ui_kit::StatusTone::Dim,
         Tone::Warning => ui_kit::StatusTone::Warning,
         Tone::Error => ui_kit::StatusTone::Error,
     };
-    let words = last.text.clone();
-    let hits: Vec<Hit> = last.hits.iter().take(SHOWN_HITS).cloned().collect();
     let more = last.hits.len().saturating_sub(SHOWN_HITS);
-    let alerts: Vec<String> = last.alerts.iter().take(SHOWN_ALERTS).cloned().collect();
     let more_alerts = last.alerts.len().saturating_sub(SHOWN_ALERTS);
-    let notes: Vec<String> = last.notes.iter().take(SHOWN_NOTES).cloned().collect();
     let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
     let note_tone = ui_kit::StatusTone::Warning;
     // What once held a post, in red at the top (George, 2026-12-08).
-    for alert in &alerts {
+    for alert in last.alerts.iter().take(SHOWN_ALERTS) {
         ui_kit::status_line(ui, alert, ui_kit::StatusTone::Error);
     }
     if more_alerts > 0 {
         ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
     }
-    ui_kit::status_line(ui, &words, tone);
-    for note in &notes {
+    ui_kit::status_line(ui, &last.text, tone);
+    for note in last.notes.iter().take(SHOWN_NOTES) {
         ui_kit::status_line(ui, note, note_tone);
     }
     if more_notes > 0 {
         ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_notes.to_string()), note_tone);
     }
     let unit = crate::length_input::unit(&app.session.doc).to_string();
-    for hit in &hits {
+    for hit in last.hits.iter().take(SHOWN_HITS) {
         ui.horizontal(|ui| {
             if let Some(at) = hit.design_at
                 && ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small).clicked()

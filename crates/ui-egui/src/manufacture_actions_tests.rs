@@ -169,7 +169,10 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
 fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
     crate::i18n::install();
     let why = "Face 1 is not checked against the part: no part body to check against";
-    let o = posted("s", &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}));
+    let o = posted(
+        "s",
+        &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}),
+    );
     assert!(!o.held && o.hits.is_empty());
     assert_eq!(o.tone, Tone::Error);
     assert!(o.text.contains("a.nc"), "{}", o.text);
@@ -180,7 +183,10 @@ fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
 #[test]
 fn a_stopped_post_says_nothing_was_written() {
     crate::i18n::install();
-    let o = posted("s", &json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"], "alerts": ["stopped before the program was written"]}));
+    let o = posted(
+        "s",
+        &json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"], "alerts": ["stopped before the program was written"]}),
+    );
     assert!(o.held);
     assert_eq!((o.tone, o.text.as_str()), (Tone::Error, &*tr!("manufacture.output.post_stopped")));
 }
@@ -205,7 +211,10 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
 fn stock_hits_are_listed_with_the_part_hits() {
     crate::i18n::install();
     let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
-    let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}));
+    let o = posted(
+        "s",
+        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}),
+    );
     assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
     assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
 }
@@ -220,20 +229,15 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running {
-            setup: "s".into(),
-            command: "cam.post".into(),
-            stop: Arc::new(AtomicBool::new(false)),
-            done: rx,
-            step: Arc::default(),
-        }
+        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
     };
-    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    let mut state =
+        State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
     tick(&mut state);
     assert!(state.running.is_none());
     let last = state.last.unwrap();
     assert!(last.held, "a stopped post says nothing was written");
-    let mut state = State { last: None, running: Some(running(None)) };
+    let mut state = State { last: None, running: Some(running(None)), ..State::default() };
     tick(&mut state);
     assert_eq!(state.last.unwrap().tone, Tone::Error);
     // Still running: nothing changes.
@@ -247,6 +251,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             done: rx,
             step: Arc::default(),
         }),
+        ..State::default()
     };
     tick(&mut state);
     assert!(state.running.is_some() && state.last.is_none());
@@ -282,7 +287,7 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     crate::i18n::install();
     let (r, _tx) = waiting("cam.simulate");
     let stop = r.stop.clone();
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
     assert!(state.running.is_none(), "the window is free at once");
@@ -292,7 +297,7 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     // line names the check it waits on.
     let (r, tx) = waiting("cam.post");
     *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
     assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
@@ -326,10 +331,83 @@ fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_i
     let seen = buttons(&mut h.app, None);
     assert!(seen.contains(&(simulate.clone(), false)) && seen.contains(&(post.clone(), false)), "shown greyed: {seen:?}");
     assert!(!seen.iter().any(|(l, _)| *l == stop), "{seen:?}");
-    // A run started on a setup that is no longer picked still shows its line and Stop.
-    let (r, _tx) = waiting("cam.simulate");
+    // A post started on a setup that is no longer picked still shows its line and Stop.
+    let (r, _tx) = waiting("cam.post");
     h.app.manufacture_actions.running = Some(r);
     let seen = buttons(&mut h.app, None);
     assert!(seen.contains(&(stop, true)), "{seen:?}");
     assert!(seen.contains(&(simulate, false)), "{seen:?}");
+}
+
+#[test]
+fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
+    let v = json!({"issues": [
+        {"operation": "op1", "kind": "gouge", "message": "Face, move 3: the tool cuts into the part", "move_index": 2},
+        {"operation": "op1", "kind": "rapid_into_stock", "message": "Face, move 5: a rapid", "move_index": 4},
+        {"operation": "op2", "kind": "fixture", "message": "Drill, move 1", "move_index": 0},
+        {"operation": "op3", "kind": "not_generated", "message": "Pocket has no toolpath yet"},
+        {"operation": "op2", "kind": "gouge", "message": "odd", "move_index": -1},
+    ]});
+    let marks = marks_of(&v);
+    let seen: Vec<(&str, usize, bool)> = marks.iter().map(|m| (m.operation.as_str(), m.move_index, m.red)).collect();
+    assert_eq!(seen, vec![("op1", 2, true), ("op1", 4, false), ("op2", 0, true)], "no move, no mark");
+    assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
+    assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
+    // Hostile answers never panic.
+    for v in [json!(null), json!({"issues": 3}), json!({"issues": [1, {"move_index": "x"}, {"operation": 4}]})] {
+        let _ = (marks_of(&v), problems_of(&v));
+    }
+}
+
+#[test]
+fn the_background_check_starts_after_a_quiet_moment_once_per_design() {
+    let rev = (1, 7);
+    let mut c = Check { seen: Some((rev, 10.0)), ..Check::default() };
+    assert!(!should_start(&c, Some("s"), true, (rev, 10.5)), "still being edited");
+    assert!(should_start(&c, Some("s"), true, (rev, 10.0 + CHECK_AFTER)), "quiet long enough");
+    assert!(!should_start(&c, None, true, (rev, 20.0)), "no setup shown");
+    assert!(!should_start(&c, Some("s"), false, (rev, 20.0)), "nothing to cut");
+    assert!(!should_start(&c, Some("s"), true, ((1, 8), 20.0)), "a revision not seen yet starts its own quiet moment");
+    let outcome =
+        Outcome { setup: "s".into(), text: String::new(), tone: Tone::Done, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() };
+    c.done = Some(Checked { setup: "s".into(), revision: rev, outcome, problems: Vec::new() });
+    assert!(!should_start(&c, Some("s"), true, (rev, 20.0)), "this design is checked");
+    assert!(should_start(&c, Some("other"), true, (rev, 20.0)), "another setup is not");
+    c.off = true;
+    assert!(!should_start(&c, Some("other"), true, (rev, 20.0)), "the switch is off");
+    c.off = false;
+    let (r, _tx) = waiting("cam.simulate");
+    c.running = Some((r, rev));
+    assert!(!should_start(&c, Some("other"), true, (rev, 20.0)), "one at a time");
+}
+
+#[test]
+fn a_finished_background_check_counts_problems_under_its_operations_until_the_design_changes() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let (r, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some((r, at));
+    tx.send(Ok(json!({"issues": [{"operation": "op1", "kind": "gouge", "message": "m", "move_index": 1}], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.running.is_none());
+    assert_eq!(operation_problems(&h.app, "op1"), 1);
+    assert_eq!(operation_problems(&h.app, "op2"), 0);
+    let done = h.app.manufacture_actions.check.done.clone().unwrap();
+    assert_eq!(done.outcome.tone, Tone::Error);
+    // Stop: it ends and is not started again on the same design.
+    let (r, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some((r, at));
+    check_stopped(&mut h.app);
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
+    assert!(!should_start(c, Some("s"), true, (at, f64::MAX)));
+    // An answer for a design that has since changed is let go.
+    let (r, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check = Check::default();
+    h.app.manufacture_actions.check.running = Some((r, (at.0, at.1.wrapping_add(1))));
+    tx.send(Ok(json!({"issues": []}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_none());
 }

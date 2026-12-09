@@ -134,7 +134,6 @@ fn close(st: &mut State) {
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
 /// Simulate looked and found nothing. The marks hold until the design changes or new ones come.
-#[allow(dead_code, reason = "the Simulate button's background check hands its findings in here")]
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
     let revision = (app.session.uid, app.session.doc_revision());
     if let Ok(mut st) = state(ctx).lock() {
