@@ -53,6 +53,7 @@ fn tool(kind: ToolKind, diameter: f64, flutes: u32, stick_out: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: Default::default(),
+        source: None,
     }
 }
 
