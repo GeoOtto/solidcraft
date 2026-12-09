@@ -213,7 +213,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     let on = lit == Some(which);
                     let eye = ui_kit::icon_label_button(
                         ui,
-                        &if on { tr!("ui.cam.min_radius.hide") } else { tr!("ui.cam.min_radius.show") },
+                        if on { tr!("ui.cam.min_radius.hide") } else { tr!("ui.cam.min_radius.show") },
                         "eye",
                         true,
                         false,
@@ -231,41 +231,41 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
             match reply["minimum"]["radius_mm"].as_f64() {
                 Some(r) => {
                     let count = reply["minimum"]["faces"].as_array().map_or(0, Vec::len);
-                    ui_kit::heading_value(ui, &tr!("ui.cam.min_radius.smallest"), Some(&format!("R {}", len(r))));
+                    ui_kit::heading_value(ui, tr!("ui.cam.min_radius.smallest"), Some(&format!("R {}", len(r))));
                     let fits = tr!("ui.cam.min_radius.fits", diameter = &len(2.0 * r));
                     ui_kit::text(ui, &fits, ui_kit::Text::Note("cam_min_radius_fits"));
                     row(
                         ui,
                         Row::Size(0),
                         &tr!("ui.cam.min_radius.on_faces", count = &count.to_string()),
-                        &tr!("ui.cam.min_radius.smallest_tip"),
+                        tr!("ui.cam.min_radius.smallest_tip"),
                         ui_kit::Text::Cell,
                     );
                 }
                 None => {
-                    ui_kit::heading_value(ui, &tr!("ui.cam.min_radius.smallest"), Some(&tr!("ui.cam.min_radius.none")));
+                    ui_kit::heading_value(ui, tr!("ui.cam.min_radius.smallest"), Some(tr!("ui.cam.min_radius.none")));
                 }
             }
             let sizes = reply["sizes"].as_array().cloned().unwrap_or_default();
             if sizes.len() > 1 {
-                ui_kit::section(ui, "sc_cam_min_radius_sizes", &tr!("ui.cam.min_radius.next_sizes"), true, |ui| {
+                ui_kit::section(ui, "sc_cam_min_radius_sizes", tr!("ui.cam.min_radius.next_sizes"), true, |ui| {
                     for (i, s) in sizes.iter().enumerate().skip(1) {
                         let (Some(r), Some(n)) = (s["radius_mm"].as_f64(), s["faces"].as_array().map(Vec::len)) else { continue };
                         let text = tr!("ui.cam.min_radius.size_row", radius = &len(r), count = &n.to_string());
-                        row(ui, Row::Size(i), &text, &tr!("ui.cam.min_radius.size_tip"), ui_kit::Text::Cell);
+                        row(ui, Row::Size(i), &text, tr!("ui.cam.min_radius.size_tip"), ui_kit::Text::Cell);
                     }
                 });
             }
             if let Some(r) = reply["smallest_hole"]["radius_mm"].as_f64() {
                 let text = tr!("ui.cam.min_radius.hole_row", diameter = &len(2.0 * r));
-                row(ui, Row::Hole, &text, &tr!("ui.cam.min_radius.hole_tip"), ui_kit::Text::Cell);
+                row(ui, Row::Hole, &text, tr!("ui.cam.min_radius.hole_tip"), ui_kit::Text::Cell);
             }
             let corners = reply["sharp_corners"].as_array().map_or(0, Vec::len);
             if corners > 0 {
                 let text = tr!("ui.cam.min_radius.corners_row", count = &corners.to_string());
-                row(ui, Row::Corners, &text, &tr!("ui.cam.min_radius.corners_tip"), ui_kit::Text::Report("cam_min_radius_corners", true));
+                row(ui, Row::Corners, &text, tr!("ui.cam.min_radius.corners_tip"), ui_kit::Text::Report("cam_min_radius_corners", true));
             } else if reply["sharp_corners_checked"].as_bool() == Some(true) {
-                ui_kit::text(ui, &tr!("ui.cam.min_radius.no_corners"), ui_kit::Text::Note("cam_min_radius_no_corners"));
+                ui_kit::text(ui, tr!("ui.cam.min_radius.no_corners"), ui_kit::Text::Note("cam_min_radius_no_corners"));
             }
             let unchecked = reply["unchecked"].as_array().map_or(0, Vec::len);
             if unchecked > 0 {
