@@ -20,6 +20,7 @@
 pub mod edit;
 pub mod fixture;
 pub mod machine;
+pub mod manual;
 pub mod operation;
 pub mod post;
 pub mod probe;
@@ -34,6 +35,7 @@ pub use fixture::{
     Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
+pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
     HeightRefs, HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MultiAxisStrategy, Operation, OperationKind,

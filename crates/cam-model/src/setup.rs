@@ -391,6 +391,8 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Drill { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
+        // A Manual NC entry has no place or height.
+        S::ManualNc(_) => {}
         // Refused by `shift_operation` before it gets here (its moves are a stored item).
         S::Locked(_) => {}
     }
