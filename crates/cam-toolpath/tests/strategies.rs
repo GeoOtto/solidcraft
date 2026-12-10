@@ -463,6 +463,11 @@ fn a_pocket_compensates_its_wall_ring_only() {
         for m in &tp.moves[s.lead_in + 2..s.lead_out - 2] {
             assert!((wall(m.to) - 5.0).abs() < 1e-6, "{:?}", m.to);
         }
+        // The lead starts past the one-stepover strip the next ring in leaves at the wall, so
+        // the tool comes down on cut stock (Bench Ben on #406): 5 off the wall plus the
+        // stepover (4) at least.
+        let start = tp.moves[..s.lead_in].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+        assert!(wall(start) >= 9.0 - 1e-6, "{start:?} {}", wall(start));
     }
     // Computer places no markers.
     let plain =
