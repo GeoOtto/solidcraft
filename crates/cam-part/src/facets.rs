@@ -105,7 +105,7 @@ impl FacetSolid {
         }
         let mut bodies = Vec::with_capacity(exact.members.len());
         for m in &exact.members {
-            match Facets::of(&m.body, chord, m.tolerance) {
+            match Facets::of(&m.body, chord, m.tolerance, (m.hi - m.lo).len()) {
                 Ok(f) => bodies.push(f),
                 Err(why) => return Err((Box::new(exact), why)),
             }
@@ -146,6 +146,14 @@ impl FacetSolid {
         self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max)
     }
 
+    /// The facets' own signed distance at `p` (nothing taken off), and the most taken off it:
+    /// for tests that hold the facets against the exact part.
+    #[cfg(test)]
+    pub(crate) fn mesh_distance(&self, p: Vec3) -> (f64, f64) {
+        let d = self.bodies.iter().map(|b| b.signed(p)).fold(f64::INFINITY, f64::min);
+        (d, self.slack())
+    }
+
     /// The value on the facets at `p`: the least over the bodies, never above the true one.
     fn on_facets(&self, p: Vec3) -> f64 {
         let mut best = f64::INFINITY;
@@ -160,8 +168,9 @@ impl FacetSolid {
 }
 
 impl Facets {
-    /// `body`'s mesh at `chord`, closed and consistently turned, or why not.
-    fn of(body: &Body, chord: f64, tolerance: f64) -> Result<Facets, String> {
+    /// `body`'s mesh at `chord`, closed and consistently turned, or why not. `diagonal` is the
+    /// body's exact box's.
+    fn of(body: &Body, chord: f64, tolerance: f64, diagonal: f64) -> Result<Facets, String> {
         if body.is_mesh() {
             return Err("a mesh body is measured as it is".into());
         }
@@ -173,7 +182,7 @@ impl Facets {
             return Err(format!("{} facets is more than {MAX_TRIANGLES}", mesh.triangles.len()));
         }
         let points: Vec<Vec3> = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
-        Facets::closed(&points, &mesh.triangles, 2.0 * (chord + tolerance))
+        Facets::closed(&points, &mesh.triangles, 2.0 * (meshed_chord(chord, body.size(), diagonal) + tolerance))
     }
 
     /// The mesh of `points` and `triangles` (counter-clockwise seen from outside), welded, if it
@@ -390,6 +399,19 @@ impl Facets {
         if (p - q).dot(normal) < 0.0 { -best } else { best }
     }
 }
+
+/// The chord the mesher actually keeps to when asked for `chord` on a body of size `size` (as
+/// the mesher reads it) and exact box diagonal `diagonal`: never finer than a millionth of the
+/// body (`MeshTolerance`), so a part over a metre or so is meshed coarser than asked, and its
+/// slack must allow for that (Vera on #396).
+fn meshed_chord(chord: f64, size: f64, diagonal: f64) -> f64 {
+    let size = if size.is_finite() { size.max(0.0) } else { 0.0 };
+    let diagonal = if diagonal.is_finite() { diagonal.max(0.0) } else { 0.0 };
+    chord.max(size.max(diagonal) * MESHER_FLOOR)
+}
+
+/// The finest the mesher goes, as a share of the body's size (`MeshTolerance::rules`).
+const MESHER_FLOOR: f64 = 1e-6;
 
 /// The nearest point to `p` on triangle `t`, and which part of it that is (Ericson, Real-Time
 /// Collision Detection, 5.1.5, by regions).
