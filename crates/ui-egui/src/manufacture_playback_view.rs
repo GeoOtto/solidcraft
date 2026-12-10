@@ -469,7 +469,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at)
     };
     if let Some(stock) = stock {
-        crate::manufacture_stock_view::paint_stock(painter, proj, &stock);
+        crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
     }
     if let (Some(at), Some(outline)) = (player.pose(at), player.tool(at)) {
         let (tip, axis) = (at.pose.tip, at.pose.axis);

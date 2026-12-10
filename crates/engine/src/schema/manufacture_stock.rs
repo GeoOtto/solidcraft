@@ -17,7 +17,7 @@ pub struct StockToBodyParams {
     /// about one cell; a finer cell takes longer and may pass the size limit.
     #[serde(default)]
     pub cell: Option<f64>,
-    /// The body's name; "Stock after OP10 Pocket1" when left out.
+    /// The body's name; "In-process stock after OP10 Pocket1" when left out.
     #[serde(default)]
     pub name: Option<String>,
 }

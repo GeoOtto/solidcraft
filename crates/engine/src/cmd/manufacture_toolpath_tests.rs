@@ -148,6 +148,20 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
 }
 
 #[test]
+fn one_operations_stop_stops_it_alone() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    let stops = [AtomicBool::new(true), AtomicBool::new(false)];
+    let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
+    assert_eq!(done.stopped, vec![a.clone()]);
+    let made = done.answer.unwrap();
+    assert_eq!(made["generated"][0]["operation"], json!(b), "{made}");
+    assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
+}
+
+#[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

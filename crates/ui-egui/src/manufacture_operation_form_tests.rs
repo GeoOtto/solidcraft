@@ -1592,3 +1592,83 @@ fn the_form_gives_its_unsaved_operation_for_a_live_toolpath() {
     assert_eq!(op.id, id);
     assert!((op.cutting_feed - 250.0).abs() < 1e-9, "{}", op.cutting_feed);
 }
+
+/// A typed value may use the operation's tool's sizes (George, 2026-12-09: "I use the parameter
+/// flute length a lot when programming"). Bare numbers beside them are in the design's unit.
+#[test]
+fn a_typed_value_can_use_the_tools_flute_length_and_diameter() {
+    use solidcraft_engine::doc::expr::Kind;
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let doc = &app.session.doc;
+    let tool = doc.manufacture.tool("em10");
+    let read = |text: &str| eval_with_tool(doc, tool, text, Kind::Length).unwrap_or(f64::NAN);
+    assert!((read("-flute") + 22.0).abs() < 1e-9, "flute is the 22 mm flute length");
+    assert!((read("-flute + .02") - (-22.0 + 0.02 * 25.4)).abs() < 1e-9, ".02 beside a tool word is inches");
+    assert!((read("dia * 0.4") - 4.0).abs() < 1e-9, "40% of the 10 mm diameter");
+    assert!((read("-tool_fluteLength") + 22.0).abs() < 1e-9);
+    assert!((read("0.5") - 12.7).abs() < 1e-9, "a plain number reads as before");
+    assert!(eval_with_tool(doc, None, "-flute", Kind::Length).is_err(), "no tool, no flute");
+}
+
+/// "Pick on the model" under a height: one click sets it, exact, and the toolpaths are hidden
+/// while the form waits for the click (George, 2026-12-09).
+#[test]
+fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let mm = |doc: &solidcraft_engine::doc::Document, text: &str| {
+        crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap_or(f64::NAN)
+    };
+
+    form.pick_into = PickInto::Height(HeightPick::Top);
+    app.session.selection = vec![top(&app)];
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.pick_into, PickInto::Geometry, "one click, then back to the geometry");
+    assert!(form.geometry.is_empty(), "a height click picks no geometry");
+
+    form.pick_into = PickInto::Height(HeightPick::Bottom);
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let doc = &app.session.doc;
+    assert!((mm(doc, &form.top) - mm(doc, &form.bottom) - 20.0).abs() < 1e-6, "{} to {}: the 20 mm block", form.top, form.bottom);
+
+    let ctx = egui::Context::default();
+    assert!(!crate::manufacture_toolpath_view::picking_on_model(&ctx));
+    crate::manufacture_toolpath_view::hide_while_picking(&ctx);
+    assert!(crate::manufacture_toolpath_view::picking_on_model(&ctx), "hidden while the pick waits");
+    assert!(crate::manufacture_toolpath_view::drawn_toolpaths(&app, &ctx).is_empty());
+}
+
+/// Every 3D finishing stepover shows the cusp height it leaves, and typing a height sets the
+/// stepover that leaves it (George, 2026-12-09). A flat end leaves none.
+#[test]
+fn a_cusp_height_follows_the_stepover_and_typing_one_sets_it() {
+    use crate::length_input;
+    use solidcraft_engine::doc::expr::Kind;
+    let (app, _) = job();
+    let doc = &app.session.doc;
+    let ctx = egui::Context::default();
+    let mm = |text: &str| length_input::eval(doc, text, Kind::Length).unwrap_or(f64::NAN);
+    let ball = Some(3.175);
+    let frame = |rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cusp_row(doc, ui, rho, spacing, cusp, typed, Cusp::Floors));
+        out.textures_delta.clear();
+    };
+    let (mut spacing, mut cusp, mut typed) = (length_input::shown(doc, 1.0), String::new(), false);
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::height(3.175, 1.0).unwrap_or_default();
+    assert!((mm(&cusp) - want).abs() < 1e-6, "{cusp} for a 1 mm stepover");
+
+    cusp = length_input::shown(doc, 0.01);
+    typed = true;
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::spacing(3.175, 0.01).unwrap_or_default();
+    assert!((mm(&spacing) - want).abs() < 1e-6, "{spacing} for a 0.01 mm cusp");
+    assert!(typed, "the typed height keeps leading");
+
+    frame(None, &mut spacing, &mut cusp, &mut typed);
+    assert!(!typed, "a flat end has no cusp to lead with");
+    assert!((mm(&spacing) - want).abs() < 1e-6, "a flat end leaves the stepover as it was");
+}

@@ -542,31 +542,98 @@ pub fn generate_with<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
-            let (moves, found) = match (*rest, remaining) {
-                (rest, rem) if fixtures.is_some() => {
-                    let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
-                    let how = Around::Adaptive { ae: *optimal_load, style };
-                    clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+            // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
+            // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
+            // the stock round it, past its edge by the run-out, entered straight down in the air
+            // beside the stock. The stock is read as a box (round stock by its box, a superset).
+            let outside = match from_outside {
+                true => face::stock_outline(&setup.stock, work_plane.as_ref()).ok(),
+                false => None,
+            };
+            let (moves, found) = match outside {
+                Some(outline) => {
+                    let stock = vec![rect_region(outline)];
+                    let beside = rest::Beside {
+                        outline: &stock,
+                        top: face::stock_top(&setup.stock, work_plane.as_ref())?,
+                        column: fixtures::Column::of(tool),
+                    };
+                    // Grown so the tool centres reach the run-out past the widest reach the tool
+                    // comes down beside the stock with (at the deepest level): that ring is the
+                    // air the levels are entered from.
+                    let reach = beside.reach(passes.bottom).max(cutter.radius);
+                    let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
+                    // The part whole: a pocket inside it is not this operation's.
+                    let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
+                    let floor = match part.is_empty() {
+                        true => grown,
+                        false => kernel
+                            .region_boolean(&grown, &part, solidcraft_kernel_api::BoolOp::Cut, offset::BOOLEAN_TOLERANCE)
+                            .map_err(ToolpathError::kernel)?,
+                    };
+                    let rem = if *rest { remaining } else { None };
+                    let (moves, mut found) = match fixtures {
+                        Some(fx) => {
+                            let lifted = fixtures::KeepOut::lift(fx, passes);
+                            let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+                            rest::adaptive_levels(
+                                kernel,
+                                &floor,
+                                cutter,
+                                &lifted,
+                                *optimal_load,
+                                &feeds,
+                                style,
+                                rem,
+                                Some(&mut keep),
+                                Some(&beside),
+                                stop,
+                            )?
+                        }
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
+                    };
+                    // No vise or fixture to check the open sides against: entered from outside
+                    // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
+                    // warning"), as 3D adaptive says it.
+                    if fixtures.is_none()
+                        && let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))
+                    {
+                        found.push(Finding {
+                            at: m.to,
+                            kind: FindingKind::FixtureUnchecked {
+                                fixture: fixtures::NO_WORKHOLDING.to_string(),
+                                reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
+                            },
+                        });
+                    }
+                    (moves, found)
                 }
-                (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
-                _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                None => {
+                    let (moves, mut found) = match (*rest, remaining) {
+                        (rest, rem) if fixtures.is_some() => {
+                            let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
+                            let how = Around::Adaptive { ae: *optimal_load, style };
+                            clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+                        }
+                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                    };
+                    // Stock given as a body (or carried from a setup) has no box to enter beside
+                    // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
+                    if *from_outside {
+                        let at = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
+                        found.push(Finding {
+                            at,
+                            kind: FindingKind::note(
+                                "Entered by helix, not from outside the stock: entering from outside reads a box or round stock",
+                                &[],
+                            ),
+                        });
+                    }
+                    (moves, found)
+                }
             };
             findings = found;
-            // From outside needs the setup's fixture sections to prove the side clear (plan "2D
-            // adaptive from outside the stock"; Vera: never beside the stock unchecked). Until the
-            // engine passes them, it cuts as the helix entry does and says so (George's rule:
-            // a toolpath, never a refusal).
-            if *from_outside {
-                let at =
-                    moves.iter().find(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
-                findings.push(Finding {
-                    at,
-                    kind: FindingKind::note(
-                        "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first",
-                        &[],
-                    ),
-                });
-            }
             moves
         }
         Strategy::ThreadMill {
@@ -783,7 +850,9 @@ fn clear_around<K: Regions>(
         (Around::Pocket, None, None) => (pocket::pocket(kernel, floor, cutter, &lifted, feeds, stop)?, Vec::new()),
         (Around::Adaptive { ae, style }, None, None) => adaptive::adaptive_with(kernel, floor, cutter, &lifted, ae, feeds, style, stop)?,
         (Around::Pocket, rem, keep) => rest::pocket_levels(kernel, floor, cutter, &lifted, feeds, rem, keep, stop)?,
-        (Around::Adaptive { ae, style }, rem, keep) => rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, stop)?,
+        (Around::Adaptive { ae, style }, rem, keep) => {
+            rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, None, stop)?
+        }
     };
     findings.extend(found);
     Ok((moves, findings))
@@ -851,6 +920,15 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
+}
+
+/// A rectangle (low and high corners) as a region.
+fn rect_region(([x0, y0], [x1, y1]): face::Rect) -> Region2 {
+    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+    Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    }
 }
 
 /// How far a face's swept rows are opened each way to make a region of a single row (mm): a

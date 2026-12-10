@@ -235,6 +235,25 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     let typed = StockFields { kind: at(StockType::FixedDovetail), size: ["2".into(), "1".into(), "1".into()], tenon_width: "0.5".into(), ..fresh };
     let (_, p) = stock_param(&doc, &typed).unwrap().unwrap();
     assert!(close(&p["tenon"]["height"], 2.032) && close(&p["tenon"]["angle"], 45f64.to_radians()) && p["tenon"]["along"] == "x", "{p}");
+    // Picking a dovetail makes the blank taller by the tenon (George: "when dt the stock should
+    // know that it needs to be .080 taller"): a box around the part grows at its bottom, a
+    // fixed box in its height; going back to a plain box takes it off again.
+    use crate::manufacture_stock::room_for_tenon;
+    let mm = |v: &str| length_input::eval(&doc, v, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    let mut g = crate::manufacture_stock::new_fields(&doc, vec![], vec![]);
+    g.kind = at(StockType::RelativeDovetail);
+    room_for_tenon(&doc, &mut g, StockType::RelativeBox);
+    assert!((mm(&g.bottom) - 2.032).abs() < 1e-6, "{}", g.bottom);
+    g.kind = at(StockType::RelativeBox);
+    room_for_tenon(&doc, &mut g, StockType::RelativeDovetail);
+    assert!(mm(&g.bottom).abs() < 1e-6, "{}", g.bottom);
+    g.size[2] = "1".into();
+    g.kind = at(StockType::FixedDovetail);
+    room_for_tenon(&doc, &mut g, StockType::FixedBox);
+    assert!((mm(&g.size[2]) - 27.432).abs() < 1e-6, "{}", g.size[2]);
+    // A switch between two dovetails, or two plain boxes, leaves the sizes alone.
+    room_for_tenon(&doc, &mut g, StockType::RelativeDovetail);
+    assert!((mm(&g.size[2]) - 27.432).abs() < 1e-6, "{}", g.size[2]);
 }
 
 /// A saw cut typed in the earlier setup's WCS goes to the model as a plane in design

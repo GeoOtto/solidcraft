@@ -47,6 +47,8 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     let proj = proj();
     let ctx = h.ctx.clone();
     let (p, index) = on_a_cut(&h, &proj);
+    // Only a drawn toolpath can be picked: its eye is open.
+    crate::manufacture_toolpath_view::set_ops_shown(&ctx, &[op.as_str()], true);
     assert!(pick_at(&mut h.app, &ctx, &proj, p, false));
     let one = picked(&ctx).expect("picked");
     assert_eq!(one.operation, op);
