@@ -553,9 +553,10 @@ impl<'a> Haas<'a> {
     }
 
     /// With [`PostOptions::home_xy_before_index`](crate::PostOptions), `G00 G53 X0. Y0.` (Z home
-    /// first) before the rotaries turn to `to`, unless they are known to be there already.
+    /// first) before the rotaries turn to `to`, unless they are known to be there already and no
+    /// unwind is due. Called before [`Self::unwind`]: the unwind turns the table too.
     fn home_xy_before(&mut self, to: &[f64]) {
-        if !self.job.options.home_xy_before_index || self.angles.as_deref() == Some(to) {
+        if !self.job.options.home_xy_before_index || (self.angles.as_deref() == Some(to) && !self.unwind_due()) {
             return;
         }
         self.cancel_cycle();
@@ -589,6 +590,15 @@ impl<'a> Haas<'a> {
         }
     }
 
+    /// Whether [`Self::unwind`] would write a block now.
+    fn unwind_due(&self) -> bool {
+        self.angles.as_ref().is_some_and(|angles| {
+            angles.iter().enumerate().any(|(i, a)| {
+                self.rotaries.get(i).is_some() && self.continuous.get(i).copied() == Some(true) && a.abs() > std::f64::consts::PI + 1.0e-9
+            })
+        })
+    }
+
     /// Rewinds each continuous rotary standing more than half a turn from zero with `G91 G28` (Haas
     /// Setting 108, Quick Rotary G28: back to zero the shortest way), so the next rotary move
     /// does not turn back through every turn a wrapped cut wound. Z must be retracted first. The
@@ -608,6 +618,8 @@ impl<'a> Haas<'a> {
         if words.is_empty() {
             return;
         }
+        // The unwind turns the table: its brakes come off first.
+        self.release_brakes();
         self.w.comment("UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON");
         // G91: G28's axis word is then an intermediate point "where it is now", so the only motion
         // is the Setting 108 return. Under G90 it would first be an ordinary absolute move to
@@ -924,10 +936,10 @@ impl<'a> Haas<'a> {
         }
         self.retract_z();
         if !self.rotaries.is_empty() {
-            self.unwind();
             let zeros = self.zeros();
             self.home_xy_before(&zeros);
             self.release_brakes();
+            self.unwind();
             let mut words = vec!["G00".to_string(), "G90".to_string()];
             words.extend(self.rot_words(&zeros, true));
             self.w.block(&words);
@@ -1281,17 +1293,16 @@ impl<'a> Haas<'a> {
         let spindle = [format!("S{}", int(tp.spindle_rpm)), "M03".to_string()];
         let h = format!("H{}", tool.length_offset);
 
-        // A rotary a wrapped cut wound past half a turn goes back the short way first.
-        if !self.rotaries.is_empty() {
-            self.unwind();
-        }
-        // Rotaries (to zero, or to the 3+2 angles) together with the work offset.
+        // Rotaries (to zero, or to the 3+2 angles) together with the work offset. X and Y go
+        // home first when asked, before any turn (the unwind's too); then a rotary a wrapped cut
+        // wound past half a turn goes back the short way.
         let approach_angles = match frame {
             Frame::Plane { dwo: Some(a), .. } => a.clone(),
             _ => self.zeros(),
         };
         if !self.rotaries.is_empty() {
             self.home_xy_before(&approach_angles);
+            self.unwind();
         }
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
         head.extend(offset.iter().cloned());

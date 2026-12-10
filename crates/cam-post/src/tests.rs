@@ -1789,6 +1789,18 @@ fn assert_no_turn_while_braked(text: &str) -> [usize; 2] {
 }
 
 #[test]
+fn the_unwind_turns_the_table_with_its_brakes_released() {
+    // G91 G28 C0. turns C like any other move: M13 before it, on the approach and at the end.
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { rotary_clamps: true, ..PostOptions::default() };
+    for paths in [vec![path("Wrap", "em", 8000.0, spiral(4)), face], vec![path("Wrap", "em", 8000.0, spiral(5))]] {
+        let text = run_with(&umc_b_limited(), 54, &paths, options.clone(), Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("G91 G28 C0."), "{text}");
+        assert_no_turn_while_braked(&text);
+    }
+}
+
+#[test]
 fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_never_drops_z_first() {
     // Two 3+2 ops with a tool change between (the +X face at B-90 C0, the -X face at B-90 C-180), a
     // TCPC op, then home at the end.
@@ -1954,6 +1966,23 @@ fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
     // Once only: the end of the program finds C at zero.
     assert_eq!(text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')).count(), 1, "{text}");
     no_absolute_g28(&text);
+}
+
+#[test]
+fn x_and_y_go_home_before_the_unwind_turns_the_table() {
+    // home_xy_before_index clears the part before every table turn, the unwind's included.
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { home_xy_before_index: true, ..PostOptions::default() };
+    let paths = [path("Wrap", "em", 8000.0, spiral(4)), face];
+    let text = run_with(&umc_b_limited(), 54, &paths, options.clone(), Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
+    // At the end of the program too.
+    let text = run_with(&umc_b_limited(), 54, &paths[..1], options, Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 B0. C0."]);
+    let lines: Vec<&str> = text.lines().collect();
+    for i in (0..lines.len()).filter(|&i| lines[i].starts_with("G91 G28")) {
+        assert_eq!(lines[..i].iter().rev().find(|l| !l.starts_with('(')).copied(), Some("G00 G53 X0. Y0."), "{text}");
+    }
 }
 
 #[test]
