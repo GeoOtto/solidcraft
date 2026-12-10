@@ -594,6 +594,14 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
                 length(*stock, units, true)
             ),
         ),
+        SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
+            "offset_differs_from_fixture",
+            format!(
+                "Fixture {fixture} holds the stock and runs in {}, but this setup's program uses {}",
+                work_offset_code(*fixture_offset).unwrap_or_else(|| "an offset that does not exist".into()),
+                work_offset_code(*setup_offset).unwrap_or_else(|| "an offset that does not exist".into())
+            ),
+        ),
         SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
         SetupFinding::ParallelsLeftOut { fixture } => {
             ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))

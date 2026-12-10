@@ -278,7 +278,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             twice.push(known_as.to_string());
             continue;
         }
-        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at });
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset: None });
     }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));

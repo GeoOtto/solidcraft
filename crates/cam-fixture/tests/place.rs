@@ -97,7 +97,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -456,7 +456,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at }
+    FixtureUse { id: id.into(), def, config, at, offset: None }
 }
 
 #[test]
@@ -585,7 +585,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
     // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
     let mut c = config(QuarterTurn::R0, None);
     c.opening = Opening::Value { mm: 100.0 };
-    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)) };
+    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
     assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
@@ -692,7 +692,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
-    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)) };
+    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
 }
@@ -849,7 +849,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
     let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)) };
+        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);

@@ -38,16 +38,48 @@ pub fn pre_op_findings(setups: &[Setup], setup: &Setup) -> Vec<SetupFinding> {
 }
 
 impl Setup {
-    /// A copy with [`pre_op_findings`] added to its findings, for what reports a setup (the sheet,
-    /// Post and Simulate warnings).
+    /// A copy with [`pre_op_findings`] and [`Setup::offset_findings`] added to its findings, for
+    /// what reports a setup (the sheet, Post and Simulate warnings).
     pub fn with_pre_op_findings(&self, setups: &[Setup]) -> Setup {
         let mut out = self.clone();
-        for f in pre_op_findings(setups, self) {
+        for f in pre_op_findings(setups, self).into_iter().chain(self.offset_findings()) {
             if !out.findings.contains(&f) {
                 out.findings.push(f);
             }
         }
         out
+    }
+}
+
+impl Setup {
+    /// The setup's offset against the one of the fixture holding its stock: one
+    /// [`SetupFinding::OffsetDiffersFromFixture`] when they differ, else none.
+    #[must_use]
+    pub fn offset_findings(&self) -> Vec<SetupFinding> {
+        match crate::holding_use(&self.workholding) {
+            Some(u) => match u.offset {
+                Some(o) if o != self.wcs.offset => vec![SetupFinding::OffsetDiffersFromFixture {
+                    fixture: u.use_id().to_string(),
+                    fixture_offset: o,
+                    setup_offset: self.wcs.offset,
+                }],
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// Sets `wcs.offset` to the offset of the fixture holding the stock, when it has one; says
+    /// whether it changed. Commands that make or change a setup's workholding call it, so picking
+    /// which vise holds the stock picks the program's offset.
+    pub fn follow_holding_offset(&mut self) -> bool {
+        match crate::holding_use(&self.workholding).and_then(|u| u.offset) {
+            Some(o) if o != self.wcs.offset => {
+                self.wcs.offset = o;
+                true
+            }
+            _ => false,
+        }
     }
 }
 

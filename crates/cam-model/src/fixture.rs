@@ -353,6 +353,22 @@ pub struct FixtureUse {
     /// checked as an obstacle. At most one fixture with a seat and no place holds a stock.
     #[serde(default)]
     pub at: Option<Frame>,
+    /// The work offset the parts in this fixture run in (a VF-2SS table with three vises: G54,
+    /// G55, G56, one per vise; George, 2026-12-07). Left out when the fixture has none. When the
+    /// fixture holding the stock ([`holding_use`]) has one, the setup runs in it: its
+    /// `wcs.offset` follows ([`crate::Setup::follow_holding_offset`]), and a setup whose offset
+    /// was typed otherwise is told so ([`SetupFinding::OffsetDiffersFromFixture`], a warning).
+    /// Two fixtures in one setup never share one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<crate::WorkOffset>,
+}
+
+/// The fixture that holds the setup's stock: the first with a seat and no place on the table
+/// (at most one holds it; a second is [`SetupFinding::StockHeldTwice`]). `None` when none does
+/// (a base plate alone, or every vise standing idle).
+#[must_use]
+pub fn holding_use(workholding: &[FixtureUse]) -> Option<&FixtureUse> {
+    workholding.iter().find(|u| u.def.seat.is_some() && u.at.is_none())
 }
 
 impl FixtureUse {
@@ -480,6 +496,11 @@ pub enum SetupFinding {
     /// says what was not carried over. A warning only: each operation regenerates, and saving one
     /// again takes it off ([`crate::Setup::operation_checked`]).
     OperationsNotFollowed { operations: Vec<String>, why: String },
+    /// The fixture holding the stock (`fixture`, by use id) runs its parts in work offset
+    /// `fixture_offset`, but the setup's program uses `setup_offset` (typed by hand). A warning
+    /// only: the program posts with the setup's. Worked out each time
+    /// ([`crate::Setup::offset_findings`]), never stored.
+    OffsetDiffersFromFixture { fixture: String, fixture_offset: crate::WorkOffset, setup_offset: crate::WorkOffset },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -491,7 +512,8 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. }
+            | SetupFinding::OffsetDiffersFromFixture { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }

@@ -364,7 +364,7 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
             (true, false) => None,
             (false, _) => u.at,
         };
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at };
+        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset: None };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))

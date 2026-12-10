@@ -80,7 +80,7 @@ pub(crate) fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Set
     run(&mut s, "cam.setup.create", json!({}));
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = stock;
-    setup.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }];
     setup
 }
 
@@ -347,7 +347,7 @@ fn three_of_one_vise_are_three_obstacles_each_named_by_its_use() {
     // The job is in the first; the other two stand idle on the table, 240 and 480 mm along X.
     let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
     for (id, x) in [("vise-2", 240.0), ("vise-3", 480.0)] {
-        st.workholding.push(FixtureUse { id: id.into(), def: vise(&hash), config: plain(), at: idle(x) });
+        st.workholding.push(FixtureUse { id: id.into(), def: vise(&hash), config: plain(), at: idle(x), offset: None });
     }
     let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
@@ -407,7 +407,7 @@ fn a_fixture_body_is_given_where_it_stands_with_names_that_do_not_move() {
     // The second of two vises is read by its own id, where it stands.
     let mut two = st.workholding.clone();
     let at = Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
-    two.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: Some(at) });
+    two.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: Some(at), offset: None });
     let second = body(&two, &st.stock, "vise-2", "Fixed").unwrap();
     let b = second.body.exact_bounds().unwrap();
     assert!(near(b.min, [180.0, -20.0, -50.0]) && near(b.max, [300.0, 0.0, -10.0]), "{b:?}");
@@ -430,7 +430,7 @@ fn a_second_vise_on_the_first_ones_stock_is_unchecked_by_name_until_it_has_its_p
     let dir = folder();
     let hash = write_vise(dir.path());
     let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None, offset: None });
     let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
     assert_eq!(solids.unchecked.len(), 1, "{:?}", solids.unchecked);
     assert_eq!(solids.unchecked[0].fixture, "vise-2");
@@ -448,7 +448,7 @@ fn no_body_is_given_of_a_vise_standing_on_another_ones_stock() {
     let dir = folder();
     let hash = write_vise(dir.path());
     let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None, offset: None });
     let wcs = st.wcs.clone();
     // A zero picked on it would be a made-up zero.
     let why = fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise-2", "Fixed").unwrap_err();
@@ -463,7 +463,7 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     let hash = write_vise(dir.path());
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
-    let one = FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None };
+    let one = FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None };
     let params = json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [one]});
     // The vise's mount (its model's origin, under the jaws) is at (30, 0, -80); its bodies span
     // 120 mm along X, so the next starts 120 + 25.4 further along.
