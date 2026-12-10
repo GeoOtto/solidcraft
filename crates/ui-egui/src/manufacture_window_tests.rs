@@ -557,12 +557,12 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
     let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
-    assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125", "0.1"));
+    assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
     f.machine = Some(String::new());
     let p = setup_params(&h.app.session.doc, &f).unwrap();
     assert!((p["stock_around"]["round_to"].as_f64().unwrap() - 3.175).abs() < 1e-9, "{p}");
 
-    assert_eq!(f.workholding.parallels_height, "1.5", "filled in when parallels are ticked");
+    assert_eq!(f.workholding.parallels_height, "1.5 in", "filled in when parallels are ticked");
     assert!(built_in.workholding.parallels_height.is_empty());
 
     // An edited setup keeps its own stock; only the parallels height is offered.
@@ -571,6 +571,6 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let s = prog["setups"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
     let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
     assert!(edit.stock.round_to.is_empty());
-    assert_eq!(edit.workholding.parallels_height, "1.5");
+    assert_eq!(edit.workholding.parallels_height, "1.5 in");
     let _ = std::fs::remove_dir_all(&folder);
 }
