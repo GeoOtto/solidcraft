@@ -30,6 +30,7 @@ mod build;
 pub mod chamfer;
 mod clip;
 pub mod contour;
+mod dilate;
 pub mod drill;
 pub mod engagement;
 mod error;
