@@ -104,6 +104,10 @@ impl Obstacle for Framed<'_> {
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<std::result::Result<f64, ObstacleError>> {
         self.inner.min_over_disc(v(self.frame.point_out(a(center))), v(self.frame.dir_out(a(normal))), radius)
     }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy

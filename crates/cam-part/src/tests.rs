@@ -383,11 +383,47 @@ fn a_check_on_the_facets_finds_the_gouges_the_exact_part_finds() {
     assert!((0.1 - opts.resolution..=0.1 + 0.01).contains(&e.depth), "{}", e.depth);
 }
 
+/// A finishing arc with a 1/4 flat round the boss of [`plate_with_a_boss`], its tip at `z`,
+/// `into` mm into the boss's wall, over `degrees`.
+fn round_the_boss(z: f64, into: f64, degrees: f64) -> Toolpath {
+    let r = 20.0 + 6.35 / 2.0 - into;
+    let at = |deg: f64| [57.0 + r * deg.to_radians().cos(), 56.0 + r * deg.to_radians().sin(), z];
+    let arc = MoveKind::Arc { center: [57.0, 56.0, z], normal: [0.0, 0.0, 1.0], ccw: true };
+    let moves = vec![
+        Move { kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
+        Move { kind: arc, to: at(degrees), axis: [0.0, 0.0, 1.0], feed: 1000.0 },
+    ];
+    Toolpath { moves, ..wall_pass(0.0) }
+}
+
+#[test]
+fn a_flat_on_the_floor_beside_a_wall_is_cleared_whole_and_one_into_either_still_gouges() {
+    // Simulate's check of a finishing contour: the tool stands on the plate's top beside the
+    // boss, touching both at no stock to leave. Neither a point nor a ball up its axis can
+    // clear that (23 s a lap on facets, Sully's EM 6.35 Contour); the cylinder test can.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let facets = crate::FacetSolid::from_part(plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = flat(6.35);
+    let r = check_part(&round_the_boss(18.0, 0.0, 90.0), &tool, Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 2_000, "{} cells", r.cells_searched);
+    // 0.1 into the floor, or into the wall, the same gouges as the exact part finds.
+    let exact = plate_with_a_boss();
+    for (z, into) in [(17.9, 0.0), (18.0, 0.1)] {
+        let t = round_the_boss(z, into, 6.0);
+        let on = check_part(&t, &tool, Some(&facets), None, &opts).unwrap();
+        let want = check_part(&t, &tool, Some(&exact), None, &opts).unwrap();
+        let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+        assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{z} {into}: {:?} vs {:?}", on.events, want.events);
+        let (a, b) = (on.first_gouge().unwrap().depth, want.first_gouge().unwrap().depth);
+        assert!((0.1 - opts.resolution..=0.1 + 0.01).contains(&a) && (a - b).abs() <= opts.resolution, "{a} {b}");
+    }
+}
+
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
-    use solidcraft_cam_par::with_threads;
-    use solidcraft_cam_sim::check_part_on_cores;
     // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
     let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
     let r = 9.525 / 2.0;
@@ -402,7 +438,7 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     let line = |a: [f64; 3], b: [f64; 3]| vec![m(MoveKind::Rapid, a, 0.0), m(MoveKind::Linear, b, 1000.0)];
     let tool = flat(9.525);
     let base = PartCheckOptions::default();
-    let opts = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, clearance_limit: base.tolerance, ..base };
+    let opts = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, clearance_limit: base.tolerance, ..base.clone() };
     let exact = plate_with_a_boss();
     let made = std::time::Instant::now();
     let facets = crate::FacetSolid::from_part(plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
@@ -413,15 +449,42 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
         ("ring 4 mm out", ring(24.5 + r, 24.0)),
         ("skim of the plate top", line([-6.0, 10.0, 18.5], [120.0, 10.0, 18.5])),
     ] {
+        time_one(name, moves, &tool, &opts, &facets, &exact);
+    }
+    // A finishing contour (no stock to leave) with a 1/4 flat: round the boss on the plate's top,
+    // and round the plate's outside down to its bottom (nothing under it).
+    let quarter = flat(6.35);
+    let finish = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let q = 6.35 / 2.0;
+    let outside = |z: f64| {
+        let mut v = vec![m(MoveKind::Rapid, [-q, -q, z], 0.0)];
+        for to in [[114.0 + q, -q, z], [114.0 + q, 113.0 + q, z], [-q, 113.0 + q, z], [-q, -q, z]] {
+            v.push(m(MoveKind::Linear, to, 1000.0));
+        }
+        v
+    };
+    for (name, moves) in [("contour round the boss on the floor", ring(20.0 + q, 18.0)), ("contour round the plate's outside", outside(0.0))] {
+        time_one(name, moves, &quarter, &finish, &facets, &exact);
+    }
+}
+
+fn time_one(name: &str, moves: Vec<Move>, tool: &Tool, opts: &PartCheckOptions, facets: &crate::FacetSolid, exact: &PartSolid) {
+    use solidcraft_cam_par::with_threads;
+    use solidcraft_cam_sim::check_part_on_cores;
+    // GP_ONLY=<words> times only the passes whose name holds them.
+    if std::env::var("GP_ONLY").is_ok_and(|w| !name.contains(w.as_str())) {
+        return;
+    }
+    {
         let t = Toolpath { moves, ..wall_pass(0.0) };
         let on_facets = std::time::Instant::now();
-        let f = with_threads(1, || check_part_on_cores(&t, &tool, Some(&facets), None, &opts, &|| false)).unwrap();
+        let f = with_threads(1, || check_part_on_cores(&t, tool, Some(facets), None, opts, &|| false)).unwrap();
         let tf = on_facets.elapsed();
         eprintln!("{name}: facets {tf:?} ({} cells, {} events)", f.cells_searched, f.events.len());
         // The exact part takes minutes a ring along a wall: GP_EXACT=1 to compare.
         if std::env::var_os("GP_EXACT").is_some() {
             let on_exact = std::time::Instant::now();
-            let x = with_threads(1, || check_part_on_cores(&t, &tool, Some(&exact), None, &opts, &|| false)).unwrap();
+            let x = with_threads(1, || check_part_on_cores(&t, tool, Some(exact), None, opts, &|| false)).unwrap();
             eprintln!("{name}: exact {:?} ({} cells, {} events)", on_exact.elapsed(), x.cells_searched, x.events.len());
             assert_eq!(f.events.len(), x.events.len(), "{name}");
         }
