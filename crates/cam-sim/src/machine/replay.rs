@@ -114,17 +114,18 @@ impl Replay {
 }
 
 /// The machine's axes as the replay uses them.
-struct Axes {
+pub(super) struct Axes {
     /// Whether a rapid runs each axis at its own rate (Haas Setting 335 off).
-    per_axis: bool,
-    /// Head linear axes: joint index, machine direction (a unit coordinate axis, with its sign).
-    linear: Vec<(usize, char, Vec3)>,
+    pub(super) per_axis: bool,
+    /// Linear axes (head, or a vertical's table): joint index, machine direction (a unit
+    /// coordinate axis, with its sign).
+    pub(super) linear: Vec<(usize, char, Vec3)>,
     /// Table rotary axes, base first: joint index, letter, pivot, unit direction.
-    rotary: Vec<(usize, char, Vec3, Vec3)>,
-    count: usize,
+    pub(super) rotary: Vec<(usize, char, Vec3, Vec3)>,
+    pub(super) count: usize,
 }
 
-fn axes(m: &Machine) -> Result<Axes, String> {
+pub(super) fn axes(m: &Machine) -> Result<Axes, String> {
     let all: Vec<&solidcraft_cam_model::Axis> = m.head_axes.iter().chain(m.table_axes.iter()).collect();
     let heads = m.head_axes.len();
     let mut linear = Vec::new();
@@ -195,7 +196,7 @@ fn turn(p: Vec3, pivot: Vec3, k: Vec3, angle: f64) -> Vec3 {
 impl Axes {
     /// `p` on the platter, carried by the table at the rotary joints `angles` (table axes order):
     /// the axis farthest from the base first.
-    fn table(&self, p: Vec3, angles: &[f64]) -> Vec3 {
+    pub(super) fn table(&self, p: Vec3, angles: &[f64]) -> Vec3 {
         self.rotary.iter().zip(angles).rev().fold(p, |q, ((_, _, pivot, k), a)| turn(q, *pivot, *k, *a))
     }
 

@@ -10,6 +10,7 @@
 pub mod chain;
 pub mod fit;
 pub mod pair;
+pub mod place;
 pub mod posted;
 pub mod replay;
 pub mod scene;
@@ -20,6 +21,7 @@ pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
     step_is_clear,
 };
+pub use place::{MachinePose, pose_for_tip};
 pub use posted::{NOMINAL, PostedCheck, PostedOffsets, PostedReport, ROUGH_SHAPES, check_posted, check_posted_with, tool_lengths};
 pub use replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
 pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, WorkBody, WorkKind, check_path, check_path_with};
