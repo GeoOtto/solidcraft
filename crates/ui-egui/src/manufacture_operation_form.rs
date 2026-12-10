@@ -124,7 +124,7 @@ impl StrategyChoice {
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
-    fn has_passes(self) -> bool {
+    pub(crate) fn has_passes(self) -> bool {
         !matches!(
             self,
             StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill | StrategyChoice::Probe
