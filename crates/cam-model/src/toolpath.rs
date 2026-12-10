@@ -128,17 +128,18 @@ pub enum FindingKind {
     ZeroPicksMoved { by: f64, why: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
-    /// fixtures changed since. Post holds it.
+    /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
+    /// the responsibility).
     LockedNotChecked,
     /// The imported model `import` changed after the locked toolpath was imported (its stored
-    /// file's hash differs): the moves were made for another model. Post holds it.
+    /// file's hash differs): the moves were made for another model. Shown red; it still posts.
     LockedModelChanged { import: String },
     /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
-    /// or bounds; the operation has no moves. Post holds it.
+    /// or bounds; the operation has no moves, so it posts nothing. Shown red.
     LockedMovesMissing,
     /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
-    /// Post holds it.
+    /// Shown red; it still posts.
     LockedHolderUnproved { reason: String },
     /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
     /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
@@ -151,6 +152,37 @@ pub enum FindingKind {
     /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
     /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
     NotGenerated { why: String },
+    /// A rebuilt operation's line of what did not carry over from the source job
+    /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
+    ImportGap { text: String },
+    /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
+    /// nothing says it cuts what the source cut. Shown red; it still posts.
+    ImportNotCompared,
+    /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
+    /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
+    ImportOriginalActive { original: String },
+    /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
+    /// finding's point), compared on a grid of `cell` mm; by at least `by` when `at_least` (the
+    /// number is how far across the original reaches as deep, a lower bound). Shown red, first; it
+    /// still posts.
+    ImportCutsDeeper {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation leaves up to `by` mm more than its original did (at least `by` when
+    /// `at_least`), on a grid of `cell` mm. Shown red; it still posts.
+    ImportLeavesMore {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation matches its original within the tolerance, but only on a grid of
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
+    /// it still posts.
+    ImportCompareCoarse { cell: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -181,15 +213,25 @@ impl FindingKind {
             Self::FixtureUnchecked { .. }
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. }
             | Self::NotGenerated { .. }
+            // Rebuilt from another program's job: red until compared with the source's toolpath
+            // and every gap is seen. Under George's rule (2026-12-08) they still post.
+            | Self::ImportGap { .. }
+            | Self::ImportNotCompared
+            | Self::ImportOriginalActive { .. }
+            | Self::ImportCutsDeeper { .. }
+            | Self::ImportLeavesMore { .. }
+            | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            // Imported toolpaths: shown red at the top until checked as the design is now. Under
+            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }
