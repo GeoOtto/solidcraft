@@ -144,6 +144,9 @@ pub(crate) fn allowed<'a>(
         if !(zmax - z - lowest - TOUCH > 0.0) {
             continue;
         }
+        // A group past the stack's own is met with group 0's pieces, as `Stack::group` does for
+        // every other question (the reader numbers groups from the same list the stack is made
+        // from, so it does not happen).
         let g = if (group as usize) < groups { group as usize } else { 0 };
         let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
         let level = zmax - zmin <= 1e-9;

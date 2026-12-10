@@ -132,6 +132,8 @@ fn level_with(
     // A surface that can say every cell at once is asked first.
     if quick && let Some(cells) = part.level_cells(stack, z, min, cell, n, m) {
         stop.check()?;
+        // Every cell is settled this way and no drop is asked, so `unsettled` stays empty and
+        // `drops` 0.
         grid.allowed = cells;
         out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
         return Ok(out);
