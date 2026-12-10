@@ -19,6 +19,7 @@ fn op(action: ManualAction) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        imported: None,
     }
 }
 

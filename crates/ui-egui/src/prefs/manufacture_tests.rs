@@ -1,0 +1,129 @@
+use super::*;
+
+/// An empty folder of its own; removed when dropped.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn folder(name: &str) -> Folder {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-shop-defaults-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    Folder(root)
+}
+
+/// With no library folder the page shows the built-in values, read only, and says where to
+/// choose the folder.
+#[test]
+fn with_no_folder_the_page_shows_the_built_ins_and_says_so() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    open_at(&mut h.app, PAGE_MANUFACTURE);
+    h.frames(4);
+    for key in ["cam_clearance_above", "cam_tool_library", "cam_rigid_tap", "cam_heavy_bite", "cam_engrave_feed", "cam_defaults_save"] {
+        assert!(crate::scenario::rect_of(&format!("prefs:{key}")).is_some(), "{key} is drawn");
+    }
+    assert!(h.widget("Clearance above the top").is_some());
+    assert_eq!(h.app.prefs_window.cam_defaults.edit, ShopDefaults::default());
+}
+
+/// The page reads the shop's file, Save writes it for every PC, and Restore Defaults puts the
+/// built-in values in the copy being edited.
+#[test]
+fn the_page_reads_and_saves_the_shops_file() {
+    let dir = folder("save");
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.sha256, None);
+    app.prefs_window.cam_defaults.edit.clearance_above = 25.4;
+    save(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.error, None);
+    assert!(dir.path().join("shop-defaults.json").is_file());
+    assert_eq!(app.prefs_window.cam_defaults.saved.clearance_above, 25.4);
+    // Another PC reads the same values.
+    let mut other = SolveApp::new(Default::default(), Default::default());
+    other.preferences.cam_tool_library = app.preferences.cam_tool_library.clone();
+    refresh(&mut other);
+    assert_eq!(other.prefs_window.cam_defaults.saved.clearance_above, 25.4);
+    defaults(&mut app, PAGE_MANUFACTURE);
+    assert_eq!(app.prefs_window.cam_defaults.edit, ShopDefaults::default());
+    assert_eq!(app.preferences.cam_tool_library, dir.path().to_string_lossy(), "the folder is kept");
+}
+
+/// A bad value in the file is named on the page and reads as the built-in value.
+#[test]
+fn a_bad_value_in_the_file_is_named_and_never_used() {
+    let dir = folder("bad");
+    std::fs::write(dir.path().join("shop-defaults.json"), r#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 0}"#).unwrap();
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    let page = &app.prefs_window.cam_defaults;
+    assert_eq!(page.edit.clearance_above, ShopDefaults::default().clearance_above);
+    assert!(page.bad.iter().any(|b| b.starts_with("clearance_above")), "{:?}", page.bad);
+}
+
+/// The folder box reads the file once the typing ends, not on every key (Bench Ben, on #416),
+/// and a shop unit other than inches shows in that unit.
+#[test]
+fn the_file_is_read_once_the_folder_typing_ends() {
+    let dir = folder("typing");
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.prefs_window.cam_defaults.typing = true;
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.read_from, None, "not read while typing");
+    app.prefs_window.cam_defaults.typing = false;
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.read_from.as_deref(), Some(app.preferences.cam_tool_library.as_str()));
+    for (units, want) in [("in", ("in", 25.4)), ("cm", ("cm", 10.0)), ("ft", ("ft", 304.8)), ("mm", ("mm", 1.0)), ("parsec", ("mm", 1.0))] {
+        app.preferences.default_units = units.into();
+        assert_eq!(unit(&app), want, "{units}");
+    }
+}
+
+/// After another PC saved, Save is refused; reading again takes the other PC's values. A file
+/// that can't be read is named and a save writes a good one over it (Verify Vera, on #416).
+#[test]
+fn a_refused_save_reads_again_and_a_broken_file_is_saved_over() {
+    let dir = folder("again");
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    let mut other = SolveApp::new(Default::default(), Default::default());
+    other.preferences.cam_tool_library = app.preferences.cam_tool_library.clone();
+    refresh(&mut other);
+    other.prefs_window.cam_defaults.edit.lead_radius = 2.0;
+    save(&mut other);
+    assert_eq!(other.prefs_window.cam_defaults.error, None);
+    app.prefs_window.cam_defaults.edit.lead_radius = 3.0;
+    save(&mut app);
+    assert!(app.prefs_window.cam_defaults.error.as_deref().is_some_and(|e| e.contains("someone else")));
+    // What the Read again button does.
+    app.prefs_window.cam_defaults.read_from = None;
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.error, None);
+    assert_eq!(app.prefs_window.cam_defaults.edit.lead_radius, 2.0);
+
+    std::fs::write(dir.path().join("shop-defaults.json"), "not json").unwrap();
+    app.prefs_window.cam_defaults.read_from = None;
+    refresh(&mut app);
+    assert!(app.prefs_window.cam_defaults.bad.iter().any(|b| b.starts_with("file")), "{:?}", app.prefs_window.cam_defaults.bad);
+    app.prefs_window.cam_defaults.edit.lead_radius = 4.0;
+    save(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.error, None);
+    assert_eq!(app.prefs_window.cam_defaults.saved.lead_radius, 4.0);
+    assert!(app.prefs_window.cam_defaults.bad.is_empty());
+}
