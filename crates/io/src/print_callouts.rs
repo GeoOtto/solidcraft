@@ -343,7 +343,9 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
                 let gap = TABLE_ROW_EMS * block_size;
                 // It reaches below the block and starts within a row of it.
                 let next = c.box_mm[0][1] < b[0][1] && c.box_mm[1][1] >= b[0][1] - gap;
-                if across && small && next {
+                // A hole, thread, frame or chamfer note is the drawing's, even right below a table.
+                let drawing = matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer);
+                if across && small && next && !drawing {
                     b[0][1] = c.box_mm[0][1] - 1.0;
                     grew = true;
                 }
@@ -360,7 +362,7 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
         let near_edge = c.box_mm[0][0] < BORDER_MM || c.box_mm[0][1] < BORDER_MM || c.box_mm[1][0] > w - BORDER_MM || c.box_mm[1][1] > h - BORDER_MM;
         if near_edge && text.chars().count() <= 2 {
             c.place = Place::Border;
-        } else if is_sheet_list(&c.lines)
+        } else if (is_sheet_list(&c.lines) && !matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt))
             || blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
         {
             c.place = Place::TitleBlock;

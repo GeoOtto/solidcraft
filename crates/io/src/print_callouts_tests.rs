@@ -329,6 +329,26 @@ fn a_revision_tables_rows_are_table_text() {
     assert_eq!(dim.place, Place::Drawing);
 }
 
+/// A hole note in the table's own size, close under it, is the drawing's (100767's counterbore).
+#[test]
+fn a_hole_note_under_a_revision_table_stays_on_the_drawing() {
+    let mut spans = vec![
+        span_len("ECN", 253.21, 264.95, 2.82, 6.0),
+        span_len("REV.", 268.18, 264.95, 2.82, 7.0),
+        span_len("DESCRIPTION", 308.04, 264.95, 2.82, 20.0),
+        span_len("DATE", 366.78, 264.95, 2.82, 8.0),
+        span_len("APPROVED", 393.12, 264.95, 2.82, 15.0),
+        span_len("A+", 269.28, 257.73, 2.82, 4.0),
+        span_len("ONE TWO THREE", 298.59, 257.73, 2.82, 36.61),
+        span_len("1/2/20", 364.31, 257.73, 2.82, 10.0),
+        span_len("XX", 399.05, 257.73, 2.82, 4.0),
+    ];
+    spans.push(span_len("\u{2300}14.0 THRU", 300.0, 249.0, 2.82, 22.0));
+    let c = read(spans);
+    let hole = c.iter().find(|x| x.lines.concat().contains("THRU")).unwrap_or_else(|| panic!("{c:#?}"));
+    assert_eq!((hole.kind, hole.place), (CalloutKind::Hole, Place::Drawing), "{c:#?}");
+}
+
 /// Stacked tolerances as two real prints draw them.
 #[test]
 fn stacked_tolerances_as_real_prints_draw_them() {
