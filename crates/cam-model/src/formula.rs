@@ -89,6 +89,26 @@ const PASSES_FIELDS: &[&str] = &[
     "passes.helix_diameter",
 ];
 
+/// A box's name in shop words, for warnings and the setup sheet ("stepdown", "bottom
+/// height"); an unknown name reads "a box".
+#[must_use]
+pub fn field_words(field: &str) -> &'static str {
+    match field {
+        "passes.stepdown" => "stepdown",
+        "passes.stepover" => "stepover",
+        "passes.radial_stock_to_leave" => "stock to leave on walls",
+        "passes.axial_stock_to_leave" => "stock to leave on floors",
+        "passes.feed_height" => "feed height",
+        "passes.lead_radius" => "lead radius",
+        "passes.helix_diameter" => "helix diameter",
+        "passes.height_refs.top.offset" => "top height",
+        "passes.height_refs.bottom.offset" => "bottom height",
+        "passes.height_refs.clearance.offset" => "clearance height",
+        "passes.height_refs.retract.offset" => "retract height",
+        _ => "a box",
+    }
+}
+
 /// The passes a strategy cuts with, when it has them.
 fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     let strategy = match kind {

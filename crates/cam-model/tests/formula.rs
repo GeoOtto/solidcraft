@@ -166,3 +166,15 @@ fn hostile_names_and_text_never_panic_and_never_pass_unknown_names() {
         let _ = formula_value(&kind, &field);
     }
 }
+
+#[test]
+fn a_formula_not_used_is_a_setup_warning_that_goes_with_its_operation() {
+    use solidcraft_cam_model::{SetupFinding, field_words};
+    let f = SetupFinding::FormulaNotUsed { operation: "o1".into(), field: "passes.stepdown".into(), why: "no tool word \"flutes\"".into() };
+    let json = serde_json::to_value(&f).unwrap();
+    assert_eq!(json["kind"], "formula_not_used");
+    assert_eq!(serde_json::from_value::<SetupFinding>(json).unwrap(), f);
+    assert_eq!(field_words("passes.height_refs.bottom.offset"), "bottom height");
+    assert_eq!(field_words("\u{0}hostile"), "a box");
+    assert!(FORMULA_FIELDS.iter().all(|f| field_words(f) != "a box"), "every box has words");
+}

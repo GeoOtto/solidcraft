@@ -38,8 +38,8 @@ pub use fixture::{
     Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
 pub use formula::{
-    FORMULA_FIELDS, FORMULA_TEXT_MAX, Formula, FormulaUnit, MAX_FORMULAS, check_formulas, drop_stale_formulas, formula_fields, formula_value,
-    set_formula_value,
+    FORMULA_FIELDS, FORMULA_TEXT_MAX, Formula, FormulaUnit, MAX_FORMULAS, check_formulas, drop_stale_formulas, field_words, formula_fields,
+    formula_value, set_formula_value,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};

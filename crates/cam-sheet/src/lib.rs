@@ -541,6 +541,13 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
+        SetupFinding::FormulaNotUsed { operation, field, why } => (
+            "formula_not_used",
+            format!(
+                "Operation {operation}: the formula in its {} was not used ({why}); the box keeps its last number",
+                solidcraft_cam_model::formula::field_words(field)
+            ),
+        ),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

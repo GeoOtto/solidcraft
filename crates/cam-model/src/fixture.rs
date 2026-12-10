@@ -360,6 +360,12 @@ pub enum SetupFinding {
     /// says what was not carried over. A warning only: each operation regenerates, and saving one
     /// again takes it off ([`crate::Setup::operation_checked`]).
     OperationsNotFollowed { operations: Vec<String>, why: String },
+    /// A formula kept in operation `operation`'s `field` box ([`crate::formula`]) was not used:
+    /// it could not be worked out, the box's own check refused its answer, or the box went away
+    /// and the formula was dropped. `why` says which, in words. The box keeps its last number. A
+    /// warning only; the engine takes it off when that box's formula is next worked out, or the
+    /// box or operation is gone.
+    FormulaNotUsed { operation: String, field: String, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
