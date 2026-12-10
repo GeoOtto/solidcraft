@@ -72,8 +72,8 @@
 //!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
-//!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`), which
-//!   are not used. `sequence_start`, `spaces_between_words` and `write_machine_name` apply as on Haas.
+//!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`,
+//!   `rotary_clamps` and `fast_tool_change`, which are Haas M-code rules), which are not used. `sequence_start`, `spaces_between_words` and `write_machine_name` apply as on Haas.
 //! - Left out, with the reason written in the program where the toolpath would have been and
 //!   everything else posted: what the control has no correct code for here. A toolpath whose tool
 //!   axis changes (tool tip point control, `G43.4`, is installed on the shop's machine but its
@@ -134,6 +134,12 @@ fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>, _carry: &crate::ha
     }
     if job.options.park_at_end != solidcraft_cam_model::ParkAtEnd::Stay {
         p.warn(None, "parking the table at the end is a Haas move; this program does not make it");
+    }
+    if job.options.rotary_clamps {
+        p.warn(None, "the rotary brake codes (M10 to M13) are Haas codes; this program writes none");
+    }
+    if job.options.fast_tool_change {
+        p.warn(None, "a fast tool change rests on how a Haas M06 moves Z; this program sends Z home before every tool change");
     }
     if job.options.home_xy_before_index {
         p.warn(None, "sending X and Y home before the table turns is a Haas move; this program does not make it");

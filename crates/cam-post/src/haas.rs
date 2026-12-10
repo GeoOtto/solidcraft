@@ -369,6 +369,8 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// The rotary brakes are released (they are normally engaged).
+    brakes_released: bool,
     /// A tool has been called in this program (so an optional stop before a tool change is due).
     tools_seen: bool,
     /// A Manual NC stop or optional stop was the last thing written: a tool change right after
@@ -429,6 +431,7 @@ impl<'a> Haas<'a> {
             handover: None,
             stage: None,
             hand_loaded: None,
+            brakes_released: false,
             tools_seen: false,
             stopped: false,
             rotate: false,
@@ -563,6 +566,30 @@ impl<'a> Haas<'a> {
         self.pos = None;
     }
 
+    /// Haas brake codes per rotary, in machine order (4th, 5th): (engage, release).
+    const BRAKES: [(&'static str, &'static str); 2] = [("M10", "M11"), ("M12", "M13")];
+
+    /// With [`PostOptions::rotary_clamps`](crate::PostOptions), release every rotary's brake
+    /// before the table turns.
+    fn release_brakes(&mut self) {
+        if self.job.options.rotary_clamps && !self.brakes_released && !self.rotaries.is_empty() {
+            for (_, release) in Self::BRAKES.iter().take(self.rotaries.len()) {
+                self.w.block(&[*release]);
+            }
+            self.brakes_released = true;
+        }
+    }
+
+    /// Engage the brakes again once the table is where it cuts from.
+    fn engage_brakes(&mut self) {
+        if self.job.options.rotary_clamps && self.brakes_released {
+            for (engage, _) in Self::BRAKES.iter().take(self.rotaries.len()) {
+                self.w.block(&[*engage]);
+            }
+            self.brakes_released = false;
+        }
+    }
+
     /// Whether [`Self::unwind`] would write a block now.
     fn unwind_due(&self) -> bool {
         self.angles.as_ref().is_some_and(|angles| {
@@ -591,6 +618,8 @@ impl<'a> Haas<'a> {
         if words.is_empty() {
             return;
         }
+        // The unwind turns the table: its brakes come off first.
+        self.release_brakes();
         self.w.comment("UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON");
         // G91: G28's axis word is then an intermediate point "where it is now", so the only motion
         // is the Setting 108 return. Under G90 it would first be an ordinary absolute move to
@@ -617,6 +646,13 @@ impl<'a> Haas<'a> {
 
     fn program(&mut self) -> Result<(), PostError> {
         let job = self.job;
+        if job.options.rotary_clamps && self.rotaries.len() > Self::BRAKES.len() {
+            return Err(PostError::Options(format!(
+                "`rotary_clamps`: Haas has brake codes for the 4th and 5th axes only, and machine `{}` has {} rotaries",
+                job.machine.id,
+                self.rotaries.len()
+            )));
+        }
         // Every toolpath's tool, or why the toolpath is left out, before anything is written
         // (George, 2026-12-08: things go through by default; an operation is left out only where
         // the control has no correct code for it, and the rest is posted).
@@ -925,10 +961,12 @@ impl<'a> Haas<'a> {
         if !self.rotaries.is_empty() {
             let zeros = self.zeros();
             self.home_xy_before(&zeros);
+            self.release_brakes();
             self.unwind();
             let mut words = vec!["G00".to_string(), "G90".to_string()];
             words.extend(self.rot_words(&zeros, true));
             self.w.block(&words);
+            self.engage_brakes();
         }
         match self.job.options.park_at_end {
             ParkAtEnd::Stay => {}
@@ -1019,6 +1057,7 @@ impl<'a> Haas<'a> {
         if matches!(frame, Frame::Tcpc { .. }) {
             self.w.block(&["G49"]);
             self.retract_z();
+            self.engage_brakes();
             self.pos = None;
         }
         Ok(())
@@ -1120,7 +1159,13 @@ impl<'a> Haas<'a> {
             self.w.block(&["G255"]);
             self.dwo = false;
         }
-        self.retract_z();
+        // Haas's M06 moves Z to the tool change position and orients the spindle by itself (mill
+        // M-code reference, M06), so a fast tool change leaves out G53 Z0. A hand-loaded tool has
+        // no M06 and always retracts.
+        let fast = self.job.options.fast_tool_change && !tool.manual_tool_change;
+        if !fast {
+            self.retract_z();
+        }
         self.w.comment(operation);
         if self.job.options.optional_stop && self.tools_seen && !self.stopped {
             // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
@@ -1144,6 +1189,10 @@ impl<'a> Haas<'a> {
             return;
         }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
+        if fast {
+            // Z is where M06 left it: a later retract states G53 Z0. again.
+            self.retracted = false;
+        }
         self.w.comment(&tool.description);
         self.stage = next.filter(|_| self.job.options.prestage_next_tool);
         self.tool = Some(tool.number);
@@ -1281,10 +1330,15 @@ impl<'a> Haas<'a> {
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
         head.extend(offset.iter().cloned());
         if !self.rotaries.is_empty() {
+            self.release_brakes();
             head.extend(self.rot_words(&approach_angles, true));
             self.w.block(&head);
             head.clear();
             self.angles = Some(approach_angles);
+            // Under TCPC the table keeps turning: the brakes stay released until G49.
+            if !matches!(frame, Frame::Tcpc { .. }) {
+                self.engage_brakes();
+            }
         }
         if matches!(frame, Frame::Plane { dwo: Some(_), .. }) {
             self.w.block(&["G254"]);

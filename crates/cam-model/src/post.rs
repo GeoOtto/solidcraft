@@ -80,6 +80,14 @@ pub struct PostOptions {
     /// An optional stop (Haas `M01`: stops only while the operator has Optional Stop on) before
     /// every tool change but the first, so each tool can be checked before it cuts.
     pub optional_stop: bool,
+    /// Rotary brakes: release before the table turns and engage again once it is in place (Haas
+    /// M11/M10 for the 4th axis, M13/M12 for the 5th; the brakes are normally engaged). Under TCPC
+    /// they stay released until G49. The machine's first rotary is taken as the 4th axis.
+    pub rotary_clamps: bool,
+    /// Leave out the `G53 Z0.` before `M06`: Haas's M06 moves Z to the tool change position and
+    /// orients the spindle by itself (Haas mill M-code reference, M06). A hand-loaded tool still
+    /// retracts, since it has no M06.
+    pub fast_tool_change: bool,
     /// Before a tool change, and before the table turns to or from a tilted plane, move X to the
     /// machine's `tool_change_position` (machine coordinates) so the spindle is clear of the
     /// table, where the machine gives one. On by default; off saves the travel when the
@@ -103,6 +111,8 @@ impl Default for PostOptions {
             max_arc_sweep: None,
             chord_tolerance: 0.002,
             optional_stop: false,
+            rotary_clamps: false,
+            fast_tool_change: false,
             clearance_park: true,
         }
     }
@@ -128,6 +138,8 @@ struct PostOptionsWire {
     max_arc_sweep: Option<f64>,
     chord_tolerance: f64,
     optional_stop: bool,
+    rotary_clamps: bool,
+    fast_tool_change: bool,
     clearance_park: bool,
 }
 
@@ -148,6 +160,8 @@ impl Default for PostOptionsWire {
             max_arc_sweep: d.max_arc_sweep,
             chord_tolerance: d.chord_tolerance,
             optional_stop: d.optional_stop,
+            rotary_clamps: d.rotary_clamps,
+            fast_tool_change: d.fast_tool_change,
             clearance_park: d.clearance_park,
         }
     }
@@ -173,6 +187,8 @@ impl From<PostOptionsWire> for PostOptions {
             max_arc_sweep: w.max_arc_sweep,
             chord_tolerance: w.chord_tolerance,
             optional_stop: w.optional_stop,
+            rotary_clamps: w.rotary_clamps,
+            fast_tool_change: w.fast_tool_change,
             clearance_park: w.clearance_park,
         }
     }

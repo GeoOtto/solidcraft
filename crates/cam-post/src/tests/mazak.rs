@@ -374,6 +374,12 @@ fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
     let park = PostOptions { park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], park, Some(&TestTable));
     assert!(why.contains("parking the table") && !text.contains("G53 Y"), "{why}");
+    let clamps = PostOptions { rotary_clamps: true, ..PostOptions::default() };
+    let (text, why) = warned(&mill(), &[contour()], clamps, Some(&TestTable));
+    assert!(why.contains("M10 to M13") && !text.contains("M10") && !text.contains("M11"), "{why}");
+    let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
+    let (_, why) = warned(&mill(), &[contour()], fast, Some(&TestTable));
+    assert!(why.contains("fast tool change"), "{why}");
     // An R plane below the hole's top: posted as programmed (R-0.1 under a top at 0), with a warning.
     let low = cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0);
     let (text, why) = warned(
