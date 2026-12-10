@@ -7,6 +7,15 @@ use solidcraft_doc::manufacture::model::{Move, MoveKind};
 
 use crate::Session;
 
+/// A toolpath's stats without the time it took to generate, which differs on every run.
+fn stats(v: &Value) -> Value {
+    let mut s = v["stats"].clone();
+    if let Some(o) = s.as_object_mut() {
+        o.remove("generate_time_s");
+    }
+    s
+}
+
 pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
@@ -120,13 +129,13 @@ fn a_trim_reuses_the_strategy_and_turning_it_off_brings_the_cuts_back() {
     run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": id, "on": false}));
     let off = generate(&mut s, &op);
     assert_eq!(off["edits"], json!(0));
-    assert_eq!(off["stats"], first["stats"]);
+    assert_eq!(stats(&off), stats(&first));
     assert_eq!(off["findings"], json!([]));
     // Undo turns it back on, and deleting it leaves the operation unedited.
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(generate(&mut s, &op)["edits"], json!(1));
     run(&mut s, "cam.toolpath.edit.delete", json!({"operation": op, "edit": id}));
-    assert_eq!(generate(&mut s, &op)["stats"], first["stats"]);
+    assert_eq!(stats(&generate(&mut s, &op)), stats(&first));
 }
 
 #[test]
@@ -168,7 +177,7 @@ fn an_edit_that_no_longer_fits_is_named_and_the_toolpath_is_still_made() {
         json!({"edit": "split", "pass": {"index": 99, "start": [-500.0, 0.0, 0.0], "end": [-500.0, 1.0, 0.0], "z": 0.0, "length": 1.0}, "at": [-500.0, 0.5, 0.0]}),
     );
     let g = generate(&mut s, &op);
-    assert_eq!(g["stats"], first["stats"]);
+    assert_eq!(stats(&g), stats(&first));
     let f = &g["findings"][0];
     assert_eq!(f["kind"], "edit_skipped");
     assert_eq!(f["edit"], json!(id));
@@ -196,7 +205,7 @@ fn an_edit_whose_new_rapid_enters_the_stock_is_skipped_as_a_gouge() {
     assert_eq!(skipped.len(), 1, "{g}");
     assert_eq!(skipped[0]["edit"], json!(trim));
     assert_eq!(skipped[0]["why"], "would_gouge");
-    assert_eq!(g["stats"], first["stats"], "skipped: the strategy's toolpath");
+    assert_eq!(stats(&g), stats(&first), "skipped: the strategy's toolpath");
     // With the retract above the stock the same trim stands.
     set_passes(&mut s, &op, 25.0, None);
     let g = generate(&mut s, &op);
@@ -267,5 +276,5 @@ fn reversing_and_ramping_in_wait_for_the_part_check() {
     assert!(skipped.contains(&(json!(reverse), json!("not_editable_here"))), "{g}");
     // The trim needs a new ramp where its kept pieces lost theirs, so it waits too.
     assert!(skipped.contains(&(json!(trim), json!("not_editable_here"))), "{g}");
-    assert_eq!(g["stats"], first["stats"]);
+    assert_eq!(stats(&g), stats(&first));
 }

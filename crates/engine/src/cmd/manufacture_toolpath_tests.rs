@@ -9,6 +9,15 @@ use solidcraft_kernel::FaceSurface;
 use super::*;
 use crate::Session;
 
+/// A toolpath's stats without the time it took to generate, which differs on every run.
+fn stats(v: &Value) -> Value {
+    let mut s = v["stats"].clone();
+    if let Some(o) = s.as_object_mut() {
+        o.remove("generate_time_s");
+    }
+    s
+}
+
 pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
@@ -557,14 +566,14 @@ fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
     assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
     run(&mut s, "cam.toolpath.edit.update", json!({"operation": op, "edit": edit, "on": false}));
     let off = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
-    assert_eq!((off["edits"].clone(), off["stats"].clone()), (json!(0), first["stats"].clone()));
+    assert_eq!((off["edits"].clone(), stats(&off)), (json!(0), stats(&first)));
     assert!(Arc::ptr_eq(&raw, &raw_of(&s, &op)));
     // Undo to before the edit was added: the unedited toolpath, still current.
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
     let back = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
     assert_eq!(back["edits"], json!(0));
-    assert_eq!(back["stats"], first["stats"]);
+    assert_eq!(stats(&back), stats(&first));
     assert_eq!(back["reused"], json!(true), "{back}");
 }
 
