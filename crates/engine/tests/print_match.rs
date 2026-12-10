@@ -152,12 +152,13 @@ fn hole_positions_ordinates_and_bolt_circles_are_measured() {
 
     let r = row(&reply, 2);
     assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
-    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named.
+    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named
+    // (print.features keys on this note's start).
     let r = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "dimension", "value": 0.787, "places": 3}]}));
     let r = row(&r, 1);
     assert_eq!(r["status"], "matched", "{r}");
     assert_eq!(r["candidates"][0]["what"], "distance");
-    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("hole position")))), "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a hole position (")))), "{r}");
 
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");

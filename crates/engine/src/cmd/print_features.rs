@@ -17,7 +17,7 @@ use solidcraft_cam_sheet::features::{
 };
 
 use super::CommandSpec;
-use super::print_match::{MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, MM_PER_INCH, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -174,7 +174,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             // Not when a hole position fits too: then nothing says it is a diameter.
             "dimension"
                 if matches!(row.status.as_str(), "matched" | "several" | "outside")
-                    && !row.notes.iter().any(|n| n.starts_with("also a hole position"))
+                    && !row.notes.iter().any(|n| n.starts_with(ALSO_POSITION))
                     && row.candidates.first().is_some_and(|k| matches!(k.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink")) =>
             {
                 FeatureKind::Diameter
@@ -205,7 +205,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
         // A size won, but a hole position fits too: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with("also a hole position"));
+        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION));
         let (status, in_tolerance) = match row.status.as_str() {
             "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),

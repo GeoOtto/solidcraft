@@ -50,6 +50,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
 
 /// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
 /// reads a few millionths of a millimetre either side once converted.
+/// How a matched size's note starts when a hole position fits too (print.features keys on it).
+pub(crate) const ALSO_POSITION: &str = "also a hole position";
+
 const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
@@ -757,7 +760,7 @@ fn match_one(
         && !found.first().is_some_and(|(_, f)| POSITIONS.contains(&f.what.as_str()))
         && let Some(other) = found.iter().skip(1).find(|(_, c)| c.within && POSITIONS.contains(&c.what.as_str()))
     {
-        row.notes.push(format!("also a hole position ({}) within the limits", other.1.what));
+        row.notes.push(format!("{ALSO_POSITION} ({}) within the limits", other.1.what));
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
     row
