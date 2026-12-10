@@ -1,7 +1,9 @@
 {
   "en": {
+    "prefs.manufacture.bad_value": "Not used, the built-in value stands in: {what}",
     "prefs.manufacture.bore_finish_turns": "Bore turns at full size",
     "prefs.manufacture.bore_finish_turns_help": "How many turns a new bore makes at full size after the helix gets there.",
+    "prefs.manufacture.cannot_save": "Can't save: {what}",
     "prefs.manufacture.chamfer_tip_offset": "Chamfer tip offset",
     "prefs.manufacture.chamfer_tip_offset_help": "How far below the chamfer a new chamfer runs the tool's point, so the point never rubs the edge.",
     "prefs.manufacture.clearance_above": "Clearance above the top",
@@ -32,7 +34,9 @@
     "prefs.manufacture.lead_radius": "Lead-in radius",
     "prefs.manufacture.lead_radius_help": "The radius of the arc a new operation leads into and out of the wall with.",
     "prefs.manufacture.libraries": "Libraries",
-    "prefs.manufacture.note": "What a new operation starts with. Each operation keeps its own numbers, so changing a value here never changes a saved job.",
+    "prefs.manufacture.newer": "A newer version of the app saved these defaults, so they can't be saved from here.",
+    "prefs.manufacture.no_folder": "Choose the tool library folder above to set the shop's defaults. Until then new operations start with the built-in values.",
+    "prefs.manufacture.note": "What a new operation starts with, the same on every PC: they are kept in shop-defaults.json in the tool library folder. Each operation keeps its own numbers, so changing a value here never changes a saved job.",
     "prefs.manufacture.probe_clearance": "Probe clearance",
     "prefs.manufacture.probe_clearance_help": "How far from the feature a new probing operation starts each touch.",
     "prefs.manufacture.probing_engraving": "Probing and engraving",
@@ -42,6 +46,7 @@
     "prefs.manufacture.retract_above_help": "How far above the top of the cut a new operation's retract height starts. The tool rises to this height between passes.",
     "prefs.manufacture.rigid_tap": "Rigid tapping",
     "prefs.manufacture.rigid_tap_help": "New tapping cycles tap rigid. Untick it for a floating tap holder.",
+    "prefs.manufacture.save": "Save for the shop",
     "prefs.manufacture.spring_pass": "Spring pass on bores and thread mills",
     "prefs.manufacture.spring_pass_help": "New bores and thread mills end with one more pass at the same size.",
     "prefs.manufacture.steep_angle": "Steep angle",

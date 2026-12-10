@@ -1778,6 +1778,8 @@ pub struct PrefsWindow {
     import_tile: Option<egui::Rect>,
     /// The GnuPG keys listed for the signing-key field, once the user asks for them.
     pub(crate) signing_keys: SigningKeys,
+    /// Preferences > Manufacture: the shop defaults file as read and as being edited.
+    pub(crate) cam_defaults: manufacture::ShopPage,
     /// The worker listing GnuPG keys, while one runs.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) signing_keys_rx: Option<std::sync::mpsc::Receiver<Result<Vec<SigningKey>, SigningKeysError>>>,
@@ -2318,6 +2320,7 @@ fn defaults(app: &mut SolveApp, page: usize) {
         }
         PAGE_ASSISTANT => app.ui.agent_cursor = Default::default(),
         PAGE_TOOLS => app.ui.tool_cursor = false,
+        PAGE_MANUFACTURE => manufacture::restore(app),
         PAGE_DESIGN => {}
         PAGE_SHORTCUTS => {
             crate::keymap::stop_capture(app);
@@ -4597,7 +4600,6 @@ pub fn migrate(mut p: Prefs) -> Prefs {
     if !accepted::mass_decimals(&p) {
         p.mass_decimals = Prefs::default().mass_decimals;
     }
-    manufacture::accept(&mut p);
     if p.orbit_cursor {
         p.orbit_around = OrbitAround::Cursor;
         p.orbit_cursor = false;
@@ -4918,9 +4920,6 @@ fn prepare_preferences(
     }
     if !accepted::mass_decimals(&new) {
         return Err(format!("`mass_decimals` must be 0…{}", solidcraft_engine::doc::display_units::MAX_DECIMALS));
-    }
-    if let Some(why) = manufacture::refused(&new) {
-        return Err(why);
     }
     // A saved unit that isn't a mass reads as kilograms (`show_mass`); one asked for is refused.
     if p.get("mass_unit").is_some() && !mass_units().contains(&new.mass_unit.as_str()) {
