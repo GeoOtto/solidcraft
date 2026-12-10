@@ -27,7 +27,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 - Each moves file: 64 MiB. The cap applies to Millmold's stored copy of the moves too.
 - All moves files together: 512 MiB. This counts each file read **and** Millmold's stored copy, so keep the raw moves to roughly half of it.
 
-**Unknown keys.** Inside a `rebuild` block, an unknown key is refused. Everywhere else in `job.json` today, an unknown key is ignored, so a misspelled optional key (for example `work_plane`) is silently dropped. A follow-up PR makes those refusals too (an operation left out by name; a setup, stock, body, program or fixture refuses the job). Spell keys exactly as written here.
+**Unknown keys** are refused, so a misspelled key is caught, never silently dropped. In an operation or its `work_plane`, that operation is left out, named with the key. In a setup, its stock, a body, a program or a fixture, the whole job is refused. Only the top level of `job.json` ignores unknown keys. Spell keys exactly as written here.
 
 ## `job.json`
 
