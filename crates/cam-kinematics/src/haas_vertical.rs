@@ -85,7 +85,7 @@ pub fn haas_shop_post_defaults() -> PostOptions {
         optional_stop: true,
         prestage_next_tool: true,
         park_at_end: solidcraft_cam_model::ParkAtEnd::TableForward,
-        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
         ..PostOptions::default()
     }
 }
