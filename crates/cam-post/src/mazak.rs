@@ -72,7 +72,8 @@
 //!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
-//!   (a smoothing corner tolerance, `park_table_forward`), which are not used.
+//!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`,
+//!   `rotary_clamps` and `fast_tool_change`, which are Haas M-code rules), which are not used. `sequence_start`, `spaces_between_words` and `write_machine_name` apply as on Haas.
 //! - Left out, with the reason written in the program where the toolpath would have been and
 //!   everything else posted: what the control has no correct code for here. A toolpath whose tool
 //!   axis changes (tool tip point control, `G43.4`, is installed on the shop's machine but its
@@ -113,7 +114,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None)
+    post_one(job, None, &crate::haas::Carry::default())
 }
 
 /// Post `job` for a Mazak Smooth control as one or more programs, split like the Haas post's:
@@ -122,7 +123,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
     crate::haas::post_programs_with(job, post_one)
 }
 
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>, _carry: &crate::haas::Carry) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
@@ -131,8 +132,17 @@ fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String,
     if job.options.smoothing.is_some_and(|s| s.tolerance.is_some()) {
         p.warn(None, "the smoothing corner tolerance is a Haas G187 word (E) that a Mazak control does not have; it is not used");
     }
-    if job.options.park_table_forward {
-        p.warn(None, "parking the table forward at the end is a Haas move; this program does not make it");
+    if job.options.park_at_end != solidcraft_cam_model::ParkAtEnd::Stay {
+        p.warn(None, "parking the table at the end is a Haas move; this program does not make it");
+    }
+    if job.options.rotary_clamps {
+        p.warn(None, "the rotary brake codes (M10 to M13) are Haas codes; this program writes none");
+    }
+    if job.options.fast_tool_change {
+        p.warn(None, "a fast tool change rests on how a Haas M06 moves Z; this program sends Z home before every tool change");
+    }
+    if job.options.home_xy_before_index {
+        p.warn(None, "sending X and Y home before the table turns is a Haas move; this program does not make it");
     }
     p.handover = handover.flatten();
     p.program()?;
@@ -209,7 +219,7 @@ impl<'a> Mazak<'a> {
         Self {
             job,
             warnings: Vec::new(),
-            w: Writer::new(job.options.sequence_numbers),
+            w: Writer::new(job.options.sequence_numbers, job.options.sequence_start, job.options.spaces_between_words),
             units: job.options.units,
             rotaries,
             motion: None,
@@ -418,7 +428,9 @@ impl<'a> Mazak<'a> {
         } else {
             self.w.raw(format!("O{:05} ({name})", job.program_number));
         }
-        self.w.comment(&job.machine.name);
+        if job.options.write_machine_name {
+            self.w.comment(&job.machine.name);
+        }
         let mut listed: Vec<u32> = Vec::new();
         for t in &tools {
             if !listed.contains(&t.number) {

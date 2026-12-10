@@ -633,6 +633,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         // with the origin stored here.
         zero_from: None,
         made_by: None,
+        offset_place: offset_place(cmd, r.offset_place.as_ref())?.flatten(),
         stock,
         stock_rule,
         fixture_bodies,
@@ -743,8 +744,22 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
+    // A typed place is for the zero this call leaves, so it goes in after any zero move.
+    if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
+        setup.offset_place = place;
+    }
     setup.clear_settled_findings();
     Ok((i, setup))
+}
+
+/// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a
+/// typed place within its limits.
+fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
+    let Some(p) = p else { return Ok(None) };
+    let Some(at) = p.at else { return Ok(Some(None)) };
+    let place = model::OffsetPlace { at, from: model::OffsetFrom::Typed };
+    mfg::check_offset_place(Some(&place)).map_err(|e| bad(cmd, format!("`offset_place.at`: {e}")))?;
+    Ok(Some(Some(place)))
 }
 
 fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1024,11 +1039,18 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
-    if op == before {
+    let id = op.id.clone();
+    // Saving an operation again is the programmer's look at it after the setup turned or moved.
+    let flagged = s.doc.manufacture.setups[si]
+        .findings
+        .iter()
+        .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
+    if op == before && !flagged {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
-    let id = op.id.clone();
-    manufacture(s).setups[si].operations[oi] = op;
+    let setup = &mut manufacture(s).setups[si];
+    setup.operations[oi] = op;
+    setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
 }
 
@@ -1036,7 +1058,9 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
     let r: OperationRef = crate::schema::read(CMD, p)?;
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let gone = manufacture(s).setups[si].operations.remove(oi);
+    let setup = &mut manufacture(s).setups[si];
+    let gone = setup.operations.remove(oi);
+    setup.operation_checked(&gone.id);
     Ok(json!({ "deleted": gone.id }))
 }
 

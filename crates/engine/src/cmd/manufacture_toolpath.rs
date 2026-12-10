@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
@@ -647,10 +648,12 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
             if holes.is_empty() {
                 return Err("pick the holes".into());
             }
+            // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
+            // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.holes.push(hole(frame, b, i, reference)?.0);
-                used.push(b.name.clone());
+                let (h, diameter, body) = drill_hole(st, bodies, frame, reference, false)?;
+                g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                used.push(body);
             }
         }
         Strategy::Probe(p) => {

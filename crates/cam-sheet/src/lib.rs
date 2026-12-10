@@ -14,6 +14,7 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+pub mod features;
 pub mod job;
 pub mod motion;
 pub mod pictures;
@@ -537,6 +538,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
+        SetupFinding::OperationsNotFollowed { operations, why } => {
+            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -974,7 +978,7 @@ pub fn from_json(text: &str) -> Result<SetupSheet, String> {
 }
 
 /// Names Windows keeps for devices, with or without an extension (`CON`, `nul.txt`, `COM1`).
-fn windows_reserved(stem: &str) -> bool {
+pub(crate) fn windows_reserved(stem: &str) -> bool {
     let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))

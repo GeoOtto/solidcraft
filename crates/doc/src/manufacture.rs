@@ -169,6 +169,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.material_text = None;
             dropped.push(format!("setup {:?}: material text cleared", setup.name));
         }
+        if let Some(why) = setup.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+            setup.offset_place = None;
+            dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -205,6 +209,14 @@ fn windows_device(name: &str) -> bool {
         stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
     };
     ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
+}
+
+/// Checks a setup's work offset place on the machine (`None` is fine: not known).
+pub fn check_offset_place(place: Option<&model::OffsetPlace>) -> Result<(), Refusal> {
+    match place.and_then(model::OffsetPlace::problem) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -463,7 +475,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
     check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
@@ -673,6 +685,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err("`feed` must be above zero".into());
             }
             p.update.check(p.probe)?;
+            p.angle.check()?;
             if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
                 non_negative_length("update.null_band", *null_band)?;
             }
@@ -1312,6 +1325,7 @@ mod tests {
                 clearance,
                 from_stock: false,
                 update: Default::default(),
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1334,6 +1348,7 @@ mod tests {
                 clearance: 5.08,
                 from_stock: false,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -1924,5 +1939,27 @@ mod tests {
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
         assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_loaded_offset_place_past_the_limit_is_cleared_and_a_good_one_kept() {
+        let setup = |at: f64| {
+            serde_json::json!({"id": "s", "name": "OP50", "op_number": null, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "offset_place": {"at": [at, -200.0, -450.0], "from": {"kind": "typed"}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []})
+        };
+        let mut m: Manufacture = match serde_json::from_value(serde_json::json!({"setups": [setup(-400.0), setup(1.0e9)]})) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(m.setups[0].offset_place.as_ref().map(|p| p.at), Some([-400.0, -200.0, -450.0]));
+        assert_eq!(m.setups[1].offset_place, None);
+        assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
+        let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
+        assert!(check_offset_place(Some(&far)).is_err());
     }
 }
