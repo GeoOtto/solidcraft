@@ -26,6 +26,7 @@ pub mod lookup;
 pub mod materials;
 pub mod merge;
 pub mod shop_defaults;
+pub mod tool_words;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{Tool, ToolLibrary};

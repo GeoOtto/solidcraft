@@ -264,6 +264,7 @@ fn take_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         link.synced = snapshot(master);
     }
     replace_job_tool(s, taken);
+    super::manufacture_formulas::rework_tool_users(s, std::slice::from_ref(&t.id));
     Ok(json!({"tool": t.id, "fields": fields, "replaced": sides.conflict, "kept": sides.job}))
 }
 
