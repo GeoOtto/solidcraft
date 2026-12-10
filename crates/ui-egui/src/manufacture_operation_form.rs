@@ -1,5 +1,6 @@
 //! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
-//! Drill, Slot, 2D Chamfer), the tool and its speeds and feeds, the passes and heights, and the
+//! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave, 3D Adaptive, Parallel, Steep and
+//! Shallow, Probe), the tool and its speeds and feeds, the passes and heights, and the
 //! design geometry the strategy cuts, taken from the shared selection.
 //!
 //! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
@@ -9,23 +10,44 @@
 //! the design's unit (feeds per minute); the program keeps millimetres. Heights are absolute Z in
 //! the setup's work coordinate system, filled from the exact geometry through
 //! `cam.geometry.measure` when it is there, else from the setup's stock box.
+//!
+//! Tool orientation: the setup's WCS (3-axis), or a 3+2 work plane square to a picked flat face
+//! (`cam.work_plane` makes it and checks the setup's machine reaches it), with X along a picked
+//! edge or from the WCS, and a flip. The operation is then `OperationKind::Positional` and its
+//! heights, picks and engraving start are in that plane. The plane's maths is the engine's
+//! (`cmd::manufacture_plane`); the form only stores what it answers.
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
+use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Coolant, DrillCycle, Engrave, EngraveContent, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
+use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
+use solidcraft_kernel::threads as kernel_threads;
+use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
+
+use solidcraft_cam_library::shop_defaults::ShopDefaults;
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The strategies with a form, in the order the Strategy list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrategyChoice {
+    Probe,
     Face,
     Contour,
     Pocket,
@@ -33,17 +55,32 @@ pub enum StrategyChoice {
     Slot,
     Chamfer,
     Engrave,
+    Adaptive,
+    ThreadMill,
+    Bore,
+    Trace,
+    Adaptive3d,
+    Parallel,
+    SteepShallow,
 }
 
 impl StrategyChoice {
-    pub(crate) const ALL: [StrategyChoice; 7] = [
+    pub(crate) const ALL: &[StrategyChoice] = &[
+        StrategyChoice::Probe,
         StrategyChoice::Face,
         StrategyChoice::Contour,
         StrategyChoice::Pocket,
+        StrategyChoice::Adaptive,
         StrategyChoice::Drill,
+        StrategyChoice::ThreadMill,
+        StrategyChoice::Bore,
         StrategyChoice::Slot,
         StrategyChoice::Chamfer,
+        StrategyChoice::Trace,
         StrategyChoice::Engrave,
+        StrategyChoice::Adaptive3d,
+        StrategyChoice::Parallel,
+        StrategyChoice::SteepShallow,
     ];
 
     fn label(self) -> &'static str {
@@ -55,6 +92,14 @@ impl StrategyChoice {
             StrategyChoice::Slot => tr!("ui.cam_op_strategy_slot"),
             StrategyChoice::Chamfer => tr!("ui.cam_op_strategy_chamfer"),
             StrategyChoice::Engrave => tr!("ui.cam_op_strategy_engrave"),
+            StrategyChoice::Adaptive => tr!("ui.cam_op_strategy_adaptive"),
+            StrategyChoice::ThreadMill => tr!("ui.cam_op_strategy_thread_mill"),
+            StrategyChoice::Bore => tr!("ui.cam_op_strategy_bore"),
+            StrategyChoice::Trace => tr!("ui.cam_op_strategy_trace"),
+            StrategyChoice::Probe => tr!("ui.cam_op_strategy_probe"),
+            StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
+            StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
+            StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
         }
     }
 
@@ -62,16 +107,59 @@ impl StrategyChoice {
     pub(crate) fn geometry(self) -> Geometry {
         match self {
             StrategyChoice::Face => Geometry::None,
-            StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer => Geometry::Edges,
-            StrategyChoice::Pocket => Geometry::Floors,
+            StrategyChoice::Contour | StrategyChoice::Slot | StrategyChoice::Chamfer | StrategyChoice::Trace => Geometry::Edges,
+            StrategyChoice::Pocket | StrategyChoice::Adaptive => Geometry::Floors,
             StrategyChoice::Engrave => Geometry::Surface,
-            StrategyChoice::Drill => Geometry::Holes,
+            // A bore's round wall: a hole's or a boss's (George, 2026-12-07).
+            StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
+            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
         }
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
     fn has_passes(self) -> bool {
-        !matches!(self, StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave)
+        !matches!(
+            self,
+            StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill | StrategyChoice::Probe
+        )
+    }
+
+    /// Whether the strategy can use `tool`: a probing operation only a probe, every other one
+    /// anything but a probe (the program refuses the rest).
+    pub(crate) fn takes_tool(self, tool: &Tool) -> bool {
+        (self == StrategyChoice::Probe) == (tool.kind == ToolKind::Probe)
+    }
+
+    /// Whether `tool` is the kind of tool this strategy is usually run with (George, 2026-12-07:
+    /// those come first in the tool list; any tool can still be picked).
+    pub(crate) fn suits(self, tool: &Tool) -> bool {
+        use ToolKind as K;
+        let kinds: &[ToolKind] = match self {
+            StrategyChoice::Probe => &[K::Probe],
+            StrategyChoice::Face => &[K::FaceMill, K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
+                &[K::FlatEndMill, K::BullNoseEndMill]
+            }
+            StrategyChoice::Slot => &[K::SlotMill, K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Chamfer => &[K::ChamferMill, K::CounterSink, K::SpotDrill],
+            StrategyChoice::Drill => &[K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar],
+            StrategyChoice::ThreadMill => &[K::ThreadMill],
+            StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
+            StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
+            StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow => &[K::BallEndMill, K::BullNoseEndMill],
+        };
+        kinds.contains(&tool.kind)
+    }
+
+    /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
+    pub(crate) fn is_3d(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow)
+    }
+
+    /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
+    fn tolerance(self) -> f64 {
+        if self == StrategyChoice::Adaptive3d { rough_tolerance() } else { finish_tolerance() }
     }
 
     fn of(s: &Strategy) -> Option<StrategyChoice> {
@@ -83,6 +171,14 @@ impl StrategyChoice {
             Strategy::Slot { .. } => StrategyChoice::Slot,
             Strategy::Chamfer2d { .. } => StrategyChoice::Chamfer,
             Strategy::Engrave(_) => StrategyChoice::Engrave,
+            Strategy::Adaptive2d { .. } => StrategyChoice::Adaptive,
+            Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
+            Strategy::Bore { .. } => StrategyChoice::Bore,
+            Strategy::Trace { .. } => StrategyChoice::Trace,
+            Strategy::Probe(_) => StrategyChoice::Probe,
+            Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
+            Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
+            Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
             _ => return None,
         })
     }
@@ -100,18 +196,89 @@ pub enum Geometry {
     Holes,
     /// At most one flat face, which gives its height (engraved text); none is needed.
     Surface,
+    /// Any faces, at any slope (3D): none picked means every face of the part.
+    Surfaces,
 }
+
+/// A surface group as the form edits it: its role (index into [`ROLES`]), its faces, and the
+/// role's lengths as typed (`Avoid`: clearance; `Cut`: radial and axial stock; `Ride`: offset,
+/// the second unused).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupForm {
+    pub role: usize,
+    pub faces: Vec<String>,
+    pub first: String,
+    pub second: String,
+}
+
+/// The probe types, in the Type list's order: the shop's, most used first (the model's order).
+const PROBE_KINDS: &[ProbeKind] = &[
+    ProbeKind::SurfaceZ,
+    // The shop finds a part by its outside corner (Post thread, 2026-12-08), so it is near the top.
+    ProbeKind::CornerExternal,
+    ProbeKind::RectBoss,
+    ProbeKind::WebX,
+    ProbeKind::WebY,
+    ProbeKind::AngleX,
+    ProbeKind::SurfaceX,
+    ProbeKind::SurfaceY,
+    ProbeKind::Bore,
+    ProbeKind::AngleY,
+    ProbeKind::Boss,
+    ProbeKind::PocketX,
+    ProbeKind::PocketY,
+    ProbeKind::RectPocket,
+    ProbeKind::CornerInternal,
+];
+
+/// The surface groups' roles, in the Role list's order.
+const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
+/// Where steep starts for a new Steep and Shallow operation, from flat (George, 2026-12-06).
+const STEEP_SLOPE: &str = "30 deg";
+/// A 3D finishing pass's directions, in the list's order.
+const CUT_DIRECTIONS: [CutDirection; 3] = [CutDirection::Climb, CutDirection::Conventional, CutDirection::Both];
+/// A bore's directions, in the list's order: it cuts one way round (Both is refused).
+const BORE_DIRECTIONS: [CutDirection; 2] = [CutDirection::Climb, CutDirection::Conventional];
 
 /// The drilling cycles, in the Cycle list's order.
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
 /// The coolant choices, in the Coolant list's order.
 const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+/// What 2D adaptive does where a cut would bite harder than its load, in the list's order.
+const HEAVY_BITES: [HeavyBite; 2] = [HeavyBite::SlowFeed, HeavyBite::EvenBite];
+/// A thread's hands and a thread mill's directions, in their lists' order.
+const HANDS: [ThreadHand; 2] = [ThreadHand::Right, ThreadHand::Left];
+const DIRECTIONS: [ThreadDirection; 2] = [ThreadDirection::Climb, ThreadDirection::Conventional];
+/// 2D adaptive's radial load as a share of the tool's diameter, where the tool's preset gives no
+/// stepover (the integrator's pick, 2026-12-05).
+const ADAPTIVE_LOAD: f64 = 0.1;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
+
+/// The finishing stepover a new contour starts with, mm (0.010 in, what the shop's adaptive
+/// roughing leaves on a wall).
+const FINISH_STEPOVER: f64 = 0.254;
 
 /// Clearance and retract heights above the top, mm, when nothing else gives them.
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
+/// The same in an inch design, round in inches: 0.4 in and 0.2 in (George, 2026-12-07).
+const CLEARANCE_ABOVE_INCH: f64 = 0.4 * 25.4;
+const RETRACT_ABOVE_INCH: f64 = 0.2 * 25.4;
+
+/// How far above the top a new operation's clearance and retract heights start, mm: the shop's
+/// values when it has a file, else round numbers in the design's unit.
+fn above_for(doc: &Document, shop: Option<&ShopDefaults>) -> (f64, f64) {
+    if let Some(d) = shop {
+        return (d.clearance_above, d.retract_above);
+    }
+    above(doc)
+}
+
+/// The built-in heights above the top, mm: round numbers in the design's unit.
+fn above(doc: &Document) -> (f64, f64) {
+    if length_input::unit(doc) == "in" { (CLEARANCE_ABOVE_INCH, RETRACT_ABOVE_INCH) } else { (CLEARANCE_ABOVE, RETRACT_ABOVE) }
+}
 
 /// George's engraving defaults (his Fusion add-in Engrave Text (G47), 2026-12-04), mm and mm/min:
 /// 0.125 in letters, 0.005 in deep, the R plane 0.1 in above the face, F15 and E10 in/min.
@@ -149,6 +316,13 @@ pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
 /// The form's state: text fields as typed, in the design's unit.
 #[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture) a new
+    /// operation was seeded from; `None`: the shop has no file, so the built-in values. Only new
+    /// values come from it: what the form sends is always the numbers it shows.
+    pub(crate) shop: Option<ShopDefaults>,
+    /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
+    /// library name (it reads the shared drive), so the tool list can offer them under the job's.
+    pub(crate) library: Option<(String, Vec<Value>)>,
     /// The setup the operation is (or goes) in.
     pub setup: String,
     /// The operation being edited; `None` makes a new one.
@@ -156,8 +330,59 @@ pub struct OperationForm {
     /// The operation's kind when it has no form here (a 3D or multi-axis strategy): kept as it
     /// is, and only the name, tool, speeds and feeds are edited.
     pub kept_kind: Option<OperationKind>,
-    /// A 3+2 operation's work plane, kept around the strategy the form edits.
-    pub work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    /// Tool orientation: 0 the setup's WCS, 1 a work plane from a picked face.
+    pub orientation: usize,
+    /// A 3+2 operation's work plane (origin, X, Z in the WCS), kept around the strategy the form
+    /// edits. `None` with `orientation` 1 until a face is picked.
+    pub work_plane: Option<Plane>,
+    /// The face the work plane was made from (none for a saved plane read back).
+    pub plane_face: Option<String>,
+    /// The edge X runs along (else X comes from the WCS).
+    pub plane_x_edge: Option<String>,
+    pub plane_flip: bool,
+    /// What `cam.work_plane` said of the plane: the rotary positions, or what it did not check.
+    pub plane_info: Option<String>,
+    /// The setup's machine can't turn the part to the plane: `plane_info` says why, in red. The
+    /// plane is kept all the same (George's go-through rule, 2026-12-08); Post leaves the
+    /// operation out with a red warning if the machine still can't.
+    pub plane_out_of_reach: bool,
+    /// Why the last face or edge pick for the plane did not go through.
+    pub plane_note: Option<String>,
+    /// Where the next click in the view goes.
+    pub pick_into: PickInto,
+    /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
+    pub single_edges: bool,
+    /// The smallest and largest hole diameter Pick holes in range takes, as typed.
+    pub hole_from: String,
+    pub hole_to: String,
+    /// The colour last picked from the By colour row, and whether clicks in the view take only
+    /// faces of it (pick by colour, George 2026-12-07).
+    pub colour: Option<[u8; 3]>,
+    pub colour_only: bool,
+    /// The part's faces by colour, built again only when the model, the setup's bodies or the
+    /// paint change: a mold can have thousands of faces (Bench Ben).
+    pub(crate) colour_cache: ColourCache,
+    /// The pick list as rows (a whole loop is one row), and the picks lit on the model.
+    pub(crate) shown: Shown,
+    /// The pick list row the pointer is on: only its picks are lit then.
+    pub(crate) hover_row: Option<usize>,
+    /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
+    /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
+    pub(crate) area: Option<egui::Rect>,
+    pub(crate) hole_boxes: Option<egui::Rect>,
+    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool they were picked
+    /// for, and whether the list is still that pick (a hand pick stops the next tool replacing it).
+    pub(crate) auto_holes_for: Option<String>,
+    pub(crate) auto_holes: bool,
+    /// The slope from the tool axis (radians) of the modelled chamfer last picked, so the form
+    /// can warn, apart from its other notes, while the chosen chamfer mill's side is at another
+    /// angle (Ben, #237).
+    pub(crate) modelled_chamfer_angle: Option<f64>,
+    /// The widget that had the keyboard as the last frame ended: a box drawn before the form
+    /// gives the keyboard up as it takes Enter, so this frame's focus can't tell.
+    pub(crate) focus: Option<egui::Id>,
+    /// Each picked hole's diameter, mm, as `cam.geometry.measure` last answered.
+    pub(crate) diameters: Vec<(String, f64)>,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -185,19 +410,39 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
-    /// Contour: roughing passes, finishing passes and the finishing stepover (mm), carried as
-    /// the operation has them (no controls yet).
-    pub contour_passes: (u32, u32, f64),
+    /// Contour: roughing passes at every depth (`stepover` apart), finishing passes at the final
+    /// depth, and the finishing stepover (a length).
+    pub rough_passes: String,
+    pub finish_passes: String,
+    pub finish_stepover: String,
+    /// 3D finishing: the scallop (cusp) height the stepover leaves, and the one the steep part's
+    /// stepdown leaves on a wall, each linked to its spacing (George, 2026-12-09). Whichever of
+    /// the pair was typed last leads; the other follows it, and the tool's round end.
+    pub cusp: String,
+    pub cusp_typed: bool,
+    pub wall_cusp: String,
+    pub wall_cusp_typed: bool,
+    /// Drill: chamfer each hole's top edge with a pointed tool (George, 2026-12-07), sized by
+    /// its width (0) or its diameter at the top face (1).
+    pub hole_chamfer: bool,
+    pub hole_chamfer_by: usize,
+    pub hole_chamfer_size: String,
+    pub chamfer_width: String,
+    pub tip_offset: String,
+    /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
+    /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
+    pub bore_pitch: String,
+    pub bore_finish: String,
+    pub bore_direction: usize,
+    /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
+    /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
+    pub axial_offset: String,
+    pub trace_chamfer: bool,
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     /// A contour's picked start (design coordinates, mm), carried as the operation has it until
     /// the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
-    /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
-    /// adds its fields), so an edit never drops it.
-    pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
-    pub chamfer_width: String,
-    pub tip_offset: String,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -215,6 +460,57 @@ pub struct OperationForm {
     /// The R plane above the face.
     pub engrave_clearance: String,
     pub sharp_corners: bool,
+    /// 2D adaptive: the radial width each cut takes, and what to do where it would bite more
+    /// (index into [`HEAVY_BITES`]). `from_outside` is kept as saved: the strategy does not cut
+    /// it yet, so the form does not offer it.
+    pub optimal_load: String,
+    pub heavy_bite: usize,
+    pub from_outside: bool,
+    /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
+    /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
+    /// optional box is left to the thread or the hole.
+    pub internal: bool,
+    pub thread_series: usize,
+    pub thread: String,
+    pub pitch: String,
+    pub major: String,
+    pub thread_depth: String,
+    pub thread_top: String,
+    pub thread_bottom: String,
+    pub hand: usize,
+    pub starts: String,
+    pub teeth_per_step: String,
+    pub radial_passes: String,
+    pub spring_pass: bool,
+    pub direction: usize,
+    /// 3D: how far the path may stand from the exact one, the finishing direction (index into
+    /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
+    /// flat for a new operation).
+    pub tolerance: String,
+    pub cut_direction: usize,
+    pub parallel_angle: String,
+    pub slope: String,
+    /// Where the tool's centre may go: 0 the stock outline, 1 the silhouette of
+    /// `boundary_faces`, 2 a drawn region read back (kept as saved; the form draws none yet).
+    pub boundary: usize,
+    pub boundary_faces: Vec<String>,
+    pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
+    pub groups: Vec<GroupForm>,
+    /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
+    /// the feed (per minute, as the other feeds), and whether the stock box is measured.
+    pub probe_kind: usize,
+    pub overtravel: String,
+    pub probe_feed: String,
+    pub probe_clearance: String,
+    pub from_stock: bool,
+    /// Probing a bore or a boss: what the measurement corrects (0 the work offset, 1 a tool's
+    /// offset), the tool whose offset it is (never a probe) and the null band (a length).
+    pub probe_update: usize,
+    pub probe_update_tool: String,
+    pub probe_null_band: String,
+    /// An angle probing's settings (P9843), kept as the operation has them until the form shows
+    /// them, so an edit never drops them.
+    pub probe_angle: AngleSettings,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -229,6 +525,34 @@ pub struct OperationForm {
     pub measured: bool,
     /// Why the last Use Selection or OK did not go through.
     pub note: Option<String>,
+    /// The name the form last filled in by itself, and the tool and type it was made for: while
+    /// the name box still holds it, a new tool or type names the operation again; once typed
+    /// over, the name is the person's and stays.
+    pub auto_name: String,
+    pub named_for: Option<(String, StrategyChoice, Option<&'static str>)>,
+    /// The heights as the form last filled them itself. Measuring again (a pick added or taken
+    /// out, a new type or plane) refills only a height still holding that value: one the person
+    /// typed stays (Ben, 2026-12-06).
+    pub filled: Filled,
+}
+
+/// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
+/// operation's saved heights are the person's).
+#[derive(Clone, Debug, Default)]
+pub struct Filled {
+    pub top: Option<String>,
+    pub bottom: Option<String>,
+    pub clearance: Option<String>,
+    pub retract: Option<String>,
+    pub engrave_top: Option<String>,
+}
+
+/// Put `value` in `field` when the person has not typed over what the form put there last.
+fn refill(field: &mut String, last: &mut Option<String>, value: String) {
+    if last.as_deref() == Some(field.as_str()) {
+        *field = value.clone();
+        *last = Some(value);
+    }
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -247,10 +571,88 @@ fn program_of(program: &Value) -> Manufacture {
 /// A feed (mm/min) as the number typed in its box: per minute in the design's unit, which the
 /// row's label names, so the box holds no unit of its own (a length unit there read as a length).
 /// A unit typed into the box still counts (`15 in` is 381 mm/min).
+/// Shown to one decimal the way the shop reads a feed (George, 2026-12-07: "the rpms and
+/// feedrates can be rounded"); a box left as shown still saves the exact value (see [`exact`]).
 fn mm_per_min(doc: &Document, v: f64) -> String {
-    let shown = length_input::shown(doc, v);
     let unit = length_input::unit(doc);
-    shown.strip_suffix(unit).map(str::trim_end).unwrap_or(&shown).to_string()
+    let scale = if unit == "in" { 25.4 } else { 1.0 };
+    let text = trim_number((v / scale * 10.0).round() / 10.0);
+    remember(unit, &text, v)
+}
+
+/// A spindle speed shown whole, the way the shop reads it; saved exact when left as shown.
+fn shown_rpm(v: f64) -> String {
+    remember("rpm", &trim_number(v.round()), v)
+}
+
+/// Exact values behind rounded speeds and feeds: (what, shown text, exact value). A box whose
+/// text is still what was shown saves the exact value, so rounding is display only; a text shown
+/// for two different values is dropped, and the box then saves what it says.
+type ExactValues = Vec<(String, String, Option<f64>)>;
+thread_local! {
+    static EXACT: std::cell::RefCell<ExactValues> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// How many rounded values [`EXACT`] keeps.
+const EXACT_KEPT: usize = 256;
+
+fn remember(what: &str, text: &str, exact: f64) -> String {
+    EXACT.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.iter_mut().find(|(w, t, _)| w == what && t == text) {
+            Some((_, _, e)) => {
+                if e.is_some_and(|e| (e - exact).abs() > 1e-9 * exact.abs().max(1.0)) {
+                    *e = None;
+                }
+            }
+            None => {
+                if m.len() >= EXACT_KEPT {
+                    m.remove(0);
+                }
+                m.push((what.to_string(), text.to_string(), Some(exact)));
+            }
+        }
+    });
+    text.to_string()
+}
+
+/// The exact value behind `text` when it is still a rounded value as shown.
+fn exact(what: &str, text: &str) -> Option<f64> {
+    let text = text.trim();
+    EXACT.with(|m| m.borrow().iter().find(|(w, t, _)| w == what && t == text).and_then(|(_, _, e)| *e))
+}
+
+/// `text` read with `tool`'s sizes as words (`flute`, `dia`, ...: cam-library `tool_words`);
+/// without a tool word it reads as any other typed value.
+pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+    use solidcraft_engine::doc::expr;
+    let Some(tool) = tool.filter(|_| solidcraft_cam_library::tool_words::names_tool(text)) else {
+        return length_input::eval(doc, text, kind);
+    };
+    let words = solidcraft_cam_library::tool_words::values(tool);
+    let unit = length_input::unit(doc);
+    let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
+    let params = std::cell::OnceCell::new();
+    expr::eval_with_defaults(
+        text,
+        &|n| match words.iter().find(|(w, _)| *w == n) {
+            Some((_, mm)) => Ok(expr::Value::length(*mm)),
+            None => params
+                .get_or_init(|| doc.param_values().0)
+                .get(n)
+                .copied()
+                .ok_or_else(|| solidcraft_engine::doc::DocError::Expr(format!("unknown parameter `{n}`"))),
+        },
+        defaults,
+    )?
+    .to_kind(kind)
+}
+
+/// A feed box read back: the exact feed when it still shows the rounded one, else as typed.
+fn eval_feed(doc: &Document, text: &str) -> solidcraft_engine::doc::Result<f64> {
+    match exact(length_input::unit(doc), text) {
+        Some(v) => Ok(v),
+        None => length_input::eval(doc, text, ValueKind::Length),
+    }
 }
 
 impl OperationForm {
@@ -260,10 +662,35 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
         let mut form = OperationForm {
+            shop: None,
+            library: None,
             setup: setup.to_string(),
             editing: None,
             kept_kind: None,
+            orientation: 0,
             work_plane: None,
+            plane_face: None,
+            plane_x_edge: None,
+            plane_flip: false,
+            plane_info: None,
+            plane_out_of_reach: false,
+            plane_note: None,
+            pick_into: PickInto::Geometry,
+            single_edges: false,
+            hole_from: String::new(),
+            hole_to: String::new(),
+            colour: None,
+            colour_only: false,
+            colour_cache: ColourCache::default(),
+            shown: Shown::default(),
+            hover_row: None,
+            area: None,
+            hole_boxes: None,
+            auto_holes_for: None,
+            auto_holes: false,
+            modelled_chamfer_angle: None,
+            focus: None,
+            diameters: Vec::new(),
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -278,8 +705,8 @@ impl OperationForm {
             stepover: len(1.0),
             radial_stock: len(0.0),
             axial_stock: len(0.0),
-            clearance: len(top + CLEARANCE_ABOVE),
-            retract: len(top + RETRACT_ABOVE),
+            clearance: len(top + above(doc).0),
+            retract: len(top + above(doc).1),
             // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
             // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
             ramp: false,
@@ -290,10 +717,23 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
-            contour_passes: (1, 0, 0.0),
+            rough_passes: "1".into(),
+            finish_passes: "0".into(),
+            finish_stepover: len(FINISH_STEPOVER),
+            cusp: String::new(),
+            cusp_typed: false,
+            wall_cusp: String::new(),
+            wall_cusp_typed: false,
+            bore_pitch: String::new(),
+            bore_finish: "1".into(),
+            bore_direction: 0,
+            axial_offset: len(0.0),
+            trace_chamfer: false,
+            hole_chamfer: false,
+            hole_chamfer_by: 0,
+            hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
-            drill_chamfer: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -308,16 +748,115 @@ impl OperationForm {
             angle: "0 deg".into(),
             engrave_clearance: len(ENGRAVE_CLEARANCE),
             sharp_corners: true,
+            optimal_load: len(1.0),
+            heavy_bite: 0,
+            from_outside: false,
+            internal: true,
+            thread_series: 0,
+            thread: String::new(),
+            pitch: len(1.0),
+            major: String::new(),
+            thread_depth: String::new(),
+            thread_top: String::new(),
+            thread_bottom: String::new(),
+            hand: 0,
+            starts: "1".into(),
+            teeth_per_step: String::new(),
+            radial_passes: "1".into(),
+            spring_pass: false,
+            direction: 0,
+            tolerance: len(strategy.tolerance()),
+            cut_direction: 0,
+            parallel_angle: "45 deg".into(),
+            slope: STEEP_SLOPE.into(),
+            boundary: 0,
+            boundary_faces: Vec::new(),
+            boundary_region: None,
+            groups: Vec::new(),
+            probe_kind: 0,
+            probe_update: 0,
+            probe_update_tool: String::new(),
+            probe_null_band: len(0.0),
+            overtravel: len(DEFAULT_OVERTRAVEL),
+            probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
+            probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
+            from_stock: false,
+            probe_angle: AngleSettings::default(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
             measured: false,
             note: None,
+            auto_name: String::new(),
+            named_for: None,
+            filled: Filled::default(),
         };
-        if let Some(tool) = p.tools.first() {
+        form.filled = Filled {
+            top: Some(form.top.clone()),
+            bottom: Some(form.bottom.clone()),
+            clearance: Some(form.clearance.clone()),
+            retract: Some(form.retract.clone()),
+            engrave_top: Some(form.engrave_top.clone()),
+        };
+        let (suited, others) = tools_for(&p, strategy);
+        if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
+        // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
+        // preset gives none (George, 2026-12-07).
         form
+    }
+
+    /// A new operation's form seeded from the shop's starting values (`None`: the shop has no
+    /// file, and the form keeps its built-in values, which are the same numbers). Every value
+    /// lands in a box the form shows and sends as it stands, so a saved operation never depends
+    /// on the file (Verify Vera, plan "Lean forms and shop defaults").
+    pub(crate) fn seeded(mut self, doc: &Document, program: &Value, shop: Option<ShopDefaults>) -> OperationForm {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let deg = |v: f64| format!("{} deg", trim_number(v));
+        // The same top `new` started the heights from.
+        let (_, top) = program_of(program).setup(&self.setup).and_then(stock_z).unwrap_or((0.0, 0.0));
+        self.clearance = len(top + d.clearance_above);
+        self.retract = len(top + d.retract_above);
+        self.filled.clearance = Some(self.clearance.clone());
+        self.filled.retract = Some(self.retract.clone());
+        // The lead radius follows the tool, at the shop's share of its diameter (Verify Vera on
+        // #462); the file's fixed `lead_radius` seeds nothing.
+        if let Some(tool) = program_of(program).tool(&self.tool)
+            && tool.diameter > 0.0
+        {
+            self.lead_radius = len(tool.diameter * d.lead_radius_of_diameter);
+        }
+        self.ramp_angle = deg(d.ramp_angle);
+        self.finish_stepover = len(d.finish_stepover);
+        self.tip_offset = len(d.chamfer_tip_offset);
+        self.dwell = trim_number(d.drill_dwell);
+        self.rigid = d.rigid_tap;
+        self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.bore_finish = d.bore_finish_turns.to_string();
+        self.spring_pass = d.spring_pass;
+        self.slope = deg(d.steep_angle);
+        self.probe_clearance = len(d.probe_clearance);
+        self.letter_height = len(d.engrave_height);
+        self.depth = len(d.engrave_depth);
+        self.engrave_clearance = len(d.engrave_clearance);
+        if self.strategy == StrategyChoice::Engrave {
+            self.cutting_feed = mm_per_min(doc, d.engrave_feed);
+            self.plunge_feed = mm_per_min(doc, d.engrave_plunge);
+        }
+        self.shop = Some(d);
+        self
+    }
+
+    /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
+    fn lead_share(&self) -> f64 {
+        self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
+    }
+
+    /// An engraving's feed and plunge, mm/min: the shop's, else George's built-in values.
+    fn engrave_feeds(&self) -> (f64, f64) {
+        self.shop.as_ref().map_or((ENGRAVE_FEED, ENGRAVE_PLUNGE), |d| (d.engrave_feed, d.engrave_plunge))
     }
 
     /// The form for the operation `op` of the program, as it is saved.
@@ -328,9 +867,11 @@ impl OperationForm {
         let mut form = OperationForm::new(doc, program, &setup.id, StrategyChoice::Face);
         form.editing = Some(o.id.clone());
         form.measured = true;
+        form.filled = Filled::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
-        form.spindle_rpm = trim_number(o.spindle_rpm);
+
+        form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
@@ -338,6 +879,7 @@ impl OperationForm {
             OperationKind::ThreeAxis(s) => Some(s),
             OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
                 form.work_plane = Some((*origin, *x_axis, *z_axis));
+                form.orientation = 1;
                 Some(strategy)
             }
             OperationKind::MultiAxis(_) => None,
@@ -350,7 +892,13 @@ impl OperationForm {
             None => {
                 form.kept_kind = Some(o.kind.clone());
                 form.work_plane = None;
+                form.orientation = 0;
             }
+        }
+        // A saved name the form made is the form's: it follows the tool and type, and an old
+        // one (the size in mm, the description's lead) is made again on opening.
+        if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
+            form.auto_name = o.name.clone();
         }
         Some(form)
     }
@@ -361,16 +909,84 @@ impl OperationForm {
             Strategy::Face { passes } => self.read_passes(doc, passes),
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
-                self.contour_passes = (*stepovers, *finish_passes, *finish_stepover);
+                self.rough_passes = stepovers.to_string();
+                self.finish_passes = finish_passes.to_string();
+                // A contour saved with no finishing passes stores stepover 0; show the default so
+                // adding a pass later doesn't run it on the same line (Bench Ben).
+                self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
                 self.contour_tabs = tabs.clone();
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
+                if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
+                    self.stepdown.clear();
+                }
             }
             Strategy::Pocket2d { faces, passes, rest } => {
                 self.geometry = faces.clone();
                 self.rest = *rest;
                 self.read_passes(doc, passes);
+            }
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest } => {
+                self.geometry = faces.clone();
+                self.rest = *rest;
+                self.read_passes(doc, passes);
+                self.optimal_load = len(*optimal_load);
+                self.from_outside = *from_outside;
+                self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
+            }
+            Strategy::Bore { holes, internal, passes, pitch, finishing_passes, spring_pass, direction } => {
+                self.geometry = holes.clone();
+                self.internal = *internal;
+                self.read_passes(doc, passes);
+                self.bore_pitch = pitch.map(len).unwrap_or_default();
+                self.bore_finish = finishing_passes.to_string();
+                self.spring_pass = *spring_pass;
+                self.bore_direction = BORE_DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
+            }
+            Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+                self.geometry = curves.clone();
+                self.read_passes(doc, passes);
+                self.axial_offset = len(*axial_offset);
+                self.trace_chamfer = chamfer.is_some();
+                if let Some(c) = chamfer {
+                    self.chamfer_width = len(c.width);
+                }
+            }
+            Strategy::ThreadMill {
+                holes,
+                internal,
+                pitch,
+                thread,
+                hand,
+                starts,
+                major_diameter,
+                thread_depth,
+                top,
+                bottom,
+                teeth_per_step,
+                radial_passes,
+                spring_pass,
+                direction,
+            } => {
+                let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
+                self.geometry = holes.clone();
+                self.internal = *internal;
+                self.thread = thread.clone().unwrap_or_default();
+                if let Some(t) = named_thread(&self.thread) {
+                    self.thread_series = thread_series(*internal).iter().position(|(item, _)| *item == t.series).unwrap_or(0);
+                }
+                self.pitch = len(*pitch);
+                self.major = some(major_diameter);
+                self.thread_depth = some(thread_depth);
+                self.thread_top = some(top);
+                self.thread_bottom = some(bottom);
+                self.hand = HANDS.iter().position(|h| h == hand).unwrap_or(0);
+                self.starts = starts.to_string();
+                self.teeth_per_step = teeth_per_step.map(|m| m.to_string()).unwrap_or_default();
+                self.radial_passes = radial_passes.to_string();
+                self.spring_pass = *spring_pass;
+                self.direction = DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
             }
             Strategy::Slot { edges, passes } => {
                 self.geometry = edges.clone();
@@ -383,7 +999,12 @@ impl OperationForm {
             }
             Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
-                self.drill_chamfer = *chamfer;
+                self.hole_chamfer = chamfer.is_some();
+                match *chamfer {
+                    Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
+                    Some(HoleChamfer::TopDiameter { diameter }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (1, len(diameter)),
+                    None => {}
+                }
                 let (index, peck, dwell, rigid) = match *cycle {
                     DrillCycle::Drill { dwell_s } => (0, None, Some(dwell_s), None),
                     DrillCycle::Peck { peck } => (1, Some(peck), None, None),
@@ -401,6 +1022,35 @@ impl OperationForm {
                 if let Some(r) = rigid {
                     self.rigid = r;
                 }
+            }
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+                self.optimal_load = len(*optimal_load);
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
+            }
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
+                self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+                self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
+            Strategy::Probe(probe) => {
+                self.geometry = probe.target.clone();
+                self.probe_kind = PROBE_KINDS.iter().position(|k| *k == probe.probe).unwrap_or(0);
+                self.overtravel = len(probe.overtravel);
+                self.probe_feed = mm_per_min(doc, probe.feed);
+                self.probe_clearance = len(probe.clearance);
+                self.from_stock = probe.from_stock;
+                match &probe.update {
+                    ProbeUpdate::WorkOffset => self.probe_update = 0,
+                    ProbeUpdate::ToolOffset { tool, null_band } => {
+                        self.probe_update = 1;
+                        self.probe_update_tool = tool.clone();
+                        self.probe_null_band = len(*null_band);
+                    }
+                }
+                self.probe_angle = probe.angle;
             }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
@@ -425,6 +1075,44 @@ impl OperationForm {
             }
             _ => {}
         }
+    }
+
+    /// What every 3D strategy shares: its faces, passes, tolerance, boundary, surface groups and
+    /// (finishing) direction.
+    #[allow(clippy::too_many_arguments)]
+    fn read_3d(
+        &mut self,
+        doc: &Document,
+        faces: &[String],
+        passes: &Passes,
+        tolerance: f64,
+        boundary: &Boundary3d,
+        surfaces: &[SurfaceGroup],
+        direction: Option<CutDirection>,
+    ) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        self.geometry = faces.to_vec();
+        self.read_passes(doc, passes);
+        self.tolerance = len(tolerance);
+        if let Some(d) = direction {
+            self.cut_direction = CUT_DIRECTIONS.iter().position(|c| *c == d).unwrap_or(0);
+        }
+        (self.boundary, self.boundary_faces, self.boundary_region) = match boundary {
+            Boundary3d::Stock => (0, Vec::new(), None),
+            Boundary3d::Faces { faces } => (1, faces.clone(), None),
+            Boundary3d::Region { loops } => (2, Vec::new(), Some(loops.clone())),
+        };
+        self.groups = surfaces
+            .iter()
+            .map(|g| {
+                let (role, first, second) = match g.role {
+                    SurfaceRole::Avoid { clearance } => (0, len(clearance), String::new()),
+                    SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => (1, len(radial_stock_to_leave), len(axial_stock_to_leave)),
+                    SurfaceRole::Ride { offset } => (2, len(offset), String::new()),
+                };
+                GroupForm { role, faces: g.faces.clone(), first, second }
+            })
+            .collect();
     }
 
     fn read_passes(&mut self, doc: &Document, p: &Passes) {
@@ -452,14 +1140,20 @@ impl OperationForm {
         self.tool = tool.id.clone();
         let preset = tool.presets.first();
         if let Some(p) = preset {
-            self.spindle_rpm = trim_number(p.spindle_rpm);
+            self.spindle_rpm = shown_rpm(p.spindle_rpm);
             self.cutting_feed = mm_per_min(doc, p.cutting_feed);
             self.plunge_feed = mm_per_min(doc, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
+        if self.strategy == StrategyChoice::Probe {
+            self.spindle_rpm = "0".into();
+            self.coolant = 0;
+            return;
+        }
         if self.strategy == StrategyChoice::Engrave {
-            self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-            self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+            let (feed, plunge) = self.engrave_feeds();
+            self.cutting_feed = mm_per_min(doc, feed);
+            self.plunge_feed = mm_per_min(doc, plunge);
         }
         let d = tool.diameter;
         if d > 0.0 {
@@ -468,14 +1162,101 @@ impl OperationForm {
                 _ => 0.4,
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
-            self.stepdown = len(preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5));
-            self.lead_radius = len(d * 0.25);
+            self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
+                (_, Some(s)) => len(s),
+                (StrategyChoice::Contour, None) => String::new(),
+                (_, None) => len(d * 0.5),
+            };
+            self.lead_radius = len(d * self.lead_share());
+            self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
+        }
+    }
+
+    /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
+    /// operation does, `EM .5 Face`, then `EM .5 Face 1`, `2`... when the setup already has one.
+    /// Made again when the tool or type changes, as long as the name box still holds the name made
+    /// last (or nothing); a name typed in is never replaced. An operation being edited follows the
+    /// same rule when its saved name is one the form made (George, 2026-12-08).
+    pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
+        let stage = stage_word(self.strategy, self.leaves_stock(doc));
+        let key = (self.tool.clone(), self.strategy, stage);
+        if self.named_for.as_ref() == Some(&key) {
+            return;
+        }
+        let ours = self.name.trim().is_empty() || self.name == self.auto_name;
+        self.named_for = Some(key);
+        if !ours {
+            return;
+        }
+        let p = program_of(program);
+        let editing = self.editing.as_deref();
+        let taken: Vec<&str> = p
+            .setup(&self.setup)
+            .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
+            .unwrap_or_default();
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, stage, &taken);
+        self.name = name.clone();
+        self.auto_name = name;
+    }
+
+    /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
+    /// above zero (a box that doesn't read counts as none).
+    fn leaves_stock(&self, doc: &Document) -> bool {
+        [&self.radial_stock, &self.axial_stock].iter().any(|t| length_input::eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
+    }
+
+    /// Change the operation's type in place, keeping what still applies: the tool and its
+    /// speeds, every height and pass typed, and the picked geometry when the new type takes the
+    /// same kind (2D Contour, Slot and 2D Chamfer all take edges). Engraving has its own feeds,
+    /// so going to or from it takes `tool`'s (or the engraving defaults) again.
+    pub(crate) fn switch_strategy(&mut self, doc: &Document, tool: Option<&Tool>, choice: StrategyChoice) {
+        if choice == self.strategy {
+            return;
+        }
+        let was = self.strategy;
+        self.strategy = choice;
+        self.note = None;
+        // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
+        // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
+        if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
+            let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
+            self.stepdown = match (choice, preset, tool) {
+                (_, Some(s), _) => length_input::shown(doc, s),
+                (StrategyChoice::Contour, None, _) => String::new(),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
+                _ => self.stepdown.clone(),
+            };
+        }
+        self.pick_into = PickInto::Geometry;
+        if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
+            self.tolerance = length_input::shown(doc, choice.tolerance());
+        }
+        if tool.is_some_and(|t| !choice.takes_tool(t)) || (choice == StrategyChoice::Probe) != (was == StrategyChoice::Probe) {
+            // Probes and cutters don't swap: the tool row takes the first one that fits.
+            self.tool.clear();
+        }
+        if choice.geometry() != was.geometry() || choice == StrategyChoice::Probe || was == StrategyChoice::Probe {
+            self.geometry.clear();
+        }
+        if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
+            match (choice, tool.and_then(|t| t.presets.first())) {
+                (StrategyChoice::Engrave, _) => {
+                    let (feed, plunge) = self.engrave_feeds();
+                    self.cutting_feed = mm_per_min(doc, feed);
+                    self.plunge_feed = mm_per_min(doc, plunge);
+                }
+                (_, Some(p)) => {
+                    self.cutting_feed = mm_per_min(doc, p.cutting_feed);
+                    self.plunge_feed = mm_per_min(doc, p.plunge_feed);
+                }
+                _ => {}
+            }
         }
     }
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
     /// geometry: the top of the part (the stock's for Face), the floor or lowest edge for the
-    /// bottom.
+    /// bottom. A height the person typed is kept.
     pub(crate) fn take_heights(&mut self, doc: &Document, measure: &Value) {
         let len = |mm: f64| length_input::shown(doc, mm);
         let z = |key: &str| measure.get(key).and_then(Value::as_f64);
@@ -484,33 +1265,47 @@ impl OperationForm {
         if self.strategy == StrategyChoice::Engrave {
             // The picked face's height, else the top of the part.
             if let Some(t) = items.first().and_then(|i| i.get("z_max")).and_then(Value::as_f64).or(z("part_top")) {
-                self.engrave_top = len(t);
+                refill(&mut self.engrave_top, &mut self.filled.engrave_top, len(t));
             }
             return;
         }
         let (top, bottom) = match self.strategy {
             StrategyChoice::Face => (z("stock_top").or(z("part_top")), z("part_top")),
+            // 3D: from the stock's top down to the lowest picked face, else the part's bottom
+            // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
+            s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
             _ => (z("part_top"), lowest),
         };
         if let Some(t) = top {
-            self.top = len(t);
-            self.clearance = len(t + CLEARANCE_ABOVE);
-            self.retract = len(t + RETRACT_ABOVE);
+            refill(&mut self.top, &mut self.filled.top, len(t));
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
-            self.bottom = len(b);
+            refill(&mut self.bottom, &mut self.filled.bottom, len(b));
         }
     }
 
     /// The operation's kind as the program takes it, or why it cannot be made.
+    /// A typed value, which may use the operation's tool's sizes: `-flute + .02` is .020 above the
+    /// end of the flutes (George, 2026-12-09). Bare numbers beside a tool word are in the design's
+    /// unit, as they are alone.
+    pub(crate) fn eval(&self, doc: &Document, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+        eval_with_tool(doc, doc.manufacture.tool(&self.tool), text, kind)
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
         }
         let len = |text: &str, label: String| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface) && self.geometry.is_empty() {
+        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+            return Err(tr!("ui.cam_op_need_probe_target").to_string());
+        }
+        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
                 Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
@@ -519,17 +1314,31 @@ impl OperationForm {
         }
         let passes = || -> Result<Passes, String> {
             let ramp_angle = if self.ramp {
-                let a = length_input::eval(doc, &self.ramp_angle, ValueKind::Angle)
+                let a = self
+                    .eval(doc, &self.ramp_angle, ValueKind::Angle)
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_ramp_angle"), reason = &e.to_string()))?;
                 Some(a)
             } else {
                 None
             };
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
+            let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
+            let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
+            // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
+            let stepdown = match self.strategy {
+                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
+                StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
+                    s if s <= 0.0 => (top - bottom).max(0.0),
+                    s => s,
+                },
+                // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
+                StrategyChoice::Bore => base.stepdown,
+                _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
+            };
             Ok(Passes {
-                top: len(&self.top, tr!("ui.cam_op_top").to_string())?,
-                bottom: len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?,
-                stepdown: len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
+                top,
+                bottom,
+                stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
@@ -544,7 +1353,12 @@ impl OperationForm {
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
             StrategyChoice::Contour => {
-                let (stepovers, finish_passes, finish_stepover) = self.contour_passes;
+                let whole = |text: &str, label: &str| -> Result<u32, String> {
+                    text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
+                };
+                let stepovers = whole(&self.rough_passes, tr!("ui.cam_op_rough_passes"))?;
+                let finish_passes = whole(&self.finish_passes, tr!("ui.cam_op_finish_passes"))?;
+                let finish_stepover = if finish_passes > 0 { len(&self.finish_stepover, tr!("ui.cam_op_finish_stepover").to_string())? } else { 0.0 };
                 Strategy::Contour2d {
                     edges: geometry,
                     passes: passes()?,
@@ -557,6 +1371,77 @@ impl OperationForm {
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
+            StrategyChoice::Adaptive => Strategy::Adaptive2d {
+                faces: geometry,
+                passes: passes()?,
+                optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
+                from_outside: self.from_outside,
+                heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
+                rest: self.rest,
+            },
+            StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
+            StrategyChoice::Bore => {
+                let finishing_passes = self
+                    .bore_finish
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
+                let pitch =
+                    if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                Strategy::Bore {
+                    holes: geometry,
+                    internal: self.internal,
+                    passes: passes()?,
+                    pitch,
+                    finishing_passes,
+                    spring_pass: self.spring_pass,
+                    direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),
+                }
+            }
+            StrategyChoice::Trace => {
+                let chamfer = if self.trace_chamfer {
+                    Some(TraceChamfer { width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?, tip_offset: 0.0 })
+                } else {
+                    None
+                };
+                Strategy::Trace {
+                    curves: geometry,
+                    passes: passes()?,
+                    axial_offset: self
+                        .eval(doc, &self.axial_offset, ValueKind::Length)
+                        .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_axial_offset"), reason = &e.to_string()))?,
+                    chamfer,
+                }
+            }
+            StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
+            StrategyChoice::Adaptive3d => {
+                let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                // Each level is cleared at `passes.stepover` radial width: the load.
+                let passes = Passes { stepover: optimal_load, ..passes()? };
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+            }
+            StrategyChoice::Parallel => {
+                let angle = self
+                    .eval(doc, &self.parallel_angle, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction }
+            }
+            StrategyChoice::SteepShallow => {
+                if self.slope.trim().is_empty() {
+                    return Err(tr!("ui.cam_op_need_slope").to_string());
+                }
+                let slope = self
+                    .eval(doc, &self.slope, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+            }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,
@@ -568,7 +1453,7 @@ impl OperationForm {
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
                 let dwell = || {
-                    length_input::eval(doc, &self.dwell, ValueKind::Unitless)
+                    self.eval(doc, &self.dwell, ValueKind::Unitless)
                         .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_dwell"), reason = &e.to_string()))
                 };
                 let cycle = match CYCLES.get(self.cycle).copied().unwrap_or("drill") {
@@ -578,21 +1463,154 @@ impl OperationForm {
                     "bore" => DrillCycle::Bore { dwell_s: dwell()? },
                     _ => DrillCycle::Drill { dwell_s: dwell()? },
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer: self.drill_chamfer }
+                let chamfer = if self.hole_chamfer {
+                    // A tap can't chamfer; the form hides it while the box is ticked.
+                    if matches!(cycle, DrillCycle::Tap { .. }) {
+                        return Err(tr!("ui.cam_op_hole_chamfer_no_tap").to_string());
+                    }
+                    let label = if self.hole_chamfer_by == 1 { tr!("ui.cam_op_hole_chamfer_diameter") } else { tr!("ui.cam_op_hole_chamfer_width") };
+                    let size = len(&self.hole_chamfer_size, label.to_string())?;
+                    if size <= 0.0 {
+                        return Err(tr!("ui.cam_op_bad_value", field = label, reason = self.hole_chamfer_size.trim()).to_string());
+                    }
+                    Some(if self.hole_chamfer_by == 1 { HoleChamfer::TopDiameter { diameter: size } } else { HoleChamfer::Width { width: size } })
+                } else {
+                    None
+                };
+                Strategy::Drill { holes: geometry, cycle, chamfer }
             }
         };
-        let kind = match self.work_plane {
-            Some((origin, x_axis, z_axis)) => OperationKind::Positional { origin, x_axis, z_axis, strategy },
-            None => OperationKind::ThreeAxis(strategy),
+        let kind = match (self.orientation, self.work_plane) {
+            (0, _) => OperationKind::ThreeAxis(strategy),
+            (_, Some((origin, x_axis, z_axis))) => OperationKind::Positional { origin, x_axis, z_axis, strategy },
+            (_, None) => return Err(tr!("ui.cam_op_plane_none").to_string()),
         };
         serde_json::to_value(kind).map_err(|e| e.to_string())
+    }
+
+    /// The probing the form describes; the feed is per minute in the design's unit, as the
+    /// other feeds.
+    fn probe(&self, doc: &Document, target: Vec<String>) -> Result<Probe, String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let probe = PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ);
+        // A tool's offset is corrected only from a bore or a boss; on any other type the choice
+        // is not shown and the work offset is what is set.
+        let update = if self.probe_update == 1 && updates_tool(probe) {
+            if self.probe_update_tool.trim().is_empty() {
+                return Err(tr!("ui.cam_op_probe_update_no_tool").to_string());
+            }
+            ProbeUpdate::ToolOffset { tool: self.probe_update_tool.clone(), null_band: len(&self.probe_null_band, tr!("ui.cam_op_probe_null_band"))? }
+        } else {
+            ProbeUpdate::WorkOffset
+        };
+        Ok(Probe {
+            probe,
+            target: if self.from_stock { Vec::new() } else { target },
+            overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
+            feed: eval_feed(doc, &self.probe_feed)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
+            clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
+            from_stock: self.from_stock,
+            update,
+            angle: self.probe_angle,
+        })
+    }
+
+    /// A 3D operation's tolerance, boundary and surface groups as the form describes them. A
+    /// boundary of faces with none picked, or a group with no faces, is refused with what to do.
+    fn surfaces(&self, doc: &Document) -> Result<(f64, Boundary3d, Vec<SurfaceGroup>), String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
+        let boundary = match (self.boundary, &self.boundary_region) {
+            (1, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
+            (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
+            (2, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            _ => Boundary3d::Stock,
+        };
+        let mut surfaces = Vec::new();
+        for (i, g) in self.groups.iter().enumerate() {
+            let number = (i + 1).to_string();
+            if g.faces.is_empty() {
+                return Err(tr!("ui.cam_op_need_group_faces", group = &number));
+            }
+            let role = match ROLES.get(g.role).copied().unwrap_or("avoid") {
+                "cut" => SurfaceRole::Cut {
+                    radial_stock_to_leave: len(&g.first, tr!("ui.cam_op_radial_stock"))?,
+                    axial_stock_to_leave: len(&g.second, tr!("ui.cam_op_axial_stock"))?,
+                },
+                "ride" => SurfaceRole::Ride { offset: len(&g.first, tr!("ui.cam_op_group_offset"))? },
+                _ => SurfaceRole::Avoid { clearance: len(&g.first, tr!("ui.cam_op_group_clearance"))? },
+            };
+            surfaces.push(SurfaceGroup { faces: g.faces.clone(), role });
+        }
+        Ok((tolerance, boundary, surfaces))
+    }
+
+    /// The thread milling the form describes. A named thread gives the pitch, starts, hand and
+    /// (unless one is typed) the major diameter, read through the app's thread service; the
+    /// strategy reads only numbers. Empty optional boxes are left to the thread or the hole.
+    fn thread_mill(&self, doc: &Document, holes: Vec<String>) -> Result<Strategy, String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let maybe =
+            |text: &str, label: &str| -> Result<Option<f64>, String> { if text.trim().is_empty() { Ok(None) } else { len(text, label).map(Some) } };
+        let whole = |text: &str, label: &str| -> Result<u32, String> {
+            text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
+        };
+        let name = self.thread.trim();
+        let named = named_thread(name);
+        if !name.is_empty() && named.is_none() {
+            return Err(tr!("ui.cam_op_thread_unread", thread = name).to_string());
+        }
+        if let Some(t) = &named
+            && !on_side(t, self.internal)
+        {
+            return Err(if self.internal {
+                tr!("ui.cam_op_thread_not_hole", thread = name)
+            } else {
+                tr!("ui.cam_op_thread_not_shaft", thread = name)
+            });
+        }
+        let major = maybe(&self.major, tr!("ui.cam_op_major"))?;
+        let (pitch, starts, hand, major) = match &named {
+            Some(t) => (t.pitch, t.starts, if t.left_hand { ThreadHand::Left } else { ThreadHand::Right }, major.or(Some(t.major_diameter))),
+            None => (
+                len(&self.pitch, tr!("ui.cam_op_pitch"))?,
+                whole(&self.starts, tr!("ui.cam_op_starts"))?,
+                HANDS.get(self.hand).copied().unwrap_or_default(),
+                major,
+            ),
+        };
+        let teeth_per_step =
+            if self.teeth_per_step.trim().is_empty() { None } else { Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?) };
+        Ok(Strategy::ThreadMill {
+            holes,
+            internal: self.internal,
+            pitch,
+            thread: named.map(|_| name.to_string()),
+            hand,
+            starts,
+            major_diameter: major,
+            thread_depth: maybe(&self.thread_depth, tr!("ui.cam_op_thread_depth"))?,
+            top: maybe(&self.thread_top, tr!("ui.cam_op_thread_top"))?,
+            bottom: maybe(&self.thread_bottom, tr!("ui.cam_op_thread_bottom"))?,
+            teeth_per_step,
+            radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
+            spring_pass: self.spring_pass,
+            direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+        })
     }
 
     /// The engraving the form describes. Text and digits are checked by the program as the
     /// control's cycle would; here only that the values read.
     pub(crate) fn engrave(&self, doc: &Document) -> Result<Engrave, String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         let content = if self.serial {
             let digits = self
@@ -605,9 +1623,13 @@ impl OperationForm {
             if self.text.trim().is_empty() {
                 return Err(tr!("ui.cam_op_need_text").to_string());
             }
+            if let Some(bad) = cannot_engrave(&self.text) {
+                return Err(tr!("ui.cam_op_engrave_bad_chars", chars = &bad).to_string());
+            }
             EngraveContent::Text { text: self.text.trim().to_string() }
         };
-        let angle = length_input::eval(doc, &self.angle, ValueKind::Angle)
+        let angle = self
+            .eval(doc, &self.angle, ValueKind::Angle)
             .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_angle"), reason = &e.to_string()))?;
         Ok(Engrave {
             content,
@@ -639,6 +1661,74 @@ impl OperationForm {
         if why.is_empty() { None } else { Some(tr!("ui.cam_op_ask_again", why = &why.join(" "))) }
     }
 
+    /// The work plane the geometry, heights and engraving start are in: `None` for the setup's
+    /// WCS.
+    pub(crate) fn plane(&self) -> Option<&Plane> {
+        if self.orientation == 0 { None } else { self.work_plane.as_ref() }
+    }
+
+    /// Change the tool orientation to `orientation` with `plane` (`None` for the WCS). Picks
+    /// made for another tool axis no longer fit, so they are cleared, and the heights start from
+    /// the plane (its origin is on the picked face) until they are measured again.
+    pub(crate) fn take_plane(&mut self, doc: &Document, orientation: usize, plane: Option<Plane>) {
+        let before = self.plane().copied();
+        self.orientation = orientation;
+        self.work_plane = if orientation == 0 { None } else { plane };
+        if orientation == 0 {
+            self.plane_face = None;
+            self.plane_x_edge = None;
+            self.plane_flip = false;
+            self.plane_info = None;
+            self.plane_out_of_reach = false;
+            self.plane_note = None;
+        }
+        let after = self.plane().copied();
+        if before == after {
+            return;
+        }
+        if !self.geometry.is_empty() {
+            self.geometry.clear();
+            self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
+        }
+        if after.is_some() {
+            let len = |mm: f64| length_input::shown(doc, mm);
+            self.top = len(0.0);
+            self.engrave_top = len(0.0);
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            self.clearance = len(clearance);
+            self.retract = len(retract);
+        }
+    }
+
+    /// The operation as the form holds it now, unsaved, with its setup's id: what a toolpath made
+    /// while the form is open is made from (George, 2026-12-09: "it should generate while you have
+    /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
+    /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
+    /// key; a new one is `draft`. Nothing is written to the design.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
+    pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
+        let mut form = self.clone();
+        // A depth or size warning that asks again on Save doesn't stop the preview.
+        form.ask_again = form.engrave_warning(doc);
+        let (_, p) = form.command(doc).ok()?;
+        let saved = self.editing.as_ref().and_then(|id| {
+            let m = program_of(program);
+            let (si, oi) = m.find_operation(id)?;
+            m.setups.get(si)?.operations.get(oi).cloned()
+        });
+        let mut v = match saved {
+            Some(op) => serde_json::to_value(op).ok()?,
+            None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
+        };
+        let o = v.as_object_mut()?;
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "kind", "name"] {
+            if let Some(x) = p.get(key) {
+                o.insert(key.into(), x.clone());
+            }
+        }
+        serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
     /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
     /// `cam.operation.update`.
     pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
@@ -651,14 +1741,20 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let rpm = length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless)
+        let rpm = exact("rpm", &self.spindle_rpm)
+            .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
             .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
-        let feed = |text: &str, label: String| {
-            length_input::eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
-        };
-        let cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
-        let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
-        let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
+        let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
+        let mut cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
+        let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+        let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
+        let mut rpm = rpm;
+        if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
+            // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
+            let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
+            (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
+        }
+        let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
@@ -726,23 +1822,38 @@ pub(crate) struct Picked {
     pub skipped: usize,
 }
 
-/// The references `selection` gives a strategy taking `want`: edges by their edge names, flat
-/// faces (pocket floors) and round faces (holes' walls) by their face names, each on its body.
-/// The face's kind comes from its exact surface.
-pub(crate) fn refs_from_selection(st: &solidcraft_engine::doc::ModelState, selection: &[Sel], want: Geometry) -> Picked {
+/// Where picks are judged: the session, its model, the setup and the tool orientation's work
+/// plane (`None` = the setup's WCS).
+pub(crate) struct Level<'a> {
+    pub session: &'a solidcraft_engine::Session,
+    pub state: &'a solidcraft_engine::doc::ModelState,
+    pub setup: &'a str,
+    pub plane: Option<&'a Plane>,
+}
+
+/// The references `selection` gives a strategy taking `want`, level to the tool orientation:
+/// edges at one height along the tool axis by their edge names, flat faces facing up the tool
+/// axis (pocket floors, an engraving's face) and round faces along it (holes' walls) by their
+/// face names, each on its body. How a face sits comes from its exact surface (the engine's).
+pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry) -> Picked {
     use solidcraft_engine::doc::naming;
-    use solidcraft_engine::kernel::FaceSurface;
+    let st = at.state;
     let mut out = Picked::default();
     for item in selection {
         let named = match (item, want) {
-            (Sel::Edge { body, index, .. }, Geometry::Edges) => {
-                st.body(body).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
+            (Sel::Edge { body, index, .. }, Geometry::Edges) => st
+                .body(body)
+                .filter(|_| edge_is_level(st, at.session, at.setup, at.plane, body, *index))
+                .and_then(|b| naming::edge_names(b).get(*index).cloned())
+                .map(|n| format_geometry_ref(body, &n)),
+            (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
+                st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
             }
             (Sel::Face { body, index, .. }, Geometry::Floors | Geometry::Holes | Geometry::Surface) => st.body(body).and_then(|b| {
-                let surface = solidcraft_engine::kernel::face_surface(&b.body, *index);
+                let level = face_level(st, at.session, at.setup, at.plane, body, *index);
                 let fits = match want {
-                    Geometry::Floors | Geometry::Surface => matches!(surface, Some(FaceSurface::Plane { .. })),
-                    _ => matches!(surface, Some(FaceSurface::Cylinder { .. })),
+                    Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
+                    _ => level == FaceLevel::Along,
                 };
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
@@ -759,38 +1870,405 @@ pub(crate) fn refs_from_selection(st: &solidcraft_engine::doc::ModelState, selec
     out
 }
 
-/// The selection items that show `refs` in the model (for Show): each named face or edge found
-/// on its body, at a point on it.
-pub(crate) fn selection_of_refs(st: &solidcraft_engine::doc::ModelState, refs: &[String]) -> Vec<Value> {
+/// The selected edges that are a hole's rim: level to the tool orientation and along a round
+/// wall that runs with the tool axis, by their edge names (a drill's top-edge chamfer, George
+/// 2026-12-07).
+pub(crate) fn hole_rims(at: &Level, selection: &[Sel]) -> Vec<String> {
     use solidcraft_engine::doc::naming;
-    let mut items = Vec::new();
-    for r in refs {
-        let (body, name) = parse_geometry_ref(r);
-        for b in st.bodies.iter().filter(|b| body.is_none_or(|n| b.name == n)) {
-            if let Some(index) = naming::face_names(b).iter().position(|n| n == name) {
-                if let Some(spot) = naming::face_spot(b, index) {
-                    items.push(json!({"type": "face", "body": b.name, "index": index, "point": [spot.point.x, spot.point.y, spot.point.z]}));
-                }
-            } else if let Some(index) = naming::edge_names(b).iter().position(|n| n == name) {
-                let mesh = b.mesh();
-                if let Some(points) = mesh.edges.get(index) {
-                    let p = crate::selection::polyline_mid(points);
-                    items.push(json!({"type": "edge", "body": b.name, "index": index, "point": [p.x, p.y, p.z]}));
-                }
+    let st = at.state;
+    let mut out = Vec::new();
+    for item in selection {
+        let Sel::Edge { body, index, .. } = item else { continue };
+        let Some(b) = st.body(body) else { continue };
+        if !edge_is_level(st, at.session, at.setup, at.plane, body, *index) {
+            continue;
+        }
+        let all = b.body.edge_faces_and_points();
+        let on_wall = all
+            .get(*index)
+            .is_some_and(|(faces, _)| faces.iter().any(|f| face_level(st, at.session, at.setup, at.plane, body, *f as usize) == FaceLevel::Along));
+        if let Some(n) = naming::edge_names(b).get(*index).filter(|_| on_wall) {
+            let r = format_geometry_ref(body, n);
+            if !out.contains(&r) {
+                out.push(r);
             }
         }
     }
-    items
+    out
 }
 
-/// The tool list's label for `tool`: its number, description and diameter.
+/// The selected flat faces, however they sit, by their face names on their bodies: for picks
+/// with no tool axis yet, such as the setup's saw cut (its plane may be any flat face).
+pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState, selection: &[Sel]) -> Picked {
+    use solidcraft_engine::doc::naming;
+    use solidcraft_engine::kernel::FaceSurface;
+    let mut out = Picked::default();
+    for item in selection {
+        let named = match item {
+            Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
+                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                    .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
+                    .flatten()
+            }),
+            _ => None,
+        };
+        match named {
+            Some(r) if !out.refs.contains(&r) => out.refs.push(r),
+            Some(_) => {}
+            None => out.skipped += 1,
+        }
+    }
+    out
+}
+
+thread_local! {
+    /// The thread service's answers the thread mill's rows ask every frame, kept: the last
+    /// designation read, the series on each side, and the sizes of the series last shown.
+    static READ: RefCell<Option<(String, Option<ScrewThread>)>> = const { RefCell::new(None) };
+    static SERIES: RefCell<Vec<(bool, Rc<[(ThreadItem, String)]>)>> = const { RefCell::new(Vec::new()) };
+    static SIZES: RefCell<Option<((ThreadItem, bool), Rc<[String]>)>> = const { RefCell::new(None) };
+}
+
+/// The thread a designation names, as the document reads it through the thread service; none for
+/// an empty box or text it reads no thread of.
+pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    READ.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((t, read)) = kept.as_ref()
+            && t == text
+        {
+            return read.clone();
+        }
+        let read = threads::read_thread(text).ok();
+        *kept = Some((text.to_string(), read.clone()));
+        read
+    })
+}
+
+/// Whether a named thread is cut on a side (a hole's when `internal`): the side of the class its
+/// name gives (`2A` a shaft's, `6H` a hole's; exact case first, as ISO's 6g and 6G differ), else
+/// whether the thread is made on that side at all.
+pub(crate) fn on_side(t: &ScrewThread, internal: bool) -> bool {
+    let side = side_of(internal);
+    let Some(class) = &t.class else { return t.takes_side(internal) };
+    let exact: Vec<_> = t.classes.iter().filter(|c| c.name == *class).collect();
+    let named: Vec<_> = if exact.is_empty() { t.classes.iter().filter(|c| c.name.eq_ignore_ascii_case(class)).collect() } else { exact };
+    if named.is_empty() { t.takes_side(internal) } else { named.iter().any(|c| c.side == side) }
+}
+
+fn side_of(internal: bool) -> ThreadSide {
+    if internal { ThreadSide::Internal } else { ThreadSide::External }
+}
+
+/// The catalogue's series with sizes on a side (a hole's when `internal`), in its order, with
+/// their names.
+pub(crate) fn thread_series(internal: bool) -> Rc<[(ThreadItem, String)]> {
+    SERIES.with(|kept| {
+        if let Some((_, list)) = kept.borrow().iter().find(|(side, _)| *side == internal) {
+            return list.clone();
+        }
+        let list: Rc<[(ThreadItem, String)]> = kernel_threads::items()
+            .into_iter()
+            .filter(|c| if internal { c.sides.internal } else { c.sides.external })
+            .filter(|c| !kernel_threads::designations_on(c.item, side_of(internal)).is_empty())
+            .map(|c| (c.item, c.name))
+            .collect();
+        kept.borrow_mut().push((internal, list.clone()));
+        list
+    })
+}
+
+/// A series' sizes as a hole (`internal`) or a shaft takes them, as the thread service lists them.
+pub(crate) fn thread_sizes(series: ThreadItem, internal: bool) -> Rc<[String]> {
+    SIZES.with(|kept| {
+        if let Some((key, list)) = kept.borrow().as_ref()
+            && *key == (series, internal)
+        {
+            return list.clone();
+        }
+        let list: Rc<[String]> = kernel_threads::designations_on(series, side_of(internal)).into();
+        *kept.borrow_mut() = Some(((series, internal), list.clone()));
+        list
+    })
+}
+
+/// What an operation does, as its default name says it (after the tool's code).
+fn strategy_word(choice: StrategyChoice) -> &'static str {
+    match choice {
+        StrategyChoice::Face => tr!("ui.cam_op_name_face"),
+        StrategyChoice::Contour => tr!("ui.cam_op_name_contour"),
+        StrategyChoice::Pocket => tr!("ui.cam_op_name_pocket"),
+        StrategyChoice::Adaptive => tr!("ui.cam_op_name_adaptive"),
+        StrategyChoice::Drill => tr!("ui.cam_op_name_drill"),
+        StrategyChoice::ThreadMill => tr!("ui.cam_op_name_thread"),
+        StrategyChoice::Bore => tr!("ui.cam_op_name_bore"),
+        StrategyChoice::Trace => tr!("ui.cam_op_name_trace"),
+        StrategyChoice::Slot => tr!("ui.cam_op_name_slot"),
+        StrategyChoice::Chamfer => tr!("ui.cam_op_name_chamfer"),
+        StrategyChoice::Engrave => tr!("ui.cam_op_name_engrave"),
+        StrategyChoice::Adaptive3d => tr!("ui.cam_op_name_adaptive3d"),
+        StrategyChoice::Parallel => tr!("ui.cam_op_name_parallel"),
+        StrategyChoice::SteepShallow => tr!("ui.cam_op_name_steep_shallow"),
+        StrategyChoice::Probe => tr!("ui.cam_op_name_probe"),
+    }
+}
+
+/// The shop's stage word for an operation (George, 2026-12-06): adaptive clearing roughs
+/// (`RGH`); a cutting type that finishes walls or floors is a finish (`FN`), or a semi-finish
+/// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
+fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
+    match choice {
+        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        StrategyChoice::Contour
+        | StrategyChoice::Pocket
+        | StrategyChoice::Slot
+        | StrategyChoice::Parallel
+        | StrategyChoice::SteepShallow
+        | StrategyChoice::Bore => Some(if leaves_stock { "SF" } else { "FN" }),
+        _ => None,
+    }
+}
+
+/// Every stage word a made name may end in.
+const STAGE_WORDS: [&str; 3] = ["RGH", "SF", "FN"];
+
+/// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
+/// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
+/// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
+fn code_length(doc: &Document, mm: f64, metric_tool: bool) -> String {
+    let trim = |v: f64, places: usize| {
+        let text = format!("{v:.places$}");
+        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+        if text == "-0" || text.is_empty() { "0".to_string() } else { text }
+    };
+    if metric_tool {
+        let unit = if length_input::unit(doc) == "in" { "mm" } else { "" };
+        return format!("{}{unit}", trim(mm, 3));
+    }
+    let text = trim(mm / 25.4, 4);
+    match text.strip_prefix("0.") {
+        Some(rest) => format!(".{rest}"),
+        None => text,
+    }
+}
+
+/// Whether a diameter is a metric size: a whole tenth of a millimetre that is not also a whole
+/// thousandth of an inch (12.7 is .500, so inch).
+fn metric_size(mm: f64) -> bool {
+    let whole = |v: f64| (v - v.round()).abs() < 1e-6;
+    mm > 0.0 && whole(mm * 10.0) && !whole(mm / 25.4 * 1000.0)
+}
+
+/// The shop's short code for `tool`, made from the tool itself: its kind's letters and its size,
+/// with the corner radius on a bull nose (`EM .5 R.03`, `BM .0625`, `BH 1`, `DR .201`). The tool's
+/// description is left out: a size typed there by hand would name it twice (George, 2026-12-08).
+fn tool_code(doc: &Document, tool: &Tool) -> String {
+    let letters = match tool.kind {
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => "EM",
+        ToolKind::BallEndMill => "BM",
+        ToolKind::ChamferMill => "CM",
+        ToolKind::FaceMill => "FM",
+        ToolKind::SlotMill => "SM",
+        ToolKind::LollipopMill => "LM",
+        ToolKind::TaperedMill => "TEM",
+        ToolKind::DovetailMill => "DT",
+        ToolKind::ThreadMill => "TM",
+        ToolKind::Drill => "DR",
+        ToolKind::SpotDrill => "SP",
+        ToolKind::CenterDrill => "CD",
+        ToolKind::CounterSink => "CSK",
+        ToolKind::CounterBore => "CB",
+        ToolKind::Reamer => "RM",
+        ToolKind::BoringBar => "BH",
+        ToolKind::Tap => "TAP",
+        ToolKind::Probe => "PR",
+        ToolKind::Other => "T",
+    };
+    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
+    let mut code = format!("{letters} {}", code_length(doc, tool.diameter, metric));
+    let radius = tool.corner_radius;
+    if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
+        code.push_str(&format!(" R{}", code_length(doc, radius, metric).trim_end_matches("mm")));
+    }
+    code
+}
+
+/// Whether a diameter is an inch size: a whole ten-thousandth of an inch.
+fn inch_size(mm: f64) -> bool {
+    let v = mm / 25.4 * 10_000.0;
+    mm > 0.0 && (v - v.round()).abs() < 1e-6
+}
+
+/// Whether `name` is one the form would make for `tool` and `choice` (numbered or not), or one an
+/// earlier form made (the size in the design's unit, or the description's lead): such a name is
+/// the form's, and follows the tool and type when they change.
+fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: &str) -> bool {
+    let word = strategy_word(choice);
+    let base = match name.rsplit_once(' ') {
+        Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => name,
+    };
+    // Any stage word is the form's: it follows the stock to leave.
+    let base = STAGE_WORDS.iter().find_map(|w| base.strip_suffix(w).and_then(|b| b.strip_suffix(' '))).unwrap_or(base);
+    let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
+    if code.is_empty() {
+        return tool.is_none();
+    }
+    let Some(t) = tool else { return false };
+    let mut codes = vec![tool_code(doc, t)];
+    if let Some((lead, _)) = t.description.split_once('(') {
+        codes.push(lead.trim().to_string());
+    }
+    let letters = tool_code(doc, t).split(' ').next().unwrap_or_default().to_string();
+    let size = length_input::shown(doc, t.diameter);
+    codes.push(format!("{letters} {}", size.trim_end_matches(" mm").trim_end_matches(" in").trim_end_matches('"')));
+    codes.push(format!("{letters} {}", code_length_in(doc, t.diameter)));
+    codes.iter().any(|c| c == code)
+}
+
+/// A size as the first named forms wrote it: in the design's unit.
+fn code_length_in(doc: &Document, mm: f64) -> String {
+    if length_input::unit(doc) == "in" {
+        code_length(doc, mm, false)
+    } else {
+        let text = format!("{mm:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// A new operation's name: the tool's code, what the operation does and its stage, numbered
+/// 1, 2... when the setup already has an operation by that name (`EM .5 Pocket SF 1`). Without a
+/// tool, what it does alone.
+fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, stage: Option<&str>, taken: &[&str]) -> String {
+    let word = strategy_word(choice);
+    let mut base = match tool {
+        Some(t) => format!("{} {word}", tool_code(doc, t)),
+        None => word.to_string(),
+    };
+    if let Some(stage) = stage {
+        base = format!("{base} {stage}");
+    }
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    (1..).map(|n| format!("{base} {n}")).find(|name| !taken.contains(&name.as_str())).unwrap_or(base)
+}
+
+/// The setup's machine's tool library, as Preferences' library folder and the machine's library
+/// name give it; `None` when either is blank.
+fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
+    let folder = app.preferences.cam_tool_library.trim();
+    let m = &app.session.doc.manufacture;
+    let machine = m.setup(&form.setup)?.machine.clone()?;
+    let name = m.machines.iter().find(|x| x.id == machine)?.tool_library.clone()?;
+    let name = name.trim();
+    (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
+}
+
+/// Read the machine's library once each time its folder or name changes (it reads the shared
+/// drive): never every frame. A library that can't be read offers nothing.
+pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
+    let Some(key) = library_key(app, form) else {
+        form.library = None;
+        return;
+    };
+    if form.library.as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let (folder, name) = key.split_once('\n').unwrap_or_default();
+    let tools = app
+        .session
+        .execute("cam.tools.library", &json!({ "folder": folder, "name": name }))
+        .ok()
+        .and_then(|v| v["library"]["tools"].as_array().cloned())
+        .unwrap_or_default();
+    form.library = Some((key, tools));
+}
+
+/// The library tools not in the job yet that `strategy` may use, in T order.
+pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
+    let Some((_, lib)) = &form.library else { return Vec::new() };
+    let job: Vec<Value> = program["tools"].as_array().cloned().unwrap_or_default();
+    crate::manufacture_tools::job_then_library(&job, lib)
+        .into_iter()
+        .filter(|c| !c.in_job)
+        .filter_map(|c| serde_json::from_value::<Tool>(c.tool).ok())
+        .filter(|t| strategy.takes_tool(t))
+        .collect()
+}
+
+/// A library tool into the job at its library number, or the next free one, and into the form.
+/// Its id stays the library's, so adding it from the library again refreshes the same tool.
+pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
+    let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
+    tool["number"] = json!(crate::manufacture_tools::free_number(program, wanted));
+    match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
+        Ok(_) => {
+            if let Ok(t) = serde_json::from_value::<Tool>(tool) {
+                form.take_tool(&app.session.doc, &t);
+            }
+        }
+        Err(e) => form.note = Some(e),
+    }
+}
+
+/// The program's tools a strategy may use, split into those suited to it and the rest, each in
+/// the program's order.
+fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
+    p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
+}
+
+/// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
+/// itself, never its description (George, 2026-12-08).
 fn tool_label(doc: &Document, tool: &Tool) -> String {
-    tr!(
-        "ui.cam_op_tool_choice",
-        number = &tool.number.to_string(),
-        description = &tool.description,
-        diameter = &length_input::shown(doc, tool.diameter)
-    )
+    tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
+}
+
+/// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
+fn enter_pressed(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|i| {
+        let fresh = i.raw.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
+        });
+        if fresh {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        }
+        fresh
+    })
+}
+
+/// What a fresh Enter does to the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnterDoes {
+    /// Enter belongs to something else: a Browser rename, the command search, a list.
+    Nothing,
+    Save,
+    /// Enter in a hole size box: Pick holes in range.
+    HoleRange,
+}
+
+/// Enter saves only from the form's own fields, or with nothing focused and the pointer over
+/// the form (Bench Ben, 2026-12-07); `focus` is the widget that had the keyboard as the last
+/// frame ended (a text box gives it up as it takes Enter). Never while a list is open.
+fn enter_does(ui: &egui::Ui, form: &OperationForm, focus: Option<egui::Id>) -> EnterDoes {
+    let Some(area) = form.area else { return EnterDoes::Nothing };
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return EnterDoes::Nothing;
+    }
+    match focus {
+        Some(id) => match ui.ctx().read_response(id) {
+            Some(r) if r.layer_id == ui.layer_id() && area.contains(r.rect.center()) => {
+                if form.hole_boxes.is_some_and(|b| b.contains(r.rect.center())) { EnterDoes::HoleRange } else { EnterDoes::Save }
+            }
+            _ => EnterDoes::Nothing,
+        },
+        None if ui.rect_contains_pointer(area) => EnterDoes::Save,
+        None => EnterDoes::Nothing,
+    }
 }
 
 /// Draw the form for `form` and act on its buttons. `program` is `cam.program`'s answer. OK puts
@@ -809,12 +2287,42 @@ pub(crate) fn show(
         form.measured = true;
         measure(app, form);
     }
+    // A saved plane read back: check it against the setup's machine once.
+    if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
+        pick_plane(app, form, PlaneChange::Check);
+    }
+    form.name_by_default(&app.session.doc, program);
+    read_library(app, form);
+    holes_for_tool(app, form);
+    refresh_shown(app, form);
+    let alone = ui.input(|i| i.modifiers.alt);
+    live_pick(app, form, alone);
+    if matches!(form.pick_into, PickInto::Height(_)) {
+        crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
+    }
     let heading = if form.editing.is_some() { tr!("cmd.cam.operation.update") } else { tr!("cmd.cam.operation.create") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_op_form"));
-    let press = draw(app, ui, program, form);
+    // Enter saves, as Save does (George, 2026-12-07). A text box hands its value over as Enter
+    // leaves it, so the typed value is saved too. Only Enter meant for the form counts.
+    let focus = form.focus;
+    let top = ui.next_widget_position();
+    form.hole_boxes = None;
+    let mut press = draw(app, ui, program, form);
+    let does = enter_does(ui, form, focus);
+    let enter = does != EnterDoes::Nothing && enter_pressed(ui);
+    if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
+        press = Press::DiameterRange;
+    }
+    let save = enter && does == EnterDoes::Save;
     let open = {
         let doc = &app.session.doc;
         let f = &*form;
+        if save {
+            match f.command(doc) {
+                Ok(call) => *run = Some(call),
+                Err(e) => *error = Some(e),
+            }
+        }
         let open = crate::manufacture_window::form_buttons(ui, || f.command(doc), run, error);
         // A deep or tall engraving: the same Save again keeps it.
         let warning = f.engrave_warning(doc);
@@ -823,54 +2331,533 @@ pub(crate) fn show(
         }
         open
     };
+    form.area = Some(egui::Rect::from_min_max(top, ui.min_rect().max));
+    form.focus = ui.memory(|m| m.focused());
     match press {
         Press::None => {}
-        Press::UseSelection => use_selection(app, form),
-        Press::Clear => form.geometry.clear(),
-        Press::Show => {
-            if let Ok(st) = app.session.world_state() {
-                let items = selection_of_refs(&st, &form.geometry);
-                if let Err(e) = app.run("select.set", json!({"items": items})) {
-                    *error = Some(e);
+        Press::SameDiameter => {
+            form.auto_holes = false;
+            let sizes: Vec<f64> = form.diameters.iter().map(|(_, d)| *d).collect();
+            add_holes(app, form, |d| sizes.iter().any(|s| (s - d).abs() <= HOLE_SIZE_TOL));
+        }
+        Press::DiameterRange => {
+            form.auto_holes = false;
+            let doc = &app.session.doc;
+            let mm = |t: &str| length_input::eval(doc, t, ValueKind::Length).ok();
+            match (mm(&form.hole_from), mm(&form.hole_to)) {
+                (Some(a), Some(b)) => {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    add_holes(app, form, |d| d >= lo - HOLE_SIZE_TOL && d <= hi + HOLE_SIZE_TOL);
                 }
+                _ => form.note = Some(tr!("ui.cam_op_hole_range_need").to_string()),
             }
         }
+        Press::Clear => {
+            form.auto_holes = false;
+            form.modelled_chamfer_angle = None;
+            form.geometry.clear();
+            form.note = None;
+        }
+        Press::Remove(row) => {
+            form.auto_holes = false;
+            let mut gone = form.shown.rows.get(row).map(|r| r.refs.clone()).unwrap_or_default();
+            gone.sort_unstable();
+            for i in gone.into_iter().rev() {
+                if i < form.geometry.len() {
+                    form.geometry.remove(i);
+                }
+            }
+            form.hover_row = None;
+            measure(app, form);
+        }
+        Press::PickInto(into) => form.pick_into = into,
         Press::Tool(id) => {
             if let Some(tool) = program_of(program).tool(&id) {
                 form.take_tool(&app.session.doc, tool);
             }
         }
-        Press::Strategy(choice) => {
-            if choice != form.strategy {
-                form.strategy = choice;
-                form.geometry.clear();
-                form.note = None;
-                if let Some(tool) = program_of(program).tool(&form.tool).cloned() {
-                    form.take_tool(&app.session.doc, &tool);
-                }
-                measure(app, form);
+        Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
+        Press::Orientation(o) => {
+            form.plane_note = None;
+            form.take_plane(&app.session.doc, o, None);
+            measure(app, form);
+        }
+        Press::Plane(change) => pick_plane(app, form, change),
+        Press::Colour(colour) => pick_colour(app, form, colour),
+        Press::AddGroup => {
+            let zero = length_input::shown(&app.session.doc, 0.0);
+            form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: zero.clone(), second: zero });
+            form.pick_into = PickInto::Group(form.groups.len() - 1);
+        }
+        Press::RemoveGroup(i) => {
+            if i < form.groups.len() {
+                form.groups.remove(i);
+                form.pick_into = PickInto::Geometry;
             }
+        }
+        Press::Strategy(choice) => {
+            let tool = program_of(program).tool(&form.tool).cloned();
+            form.switch_strategy(&app.session.doc, tool.as_ref(), choice);
         }
     }
     open
 }
 
-/// Take the shared selection into the form's geometry, then its heights from the geometry.
-pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
-    let Ok(st) = app.session.world_state() else { return };
-    let picked = refs_from_selection(&st, &app.session.selection, form.strategy.geometry());
-    form.note = match (picked.refs.is_empty(), picked.skipped) {
-        (true, _) => Some(match form.strategy.geometry() {
-            Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-            Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
-            Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
-            _ => tr!("ui.cam_op_need_holes").to_string(),
-        }),
-        (false, 0) => None,
-        (false, n) => Some(tr!("ui.cam_op_skipped", count = &n.to_string())),
+/// Where a click in the view goes while the form is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PickInto {
+    /// The operation's geometry: a click adds what it hits, or takes it out when it is in.
+    #[default]
+    Geometry,
+    /// The face the tool points at (Tool orientation), then back to the geometry.
+    PlaneFace,
+    /// The edge X runs along, then back to the geometry.
+    PlaneEdge,
+    /// The faces whose silhouette bounds a 3D operation, until Done.
+    Boundary,
+    /// A surface group's faces, until Done.
+    Group(usize),
+    /// One click on a face or edge sets this height, then back to the geometry. The toolpaths
+    /// are hidden meanwhile, so they don't take the click (George, 2026-12-09).
+    Height(HeightPick),
+}
+
+/// The height a click on the model sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeightPick {
+    /// The top: the highest point of what was clicked.
+    Top,
+    /// The bottom: the lowest point of what was clicked.
+    Bottom,
+}
+
+/// Take what was just clicked in the view into the form, then clear the selection, so picking
+/// needs no button (George, 2026-12-06). An edge click on a contour brings its whole level loop
+/// (George's pick); with `alone` (Alt held) the edge alone.
+pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
+    if form.kept_kind.is_some() || app.session.selection.is_empty() {
+        return;
+    }
+    match form.pick_into {
+        PickInto::PlaneFace | PickInto::PlaneEdge => {
+            let change = if form.pick_into == PickInto::PlaneFace { PlaneChange::Face } else { PlaneChange::Edge };
+            form.pick_into = PickInto::Geometry;
+            pick_plane(app, form, change);
+        }
+        PickInto::Height(which) => {
+            form.pick_into = PickInto::Geometry;
+            pick_height(app, form, which);
+        }
+        PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) => toggle_picks(app, form, alone || form.single_edges),
+    }
+    let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// The clicked faces and edges, measured exact along the tool axis: the top takes their highest
+/// point, the bottom their lowest.
+fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) {
+    use solidcraft_engine::doc::naming;
+    let refs: Vec<String> = {
+        let Ok(st) = app.session.world_state() else { return };
+        app.session
+            .selection
+            .iter()
+            .filter_map(|item| match item {
+                Sel::Face { body, index, .. } => st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+                Sel::Edge { body, index, .. } => st.body(body).and_then(|b| naming::edge_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+                _ => None,
+            })
+            .collect()
     };
-    if !picked.refs.is_empty() {
-        form.geometry = picked.refs;
+    if refs.is_empty() {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    }
+    let mut params = json!({"setup": form.setup, "refs": refs});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    let Ok(answer) = app.run("cam.geometry.measure", params) else {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    };
+    let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+    let z = match which {
+        HeightPick::Top => items.filter_map(|i| i.get("z_max").and_then(Value::as_f64)).reduce(f64::max),
+        HeightPick::Bottom => items.filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min),
+    };
+    let Some(z) = z.filter(|z| z.is_finite()) else {
+        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
+        return;
+    };
+    let shown = length_input::shown(&app.session.doc, z);
+    match which {
+        HeightPick::Top => form.top = shown,
+        HeightPick::Bottom => form.bottom = shown,
+    }
+    form.note = None;
+}
+
+/// What the form says when a click picked nothing it takes.
+fn need_note(want: Geometry) -> String {
+    match want {
+        Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
+        Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+        Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
+        Geometry::Surfaces => tr!("ui.cam_op_need_any_face").to_string(),
+        _ => tr!("ui.cam_op_need_holes").to_string(),
+    }
+}
+
+/// Add the clicked items to the geometry, or take them out when all of them are in already.
+fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
+    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, chamfer_edges, chamfer_of_edge, edge_loop, hole_countersink};
+    let Ok(st) = app.session.world_state() else { return };
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let only = if form.colour_only { form.colour.map(|c| (c, colours_of(app, form))) } else { None };
+    // A chamfer already modelled (George, 2026-12-07): a click on its face or its wall-side edge
+    // picks the edges along its wall side, the sharp edge it replaced, and gives its size.
+    let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
+    // A drilling also takes a click on a hole's round top edge, chamfering or not: the engine
+    // drills the round wall that meets it (Generate thread, 2026-12-07).
+    let rims = into_geometry && form.strategy == StrategyChoice::Drill;
+    let mut modelled: Option<ChamferFace> = None;
+    // A hole picked for drilling with a countersink modelled at its top: the hole chamfer's
+    // width comes from it (Vera, 2026-12-07).
+    let mut countersink: Option<ChamferFace> = None;
+    let picked = {
+        let plane = form.plane();
+        let mut items = Vec::new();
+        for item in &app.session.selection {
+            if rims && countersink.is_none() {
+                countersink = match item {
+                    Sel::Face { body, index, .. } => hole_countersink(&st, &app.session, &form.setup, plane, body, Some(*index), None),
+                    Sel::Edge { body, index, .. } => hole_countersink(&st, &app.session, &form.setup, plane, body, None, Some(*index)),
+                    _ => None,
+                };
+            }
+            let chain = match item {
+                Sel::Face { body, index, .. } if chamfering => chamfer_edges(&st, &app.session, &form.setup, plane, body, *index),
+                Sel::Edge { body, index, .. } if chamfering => chamfer_of_edge(&st, &app.session, &form.setup, plane, body, *index),
+                _ => None,
+            };
+            if let (Some((edges, size)), Sel::Face { body, point, .. } | Sel::Edge { body, point, .. }) = (chain, item) {
+                items.extend(edges.into_iter().map(|e| Sel::Edge { body: body.clone(), index: e, point: *point }));
+                modelled.get_or_insert(size);
+                continue;
+            }
+            match item {
+                Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
+                    for e in edge_loop(&st, &app.session, &form.setup, plane, body, *index) {
+                        items.push(Sel::Edge { body: body.clone(), index: e, point: *point });
+                    }
+                }
+                other => items.push(other.clone()),
+            }
+        }
+        if let Some((colour, of)) = &only {
+            let colour = *colour;
+            let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
+            items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
+        }
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
+        let mut picked = refs_from_selection(&at, &items, want);
+        if rims {
+            let tops = hole_rims(&at, &items);
+            picked.skipped = picked.skipped.saturating_sub(tops.len());
+            for r in tops {
+                if !picked.refs.contains(&r) {
+                    picked.refs.push(r);
+                }
+            }
+        }
+        picked
+    };
+    let before = form.geometry.len();
+    take_picked(app, form, picked, want);
+    form.auto_holes = false;
+    if let Some(size) = modelled.filter(|_| form.geometry.len() > before) {
+        take_chamfer_size(app, form, size);
+    }
+    if let Some(size) = countersink.filter(|_| form.geometry.len() > before) {
+        form.hole_chamfer_by = 0;
+        form.hole_chamfer_size = length_input::shown(&app.session.doc, size.width);
+        form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.hole_chamfer_size).to_string());
+    }
+}
+
+/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
+/// which [`chamfer_angle_off`] checks against the chosen tool.
+fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
+    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
+    form.modelled_chamfer_angle = Some(size.angle);
+    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+}
+
+/// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
+const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// The warning, kept apart from the form's other notes, when the chosen tool's side is not at
+/// the picked modelled chamfer's slope (it would not cut the face as modelled); `None` for a
+/// tool with no tip angle or no modelled chamfer picked.
+pub(crate) fn chamfer_angle_off(doc: &Document, form: &OperationForm) -> Option<String> {
+    let angle = form.modelled_chamfer_angle?;
+    let flank = doc.manufacture.tool(&form.tool)?.tip_angle? / 2.0;
+    let deg = |r: f64| format!("{}°", trim_number((r.to_degrees() * 100.0).round() / 100.0));
+    ((flank - angle).abs() > CHAMFER_ANGLE_OFF).then(|| tr!("ui.cam_op_chamfer_angle_off", angle = &deg(angle), tool = &deg(flank)).to_string())
+}
+
+/// Every face of `colour` on the setup's part bodies into the list being picked, or out of it
+/// when all of them are in already.
+pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: [u8; 3]) {
+    let Ok(st) = app.session.world_state() else { return };
+    form.colour = Some(colour);
+    let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
+    let picked = {
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        refs_from_selection(&at, &faces, want)
+    };
+    take_picked(app, form, picked, want);
+    form.auto_holes = false;
+}
+
+/// Whether two picks are the same face.
+fn same_face(a: &Sel, b: &Sel) -> bool {
+    matches!((a, b), (Sel::Face { body: x, index: i, .. }, Sel::Face { body: y, index: j, .. }) if x == y && i == j)
+}
+
+/// The faces by colour the form last built, and what they were built from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ColourCache {
+    built_from: Option<ColourKey>,
+    colours: Rc<Vec<([u8; 3], Vec<Sel>)>>,
+}
+
+#[derive(Clone, Debug)]
+struct ColourKey {
+    model: std::sync::Arc<solidcraft_engine::doc::ModelState>,
+    setup: String,
+    bodies: Vec<String>,
+    paint: solidcraft_engine::doc::appearance::Appearances,
+}
+
+/// [`face_colours`] for the form's setup, from the form's cache while nothing it reads changed.
+pub(crate) fn colours_of(app: &SolveApp, form: &mut OperationForm) -> Rc<Vec<([u8; 3], Vec<Sel>)>> {
+    let doc = &app.session.doc;
+    let Ok(model) = app.session.world_state() else { return Rc::default() };
+    let bodies = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.as_slice()).unwrap_or_default();
+    let fresh = form
+        .colour_cache
+        .built_from
+        .as_ref()
+        .is_some_and(|k| std::sync::Arc::ptr_eq(&k.model, &model) && k.setup == form.setup && k.bodies == bodies && k.paint == doc.appearances);
+    if !fresh {
+        let key = ColourKey { model, setup: form.setup.clone(), bodies: bodies.to_vec(), paint: doc.appearances.clone() };
+        form.colour_cache = ColourCache { built_from: Some(key), colours: Rc::new(face_colours(app, &form.setup)) };
+    }
+    form.colour_cache.colours.clone()
+}
+
+/// The pick list as the form shows it, and what it was built from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shown {
+    built_from: Option<(std::sync::Arc<solidcraft_engine::doc::ModelState>, Vec<String>, Vec<(String, f64)>, bool)>,
+    pub(crate) rows: Vec<PickRow>,
+}
+
+/// One row of the pick list: what it says, the picks in it (indices into the geometry) and
+/// those picks on the model.
+#[derive(Clone, Debug)]
+pub(crate) struct PickRow {
+    pub(crate) label: String,
+    pub(crate) refs: Vec<usize>,
+    pub(crate) sels: Vec<Sel>,
+}
+
+/// Build the pick rows again when the model or the picks changed.
+pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
+    let Ok(st) = app.session.world_state() else { return };
+    let edges = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Edges;
+    let fresh = form
+        .shown
+        .built_from
+        .as_ref()
+        .is_some_and(|(m, g, d, e)| std::sync::Arc::ptr_eq(m, &st) && *g == form.geometry && *d == form.diameters && *e == edges);
+    if !fresh {
+        form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
+        form.hover_row = None;
+    }
+}
+
+/// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
+/// diameter, and no row shows a persistent name.
+fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
+    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    use solidcraft_engine::doc::naming;
+    let doc = &app.session.doc;
+    let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
+    let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
+    // Each body's names: its faces' (or edges') and, for holes, its edges' too (a drill's
+    // chamfered hole picked by its top edge).
+    let mut names: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let resolved: Vec<Option<(String, usize, bool)>> = form
+        .geometry
+        .iter()
+        .map(|r| {
+            let (body, name) = parse_geometry_ref(r);
+            let candidates: Vec<&str> = match body {
+                Some(b) => vec![b],
+                None => bodies.iter().map(String::as_str).collect(),
+            };
+            candidates.into_iter().find_map(|b| {
+                if !names.iter().any(|(n, _, _)| n == b) {
+                    let (main, rims) = st
+                        .body(b)
+                        .map(|body| {
+                            if edges {
+                                (naming::edge_names(body), Vec::new())
+                            } else if holes {
+                                (naming::face_names(body).to_vec(), naming::edge_names(body))
+                            } else {
+                                (naming::face_names(body).to_vec(), Vec::new())
+                            }
+                        })
+                        .unwrap_or_default();
+                    names.push((b.to_string(), main, rims));
+                }
+                let (_, main, rims) = names.iter().find(|(n, _, _)| n == b)?;
+                match main.iter().position(|n| n == name) {
+                    Some(i) => Some((b.to_string(), i, edges)),
+                    None => rims.iter().position(|n| n == name).map(|i| (b.to_string(), i, true)),
+                }
+            })
+        })
+        .collect();
+    let several = {
+        let mut seen: Vec<&str> = resolved.iter().flatten().map(|(b, _, _)| b.as_str()).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len() > 1
+    };
+    let sel = |b: &str, i: usize, edge: bool| {
+        let point = solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0);
+        if edge { Sel::Edge { body: b.to_string(), index: i, point } } else { Sel::Face { body: b.to_string(), index: i, point } }
+    };
+    let mut used = vec![false; resolved.len()];
+    let mut rows = Vec::new();
+    let (mut loops, mut singles) = (0, 0);
+    for i in 0..resolved.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let Some((body, index, is_edge)) = &resolved[i] else {
+            let name = parse_geometry_ref(&form.geometry[i]).1;
+            rows.push(PickRow { label: tr!("ui.cam_op_row_missing", name = name).to_string(), refs: vec![i], sels: Vec::new() });
+            continue;
+        };
+        let mut members = vec![i];
+        if edges {
+            let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
+            let found: Vec<usize> =
+                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect();
+            if lp.len() > 1 && found.len() == lp.len() {
+                members = found;
+            }
+        }
+        for &j in &members {
+            used[j] = true;
+        }
+        let label = if members.len() > 1 {
+            loops += 1;
+            tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
+        } else {
+            singles += 1;
+            let n = singles.to_string();
+            match form.diameters.iter().find(|(r, _)| *r == form.geometry[i]) {
+                _ if holes && *is_edge => tr!("ui.cam_op_row_hole_top", n = &n).to_string(),
+                Some((_, d)) if holes => tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(),
+                _ if holes => tr!("ui.cam_op_row_hole", n = &n).to_string(),
+                _ if edges => tr!("ui.cam_op_row_edge", n = &n).to_string(),
+                _ => tr!("ui.cam_op_row_face", n = &n).to_string(),
+            }
+        };
+        let label = if several { format!("{body}: {label}") } else { label };
+        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
+        rows.push(PickRow { label, refs: members, sels });
+    }
+    rows
+}
+
+/// What an open operation form lights on the model: its picks, or only the row the pointer is on.
+pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    let Some(crate::manufacture_window::Form::Operation(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else {
+        return Vec::new();
+    };
+    match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
+        Some(row) => row.sels.clone(),
+        None => f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).collect(),
+    }
+}
+
+/// The colours the faces of the setup's part bodies are shown in, each with its faces as picks,
+/// in the order first met: a face's own colour (painted here or brought in with a STEP file), else
+/// its body's. Faces with neither are left out.
+pub(crate) fn face_colours(app: &SolveApp, setup: &str) -> Vec<([u8; 3], Vec<Sel>)> {
+    let doc = &app.session.doc;
+    let Ok(st) = app.session.world_state() else { return Vec::new() };
+    let Some(s) = doc.manufacture.setup(setup) else { return Vec::new() };
+    let to8 = |c: [f32; 3]| c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut out: Vec<([u8; 3], Vec<Sel>)> = Vec::new();
+    for name in &s.part_bodies {
+        let Some(b) = st.body(name) else { continue };
+        let count = solidcraft_engine::doc::naming::face_names(b).len();
+        let own = doc.face_colors(b);
+        let body = doc.body_color(b);
+        for index in 0..count {
+            let colour = own.iter().rev().find(|(i, _)| *i == index).map(|(_, l)| l.rgb()).or(body);
+            let Some(colour) = colour.map(to8) else { continue };
+            let face = Sel::Face { body: name.clone(), index, point: solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0) };
+            match out.iter_mut().find(|(c, _)| *c == colour) {
+                Some((_, faces)) => faces.push(face),
+                None => out.push((colour, vec![face])),
+            }
+        }
+    }
+    out
+}
+
+/// Put what a pick gave into the list being picked: added, or taken out when all of it is in.
+fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, want: Geometry) {
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    if picked.refs.is_empty() {
+        form.note = Some(need_note(want));
+        return;
+    }
+    form.note = (picked.skipped > 0).then(|| tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()));
+    let list = match form.pick_into {
+        PickInto::Boundary => &mut form.boundary_faces,
+        PickInto::Group(i) => match form.groups.get_mut(i) {
+            Some(g) => &mut g.faces,
+            None => return,
+        },
+        _ => &mut form.geometry,
+    };
+    if want == Geometry::Surface {
+        *list = picked.refs;
+    } else if picked.refs.iter().all(|r| list.contains(r)) {
+        list.retain(|g| !picked.refs.contains(g));
+    } else {
+        for r in picked.refs {
+            if !list.contains(&r) {
+                list.push(r);
+            }
+        }
+    }
+    if into_geometry {
         measure(app, form);
     }
 }
@@ -878,36 +2865,299 @@ pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
 /// there or refuses, the heights stay as they are for the person to type.
 pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
-    let wants = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
-    if !wants || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
+    let heights = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
+    // Holes are measured for their sizes even where the heights come from elsewhere.
+    let sizes = form.strategy.geometry() == Geometry::Holes;
+    if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
-    if let Ok(answer) = app.run("cam.geometry.measure", json!({"setup": form.setup, "refs": form.geometry})) {
-        form.take_heights(&app.session.doc, &answer);
+    let mut params = json!({"setup": form.setup, "refs": form.geometry});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    if let Ok(answer) = app.run("cam.geometry.measure", params) {
+        let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+        form.diameters = items.filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect();
+        if heights {
+            form.take_heights(&app.session.doc, &answer);
+        }
+    }
+}
+
+/// How close a hole must be to a drill's diameter for the drill to be picked for it, mm.
+const DRILL_FITS: f64 = 0.01;
+
+/// A new drilling picks every hole of its tool's size (George, 2026-12-07: the holes for the
+/// tool, in one operation), once per tool, while its holes are empty or still that pick; holes
+/// picked by hand are never replaced.
+pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.tool.is_empty() {
+        return;
+    }
+    // A chamfering tool's size says nothing of the holes': holes picked by the drill's size go.
+    if form.hole_chamfer {
+        if form.auto_holes {
+            form.geometry.clear();
+            form.auto_holes = false;
+            form.note = None;
+        }
+        form.auto_holes_for = None;
+        return;
+    }
+    if form.auto_holes_for.as_deref() == Some(form.tool.as_str()) {
+        return;
+    }
+    form.auto_holes_for = Some(form.tool.clone());
+    if !(form.geometry.is_empty() || form.auto_holes) {
+        return;
+    }
+    let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
+    form.geometry.clear();
+    add_holes(app, form, |h| (h - d).abs() <= DRILL_FITS);
+    form.auto_holes = !form.geometry.is_empty();
+    let size = length_input::shown(&app.session.doc, d);
+    form.note = Some(tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string());
+}
+
+/// How close two hole diameters must be to count as the same size, mm.
+const HOLE_SIZE_TOL: f64 = 0.001;
+
+/// Every hole in the setup's part bodies the strategy can take, with its diameter, as
+/// `cam.geometry.measure` reads them.
+pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String, f64)> {
+    use solidcraft_engine::doc::naming;
+    let Ok(st) = app.session.world_state() else { return Vec::new() };
+    let bodies: Vec<String> = app.session.doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
+    let faces: Vec<Sel> = bodies
+        .iter()
+        .filter_map(|b| st.body(b).map(|body| (b, naming::face_names(body).len())))
+        .flat_map(|(b, n)| {
+            (0..n).map(move |index| Sel::Face { body: b.clone(), index, point: solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0) })
+        })
+        .collect();
+    let refs = {
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        refs_from_selection(&at, &faces, Geometry::Holes).refs
+    };
+    if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
+        return Vec::new();
+    }
+    let mut params = json!({"setup": form.setup, "refs": refs});
+    if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
+        o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    let Ok(answer) = app.run("cam.geometry.measure", params) else { return Vec::new() };
+    let items = answer.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    items.iter().filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect()
+}
+
+/// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
+fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
+    let before = form.geometry.len();
+    for (r, d) in all_holes(app, form) {
+        if keep(d) && !form.geometry.contains(&r) {
+            form.geometry.push(r);
+        }
+    }
+    let added = form.geometry.len() - before;
+    form.note = Some(tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string());
+    measure(app, form);
+}
+
+/// What a Tool orientation button asks of the work plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaneChange {
+    /// Make it from the selected flat face.
+    Face,
+    /// Lay X along the selected edge.
+    Edge,
+    /// Take X from the WCS again.
+    WcsX,
+    Flip,
+    /// Check the plane as it is against the setup's machine.
+    Check,
+}
+
+/// The first face (or edge) in `selection`, by reference.
+fn first_pick(st: &solidcraft_engine::doc::ModelState, selection: &[Sel], edge: bool) -> Option<String> {
+    use solidcraft_engine::doc::naming;
+    selection.iter().find_map(|item| match (item, edge) {
+        (Sel::Face { body, index, .. }, false) => st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+        (Sel::Edge { body, index, .. }, true) => st.body(body).and_then(|b| naming::edge_names(b).get(*index).map(|n| format_geometry_ref(body, n))),
+        _ => None,
+    })
+}
+
+fn three(v: &Value) -> Option<[f64; 3]> {
+    let a = v.as_array()?;
+    match a.as_slice() {
+        [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+        _ => None,
+    }
+}
+
+/// What `cam.work_plane` answered, for the form: the rotary positions, else what it did not check.
+pub(crate) fn plane_info(answer: &Value) -> String {
+    let turns: Vec<String> = answer
+        .get("rotary")
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(|p| Some(format!("{}{}", p.get("address")?.as_str()?, trim_number(p.get("degrees")?.as_f64()?)))).collect())
+        .unwrap_or_default();
+    match answer.get("note").and_then(Value::as_str) {
+        Some(note) => note.to_string(),
+        None if turns.is_empty() => tr!("ui.cam_op_plane_no_turn").to_string(),
+        None => tr!("ui.cam_op_plane_rotary", angles = &turns.join(" ")),
+    }
+}
+
+/// Make, change or check the form's work plane through `cam.work_plane`. A refusal (not a flat
+/// face, an edge along the tool axis) is kept in `plane_note` and the plane stays as it was; a
+/// plane the machine can't turn to is taken, with why shown in red.
+pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: PlaneChange) {
+    let Ok(st) = app.session.world_state() else { return };
+    let (mut face, mut edge, mut flip) = (form.plane_face.clone(), form.plane_x_edge.clone(), form.plane_flip);
+    match change {
+        PlaneChange::Face => match first_pick(&st, &app.session.selection, false) {
+            Some(f) => {
+                face = Some(f);
+                edge = None;
+                flip = false;
+            }
+            None => {
+                form.plane_note = Some(tr!("ui.cam_op_plane_need_face").to_string());
+                return;
+            }
+        },
+        PlaneChange::Edge => match first_pick(&st, &app.session.selection, true) {
+            Some(e) => edge = Some(e),
+            None => {
+                form.plane_note = Some(tr!("ui.cam_op_plane_need_edge").to_string());
+                return;
+            }
+        },
+        PlaneChange::WcsX => edge = None,
+        PlaneChange::Flip => flip = !flip,
+        PlaneChange::Check => {}
+    }
+    let params = match (&face, form.work_plane) {
+        (Some(f), _) if change != PlaneChange::Check => json!({"setup": form.setup, "face": f, "x_edge": edge, "flip": flip}),
+        (_, Some((origin, x_axis, z_axis))) => {
+            // A saved plane (no face to make it from again): flip X in place, keep the rest.
+            let x_axis = if change == PlaneChange::Flip { x_axis.map(|c| -c) } else { x_axis };
+            if change == PlaneChange::Edge || change == PlaneChange::WcsX {
+                form.plane_note = Some(tr!("ui.cam_op_plane_face_first").to_string());
+                return;
+            }
+            json!({"setup": form.setup, "plane": {"origin": origin, "x_axis": x_axis, "z_axis": z_axis}})
+        }
+        (_, None) => {
+            let note = if change == PlaneChange::Face { tr!("ui.cam_op_plane_need_face") } else { tr!("ui.cam_op_plane_face_first") };
+            form.plane_note = Some(note.to_string());
+            return;
+        }
+    };
+    match app.run("cam.work_plane", params) {
+        Ok(answer) => {
+            let plane = (three(&answer["origin"]), three(&answer["x_axis"]), three(&answer["z_axis"]));
+            let (Some(o), Some(x), Some(z)) = plane else { return };
+            form.plane_face = face;
+            form.plane_x_edge = edge;
+            form.plane_flip = flip;
+            form.plane_info = Some(plane_info(&answer));
+            form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
+            form.plane_note = None;
+            form.take_plane(&app.session.doc, 1, Some((o, x, z)));
+            if change != PlaneChange::Check {
+                measure(app, form);
+            }
+        }
+        Err(e) => form.plane_note = Some(e),
+    }
+}
+
+/// Under a height: "Pick on the model", or while picking, what to click and a way back.
+fn height_pick_row(ui: &mut egui::Ui, now: PickInto, which: HeightPick) -> Option<Press> {
+    let (id, picking) = match which {
+        HeightPick::Top => ("cam_op_pick_top", "cam_op_pick_top_cancel"),
+        HeightPick::Bottom => ("cam_op_pick_bottom", "cam_op_pick_bottom_cancel"),
+    };
+    if now == PickInto::Height(which) {
+        ui_kit::status_line(ui, tr!("ui.cam_op_height_picking"), ui_kit::StatusTone::Dim);
+        ui_kit::action_row(ui, picking, tr!("ui.cam_op_height_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry))
+    } else {
+        ui_kit::action_row(ui, id, tr!("ui.cam_op_height_pick")).then_some(Press::PickInto(PickInto::Height(which)))
     }
 }
 
 enum Press {
     None,
-    UseSelection,
+    Orientation(usize),
+    Plane(PlaneChange),
     Clear,
-    Show,
+    /// Take the picks of this pick list row out (a whole loop at once).
+    Remove(usize),
+    /// Add every hole the diameter of one already picked.
+    SameDiameter,
+    /// Add every hole whose diameter is in the typed range.
+    DiameterRange,
+    PickInto(PickInto),
     Tool(String),
+    /// A tool from the setup's machine's library, to bring into the job and use.
+    LibraryTool(Value),
     Strategy(StrategyChoice),
+    AddGroup,
+    RemoveGroup(usize),
+    /// Every face of this colour into (or out of) the list being picked.
+    Colour([u8; 3]),
 }
 
+/// The By colour row: a swatch per face colour with its face count; the colour clicked, if any.
+/// The swatches are the model's own colours (data, not theme), outlined in the theme's selection
+/// stroke when it is the colour last picked.
+fn draw_colours(ui: &mut egui::Ui, colours: &[([u8; 3], Vec<Sel>)], current: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    let mut clicked = None;
+    tip(ui, tr!("ui.cam_op_tip_by_colour"), |ui| {
+        ui_kit::row(ui, tr!("ui.cam_op_by_colour"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (c, faces) in colours {
+                    let size = egui::vec2(ui.spacing().interact_size.y, ui.spacing().interact_size.y);
+                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let stroke = if current == Some(*c) { ui.visuals().selection.stroke } else { ui.visuals().widgets.inactive.bg_stroke };
+                    ui.painter().rect(rect.shrink(2.0), 3.0, egui::Color32::from_rgb(c[0], c[1], c[2]), stroke, egui::StrokeKind::Outside);
+                    let resp = resp.backing_on_hover_text(tr!("ui.cam_op_colour_faces", count = &faces.len().to_string()));
+                    if resp.clicked() {
+                        clicked = Some(*c);
+                    }
+                }
+            })
+            .response
+        })
+    });
+    clicked
+}
+
+/// One row with its hover explanation on the label.
+fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui_kit::with_row_label_tooltip(ui, text, add)
+}
+
+/// The form: what to cut and how deep up front, the rarely changed settings in one closed fold.
 fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
     let doc = &app.session.doc;
     let p = program_of(program);
     let mut press = Press::None;
 
-    ui_kit::text_row(ui, tr!("ui.cam_op_name"), &mut form.name, tr!("ui.cam_op_name_hint"));
+    tip(ui, tr!("ui.cam_op_tip_name"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_name"), &mut form.name, tr!("ui.cam_op_name_hint")));
     if form.kept_kind.is_none() {
         let labels: Vec<&str> = StrategyChoice::ALL.iter().map(|s| s.label()).collect();
-        let refs = labels.clone();
         let mut index = StrategyChoice::ALL.iter().position(|s| *s == form.strategy).unwrap_or(0);
         let before = index;
-        ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &refs);
+        // A strategy also known by other names says so (George, 2026-12-06: Raster or Planar).
+        let strategy_tip = match form.strategy {
+            StrategyChoice::Parallel => tr!("ui.cam_op_tip_strategy_parallel"),
+            _ => tr!("ui.cam_op_tip_strategy"),
+        };
+        tip(ui, strategy_tip, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &labels));
         if index != before
             && let Some(choice) = StrategyChoice::ALL.get(index)
         {
@@ -917,40 +3167,115 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui_kit::status_line(ui, tr!("ui.cam_op_no_form"), ui_kit::StatusTone::Dim);
     }
 
-    // Tool.
-    let labels: Vec<String> = p.tools.iter().map(|t| tool_label(doc, t)).collect();
-    if labels.is_empty() {
-        ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+    // Tool: probes for probing, anything else for cutting.
+    let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
+    // The ones suited to the strategy first, under their own heading; the rest below.
+    let (suited, others) = tools_for(&p, strategy);
+    // Then the setup's machine's library tools not in the job yet (Tess's job tool list, George
+    // 2026-12-07: get the tools ready first, or pick one as you go), suited ones first.
+    let library: Vec<Tool> = library_tools(program, form, strategy);
+    let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
+    let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
+    if suited.is_empty() && others.is_empty() && lib_all.is_empty() {
+        let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
+        ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let mut index = p.tools.iter().position(|t| t.id == form.tool).unwrap_or(usize::MAX);
-        let before = index;
-        if index == usize::MAX {
-            index = 0;
+        let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
+        let shown = current.map(|t| tool_label(doc, t)).unwrap_or_default();
+        let mut picked = None;
+        let mut from_library = None;
+        tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
+            ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
+                ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
+                    let groups = [
+                        (tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited),
+                        (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others),
+                    ];
+                    for (heading, id, group) in groups {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        if !suited.is_empty() && (!others.is_empty() || !lib_all.is_empty()) {
+                            ui_kit::text(ui, heading, ui_kit::Text::Note(id));
+                        }
+                        for t in group.iter() {
+                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                                picked = Some(t.id.clone());
+                            }
+                        }
+                    }
+                    if !lib_all.is_empty() {
+                        ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
+                        for t in &lib_all {
+                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                                from_library = serde_json::to_value(t).ok();
+                            }
+                        }
+                    }
+                })
+            })
+        });
+        let first = suited.first().or(others.first());
+        if let Some(t) = from_library {
+            press = Press::LibraryTool(t);
         }
-        ui_kit::choice_row(ui, tr!("ui.cam_op_tool"), "cam_op_tool", &mut index, &refs);
-        if (index != before || form.tool.is_empty())
-            && let Some(t) = p.tools.get(index)
-        {
-            press = Press::Tool(t.id.clone());
+        match picked {
+            Some(id) if id != form.tool => press = Press::Tool(id),
+            _ if current.is_none() => {
+                if let Some(t) = first {
+                    press = Press::Tool(t.id.clone());
+                }
+            }
+            _ => {}
         }
     }
-    let unit = length_input::unit(doc).to_string();
-    ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm);
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed);
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed);
-    let coolants = [
-        tr!("ui.cam_op_coolant_off").to_string(),
-        tr!("ui.cam_op_coolant_flood").to_string(),
-        tr!("ui.cam_op_coolant_mist").to_string(),
-        tr!("ui.cam_op_coolant_through").to_string(),
-        tr!("ui.cam_op_coolant_air").to_string(),
-    ];
-    let refs: Vec<&str> = coolants.iter().map(String::as_str).collect();
-    ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &refs);
 
     if form.kept_kind.is_some() {
+        draw_feeds(app, ui, form);
         return press;
+    }
+
+    // Tool orientation.
+    let orientations = [tr!("ui.cam_op_orientation_wcs"), tr!("ui.cam_op_orientation_face")];
+    let mut orientation = form.orientation.min(1);
+    tip(ui, tr!("ui.cam_op_tip_orientation"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_orientation"), "cam_op_orientation", &mut orientation, &orientations)
+    });
+    if orientation != form.orientation {
+        press = Press::Orientation(orientation);
+    }
+    if form.orientation == 1 {
+        let face = match (&form.plane_face, &form.work_plane) {
+            (Some(f), _) => parse_geometry_ref(f).1.to_string(),
+            (None, Some(_)) => tr!("ui.cam_op_plane_saved").to_string(),
+            (None, None) => tr!("ui.cam_op_plane_no_face").to_string(),
+        };
+        tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
+        if form.pick_into == PickInto::PlaneFace {
+            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_face"), ui_kit::StatusTone::Dim);
+        } else if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
+            press = Press::PickInto(PickInto::PlaneFace);
+        }
+        let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
+        tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
+        if form.pick_into == PickInto::PlaneEdge {
+            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_edge"), ui_kit::StatusTone::Dim);
+        } else if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
+            press = Press::PickInto(PickInto::PlaneEdge);
+        }
+        if form.plane_x_edge.is_some() && ui_kit::action_row(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x")) {
+            press = Press::Plane(PlaneChange::WcsX);
+        }
+        if form.work_plane.is_some() && ui_kit::action_row(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip")) {
+            press = Press::Plane(PlaneChange::Flip);
+        }
+        if let Some(info) = &form.plane_info {
+            let tone = if form.plane_out_of_reach { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Dim };
+            ui_kit::status_line(ui, info, tone);
+        }
+        if let Some(note) = &form.plane_note {
+            ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
+        }
     }
 
     // Geometry.
@@ -962,18 +3287,73 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
+                tr!("ui.cam_op_probe_none_picked").to_string()
+            }
+            Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
+            Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
-        ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what);
-        if ui_kit::action_row(ui, "cam_op_use_selection", tr!("ui.cam_op_use_selection")) {
-            press = Press::UseSelection;
+        tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
+        let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
+            tr!("ui.cam_op_pick_geometry_back")
+        } else if form.pick_into != PickInto::Geometry {
+            tr!("ui.cam_op_pick_elsewhere")
+        } else if geometry == Geometry::Edges {
+            tr!("ui.cam_op_pick_edges_how")
+        } else {
+            tr!("ui.cam_op_pick_how")
+        };
+        ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        if geometry == Geometry::Edges {
+            tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }
-        if !form.geometry.is_empty() {
-            if ui_kit::action_row(ui, "cam_op_show", tr!("ui.cam_op_show")) {
-                press = Press::Show;
+        // Faces by colour (pick by colour, George 2026-12-07): for every face list.
+        let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
+        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
+            let colours = colours_of(app, form);
+            if !colours.is_empty() {
+                if let Some(c) = draw_colours(ui, &colours, form.colour) {
+                    press = Press::Colour(c);
+                }
+                if form.colour.is_some() {
+                    tip(ui, tr!("ui.cam_op_tip_colour_only"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_colour_only"), &mut form.colour_only));
+                }
             }
-            if ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
-                press = Press::Clear;
+        }
+        // One row a picked loop, hole or face, in shop words; the pointer on a row lights just it.
+        let mut hover = None;
+        for (i, row) in form.shown.rows.iter().enumerate() {
+            let line = ui.scope(|ui| ui_kit::row(ui, &row.label, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))));
+            if line.inner.clicked() {
+                press = Press::Remove(i);
+            }
+            if ui.rect_contains_pointer(line.response.rect) {
+                hover = Some(i);
+            }
+        }
+        form.hover_row = hover;
+        if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
+            press = Press::Clear;
+        }
+        // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
+        if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
+            if !form.diameters.is_empty()
+                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| ui_kit::action_row(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
+            {
+                press = Press::SameDiameter;
+            }
+            let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
+                ui.scope(|ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from);
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to);
+                })
+                .response
+                .rect
+            });
+            form.hole_boxes = Some(boxes);
+            if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
+                press = Press::DiameterRange;
             }
         }
         if let Some(note) = &form.note {
@@ -983,88 +3363,586 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside").to_string(), tr!("ui.cam_op_side_inside").to_string(), tr!("ui.cam_op_side_on").to_string()];
-            let refs: Vec<&str> = sides.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &refs);
+            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
+            tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
+            tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
+            if form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
+                tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
+                });
+            }
         }
         StrategyChoice::Chamfer => {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width);
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset);
+            tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
+            if let Some(off) = chamfer_angle_off(&app.session.doc, form) {
+                ui_kit::status_line(ui, &off, ui_kit::StatusTone::Warning);
+            }
+            tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset));
         }
         StrategyChoice::Drill => {
             let cycles = [
-                tr!("ui.cam_op_cycle_drill").to_string(),
-                tr!("ui.cam_op_cycle_peck").to_string(),
-                tr!("ui.cam_op_cycle_chip_break").to_string(),
-                tr!("ui.cam_op_cycle_tap").to_string(),
-                tr!("ui.cam_op_cycle_bore").to_string(),
+                tr!("ui.cam_op_cycle_drill"),
+                tr!("ui.cam_op_cycle_peck"),
+                tr!("ui.cam_op_cycle_chip_break"),
+                tr!("ui.cam_op_cycle_tap"),
+                tr!("ui.cam_op_cycle_bore"),
             ];
-            let refs: Vec<&str> = cycles.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut form.cycle, &refs);
+            // Chamfer each hole's top edge (George, 2026-12-07): a pointed tool plunged to the
+            // depth that makes the chamfer the size asked; a tap can't, so it is not offered.
+            tip(ui, tr!("ui.cam_op_tip_hole_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_hole_chamfer"), &mut form.hole_chamfer));
+            if form.hole_chamfer {
+                let by = [tr!("ui.cam_op_hole_chamfer_by_width"), tr!("ui.cam_op_hole_chamfer_by_diameter")];
+                tip(ui, tr!("ui.cam_op_tip_hole_chamfer_by"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_hole_chamfer_by"), "cam_op_hole_chamfer_by", &mut form.hole_chamfer_by, &by)
+                });
+                let label = if form.hole_chamfer_by == 1 { tr!("ui.cam_op_hole_chamfer_diameter") } else { tr!("ui.cam_op_hole_chamfer_width") };
+                tip(ui, tr!("ui.cam_op_tip_hole_chamfer_size"), |ui| ui_kit::expr_row_positive(ui, label, &mut form.hole_chamfer_size));
+                if CYCLES.get(form.cycle) == Some(&"tap") {
+                    form.cycle = 0;
+                }
+            }
+            let shown: Vec<usize> = (0..cycles.len()).filter(|i| !(form.hole_chamfer && CYCLES.get(*i) == Some(&"tap"))).collect();
+            let labels: Vec<&str> = shown.iter().filter_map(|i| cycles.get(*i).map(|c| c.as_ref())).collect();
+            let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
+            tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut at, &labels));
+            form.cycle = shown.get(at).copied().unwrap_or(0);
             match CYCLES.get(form.cycle).copied() {
                 Some("peck" | "chip_break") => {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck);
+                    tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck));
                 }
                 Some("tap") => {
-                    ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid);
+                    tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid));
                 }
                 _ => {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell);
+                    tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell));
                 }
             }
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
+        StrategyChoice::ThreadMill => draw_thread(app, ui, form),
+        StrategyChoice::Bore => {
+            let on = [tr!("ui.cam_op_bore_holes"), tr!("ui.cam_op_bore_bosses")];
+            let mut side = usize::from(!form.internal);
+            tip(ui, tr!("ui.cam_op_tip_bore_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_bore_on"), "cam_op_bore_on", &mut side, &on));
+            form.internal = side == 0;
+            let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
+            tip(ui, tr!("ui.cam_op_tip_bore_direction"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_bore_direction", &mut form.bore_direction, &directions)
+            });
+            tip(ui, tr!("ui.cam_op_tip_bore_pitch"), |ui| {
+                ui_kit::hint_row_positive(ui, tr!("ui.cam_op_bore_pitch"), &mut form.bore_pitch, tr!("ui.cam_op_bore_pitch_auto"))
+            });
+            tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, ""));
+            tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
+        }
+        StrategyChoice::Trace => {
+            tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
+            tip(ui, tr!("ui.cam_op_tip_trace_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trace_chamfer"), &mut form.trace_chamfer));
+            if form.trace_chamfer {
+                tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width)
+                });
+            }
+        }
+        StrategyChoice::Probe => draw_probe(app, ui, &p, form),
+        StrategyChoice::Parallel => {
+            tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
+        }
+        StrategyChoice::SteepShallow => {
+            tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
+        }
         _ => {}
     }
 
-    if form.strategy.has_passes() {
-        ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom);
-        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown);
-        if form.strategy != StrategyChoice::Slot {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover);
-        }
-        ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock);
-        ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock);
-        ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp);
-        if form.ramp {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle);
-        }
-        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius);
+    // Cutter compensation (Paul, George 2026-12-06): computer on finishing walls; the control's
+    // choices come once the post writes them.
+    if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Pocket) {
+        tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer")));
     }
+
+    if form.strategy.has_passes() {
+        tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
+        if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
+            press = p;
+        }
+        tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Bottom) {
+            press = p;
+        }
+        match form.strategy {
+            StrategyChoice::Parallel | StrategyChoice::Bore => {}
+            // Blank or 0 cuts the contour in one pass at full depth (George, 2026-12-07).
+            StrategyChoice::Contour => {
+                tip(ui, tr!("ui.cam_op_tip_stepdown_contour"), |ui| {
+                    ui_kit::hint_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown, tr!("ui.cam_op_one_pass"))
+                });
+            }
+            StrategyChoice::SteepShallow => {
+                if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown)) {
+                    form.wall_cusp_typed = false;
+                }
+                let rho = round_end(doc, &p, form);
+                cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, Cusp::Walls);
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+            }
+        }
+        match form.strategy {
+            StrategyChoice::Slot => {}
+            StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
+                tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
+            }
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
+                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
+                    form.cusp_typed = false;
+                }
+                let rho = round_end(doc, &p, form);
+                cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, Cusp::Floors);
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
+            }
+        }
+        tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));
+        tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
+    }
+
+    // Speeds and feeds change on nearly every operation, so they stay out of the fold (George,
+    // 2026-12-07).
+    if form.strategy != StrategyChoice::Probe {
+        draw_feeds(app, ui, form);
+    }
+
+    // Everything else: heights, entry. Closed until opened.
+    ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
+        ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
+        if form.strategy == StrategyChoice::Probe {
+            tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
+            });
+        }
+        if form.strategy.has_passes() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
+            tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance));
+            tip(ui, tr!("ui.cam_op_tip_retract"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract));
+            tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp));
+            if form.ramp {
+                tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle));
+            }
+            tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius));
+        }
+        if form.strategy == StrategyChoice::Adaptive {
+            let bites = [tr!("ui.cam_op_heavy_bite_slow"), tr!("ui.cam_op_heavy_bite_even")];
+            tip(ui, tr!("ui.cam_op_tip_heavy_bite"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
+            });
+        }
+        if form.strategy == StrategyChoice::ThreadMill {
+            draw_thread_more(ui, form);
+        }
+        if form.strategy.is_3d() {
+            let more = draw_3d_more(ui, form);
+            if !matches!(more, Press::None) {
+                press = more;
+            }
+        }
+        if form.strategy == StrategyChoice::Engrave {
+            tip(ui, tr!("ui.cam_op_tip_engrave_clearance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_engrave_clearance"), &mut form.engrave_clearance)
+            });
+            tip(ui, tr!("ui.cam_op_tip_sharp_corners"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners));
+        }
+    });
     press
+}
+
+/// Speed, feeds and coolant: filled from the tool, so they sit in the fold.
+/// Which spacing a cusp row goes with.
+#[derive(Clone, Copy)]
+pub(crate) enum Cusp {
+    /// The stepover, measured flat: the ridge left on flat and shallow faces.
+    Floors,
+    /// The steep part's stepdown: the ridge left on a wall.
+    Walls,
+}
+
+/// The picked tool's round end grown by the radial stock to leave (mm), or `None` when it has
+/// none (a flat end, a square corner) or no tool is picked.
+fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f64> {
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0);
+    p.tool(&form.tool).and_then(|t| solidcraft_cam_library::cusp::round_end(t, stock))
+}
+
+/// The cusp height row under a 3D finishing spacing, linked both ways: typing the height sets
+/// the spacing that leaves it, typing the spacing shows the height it leaves. A tool with no
+/// round end leaves no cusp: the row says so and takes no typing.
+pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool, which: Cusp) {
+    let (label, help) = match which {
+        Cusp::Floors => (tr!("ui.cam_op_cusp"), tr!("ui.cam_op_tip_cusp")),
+        Cusp::Walls => (tr!("ui.cam_op_cusp_walls"), tr!("ui.cam_op_tip_cusp_walls")),
+    };
+    let Some(rho) = rho else {
+        *typed = false;
+        tip(ui, help, |ui| ui_kit::value_row(ui, label, tr!("ui.cam_op_cusp_none")));
+        return;
+    };
+    let read = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
+    if *typed {
+        if let Some(s) = read(cusp).and_then(|h| solidcraft_cam_library::cusp::spacing(rho, h)) {
+            *spacing = length_input::shown(doc, s);
+        }
+    } else {
+        *cusp = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s)).map(|h| length_input::shown(doc, h)).unwrap_or_default();
+    }
+    if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)) {
+        *typed = true;
+    }
+}
+
+fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let unit = length_input::unit(&app.session.doc).to_string();
+    tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
+    tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
+    tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    let coolants = [
+        tr!("ui.cam_op_coolant_off"),
+        tr!("ui.cam_op_coolant_flood"),
+        tr!("ui.cam_op_coolant_mist"),
+        tr!("ui.cam_op_coolant_through"),
+        tr!("ui.cam_op_coolant_air"),
+    ];
+    tip(ui, tr!("ui.cam_op_tip_coolant"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &coolants));
 }
 
 #[cfg(test)]
 #[path = "manufacture_operation_form_tests.rs"]
 mod tests;
 
+/// The thread mill's rows: a hole's or a shaft's thread, picked from the catalogue's series and
+/// sizes or typed (`1/2-13 UNC-2B`), else its pitch typed.
+fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let doc = &app.session.doc;
+    let sides = [tr!("ui.cam_op_thread_inside"), tr!("ui.cam_op_thread_outside")];
+    let mut side = usize::from(!form.internal);
+    tip(ui, tr!("ui.cam_op_tip_thread_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_thread_on"), "cam_op_thread_on", &mut side, &sides));
+    if side != usize::from(!form.internal) {
+        form.internal = side == 0;
+        form.thread_series = 0;
+    }
+    let series = thread_series(form.internal);
+    if !series.is_empty() {
+        let names: Vec<&str> = series.iter().map(|(_, n)| n.as_str()).collect();
+        form.thread_series = form.thread_series.min(series.len() - 1);
+        tip(ui, tr!("ui.cam_op_tip_thread_series"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_thread_series"), "cam_op_thread_series", &mut form.thread_series, &names)
+        });
+        if let Some((item, _)) = series.get(form.thread_series) {
+            let sizes = thread_sizes(*item, form.internal);
+            let mut labels: Vec<&str> = vec![tr!("ui.cam_op_thread_size_pick")];
+            labels.extend(sizes.iter().map(String::as_str));
+            let mut index = sizes.iter().position(|s| s == form.thread.trim()).map_or(0, |i| i + 1);
+            let before = index;
+            tip(ui, tr!("ui.cam_op_tip_thread_size"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_thread_size"), "cam_op_thread_size", &mut index, &labels)
+            });
+            if index != before
+                && let Some(size) = index.checked_sub(1).and_then(|i| sizes.get(i))
+            {
+                form.thread = size.clone();
+            }
+        }
+    }
+    tip(ui, tr!("ui.cam_op_tip_thread"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread"), &mut form.thread, tr!("ui.cam_op_thread_hint")));
+    match named_thread(&form.thread) {
+        Some(t) => {
+            let pitch = length_input::shown(doc, t.pitch);
+            tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_pitch"), &tr!("ui.cam_op_from_thread", value = &pitch)));
+            if !on_side(&t, form.internal) {
+                let why = if form.internal {
+                    tr!("ui.cam_op_thread_not_hole", thread = form.thread.trim())
+                } else {
+                    tr!("ui.cam_op_thread_not_shaft", thread = form.thread.trim())
+                };
+                ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
+            }
+        }
+        None => {
+            if !form.thread.trim().is_empty() {
+                ui_kit::status_line(ui, &tr!("ui.cam_op_thread_unread", thread = form.thread.trim()), ui_kit::StatusTone::Warning);
+            }
+            tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_pitch"), &mut form.pitch));
+        }
+    }
+}
+
+/// The work offset register as the control names it (`G55`, `G154 P3`).
+fn offset_name(offset: WorkOffset) -> String {
+    match offset {
+        WorkOffset::Standard { number } => format!("G{number}"),
+        WorkOffset::Extended { p } => format!("G154 P{p}"),
+    }
+}
+
+/// Whether a probe of this type can correct a tool's offset instead of the work offset: a bore
+/// or a boss only (`ProbeUpdate::check`).
+fn updates_tool(probe: ProbeKind) -> bool {
+    matches!(probe, ProbeKind::Bore | ProbeKind::Boss)
+}
+
+/// The probe's rows: what it measures, from the model or the stock box, the work offset it
+/// updates (the setup's own, shown, not chosen), the overtravel and the feed.
+fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
+    let kinds = [
+        tr!("ui.cam_op_probe_surface_z"),
+        tr!("ui.cam_op_probe_corner_external"),
+        tr!("ui.cam_op_probe_rect_boss"),
+        tr!("ui.cam_op_probe_web_x"),
+        tr!("ui.cam_op_probe_web_y"),
+        tr!("ui.cam_op_probe_angle_x"),
+        tr!("ui.cam_op_probe_surface_x"),
+        tr!("ui.cam_op_probe_surface_y"),
+        tr!("ui.cam_op_probe_bore"),
+        tr!("ui.cam_op_probe_angle_y"),
+        tr!("ui.cam_op_probe_boss"),
+        tr!("ui.cam_op_probe_pocket_x"),
+        tr!("ui.cam_op_probe_pocket_y"),
+        tr!("ui.cam_op_probe_rect_pocket"),
+        tr!("ui.cam_op_probe_corner_internal"),
+    ];
+    tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds)
+    });
+    if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
+        ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
+    }
+    tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
+    let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
+    // A bore or a boss can correct the tool that cut it instead (Post thread, 2026-12-08).
+    let tool_offset = PROBE_KINDS.get(form.probe_kind).is_some_and(|k| updates_tool(*k));
+    if tool_offset {
+        let updates = [tr!("ui.cam_op_probe_update_work"), tr!("ui.cam_op_probe_update_tool")];
+        tip(ui, tr!("ui.cam_op_tip_probe_update"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update"), "cam_op_probe_update", &mut form.probe_update, &updates)
+        });
+    }
+    if tool_offset && form.probe_update == 1 {
+        let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
+        let names: Vec<String> = cutters.iter().map(|t| format!("T{} {}", t.number, t.description)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if cutters.is_empty() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+        } else {
+            // The first cutting tool until one is chosen, so what is shown is what is saved.
+            let mut at = cutters.iter().position(|t| t.id == form.probe_update_tool).unwrap_or(0);
+            tip(ui, tr!("ui.cam_op_tip_probe_update_tool"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names)
+            });
+            if let Some(t) = cutters.get(at) {
+                form.probe_update_tool = t.id.clone();
+            }
+        }
+        tip(ui, tr!("ui.cam_op_tip_probe_null_band"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_null_band"), &mut form.probe_null_band));
+    } else {
+        tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    }
+    let unit = length_input::unit(&app.session.doc).to_string();
+    tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
+    tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
+        ui_kit::expr_row_positive(ui, &tr!("ui.cam_op_probe_feed_unit", unit = &unit), &mut form.probe_feed)
+    });
+}
+
+/// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool
+/// may go (the boundary) and the faces it treats its own way (surface groups), each group's faces
+/// picked in the view like the operation's.
+fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
+    let mut press = Press::None;
+    tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance));
+    if form.strategy != StrategyChoice::Adaptive3d {
+        let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
+        tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
+        });
+    }
+    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    if form.boundary_region.is_some() {
+        boundaries.push(tr!("ui.cam_op_boundary_region"));
+    }
+    let before = form.boundary;
+    tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, &boundaries)
+    });
+    if form.boundary != before && form.pick_into == PickInto::Boundary {
+        press = Press::PickInto(PickInto::Geometry);
+    }
+    if form.boundary == 1 {
+        let count = form.boundary_faces.len().to_string();
+        ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
+        if form.pick_into == PickInto::Boundary {
+            ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
+            if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
+                press = Press::PickInto(PickInto::Geometry);
+            }
+        } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
+            press = Press::PickInto(PickInto::Boundary);
+        }
+    }
+
+    let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
+    for (i, g) in form.groups.iter_mut().enumerate() {
+        let number = (i + 1).to_string();
+        let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
+        if ui_kit::row(ui, &title, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_group_remove"))).clicked() {
+            press = Press::RemoveGroup(i);
+        }
+        tip(ui, tr!("ui.cam_op_tip_group_role"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
+        });
+        match ROLES.get(g.role).copied() {
+            Some("cut") => {
+                tip(ui, tr!("ui.cam_op_tip_group_stock"), |ui| {
+                    ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut g.first);
+                    ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut g.second);
+                });
+            }
+            Some("ride") => {
+                tip(ui, tr!("ui.cam_op_tip_group_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_group_offset"), &mut g.first));
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_group_clearance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_group_clearance"), &mut g.first));
+            }
+        }
+        if form.pick_into == PickInto::Group(i) {
+            ui_kit::status_line(ui, tr!("ui.cam_op_picking_group"), ui_kit::StatusTone::Dim);
+            if ui_kit::action_row(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done")) {
+                press = Press::PickInto(PickInto::Geometry);
+            }
+        } else if ui_kit::action_row(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces")) {
+            press = Press::PickInto(PickInto::Group(i));
+        }
+    }
+    if tip(ui, tr!("ui.cam_op_tip_group_add"), |ui| ui_kit::action_row(ui, "cam_op_group_add", tr!("ui.cam_op_group_add"))) {
+        press = Press::AddGroup;
+    }
+    press
+}
+
+/// The thread mill's rarely changed rows, in the More fold. Empty boxes are left to the thread or
+/// the hole; a named thread gives its own hand and starts.
+fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let named = named_thread(&form.thread);
+    let auto = tr!("ui.cam_op_auto_hint");
+    match &named {
+        Some(t) => {
+            let hand = if t.left_hand { tr!("ui.cam_op_hand_left") } else { tr!("ui.cam_op_hand_right") };
+            tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_hand"), &tr!("ui.cam_op_from_thread", value = hand)));
+            let starts = t.starts.to_string();
+            tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_starts"), &tr!("ui.cam_op_from_thread", value = &starts)));
+        }
+        None => {
+            let hands = [tr!("ui.cam_op_hand_right"), tr!("ui.cam_op_hand_left")];
+            tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_hand"), "cam_op_hand", &mut form.hand, &hands));
+            tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_starts"), &mut form.starts, ""));
+        }
+    }
+    let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
+    tip(ui, tr!("ui.cam_op_tip_direction"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_direction", &mut form.direction, &directions)
+    });
+    tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
+    tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
+    tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
+    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
+}
+
+/// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.
+pub(crate) fn cannot_engrave(text: &str) -> Option<String> {
+    let mut bad: Vec<char> = text.chars().filter(|c| !solidcraft_cam_engrave::allowed(*c)).collect();
+    bad.sort_unstable();
+    bad.dedup();
+    (!bad.is_empty()).then(|| bad.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
+}
+
+/// The design's part number: its Part number property, else the file's name, else the design's.
+pub(crate) fn part_number(app: &SolveApp) -> Option<String> {
+    let doc = &app.session.doc;
+    let file = app.session.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).and_then(|s| s.to_str());
+    if let Some(n) = doc.metadata.part_number().map(str::trim).filter(|n| !n.is_empty()) {
+        return Some(n.to_string());
+    }
+    let name = file.or(Some(doc.name.as_str()).filter(|n| !n.trim().is_empty()))?;
+    Some(shop_part_number(name.trim()).to_string()).filter(|n| !n.is_empty())
+}
+
+/// The part number at the front of a model file named the way the shop's ERP files models,
+/// `<part>_<n>_<more>._3D_Model_Rev_<rev>` (`1234-567_1_1234567._3D_Model_Rev_A`): George
+/// wants the part number alone (2026-12-07). Any other name is kept whole.
+pub(crate) fn shop_part_number(name: &str) -> &str {
+    const MARKER: &str = "_3D_Model_Rev_";
+    let Some(at) = name.find(MARKER) else { return name };
+    let head = &name[..at];
+    // The part number ends at the first `_<digits>_`.
+    let bytes = head.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b != b'_' || i == 0 {
+            continue;
+        }
+        let digits = bytes[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && bytes.get(i + 1 + digits) == Some(&b'_') {
+            return head[..i].trim();
+        }
+    }
+    head.trim_end_matches('.').trim()
+}
+
 /// The engraving's rows: what to cut, where, and how big and deep.
 fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let what = [tr!("ui.cam_op_engrave_text"), tr!("ui.cam_op_engrave_serial")];
     let mut index = usize::from(form.serial);
-    ui_kit::choice_row(ui, tr!("ui.cam_op_engrave_what"), "cam_op_engrave_what", &mut index, &what);
+    tip(ui, tr!("ui.cam_op_tip_engrave_what"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_engrave_what"), "cam_op_engrave_what", &mut index, &what));
     form.serial = index == 1;
     if form.serial {
-        ui_kit::text_row(ui, tr!("ui.cam_op_digits"), &mut form.digits, "");
+        tip(ui, tr!("ui.cam_op_tip_digits"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_digits"), &mut form.digits, ""));
     } else {
-        ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"));
+        tip(ui, tr!("ui.cam_op_tip_engrave_text"), |ui| {
+            ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"))
+        });
+        // What the shop engraves most (George, 2026-12-07).
+        let number = part_number(app);
+        if let Some(number) = &number
+            && form.text.trim() != number
+            && tip(ui, tr!("ui.cam_op_tip_part_number"), |ui| ui_kit::action_row(ui, "cam_op_part_number", tr!("ui.cam_op_part_number")))
+        {
+            form.text = number.clone();
+        }
+        // Said as it is typed, not only at Save: the cycle has no letter for these.
+        if let Some(bad) = cannot_engrave(&form.text) {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_engrave_bad_chars", chars = &bad), ui_kit::StatusTone::Error);
+            if ui_kit::action_row(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars")) {
+                form.text.retain(solidcraft_cam_engrave::allowed);
+            }
+        }
     }
-    ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
-    ui_kit::expr_row(ui, tr!("ui.cam_op_start_y"), &mut form.start_y);
-    if form.geometry.is_empty() {
-        ui_kit::expr_row(ui, tr!("ui.cam_op_face_height"), &mut form.engrave_top);
-    } else {
-        ui_kit::value_row(ui, tr!("ui.cam_op_face_height"), &form.engrave_top);
-    }
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height);
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth);
-    ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle);
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_engrave_clearance"), &mut form.engrave_clearance);
-    ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners);
+    tip(ui, tr!("ui.cam_op_tip_start"), |ui| {
+        ui_kit::expr_row(ui, tr!("ui.cam_op_start_x"), &mut form.start_x);
+        ui_kit::expr_row(ui, tr!("ui.cam_op_start_y"), &mut form.start_y);
+    });
+    tip(ui, tr!("ui.cam_op_tip_face_height"), |ui| {
+        if form.geometry.is_empty() {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_face_height"), &mut form.engrave_top);
+        } else {
+            ui_kit::value_row(ui, tr!("ui.cam_op_face_height"), &form.engrave_top);
+        }
+    });
+    tip(ui, tr!("ui.cam_op_tip_letter_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height));
+    tip(ui, tr!("ui.cam_op_tip_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth));
+    tip(ui, tr!("ui.cam_op_tip_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle));
     if let Some(warning) = form.engrave_warning(&app.session.doc) {
         ui_kit::status_line(ui, &warning, ui_kit::StatusTone::Warning);
     }

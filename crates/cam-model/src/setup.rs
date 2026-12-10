@@ -502,7 +502,8 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Slot { passes: p, .. }
         | S::Bore { passes: p, .. }
         | S::Trace { passes: p, .. }
-        | S::Adaptive3d { passes: p, .. } => passes(p),
+        | S::Adaptive3d { passes: p, .. }
+        | S::SteepShallow3d { passes: p, .. } => passes(p),
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
                 *z -= d[2];

@@ -10,6 +10,7 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.engrave_height, d.engrave_depth, d.engrave_clearance, d.engrave_feed, d.engrave_plunge), (3.175, 0.127, 2.54, 381.0, 254.0));
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
+    assert_eq!(d.lead_radius_of_diameter, 0.25);
     assert!(d.problems().is_empty(), "{:?}", d.problems());
 }
 
@@ -39,6 +40,8 @@ fn values_outside_their_limits_are_never_written_or_seeded() {
         ShopDefaults { stock_round_to: -1.0, ..ShopDefaults::default() },
         ShopDefaults { tenon_height: 0.0, ..ShopDefaults::default() },
         ShopDefaults { parallels_height: 300.0, ..ShopDefaults::default() },
+        ShopDefaults { lead_radius_of_diameter: 0.01, ..ShopDefaults::default() },
+        ShopDefaults { lead_radius_of_diameter: 1.5, ..ShopDefaults::default() },
     ] {
         assert!(write(&bad).is_err(), "{bad:?}");
     }
