@@ -138,7 +138,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.clearance_above", "cam_clearance_above", |d| &mut d.clearance_above);
                     length_row(ui, app, "prefs.manufacture.retract_above", "cam_retract_above", |d| &mut d.retract_above);
-                    length_row(ui, app, "prefs.manufacture.lead_radius", "cam_lead_radius", |d| &mut d.lead_radius);
+                    percent_row(ui, app, "prefs.manufacture.lead_share", "cam_lead_share", |d| &mut d.lead_radius_of_diameter, 5.0..=100.0);
                     number_row(ui, app, "prefs.manufacture.ramp_angle", "cam_ramp_angle", |d| &mut d.ramp_angle, ("deg", 0.1..=90.0));
                 });
             });
@@ -261,6 +261,28 @@ fn feed_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field
 }
 
 /// A plain number with its unit (degrees, seconds) and the range the shop file allows.
+/// A share shown as a percent: `range` in percent, the value kept as a fraction.
+fn percent_row(
+    ui: &mut egui::Ui,
+    app: &mut SolveApp,
+    label: &str,
+    key: &str,
+    field: fn(&mut ShopDefaults) -> &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+) {
+    let tip = help(app, label);
+    let text = app.tr_by_id(label).to_string();
+    ui_kit::settings_row_help(ui, &text, &tip, |ui| {
+        let mut shown = *field(&mut app.prefs_window.cam_defaults.edit) * 100.0;
+        let response = ui_kit::settings_number(ui, &mut shown, range, 0.5);
+        if response.changed() && shown.is_finite() {
+            *field(&mut app.prefs_window.cam_defaults.edit) = shown / 100.0;
+        }
+        crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
+        ui_kit::text(ui, "%", ui_kit::Text::Inline);
+    });
+}
+
 fn number_row(
     ui: &mut egui::Ui,
     app: &mut SolveApp,
