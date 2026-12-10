@@ -34,7 +34,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -278,4 +278,126 @@ fn a_library_saved_by_another_pc_meanwhile_is_not_overwritten() {
     // Read again, the save goes through.
     let read = super::read_library("test", &path(&dir), true).unwrap();
     super::write_library("test", &path(&dir), &read, &mine).unwrap();
+}
+
+/// George (2026-12-07): "sometimes a part of the fixture is the zero ... the fixed jaw face the
+/// vise surface and the center". A vise's named places pin zero, a wider stock that moves the
+/// vise's middle is reported and moves nothing, and a vise taken out leaves the picks unresolved.
+#[test]
+fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    let seat = [0.0, 0.0, 50.0];
+    def["datums"] = json!([
+        {"id": "fixed-jaw", "name": "Fixed jaw face", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 1, 0]}},
+        {"id": "bed", "name": "Vise bed (under the parallels)", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}},
+        {"id": "center", "name": "Center of the jaws", "kind": "plane", "frame": {"origin": seat, "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}},
+        {"id": "moving-jaw", "name": "Moving jaw face", "kind": "plane", "frame": {"origin": [0, 50, 50], "x_axis": [1, 0, 0], "z_axis": [0, 1, 0]}, "moves_with_jaw": true},
+    ]);
+    // The vise has its own id in the setup: the picks name that, not the library entry.
+    let use_ = json!({"id": "vise-2", "def": def, "config": {}});
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    let picks = json!([datum("fixed-jaw"), datum("bed"), datum("center")]);
+    let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]});
+    let made = run(&mut s, "cam.setup.create", json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    let id = made["setup"].clone();
+    let origin = |s: &Session| s.doc.manufacture.setups[0].wcs.origin;
+    // The vise closes on the stock: its fixed jaw on the stock's y = 0 side, its bed at the
+    // stock's bottom (full grip), its middle at the stock's middle along X.
+    let o = origin(&s);
+    assert!((o[0] - 30.0).abs() < 1e-9 && o[1].abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{o:?}");
+    assert_eq!(check_setup(&s, &s.doc.manufacture.setups[0]), ZeroCheck::Holds);
+    // The moving jaw's face rides the opening: closed on the 50 mm stock it is at y = 50.
+    let moving = json!([datum("moving-jaw"), datum("bed"), datum("center")]);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": moving}}}));
+    let o = origin(&s);
+    assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - 50.0).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{o:?}");
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    let stored = origin(&s);
+
+    // A stock 20 mm longer on one side: the vise's middle follows the stock, so the picks now
+    // solve 10 mm away. The stored zero does not move; the check reports it.
+    let mut longer = s.doc.manufacture.setups[0].clone();
+    let solidcraft_doc::manufacture::model::Stock::Box { min, .. } = &mut longer.stock else { panic!() };
+    min[0] -= 20.0;
+    assert!(matches!(check_setup(&s, &longer), ZeroCheck::Moved { by } if (by - 10.0).abs() < 1e-9), "{:?}", check_setup(&s, &longer));
+    assert_eq!(origin(&s), stored);
+    // The vise taken out of the setup: the picks no longer resolve, and never land on another
+    // fixture.
+    let mut bare = s.doc.manufacture.setups[0].clone();
+    bare.workholding.clear();
+    assert!(matches!(check_setup(&s, &bare), ZeroCheck::Unresolved(why) if why.contains("no longer in this setup")));
+    let mut other = s.doc.manufacture.setups[0].clone();
+    other.workholding[0].id = "vise-3".into();
+    assert!(matches!(check_setup(&s, &other), ZeroCheck::Unresolved(why) if why.contains("no longer in this setup")));
+    // A plate added ahead of the vise in the list, then taken out again: the picks name the
+    // vise by its own id, so they keep giving the same zero through both.
+    let mut plate = vise();
+    plate.id = "plate".into();
+    plate.kind = FixtureKind::Custom;
+    plate.model.sha256 = hash_of(b"plate model");
+    (plate.seat, plate.slide, plate.min_grip) = (None, None, None);
+    plate.parts.truncate(1);
+    let at = Frame { origin: [200.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let vise_use = s.doc.manufacture.setups[0].workholding[0].clone();
+    let plate_use =
+        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at) };
+    for order in [vec![plate_use.clone(), vise_use.clone()], vec![vise_use.clone(), plate_use.clone()], vec![vise_use.clone()]] {
+        run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": order}));
+        assert_eq!(
+            check_setup(&s, &s.doc.manufacture.setups[0]),
+            ZeroCheck::Holds,
+            "{:?}",
+            s.doc.manufacture.setups[0].workholding.iter().map(|u| u.use_id().to_string()).collect::<Vec<_>>()
+        );
+        assert_eq!(origin(&s), stored);
+    }
+    // A datum the fixture no longer has, and a face picked on the fixture's model (not read yet).
+    for (pick, says) in [
+        (datum("jaw-top"), "has no datum"),
+        (json!({"on": "fixture", "fixture": "vise-2", "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}), "named places"),
+    ] {
+        let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [pick]}}})).unwrap_err();
+        assert!(e.to_string().contains(says), "{e}");
+    }
+    assert_eq!(origin(&s), stored);
+}
+
+/// George (2026-12-09): self-centering vises. Both jaws move half the change in opening each, so
+/// a zero on the fixed jaw's face follows that jaw, one on the moving jaw's face follows that
+/// one, and one on the middle line between them stays with the stock's middle.
+#[test]
+fn a_zero_on_a_centering_vises_jaws_follows_each_jaw() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    def["slide"]["centering"] = json!(true);
+    // A centering vise's seat is on the middle line: the jaw faces are 25 mm either side of it
+    // as the model is drawn (50 mm open).
+    let seat = [0.0, 0.0, 50.0];
+    let plane = |id: &str, origin: [f64; 3], z: [f64; 3]| json!({"id": id, "name": id, "kind": "plane", "frame": {"origin": origin, "x_axis": if z[0] == 0.0 { [1, 0, 0] } else { [0, 1, 0] }, "z_axis": z}});
+    let mut fixed = plane("fixed-jaw", [0.0, -25.0, 50.0], [0.0, 1.0, 0.0]);
+    fixed["on_fixed_jaw"] = json!(true);
+    let mut moving = plane("moving-jaw", [0.0, 25.0, 50.0], [0.0, 1.0, 0.0]);
+    moving["moves_with_jaw"] = json!(true);
+    def["datums"] = json!([fixed, moving, plane("middle", seat, [0.0, 1.0, 0.0]), plane("bed", seat, [0.0, 0.0, 1.0]), plane("center", seat, [1.0, 0.0, 0.0])]);
+    let use_ = json!({"id": "vise-2", "def": def, "config": {}});
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    // A 70 mm stock: the jaws open 20 mm past the drawing, 10 mm each.
+    let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 70, 0]});
+    let made = run(&mut s, "cam.setup.create", json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": [datum("middle"), datum("bed"), datum("center")]}}}));
+    let id = made["setup"].clone();
+    let origin = |s: &Session| s.doc.manufacture.setups[0].wcs.origin;
+    // The middle line stays with the stock's middle.
+    let o = origin(&s);
+    assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - 35.0).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "middle: {o:?}");
+    for (jaw, y) in [("fixed-jaw", 0.0), ("moving-jaw", 70.0)] {
+        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [datum(jaw), datum("bed"), datum("center")]}}}));
+        let o = origin(&s);
+        assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - y).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{jaw}: {o:?}");
+    }
 }

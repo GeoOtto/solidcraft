@@ -2,7 +2,7 @@
 
 use solidcraft_cam_fixture::{PlaceError, Placement, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
     QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
 };
 
@@ -32,8 +32,8 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0 }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None }],
+        slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: false }),
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default() }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
@@ -80,7 +80,7 @@ fn dovetail() -> FixtureDef {
             FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
             FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: Y, model_opening: 20.0, open_max: 40.0 }),
+        slide: Some(Slide { axis: Y, model_opening: 20.0, open_max: 40.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat { frame: f([0.0, 0.0, 20.0], X, Z), jaw_height: 4.0, jaw_width: None }),
         mounts: vec![],
@@ -93,7 +93,7 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
+    FixtureConfig { name: String::new(), jaw_set: None, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
@@ -218,6 +218,60 @@ fn a_dovetail_fixture_grips_the_tenon_at_its_top() {
 }
 
 #[test]
+fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
+    // George (2026-12-09): with dovetail stock, the step is what it sits on. A grip or parallels
+    // typed (they are for plain jaws) don't move it, and the grip is the tenon.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, Some(1.5)))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    let mut on_parallels = config(QuarterTurn::R0, None);
+    on_parallels.parallels = Some(Parallels { height: 2.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None });
+    let p = place(&[uses(dovetail(), on_parallels)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert!(p.parallels.is_empty());
+    // Said, as a plain line: the parallels typed were left out.
+    assert!(p.findings.contains(&SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }), "{:?}", p.findings);
+    assert!(!SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }.is_red());
+    // Parallels taller than the jaws, or a grip typed beside them, never stop the placement: the
+    // stock is on its step and the plain line says the parallels were left out.
+    let mut tall = config(QuarterTurn::R0, Some(1.0));
+    tall.parallels = Some(Parallels { height: 10.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None });
+    let p = place(&[uses(dovetail(), tall)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert!(p.findings.contains(&SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }), "{:?}", p.findings);
+    // A tenon shorter than the jaws still has its step on the jaws' top (named as not matching):
+    // the stock 1 mm lower than a 4 mm tenon's.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
+    assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. })), "{:?}", p.findings);
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -51.0], X);
+    // A tenon taller than the jaws (6 in 4 mm jaws) stands on their floor, never inside the
+    // fixture: the stock's bottom (-30) on the floor, the step 2 mm above the jaws, said.
+    let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 6.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    assert!(
+        p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { reason, .. } if reason.contains("0.0787\" above"))),
+        "{:?}",
+        p.findings
+    );
+}
+
+#[test]
+fn dovetail_stock_in_plain_jaws_is_held_by_its_tenon_on_its_step() {
+    // The vise's dovetail jaws are not in the library: the plain jaws close on the tenon's far
+    // face (its widest) and the step sits on their top, never the whole blank deep in the jaws.
+    let mut v = vise();
+    v.min_grip = None;
+    let t = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X };
+    let p = place(&[uses(v, config(QuarterTurn::R0, Some(25.0)))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert!((p.fixtures[0].opening.unwrap() - t.far_width()).abs() < EPS, "{:?}", p.fixtures[0].opening);
+    assert_eq!(p.fixtures[0].grip, Some(4.0));
+    // The step (-30 + 4) on the jaws' top (40 above their floor, which is 50 up the model).
+    let z = p.fixtures[0].frame.origin[2];
+    assert!((z - (-30.0 + 4.0 - 40.0 - 50.0)).abs() < EPS, "{z}");
+}
+
+#[test]
 fn a_tenon_that_does_not_match_the_fixture_is_named() {
     let reasons = |s: Stock, turn| -> Vec<String> {
         place(&[uses(dovetail(), config(turn, None))], &s, None)
@@ -304,7 +358,7 @@ fn hostile_values_never_panic() {
     for &v in &bad {
         let mut d = vise();
         d.seat = Some(Seat { frame: f([v, 0.0, v], [v, 0.0, 0.0], Z), jaw_height: v, jaw_width: None });
-        d.slide = Some(Slide { axis: [0.0, v, 0.0], model_opening: v, open_max: v });
+        d.slide = Some(Slide { axis: [0.0, v, 0.0], model_opening: v, open_max: v, centering: false });
         d.min_grip = Some(v);
         let mut c = config(QuarterTurn::R90, Some(v));
         c.opening = Opening::Value { mm: v };
@@ -399,4 +453,285 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
         par.length = Some(f64::NAN);
     }
     assert!(place(&[uses(v, c)], &short, None).is_err());
+}
+
+fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
+    FixtureUse { id: id.into(), def, config, at }
+}
+
+#[test]
+fn three_of_one_vise_stand_in_a_setup_each_by_its_own_id() {
+    // The job sits in the first; the second and third stand idle on the table 200 and 400 mm
+    // along X, the third with its jaws set to 120 mm.
+    let idle = |x: f64| Some(f([x, 0.0, -100.0], X, Z));
+    let wide = FixtureConfig { opening: Opening::Value { mm: 120.0 }, ..config(QuarterTurn::R0, None) };
+    let three = [
+        used_as("vise", vise(), config(QuarterTurn::R0, Some(20.0)), None),
+        used_as("vise-2", vise(), config(QuarterTurn::R0, None), idle(240.0)),
+        used_as("vise-3", vise(), wide, idle(440.0)),
+    ];
+    let p = place(&three, &stock(), None).unwrap();
+    assert_eq!(p.fixtures.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    // The first is where one vise alone would be.
+    let alone = place(&three[..1], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0], alone.fixtures[0]);
+    // The idle ones stand where their place says, hold nothing, and are drawn as the model is
+    // (50 mm open) unless an opening is given.
+    assert_frame(&p.fixtures[1].frame, [240.0, 0.0, -100.0], X);
+    assert_eq!((p.fixtures[1].opening, p.fixtures[1].grip), (Some(50.0), None));
+    assert_frame(&p.fixtures[2].frame, [440.0, 0.0, -100.0], X);
+    assert_eq!((p.fixtures[2].opening, p.fixtures[2].grip), (Some(120.0), None));
+    let of =
+        |id: &str, name: &str| p.bodies.iter().find(|b| b.fixture == id && b.body == name).map(|b| b.frame).unwrap_or_else(|| panic!("{id} {name}"));
+    assert_frame(&of("vise-2", "Moving"), [240.0, 0.0, -100.0], X);
+    assert_frame(&of("vise-3", "Fixed"), [440.0, 0.0, -100.0], X);
+    assert_frame(&of("vise-3", "Moving"), [440.0, 70.0, -100.0], X);
+    assert_eq!(p.bodies.iter().filter(|b| b.body == "Body").count(), 3, "every vise's bodies are placed, to draw and to check");
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+
+    // The second without a place of its own would hold the same stock: it is named, not stacked
+    // in silence, and a finding of its own names it too.
+    let mut stacked = three.clone();
+    stacked[1].at = None;
+    stacked[1].config.grip = Some(1.0);
+    let p = place(&stacked, &stock(), None).unwrap();
+    assert!(p.findings.contains(&SetupFinding::StockHeldTwice { fixture: "vise-2".into(), first: "vise".into() }), "{:?}", p.findings);
+    assert!(p.findings.contains(&SetupFinding::GripTooShallow { fixture: "vise-2".into(), grip: 1.0, min: 5.0 }), "{:?}", p.findings);
+    assert!(!p.findings.iter().any(|x| matches!(x, SetupFinding::GripTooShallow { fixture, .. } if fixture != "vise-2")));
+
+    // Two uses with one id are refused; a use with no id is known by its fixture's.
+    let mut doubled = three.clone();
+    doubled[2].id = "vise-2".into();
+    assert!(place(&doubled, &stock(), None).unwrap_err().0.contains("`vise-2` is in the workholding twice"));
+    let mut old = three.clone();
+    old[1].id = String::new();
+    assert!(place(&old, &stock(), None).unwrap_err().0.contains("`vise` is in the workholding twice"));
+}
+
+#[test]
+fn what_a_fixture_stands_on_is_named_by_its_use() {
+    // Two of one plate: the vise stands on the second, which follows it; the first stands where
+    // its place says.
+    let on_second =
+        FixtureConfig { on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, Some(20.0)) };
+    let set = [
+        used_as("plate", plate(), config(QuarterTurn::R0, None), Some(f([500.0, 0.0, -200.0], X, Z))),
+        used_as("plate-2", plate(), config(QuarterTurn::R0, None), None),
+        used_as("vise", vise(), on_second.clone(), None),
+    ];
+    let p = place(&set, &stock(), None).unwrap();
+    let one =
+        place(&[used_as("plate-2", plate(), config(QuarterTurn::R0, None), None), used_as("vise", vise(), on_second, None)], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[1].frame, one.fixtures[0].frame, "the second plate is under the vise");
+    assert_frame(&p.fixtures[0].frame, [500.0, 0.0, -200.0], X);
+    // An idle vise on a plate carries the plate with it.
+    let idle = [
+        used_as("plate", plate(), config(QuarterTurn::R0, None), None),
+        used_as(
+            "vise",
+            vise(),
+            FixtureConfig { on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, None) },
+            Some(f([300.0, 0.0, -100.0], X, Z)),
+        ),
+    ];
+    let p = place(&idle, &stock(), None).unwrap();
+    assert_frame(&p.fixtures[1].frame, [300.0, 0.0, -100.0], X);
+    assert!(p.fixtures[0].frame.origin[0] > 100.0, "the plate went with the idle vise: {:?}", p.fixtures[0].frame);
+}
+
+#[test]
+fn another_use_of_a_fixture_gets_the_next_id_never_one_given_before() {
+    let next_use_id = FixtureUse::next_id;
+    assert_eq!(next_use_id("kurt", &[]), "kurt");
+    assert_eq!(next_use_id("kurt", &["plate", "kurt-dx"]), "kurt");
+    assert_eq!(next_use_id("kurt", &["kurt"]), "kurt-2");
+    // The second was taken out: the next is still the fourth.
+    assert_eq!(next_use_id("kurt", &["kurt", "kurt-3"]), "kurt-4");
+    assert_eq!(next_use_id("kurt", &["kurt-2"]), "kurt-3");
+    assert_eq!(next_use_id("kurt", &["kurt-x", "kurt-1", "kurt-02x"]), "kurt");
+}
+
+/// The test vise made to center itself: its seat on the middle line between the jaws.
+fn centering_vise() -> FixtureDef {
+    let mut v = vise();
+    v.slide = Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: true });
+    v
+}
+
+#[test]
+fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
+    // To the stock's 60 mm: the seat is on the stock's middle line (y 30), 10 mm wider than drawn,
+    // so each jaw moves 5 mm out; the fixed jaw against the slide.
+    let p = place(&[uses(centering_vise(), config(QuarterTurn::R0, Some(20.0)))], &stock(), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 30.0, -100.0], X);
+    assert_eq!(p.fixtures[0].opening, Some(60.0));
+    assert_frame(body(&p, "Body"), [40.0, 30.0, -100.0], X);
+    assert_frame(body(&p, "Fixed"), [40.0, 25.0, -100.0], X);
+    assert_frame(body(&p, "Moving"), [40.0, 35.0, -100.0], X);
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+    // Opened to 100 mm with a jaw set and parallels: 25 mm out each, the set's bodies with their
+    // jaws, the stock still centered, the parallels against each jaw face (y -20 and 80).
+    let mut c = with_parallels(QuarterTurn::R0, 20.0, 5.0, 5.0);
+    c.jaw_set = Some("soft".into());
+    c.opening = Opening::Value { mm: 100.0 };
+    let q = place(&[uses(centering_vise(), c)], &stock(), None).unwrap();
+    assert_frame(&q.fixtures[0].frame, [40.0, 30.0, -100.0], X);
+    assert_frame(body(&q, "Fixed"), [40.0, 5.0, -100.0], X);
+    assert_frame(body(&q, "SoftFixed"), [40.0, 5.0, -100.0], X);
+    assert_frame(body(&q, "Moving"), [40.0, 55.0, -100.0], X);
+    assert_frame(body(&q, "SoftMoving"), [40.0, 55.0, -100.0], X);
+    assert!(near(q.parallels[0].min, [0.0, -20.0, -50.0]) && near(q.parallels[0].max, [80.0, -15.0, -30.0]), "{:?}", q.parallels);
+    assert!(near(q.parallels[1].min, [0.0, 75.0, -50.0]) && near(q.parallels[1].max, [80.0, 80.0, -30.0]), "{:?}", q.parallels);
+    // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
+    let mut c = config(QuarterTurn::R0, None);
+    c.opening = Opening::Value { mm: 100.0 };
+    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)) };
+    let r = place(&[idle], &stock(), None).unwrap();
+    assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
+    assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
+    assert_frame(body(&r, "Moving"), [0.0, 25.0, 0.0], X);
+}
+
+/// The test vise with dovetail jaws (4 mm at 20°, their floor 46 mm up) and gripper jaws (6 mm
+/// bite, their floor 45 mm up), no least grip.
+fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
+    let mut v = vise();
+    v.min_grip = None;
+    let rule = DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 };
+    v.jaw_sets.push(JawSet {
+        name: "dt".into(),
+        fixed_bodies: vec!["DtFixed".into()],
+        moving_bodies: vec!["DtMoving".into()],
+        seat: dt_seat.then(|| Seat { frame: f([0.0, 0.0, 46.0], X, Z), jaw_height: 4.0, jaw_width: None }),
+        grips: JawGrip::Dovetail { rule },
+    });
+    v.jaw_sets.push(JawSet {
+        name: "gripper".into(),
+        fixed_bodies: vec!["GripFixed".into()],
+        moving_bodies: vec!["GripMoving".into()],
+        seat: Some(Seat { frame: f([0.0, 0.0, 45.0], X, Z), jaw_height: 6.0, jaw_width: None }),
+        grips: JawGrip::Gripper,
+    });
+    v
+}
+
+#[test]
+fn dovetail_stock_fits_the_dovetail_jaws_by_itself_and_sits_on_their_seat() {
+    let p = place(&[uses(vise_with_jaws(true), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_eq!(p.findings, vec![SetupFinding::JawSetPicked { fixture: "vise".into(), set: "dt".into() }]);
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("dt"));
+    // The tenon (centered across Y at 30, 12.7 wide) meets the fixed jaw at y 23.65; the stock's
+    // bottom on the dovetail jaws' floor, 46 mm up the model.
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -76.0], X);
+    assert!((p.fixtures[0].opening.unwrap() - 12.7).abs() < EPS);
+    assert_frame(body(&p, "DtFixed"), [40.0, 23.65, -76.0], X);
+    assert_frame(body(&p, "DtMoving"), [40.0, 23.65 - 37.3, -76.0], X);
+    assert!(p.bodies.iter().all(|b| !b.body.starts_with("Grip") && !b.body.starts_with("Soft")));
+    // A tenon the dovetail jaws don't take is named as for a dovetail fixture.
+    let q = place(&[uses(vise_with_jaws(true), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
+    assert!(q.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. })), "{:?}", q.findings);
+    // On a centering vise the tenon is held on the middle line.
+    let mut c = vise_with_jaws(true);
+    c.slide = Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: true });
+    let r = place(&[uses(c, config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&r.fixtures[0].frame, [40.0, 30.0, -76.0], X);
+    assert_frame(body(&r, "DtFixed"), [40.0, 30.0 + 18.65, -76.0], X);
+    assert_frame(body(&r, "DtMoving"), [40.0, 30.0 - 18.65, -76.0], X);
+}
+
+#[test]
+fn square_stock_in_gripper_mode_fits_the_gripper_jaws_and_sits_on_their_seat() {
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let p = place(&[uses(vise_with_jaws(true), c)], &stock(), None).unwrap();
+    assert_eq!(p.findings, vec![SetupFinding::JawSetPicked { fixture: "vise".into(), set: "gripper".into() }]);
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("gripper"));
+    assert_eq!(p.fixtures[0].grip, Some(6.0));
+    // The stock's bottom (-30) on the gripper jaws' floor, 45 mm up the model.
+    assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -75.0], X);
+    assert_frame(body(&p, "GripMoving"), [40.0, 10.0, -75.0], X);
+}
+
+#[test]
+fn jaws_wanted_but_missing_or_without_a_seat_leave_the_plain_jaws_and_say_so() {
+    let plain = place(&[uses(vise(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let p = place(&[uses(vise(), c)], &stock(), None).unwrap();
+    assert_eq!(p.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "gripper".into(), why: String::new() }]);
+    assert_eq!(p.fixtures, plain.fixtures);
+    assert_eq!(p.bodies, plain.bodies);
+    // Dovetail jaws with no seat of their own: their bite is never guessed.
+    let tenon = dovetail_stock(12.7, 4.0, 20.0, StockAxis::X);
+    let q = place(&[uses(vise_with_jaws(false), config(QuarterTurn::R0, None))], &tenon, None).unwrap();
+    assert_eq!(q.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into(), why: "the dt jaws have no seat set".into() }]);
+    assert_eq!(q.fixtures[0].jaw_set, None);
+    // The plain jaws hold the tenon by its far face (15.61 wide, centred on y 30), the step
+    // (-30 + 4) on their top (40 above their floor, 50 up the model).
+    let far = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X }.far_width();
+    assert_frame(&q.fixtures[0].frame, [40.0, 30.0 - far / 2.0, -116.0], X);
+}
+
+#[test]
+fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    c.jaw_set = Some("soft".into());
+    let p = place(&[uses(vise_with_jaws(true), c)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("soft"));
+    // A vise standing idle on the table picks nothing.
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)) };
+    let q = place(&[idle], &stock(), None).unwrap();
+    assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
+}
+
+#[test]
+fn a_seat_outside_the_jaws_band_is_never_used() {
+    // A gripper set whose bite is 0, or not a number: the stock would float on the jaws' top or
+    // sink below their floor. The plain jaws stay, and the finding says why.
+    for h in [0.0, -6.0, f64::NAN] {
+        let mut v = vise_with_jaws(true);
+        if let Some(seat) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper").and_then(|s| s.seat.as_mut()) {
+            seat.jaw_height = h;
+        }
+        let mut c = config(QuarterTurn::R0, None);
+        c.gripper = true;
+        let p = place(&[uses(v, c)], &stock(), None).unwrap();
+        assert!(
+            matches!(&p.findings[..], [SetupFinding::JawSetMissing { wanted, why, .. }] if wanted == "gripper" && why.contains("jaw height")),
+            "{h}: {:?}",
+            p.findings
+        );
+        assert_eq!(p.fixtures[0].jaw_set, None);
+    }
+    // A picked set holds the stock at its own whole bite: the grip and parallels typed for the
+    // plain jaws are not used (they would not fit 6 mm jaws).
+    let mut c = with_parallels(QuarterTurn::R0, 20.0, 5.0, 5.0);
+    c.gripper = true;
+    let p = place(&[uses(vise_with_jaws(true), c)], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0].grip, Some(6.0));
+    assert!(p.parallels.is_empty());
+    assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -75.0], X);
+}
+
+#[test]
+fn a_typed_opening_that_does_not_hold_the_stock_is_said() {
+    // The stock is 60 mm across the jaws. On a centering vise and on a plain one: 40 mm puts the
+    // jaws inside it, 100 mm grips nothing; 60.05 mm is within the clamp margin.
+    for def in [centering_vise(), vise()] {
+        for (mm, said) in [(40.0, true), (100.0, true), (60.05, false), (60.0, false)] {
+            let mut c = config(QuarterTurn::R0, Some(20.0));
+            c.opening = Opening::Value { mm };
+            let p = place(&[uses(def.clone(), c)], &stock(), None).unwrap();
+            let want = SetupFinding::OpeningNotOnStock { fixture: "vise".into(), opening: mm, stock: 60.0 };
+            assert_eq!(p.findings.contains(&want), said, "{mm}: {:?}", p.findings);
+            assert_eq!(p.findings.iter().any(SetupFinding::is_red), said);
+        }
+    }
+    // Opened to the stock (the default) says nothing.
+    let p = place(&[uses(centering_vise(), config(QuarterTurn::R0, Some(20.0)))], &stock(), None).unwrap();
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
 }

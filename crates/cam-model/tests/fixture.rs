@@ -1,7 +1,7 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
     QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
@@ -15,6 +15,7 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         stock,
         fixture_bodies: vec![],
         zero_from: None,
+        made_by: None,
         workholding,
         findings: vec![],
         stock_rule: None,
@@ -40,8 +41,8 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0 }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None }],
+        slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0, centering: false }),
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default() }],
         seat: Some(seat),
         mounts: vec![Frame::IDENTITY],
         stations: vec![],
@@ -50,6 +51,7 @@ fn vise() -> FixtureDef {
         configs: vec![FixtureConfig {
             name: "soft, 90".into(),
             jaw_set: Some("soft".into()),
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: QuarterTurn::R90,
@@ -104,6 +106,7 @@ fn workholding_and_a_tenon_round_trip() {
                 config: FixtureConfig {
                     name: String::new(),
                     jaw_set: None,
+                    gripper: false,
                     opening: Opening::Value { mm: 0.0 },
                     grip: None,
                     turn: QuarterTurn::R0,
@@ -130,6 +133,7 @@ fn a_config_with_only_a_name_takes_the_defaults() {
         FixtureConfig {
             name: "plain".into(),
             jaw_set: None,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: QuarterTurn::R0,
@@ -345,4 +349,158 @@ fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions(
     let second = FixtureUse { id: "vise-2".into(), ..read };
     assert_eq!(second.use_id(), "vise-2");
     assert_eq!(serde_json::from_str::<FixtureUse>(&serde_json::to_string(&second).unwrap()).unwrap(), second);
+}
+
+#[test]
+fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_is_gone() {
+    let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let def = vise();
+    let config = def.configs[0].clone();
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None };
+    let mut s = setup(stock, vec![one.clone()]);
+    let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
+    s.findings = vec![twice.clone()];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(&format!(r#"{{"kind":"fixture_twice_in_template","fixture":"{}"}}"#, def.id)), "{out}");
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![twice.clone()], "the first alone is what the template left");
+    // A second of the same fixture added: settled.
+    let mut two = s.clone();
+    two.workholding.push(FixtureUse { id: format!("{}-2", def.id), ..one.clone() });
+    two.clear_settled_findings();
+    assert!(two.findings.is_empty());
+    // The fixture taken out: settled.
+    s.workholding.clear();
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
+}
+
+#[test]
+fn a_frame_turned_keeps_its_z_and_turns_its_x_a_quarter_at_a_time() {
+    let f = Frame { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let at = [10.0, 20.0, -5.0];
+    assert_eq!(f.turned(at, QuarterTurn::R0), Frame { origin: at, ..f });
+    assert_eq!(f.turned(at, QuarterTurn::R90).x_axis, [0.0, 1.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R180).x_axis, [-1.0, 0.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R270).x_axis, [0.0, -1.0, 0.0]);
+    // About a Z along the design's -Y (a setup on its side): X to -Z... Z x X = (0,-1,0) x (1,0,0) = (0,0,1).
+    let side = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, -1.0, 0.0] };
+    let t = side.turned([0.0; 3], QuarterTurn::R90);
+    assert_eq!((t.x_axis, t.z_axis), ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]));
+}
+
+#[test]
+fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
+    // Written at their defaults, the centering, gripper and jaw-set grip fields are left out, so a
+    // setup saved before them reads and writes back exactly as it was.
+    let old = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse {
+        id: String::new(),
+        def: vise(),
+        config: vise().configs[0].clone(),
+        at: None,
+    }]);
+    let text = serde_json::to_string(&old).unwrap();
+    for key in ["centering", "gripper", "grips"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+    let read: Setup = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+
+    let mut def = vise();
+    def.slide = Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 100.0, centering: true });
+    def.jaw_sets.push(JawSet {
+        name: "dt".into(),
+        fixed_bodies: vec!["DtA".into()],
+        moving_bodies: vec!["DtB".into()],
+        seat: def.seat,
+        grips: JawGrip::Dovetail { rule: DovetailRule { angle: 20f64.to_radians(), height: 2.032, width_min: 10.0, width_max: 60.0 } },
+    });
+    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper });
+    let mut config = def.configs[0].clone();
+    config.gripper = true;
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None }]);
+    let text = serde_json::to_string(&new).unwrap();
+    assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
+    assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), new);
+    let picked = SetupFinding::JawSetPicked { fixture: "vise-6".into(), set: "dt".into() };
+    let missing = SetupFinding::JawSetMissing { fixture: "vise-6".into(), wanted: "gripper".into(), why: String::new() };
+    let loose = SetupFinding::OpeningNotOnStock { fixture: "vise-6".into(), opening: 80.0, stock: 60.0 };
+    assert!(!picked.is_red() && missing.is_red() && loose.is_red() && SetupFinding::Other.is_red());
+    assert!(!serde_json::to_string(&missing).unwrap().contains("why"));
+    for f in [picked, missing, loose] {
+        assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+    }
+}
+
+#[test]
+fn a_tenons_far_face_is_its_root_widened_by_both_flanks() {
+    let t = solidcraft_cam_model::Tenon { width: 10.0, height: 2.0, angle: std::f64::consts::FRAC_PI_4, along: solidcraft_cam_model::StockAxis::X };
+    assert!((t.far_width() - 14.0).abs() < 1e-9);
+    let straight = solidcraft_cam_model::Tenon { angle: 0.0, ..t };
+    assert_eq!(straight.far_width(), 10.0);
+}
+
+fn dovetail_flanks(tenon: Tenon) -> solidcraft_cam_model::Operation {
+    serde_json::from_value(serde_json::json!({
+        "id": "flanks", "name": "Dovetail Flanks 1", "tool": "dt", "spindle_rpm": 9000.0, "cutting_feed": 500.0, "plunge_feed": 200.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "dovetail_flanks", "tenon": tenon, "at": [0.0, 0.0, 0.0],
+            "passes": {"top": 0.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                "clearance_height": 10.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 0.0}}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
+    use solidcraft_cam_model::pre_op_findings;
+    let tenon = Tenon { width: 20.0, height: 5.0, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    // Held tenon down; OP 40 turned over (Z down, X the same), tenon up.
+    let mut held = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [100.0, 50.0, 0.0], tenon: Some(tenon) }, vec![]);
+    held.id = "op50".into();
+    held.name = "OP 50".into();
+    held.made_by = Some("op40".into());
+    let mut pre = setup(Stock::Box { min: [-50.0, -25.0, -30.0], max: [50.0, 25.0, 0.0], tenon: None }, vec![]);
+    pre.id = "op40".into();
+    pre.name = "OP 40".into();
+    pre.wcs.z_axis = [0.0, 0.0, -1.0];
+    pre.operations = vec![dovetail_flanks(tenon)];
+    let all = vec![pre.clone(), held.clone()];
+    assert!(pre_op_findings(&all, &held).is_empty());
+    assert!(pre_op_findings(&all, &pre).is_empty());
+    // The link written out by name, and left out when there is none.
+    assert!(serde_json::to_string(&held).unwrap().contains(r#""made_by":"op40""#));
+    assert!(!serde_json::to_string(&pre).unwrap().contains("made_by"));
+    // A wider tenon in OP 40 and a shorter blank: both setups say so.
+    let mut wide = tenon;
+    wide.width = 22.0;
+    let mut pre2 = pre.clone();
+    pre2.operations = vec![dovetail_flanks(wide)];
+    pre2.stock = Stock::Box { min: [-50.0, -25.0, -30.0], max: [49.0, 25.0, 0.0], tenon: None };
+    let all = vec![pre2.clone(), held.clone()];
+    let on_held = pre_op_findings(&all, &held);
+    assert_eq!(on_held, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "blank size, tenon width".into() }]);
+    assert_eq!(pre_op_findings(&all, &pre2), vec![SetupFinding::PreOpDiffers { other: "OP 50".into(), what: "blank size, tenon width".into() }]);
+    // A tenon turned across: its direction differs.
+    let mut turned = tenon;
+    turned.along = StockAxis::Y;
+    let mut pre3 = pre.clone();
+    pre3.operations = vec![dovetail_flanks(turned)];
+    let found = pre_op_findings(&[pre3, held.clone()], &held);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "tenon direction".into() }]);
+    // No flanks operation, a suppressed one included, is a difference too.
+    let mut pre4 = pre.clone();
+    pre4.operations[0].suppressed = true;
+    let found = pre_op_findings(&[pre4, held.clone()], &held);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    // Gone, or naming itself: the held setup says its pre-op is missing.
+    assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
+    let mut own = held.clone();
+    own.made_by = Some("op50".into());
+    assert_eq!(pre_op_findings(std::slice::from_ref(&own), &own), vec![SetupFinding::PreOpMissing { pre_op: "op50".into() }]);
+    // The copy for reports carries them; the setup itself is unchanged.
+    let copy = held.with_pre_op_findings(std::slice::from_ref(&held));
+    assert_eq!(copy.findings, vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
+    assert!(held.findings.is_empty());
 }

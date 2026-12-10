@@ -18,6 +18,8 @@ usage-stats = ["solidcraft-ui-egui/usage-stats"]
 mas = ["solidcraft-ui-egui/mas", "solidcraft-bookmarks/mas"]
 # The shop's own build (GeoOtto/solidcraft fork only): see crates/ui-egui/src/fork_options.rs.
 shop-build = ["solidcraft-ui-egui/shop-build"]
+# The shop's Preview build: Millmold Preview, with settings and data folders of its own.
+preview = ["shop-build", "solidcraft-ui-egui/preview"]
 bundled-render-library = ["solidcraft-engine/bundled-render-library"]
 raytrace-cpu = ["solidcraft-engine/raytrace-cpu"]
 # The probe kernel compiled in (SOLIDCRAFT_KERNEL=probe): for testing the kernel layer's seam only.
@@ -57,6 +59,7 @@ solidcraft-viewport-gpu = { workspace = true }
 solidcraft-window-gpu = { workspace = true }
 solidcraft-viewport = { workspace = true }
 solidcraft-engine = { workspace = true }
+solidcraft-cam-sheet = { workspace = true }
 solidcraft-control = { workspace = true }
 # The D3D12 shader compiler the window starts with (#6756).
 solidcraft-gpu = { workspace = true }

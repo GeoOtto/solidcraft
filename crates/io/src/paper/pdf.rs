@@ -226,9 +226,10 @@ pub fn paper_pdf_pages_with_metadata(
     let info = refs.next()?;
     let painted_kinds = scenes.iter().flat_map(|scene| scene.groups()).filter(|group| painted(group, draws_pictures)).map(|group| group.kind);
     let layers = if options.layers { collect_layers(painted_kinds, &mut refs)? } else { Vec::new() };
+    // Info entries alone (no XMP packet) add no metadata stream: an empty one is not a packet.
     let metadata_ref = match metadata {
-        Some(_) => Some(refs.next()?),
-        None => None,
+        Some(metadata) if !metadata.xmp.is_empty() => Some(refs.next()?),
+        _ => None,
     };
 
     let mut pdf = Pdf::new();

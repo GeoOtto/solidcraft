@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, place, stock_bounds};
+pub use place::{PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, mount_place, place, stock_bounds};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -281,6 +281,12 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if d.moves_with_jaw && def.slide.is_none() {
             return Err(format!("datum `{}` moves with the jaw, but the fixture has no slide", d.id));
+        }
+        if d.moves_with_jaw && d.on_fixed_jaw {
+            return Err(format!("datum `{}` is on both jaws: say which one it rides", d.id));
+        }
+        if d.on_fixed_jaw && def.slide.is_none() {
+            return Err(format!("datum `{}` rides the fixed jaw, but the fixture has no slide", d.id));
         }
     }
     if let Some(seat) = &def.seat {

@@ -33,6 +33,8 @@
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::bound::{SurfaceBound, box_gap};
 
@@ -73,6 +75,16 @@ struct Member {
 /// The design's bodies (a part of one or more bodies, or a fixture) as one solid: their union.
 pub struct PartSolid {
     members: Vec<Member>,
+    /// Whether a call is using the members' own bodies. The kernel measures one body for one
+    /// caller at a time, so a check spread over cores gives each other caller its own copies.
+    primary_busy: AtomicBool,
+    /// Copies of the members' bodies (one per member, in order) not in use: made from each body's
+    /// record the first time a second caller needs them, and kept for the next.
+    spares: Mutex<Vec<Vec<Body>>>,
+    /// How many sets of copies have been made (`copies_kept` at most).
+    copies: AtomicUsize,
+    /// How many sets of copies may be made ([`copies_for`]).
+    copies_kept: usize,
     lo: Vec3,
     hi: Vec3,
     exact_within: f64,
@@ -130,7 +142,18 @@ impl PartSolid {
             }
             members.push(Member { body, tolerance, faces, bounds, lo: blo, hi: bhi });
         }
-        Ok(PartSolid { members, lo, hi, exact_within: EXACT_WITHIN, spline_tolerance: SPLINE_TOLERANCE })
+        let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
+        Ok(PartSolid {
+            members,
+            primary_busy: AtomicBool::new(false),
+            spares: Mutex::new(Vec::new()),
+            copies: AtomicUsize::new(0),
+            copies_kept,
+            lo,
+            hi,
+            exact_within: EXACT_WITHIN,
+            spline_tolerance: SPLINE_TOLERANCE,
+        })
     }
 
     /// How far outside a body's box the exact measure reaches, mm; further out the distance to
@@ -175,20 +198,45 @@ impl PartSolid {
 
     /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
     /// (never shallower) inside.
-    fn exact(&self, m: &Member, p: Vec3) -> Result<f64, ObstacleError> {
-        let class = m.body.classify_point(p).map_err(|e| failed("point classification", e))?;
+    fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
+        let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
+        self.located(m, body, p, class)
+    }
+
+    /// The bodies a call measures with: the members' own when no other call is using them, else
+    /// a set of copies of them, so calls on several cores never wait for one another. Once
+    /// its sets of copies (`copies_for`) are out, a further call shares the members' own bodies and waits for
+    /// the kernel (each copy holds the whole part, so their number is kept to a few).
+    fn lease(&self) -> Result<Lease<'_>, ObstacleError> {
+        if self.primary_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            return Ok(Lease { part: self, spare: None, owns_primary: true });
+        }
+        let kept = self.spares.lock().map_err(|_| ObstacleError::Failed("the part's spare bodies were lost".into()))?.pop();
+        if let Some(spare) = kept {
+            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false });
+        }
+        if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < self.copies_kept).then_some(n + 1)).is_err() {
+            return Ok(Lease { part: self, spare: None, owns_primary: false });
+        }
+        let spare = self
+            .members
+            .iter()
+            .map(|m| Body::from_record((*m.body.shared_record()).clone()))
+            .collect::<Result<Vec<Body>, _>>()
+            .map_err(|e| failed("a copy of the body", e))?;
+        Ok(Lease { part: self, spare: Some(spare), owns_primary: false })
+    }
+
+    /// The signed distance of `p` once the kernel has said where it lies.
+    fn located(&self, m: &Member, body: &Body, p: Vec3, class: PointClass) -> Result<f64, ObstacleError> {
         if class == PointClass::OnBoundary {
             return Ok(0.0);
         }
         if class == PointClass::Outside {
             return Ok(self.outside(m, p).max(box_gap(p, m.lo, m.hi)));
         }
-        let near = m.body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
-        let d = near.map(|c| c.distance).ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
-        if !(d.is_finite() && d >= 0.0) {
-            return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
-        }
-        Ok(-d)
+        let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
+        inside_depth(p, near.map(|c| c.distance))
     }
 
     /// A lower bound of the distance from `p` (outside) to the body's faces: the least over the
@@ -216,30 +264,84 @@ impl Obstacle for PartSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
+        let lease = self.lease()?;
         let mut best = f64::INFINITY;
-        for m in &self.members {
+        for (k, m) in self.members.iter().enumerate() {
             let gap = box_gap(p, m.lo, m.hi);
             // Not nearer than the best so far, or far enough that its box will do.
             if gap >= best {
                 continue;
             }
-            let d = if gap > self.exact_within { gap } else { self.exact(m, p)? };
+            let d = if gap > self.exact_within { gap } else { self.exact(m, lease.body(k, m), p)? };
             best = best.min(d);
+        }
+        Ok(best)
+    }
+
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        if let Some(p) = points.iter().find(|p| !p.is_finite()) {
+            return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
+        }
+        let lease = self.lease()?;
+        let mut best = vec![f64::INFINITY; points.len()];
+        for (k, m) in self.members.iter().enumerate() {
+            let body = lease.body(k, m);
+            // The points this body's box could still bring nearer, and of those the ones near
+            // enough for its exact faces: classified together, one classification of the body.
+            let mut exact: Vec<usize> = Vec::new();
+            for (i, (p, b)) in points.iter().zip(best.iter_mut()).enumerate() {
+                let gap = box_gap(*p, m.lo, m.hi);
+                if gap >= *b {
+                    continue;
+                }
+                if gap > self.exact_within {
+                    *b = gap;
+                } else {
+                    exact.push(i);
+                }
+            }
+            if exact.is_empty() {
+                continue;
+            }
+            let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
+            let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
+            if classes.len() != at.len() {
+                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
+            }
+            // Inside points need the kernel's nearest point; asked together, one shape of the
+            // faces and one set of the body's search objects serve them all.
+            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
+            let mut nearest = if inside.is_empty() {
+                Vec::new()
+            } else {
+                body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
+            }
+            .into_iter();
+            for ((&i, &p), class) in exact.iter().zip(&at).zip(classes) {
+                let d = if class == PointClass::Inside {
+                    inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
+                } else {
+                    self.located(m, body, p, class)?
+                };
+                if let Some(b) = best.get_mut(i) {
+                    *b = b.min(d);
+                }
+            }
         }
         Ok(best)
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // Without asking the kernel: a box clear of every body's box is at least that far from
-        // the bodies; anything else may reach inside one. No upper bound is claimed (far away
-        // the distance given is only a lower one).
+        // the bodies. One that reaches into a body's box goes no deeper into the body than it
+        // goes into that box along any one axis (the body lies inside its box), so a flat of the
+        // tool lying on the top of the part is known not to be in it without a search. No upper
+        // bound is claimed (far away the distance given is only a lower one).
         let mut lo = f64::INFINITY;
         for m in &self.members {
             let g = box_box_gap((min, max), (m.lo, m.hi));
-            if g <= 0.0 {
-                return Some(Ok((f64::NEG_INFINITY, f64::INFINITY)));
-            }
-            lo = lo.min(g);
+            let bound = if g > 0.0 { g } else { -(box_box_reach((min, max), (m.lo, m.hi)) + m.tolerance) };
+            lo = lo.min(bound);
         }
         Some(Ok((lo, f64::INFINITY)))
     }
@@ -247,6 +349,75 @@ impl Obstacle for PartSolid {
     fn bounds(&self) -> (Vec3, Vec3) {
         (self.lo, self.hi)
     }
+}
+
+/// The bodies one call measures with ([`PartSolid::lease`]): given back when the call ends.
+struct Lease<'a> {
+    part: &'a PartSolid,
+    /// Copies of the members' bodies, or `None` for the members' own.
+    spare: Option<Vec<Body>>,
+    /// Whether this lease holds the members' own bodies for itself (and frees them at its end).
+    owns_primary: bool,
+}
+
+/// How many sets of copies of the bodies a part makes at most: with its own bodies, that many
+/// plus one calls measure at once.
+const COPIES_MADE: usize = 7;
+
+/// A part of at most this many faces may have a set of copies for every core: one copy of a
+/// machined plate costs a few tens of MB (about 21-25 times its STEP file).
+const SMALL_PART_FACES: usize = 500;
+
+/// The most sets of copies made of a small part, whatever the core count.
+const SMALL_PART_COPIES: usize = 31;
+
+/// How many sets of copies a part of `faces` faces makes on a machine of `cores` cores:
+/// [`COPIES_MADE`], or for a small part one per core besides the caller's (George's shop PCs have
+/// 22-24; with 7 a check sat on 8 of them, 2026-12-09), at most [`SMALL_PART_COPIES`].
+fn copies_for(faces: usize, cores: usize) -> usize {
+    if faces <= SMALL_PART_FACES { cores.saturating_sub(1).clamp(COPIES_MADE, SMALL_PART_COPIES) } else { COPIES_MADE }
+}
+
+/// The machine's cores (1 where it cannot say, as in a browser).
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+impl Lease<'_> {
+    /// Member `k`'s body (`m`) in this lease.
+    fn body<'b>(&'b self, k: usize, m: &'b Member) -> &'b Body {
+        self.spare.as_ref().and_then(|s| s.get(k)).unwrap_or(&m.body)
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.spare.take() {
+            if let Ok(mut kept) = self.part.spares.lock() {
+                kept.push(s);
+            }
+        } else if self.owns_primary {
+            self.part.primary_busy.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// The signed distance of `p`, inside, from the kernel's distance to the nearest point of the
+/// faces.
+fn inside_depth(p: Vec3, distance: Option<f64>) -> Result<f64, ObstacleError> {
+    let d = distance.ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
+    if !(d.is_finite() && d >= 0.0) {
+        return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
+    }
+    Ok(-d)
+}
+
+/// How far box `a` reaches into box `b` at most, for boxes that touch or overlap: the least over
+/// the axes of the depth of `a`'s deepest point past either face of `b`. No point of `a` is
+/// further than this inside `b`.
+fn box_box_reach(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
+    let r = |lo0: f64, hi0: f64, lo1: f64, hi1: f64| (hi0 - lo1).min(hi1 - lo0).max(0.0);
+    r(a.0.x, a.1.x, b.0.x, b.1.x).min(r(a.0.y, a.1.y, b.0.y, b.1.y)).min(r(a.0.z, a.1.z, b.0.z, b.1.z))
 }
 
 /// How far apart two boxes are (0 when they touch or overlap).

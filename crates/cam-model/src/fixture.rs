@@ -32,6 +32,22 @@ pub struct Frame {
 impl Frame {
     /// The frame with the given origin and the axes of the frame it is given in.
     pub const IDENTITY: Frame = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+
+    /// This frame moved to `origin` and turned `turn` about its own Z (counter-clockwise seen
+    /// from +Z). The axes are taken as they are; a frame that is not square stays so.
+    #[must_use]
+    pub fn turned(&self, origin: Vec3, turn: QuarterTurn) -> Frame {
+        let (x, z) = (self.x_axis, self.z_axis);
+        // Z × X: X turned a quarter about Z.
+        let quarter = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        let x_axis = match turn {
+            QuarterTurn::R0 => x,
+            QuarterTurn::R90 => quarter,
+            QuarterTurn::R180 => [-x[0], -x[1], -x[2]],
+            QuarterTurn::R270 => [-quarter[0], -quarter[1], -quarter[2]],
+        };
+        Frame { origin, x_axis, z_axis: z }
+    }
 }
 
 /// A fixture library: the fixtures a shop has. Saved as JSON in the fixture library folder beside
@@ -144,6 +160,12 @@ pub struct Slide {
     /// The opening at which the model's moving jaw is drawn, mm.
     pub model_opening: f64,
     pub open_max: f64,
+    /// A centering vise: both jaws move, half the change in opening each, symmetric about the
+    /// middle between them. The `FixedJaw` bodies (and a jaw set's `fixed_bodies`) then move
+    /// against `axis`, and the seat's origin is on the middle line between the jaw faces, so the
+    /// stock is centered across the jaws. Older files: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub centering: bool,
 }
 
 /// A set of jaw plates fitted to the jaws as one.
@@ -156,6 +178,29 @@ pub struct JawSet {
     /// This set's seat when it carries one (a step jaw); else the fixture's seat.
     #[serde(default)]
     pub seat: Option<Seat>,
+    /// What the set grips: plain stock, square stock in gripper jaws, or a dovetail tenon. A
+    /// gripper or dovetail set is used only with its own `seat` (the bite is never guessed).
+    #[serde(default, skip_serializing_if = "JawGrip::is_plain")]
+    pub grips: JawGrip,
+}
+
+/// What a jaw set grips, for picking it by itself: square stock in gripper jaws (the vise set to
+/// gripper), or a dovetail tenon (a stock with a tenon).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JawGrip {
+    #[default]
+    Plain,
+    Gripper,
+    Dovetail {
+        rule: DovetailRule,
+    },
+}
+
+impl JawGrip {
+    pub fn is_plain(&self) -> bool {
+        *self == JawGrip::Plain
+    }
 }
 
 /// Where the stock sits. The frame's origin is on the fixed jaw's face, at the floor of the jaws (or
@@ -192,9 +237,13 @@ pub struct FixtureConfig {
     /// The name it is saved under; empty for a setup's own unsaved choice.
     #[serde(default)]
     pub name: String,
-    /// A `JawSet` by name; `None` for the jaws the model shows.
+    /// A `JawSet` by name; `None` picks by itself: the fixture's dovetail set for a stock with a
+    /// tenon, its gripper set when `gripper` is on, else the jaws the model shows.
     #[serde(default)]
     pub jaw_set: Option<String>,
+    /// Square stock held in the gripper jaws (the fixture's `JawGrip::Gripper` set).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gripper: bool,
     #[serde(default)]
     pub opening: Opening,
     /// How far the stock sits in the jaws, mm (by parallels under it); `None` for the seat's full
@@ -277,8 +326,10 @@ pub struct FixtureUse {
     pub id: String,
     pub def: FixtureDef,
     pub config: FixtureConfig,
-    /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
-    /// the setup's WCS. A fixture with a seat is placed by the stock instead.
+    /// Where its mount is on the table, in the setup's WCS. For a fixture with no seat (a base
+    /// plate) that is how it is placed. A fixture with a seat is placed by the stock it holds
+    /// when this is `None`; with a place it stands there idle: it grips nothing, and is drawn and
+    /// checked as an obstacle. At most one fixture with a seat and no place holds a stock.
     #[serde(default)]
     pub at: Option<Frame>,
 }
@@ -290,6 +341,22 @@ impl FixtureUse {
     #[must_use]
     pub fn use_id(&self) -> &str {
         if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
+    /// The id for one more use of fixture `def_id` in a setup where `taken` are the ids in use or used
+    /// before: the fixture's own id for the first, then `<id>-2`, `<id>-3`, the first number past
+    /// every one already given, so an id that was taken out is not handed to another fixture.
+    #[must_use]
+    pub fn next_id(def_id: &str, taken: &[&str]) -> String {
+        let number = |id: &str| -> Option<u32> {
+            if id == def_id || id.is_empty() {
+                return Some(1);
+            }
+            id.strip_prefix(def_id)?.strip_prefix('-')?.parse().ok().filter(|n| *n >= 2)
+        };
+        match taken.iter().filter_map(|t| number(t)).max() {
+            None => def_id.to_string(),
+            Some(n) => format!("{def_id}-{}", n.saturating_add(1)),
+        }
     }
 }
 
@@ -303,13 +370,24 @@ impl FixtureUse {
 /// tenon must honour it or refuse the stock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tenon {
-    /// Width at the top of the tenon (its narrowest), mm.
+    /// Width at the root, where the tenon meets the stock (its narrowest), mm. Held tenon-down
+    /// this is the tenon's top; in the pre-op that cuts it (tenon up) it is at the step floor.
+    /// The far face, away from the stock, is [`Tenon::far_width`] wide.
     pub width: f64,
     pub height: f64,
     /// The flank angle from vertical, radians, at least 0 and below pi/2.
     pub angle: f64,
     /// The axis the tenon runs along; the width is across it.
     pub along: StockAxis,
+}
+
+impl Tenon {
+    /// The width of the far face, away from the stock: the root `width` widened by both flanks
+    /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
+    /// Vera, plan "Dovetail pre-op OP 40").
+    pub fn far_width(&self) -> f64 {
+        self.width + 2.0 * self.height * self.angle.tan()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,7 +419,65 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// A second fixture would hold the same stock as `first` (both have a seat and neither is
+    /// given a place on the table): it is placed on the stock too, one inside the other. Give
+    /// the one that stands idle its place on the table, or take it out.
+    StockHeldTwice { fixture: String, first: String },
+    /// The setup's template named fixture `fixture` (a use id) twice: the setup was made with the
+    /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
+    /// same library fixture beside it.
+    FixtureTwiceInTemplate { fixture: String },
+    /// The stock wants gripper or dovetail jaws (`wanted`: "gripper" or "dovetail") and the
+    /// fixture has no such jaw set, or the set has no seat: it is placed with its plain jaws.
+    JawSetMissing {
+        fixture: String,
+        wanted: String,
+        /// Why the set can't be used when the fixture has one (its seat is unusable); empty when
+        /// the fixture has no such set.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        why: String,
+    },
+    /// The jaws are opened to a typed `opening` that does not hold the stock, `stock` wide across
+    /// the slide: narrower (the jaws would be inside it) or wider by more than
+    /// `cam_fixture::CLAMP_MARGIN` (nothing grips it).
+    OpeningNotOnStock { fixture: String, opening: f64, stock: f64 },
+    /// The jaw set `set` was picked by itself for this stock (the setup does not name it): the
+    /// operator must fit those jaws.
+    JawSetPicked { fixture: String, set: String },
+    /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
+    /// dovetail step, so no parallels are placed under it.
+    ParallelsLeftOut { fixture: String },
+    /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
+    /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpMissing { pre_op: String },
+    /// This setup and the one it is linked with by `Setup::made_by` (`other`, by name) do not
+    /// agree on the blank or its tenon: `what` names each difference in words. Said on both
+    /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpDiffers { other: String, what: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
+}
+
+impl SetupFinding {
+    /// Whether the person at the machine must act on it before cutting: said in red on Post and
+    /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
+    /// still says to fit those jaws). A kind this build does not know is red.
+    pub fn is_red(&self) -> bool {
+        match self {
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
+            SetupFinding::GripTooShallow { .. }
+            | SetupFinding::OpeningOutOfRange { .. }
+            | SetupFinding::TenonDoesNotFit { .. }
+            | SetupFinding::ModelMissing { .. }
+            | SetupFinding::ModelChanged { .. }
+            | SetupFinding::PartInWorkholding { .. }
+            | SetupFinding::FixtureMissing { .. }
+            | SetupFinding::StockHeldTwice { .. }
+            | SetupFinding::FixtureTwiceInTemplate { .. }
+            | SetupFinding::JawSetMissing { .. }
+            | SetupFinding::OpeningNotOnStock { .. }
+            | SetupFinding::Other => true,
+        }
+    }
 }

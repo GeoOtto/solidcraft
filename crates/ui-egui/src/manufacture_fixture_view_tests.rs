@@ -77,12 +77,21 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     // The model scene takes the vise as shaded triangles once it is in, and none while hidden.
     let mut sc = GpuScene::default();
     add_to_scene(&h.app, &mut sc);
-    assert!(!sc.tris.is_empty(), "the vise is shaded in the scene");
+    assert!(!sc.glass.is_empty() && sc.tris.is_empty(), "the vise is see-through in the scene");
     let shown_key = scene_key(&h.app);
+    // At 100% it is an opaque solid, and the slider draws the scene again.
+    // Kept in Preferences, so it comes back on the next start.
+    assert_eq!(h.app.preferences.cam_fixture_opacity, DEFAULT_OPACITY);
+    h.app.preferences.cam_fixture_opacity = 100;
+    let mut opaque = GpuScene::default();
+    add_to_scene(&h.app, &mut opaque);
+    assert!(!opaque.tris.is_empty() && opaque.glass.is_empty(), "opaque at 100%");
+    assert_ne!(scene_key(&h.app), shown_key, "the slider draws the scene again");
+    h.app.preferences.cam_fixture_opacity = DEFAULT_OPACITY;
     HIDDEN.store(true, Ordering::Release);
     let mut hidden = GpuScene::default();
     add_to_scene(&h.app, &mut hidden);
-    assert!(hidden.tris.is_empty(), "the eye hides it");
+    assert!(hidden.tris.is_empty() && hidden.glass.is_empty(), "the eye hides it");
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
     // Asked again for the same setup, the kept answer comes straight back.
@@ -103,4 +112,14 @@ fn what_is_not_drawn_is_said_in_words() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
     assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");
+}
+
+#[test]
+fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
+    const { assert!(DEFAULT_OPACITY < 100, "see-through at the start") };
+    let (face, edge) = alphas(DEFAULT_OPACITY);
+    assert!(face < 128 && edge > face, "{face} {edge}");
+    assert_eq!(alphas(100), (255, 255));
+    assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
+    assert!(alphas(LEAST_OPACITY).0 > 0);
 }

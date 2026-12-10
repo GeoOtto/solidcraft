@@ -24,6 +24,13 @@ pub struct Setup {
     /// origin and picks that disagree are never saved together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_from: Option<Vec<crate::ZeroPick>>,
+    /// The id of the setup that makes this one's stock: the dovetail pre-op (OP 40) that cuts the
+    /// tenon this setup is held by. This setup's own `stock` (the box and its tenon) stays the one
+    /// every reader reads; the link only says where it comes from, so a pre-op that no longer
+    /// matches, or is gone, is said on both setups ([`crate::pre_op_findings`]). Cleared when that
+    /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -95,6 +102,10 @@ impl Setup {
         let workholding = &self.workholding;
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::FixtureTwiceInTemplate { fixture } => workholding
+                .iter()
+                .find(|u| u.use_id() == fixture)
+                .is_some_and(|kept| workholding.iter().filter(|u| u.def.id == kept.def.id).count() < 2),
             _ => true,
         });
     }
@@ -299,6 +310,10 @@ fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Resul
         return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
     }
     match &mut op.kind {
+        // Imported moves are stored, not made: they can't be moved without a new item and hash.
+        crate::OperationKind::ThreeAxis(crate::Strategy::Locked(_)) => {
+            return Err(format!("operation {:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
+        }
         crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
         // A tilted plane's own heights are measured from its origin: only the origin moves.
         crate::OperationKind::Positional { origin, .. } => {
@@ -362,6 +377,12 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
                 *z -= d[2];
             }
         }
+        // The tenon's place is a WCS point; its clearance and retract are distances (as Scribe).
+        S::DovetailFlanks { at, .. } => {
+            for (a, d) in at.iter_mut().zip(d) {
+                *a -= d;
+            }
+        }
         // Its retract is measured from `top`, so it follows by itself.
         S::Engrave(e) => {
             e.start = [e.start[0] - d[0], e.start[1] - d[1]];
@@ -369,12 +390,18 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         }
         // Heights and places come from the picked geometry each time the toolpath is made.
         // A scribe's heights are distances above the top of the stock and part, not WCS heights.
+        // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
         | S::Drill { .. }
         | S::Parallel3d { .. }
         | S::Scallop3d { .. }
         | S::Pencil3d { .. }
         | S::Contour3d { .. }
-        | S::Scribe { .. } => {}
+        | S::Scribe { .. }
+        | S::Probe(_) => {}
+        // A Manual NC entry has no place or height.
+        S::ManualNc(_) => {}
+        // Refused by `shift_operation` before it gets here (its moves are a stored item).
+        S::Locked(_) => {}
     }
 }

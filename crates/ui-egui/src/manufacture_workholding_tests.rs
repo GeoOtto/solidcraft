@@ -25,7 +25,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -44,7 +44,7 @@ fn vise() -> FixtureDef {
 #[test]
 fn parallels_and_an_opening_are_sent_in_millimetres() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!((u.config, u.turn), (1, 1), "a new fixture comes in its first saved setup");
     u.parallels = true;
     u.parallel_height = "1".into();
@@ -70,7 +70,7 @@ fn parallels_and_an_opening_are_sent_in_millimetres() {
 #[test]
 fn a_saved_setup_keeps_its_name_only_while_left_as_saved() {
     let doc = inch_doc();
-    let u = fresh_use(&doc, &vise());
+    let u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!(config_of(&doc, &u).unwrap().name, "Turned");
     let turned_back = UseFields { turn: 0, ..u.clone() };
     assert_eq!(config_of(&doc, &turned_back).unwrap().name, "");
@@ -83,7 +83,7 @@ fn an_edit_sends_the_workholding_only_when_it_changed() {
     let doc = inch_doc();
     let fresh = WorkholdingFields::default();
     assert_eq!(workholding_param(&doc, &fresh).unwrap(), None, "a new setup with no fixture sends none");
-    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise())], ..Default::default() };
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
     let sent = workholding_param(&doc, &f).unwrap().unwrap();
     let back: Vec<FixtureUse> = serde_json::from_value(sent.clone()).unwrap();
     assert_eq!((back.len(), back[0].def.id.as_str(), back[0].config.name.as_str()), (1, "kurt6", "Turned"));
@@ -193,4 +193,41 @@ fn a_folder_of_models_with_no_library_list_says_so() {
     assert!(f.library.is_empty() && f.uses.is_empty());
     assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_empty").as_ref()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_second_of_one_vise_stands_on_the_table_by_its_own_name_and_typed_place() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    assert!(!f.uses[0].table && f.uses[0].place_beside.is_none(), "the first holds the stock");
+    let second = fresh_use(&doc, &vise(), &f);
+    assert_eq!((second.use_id(), second.table, second.place_beside.as_deref()), ("kurt6-2", true, Some("kurt6")));
+    f.uses.push(second);
+    // Until its place is worked out it is not sent, so the rest of the setup can be drawn.
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent.len(), 1);
+    // Its place, as the engine would give it (inches typed after), a quarter turn.
+    let u = &mut f.uses[1];
+    u.place_beside = None;
+    u.table_base = Some(Frame { origin: [175.4, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    (u.table_x, u.table_y, u.table_z) = ("8".into(), "-1".into(), "-3".into());
+    u.table_turn = 1;
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!((sent[1].id.as_str(), sent[0].at), ("kurt6-2", None));
+    let at = sent[1].at.unwrap();
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+    assert!(close(at.origin, [203.2, -25.4, -76.2]) && close(at.x_axis, [0.0, 1.0, 0.0]) && close(at.z_axis, [0.0, 0.0, 1.0]), "{at:?}");
+    // Read back for an edit: it stands on the table where it was put.
+    let again = edit_fields(&doc, &json!({"workholding": sent}));
+    assert!(again.uses[1].table && !again.uses[0].table);
+    assert_eq!(again.uses[1].use_id(), "kurt6-2");
+    let back: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &again).unwrap()).unwrap();
+    assert!(close(back[1].at.unwrap().origin, at.origin) && close(back[1].at.unwrap().x_axis, at.x_axis));
+    // A place that is no length is refused, by name.
+    f.uses[1].table_y = "here".into();
+    assert!(list_param(&doc, &f).unwrap_err().contains("6 in Kurt"));
+    // Back to holding the stock: sent without a place.
+    f.uses[1].table = false;
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent[1].at, None);
 }
