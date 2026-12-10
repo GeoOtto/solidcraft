@@ -20,6 +20,6 @@ pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
     step_is_clear,
 };
-pub use posted::{PostedCheck, PostedOffsets, PostedReport, check_posted, tool_lengths};
+pub use posted::{PostedCheck, PostedOffsets, PostedReport, check_posted, check_posted_with, tool_lengths};
 pub use replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
-pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, check_path};
+pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, WorkBody, WorkKind, check_path, check_path_with};
