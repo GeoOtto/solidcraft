@@ -1478,11 +1478,12 @@ impl<'a> Haas<'a> {
                 return Err("a control profile is only for Control compensation".into());
             }
             // With or without markers: posted plain, the nominal moves would run the tool's centre
-            // on the part edge. Only a locked (imported) toolpath can get here.
+            // on the part edge. A locked (imported) toolpath never has a profile, and until the
+            // 2D strategies write one (cam-toolpath-comp, #406) no generated toolpath has either.
             (Compensation::Control, None) => {
-                return Err(
-                    "Control compensation needs the part edge the control offsets (the toolpath's control profile); this toolpath has none".into()
-                );
+                return Err("Control compensation needs the part edge the control offsets, and this toolpath has none: set the operation's \
+                     compensation to Computer or Wear (or make it again once Control compensation is built)"
+                    .into());
             }
             (Compensation::Control, Some(profile)) => {
                 solidcraft_cam_model::check_control_profile(&tp.moves, profile)?;

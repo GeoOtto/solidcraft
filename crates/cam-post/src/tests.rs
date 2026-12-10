@@ -1733,7 +1733,7 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
     let mut with_profile = tp(square(0.25));
     with_profile.control_profile = Some(square(0.0));
     assert!(why(Compensation::Wear, with_profile, &vf2()).contains("only for Control"));
-    assert!(why(Compensation::Control, tp(square(0.25)), &vf2()).contains("control profile"));
+    assert!(why(Compensation::Control, tp(square(0.25)), &vf2()).contains("part edge the control offsets"));
     // Control with no profile and no markers: a locked (imported) toolpath, its moves kept as
     // they came. Posted plain they would run the tool's centre on the part edge: left out.
     let plain: Vec<Move> = square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect();
@@ -1741,7 +1741,10 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
     s.operations = vec![operation("Contour", Compensation::Control)];
     let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[tp(plain)], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
     assert!(
-        warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("part edge the control offsets")),
+        warnings.iter().any(|w| w.left_out
+            && w.operation.as_deref() == Some("Contour")
+            && w.text.contains("part edge the control offsets")
+            && w.text.contains("Computer or Wear")),
         "{warnings:?}"
     );
     assert!(!text.contains("X-0.25") && !text.contains("G41"), "{text}");
