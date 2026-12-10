@@ -271,6 +271,10 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
             if !f.default_applied {
                 warnings.push(format!("{n}: default limits on a row the title block default does not apply to, so they were left out"));
                 (f.default_upper, f.default_lower) = (None, None);
+            } else if f.default_upper.is_none() || f.default_lower.is_none() {
+                // A title block's default is two-sided: a lone side is never read as the other at 0.
+                warnings.push(format!("{n}: only one default limit was given, so it was left out"));
+                (f.default_upper, f.default_lower) = (None, None);
             } else if let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
                 && l > u
             {
