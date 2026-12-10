@@ -197,7 +197,8 @@ pub fn toolpath(
         work_plane,
         moves,
         findings,
-        // A locked toolpath keeps its moves only; Control compensation needs it made again.
+        // A locked toolpath's moves are kept as imported (never made again), so it has no part
+        // edge for Control compensation: the post leaves such an op out rather than post it plain.
         control_profile: None,
     })
 }
