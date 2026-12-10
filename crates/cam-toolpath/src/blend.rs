@@ -1,0 +1,362 @@
+//! Pocket passes that blend from the wall to the islands (George, 2026-12-10: "this should blend
+//! from the outside to the inside profiles"; plan `cam-plan/Plan - Pocket passes that blend from
+//! wall to island (2026-12-10).md`).
+//!
+//! In a piece `P` of the tool-centre region with islands (its holes), `f = dO / (dO + dI)` is 0
+//! on the outer wall's loop and 1 on every island's, from the exact distances `dO` to the outer
+//! loop and `dI` to the nearest island loop. Pass `k` of `n` is the level set `f = k / n`: one
+//! loop round the islands that changes shape from the wall's to the islands' as `k` grows (it
+//! may split, one loop round each island near them, or close round a low point of `f`). The
+//! wall's and the islands' loops are cut as they are, exactly.
+//!
+//! The level sets are found on a grid, each crossing put on the exact `f` by bisection, and
+//! thinned; nothing about them is taken on trust. Every pass is checked to lie inside `P`, and
+//! the floor between each pass and the next is checked exactly to be within the tool radius of
+//! one of them ([`cover_left`]); a piece that fails is cut in offset rings instead.
+
+use cad_values::{Loop2, Region2, Seg2, Vec2};
+use solidcraft_kernel_api::BoolOp;
+use solidcraft_kernel_api::regions::Regions;
+use solidcraft_math::prelude::*;
+
+use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until};
+use crate::{Stop, ToolpathError};
+
+/// The grid's cell as a share of the stepover.
+const CELL_SHARE: f64 = 0.25;
+/// The most grid nodes asked: a coarser cell beyond it.
+const MAX_NODES: usize = 1_500_000;
+/// How far a thinned pass may stand from the level set it follows (mm): its place only sets how
+/// the floor is shared out between passes, which the cover check proves.
+const THIN_TOL: f64 = 0.002;
+/// Uncut floor below this area (mm²) is rounding at coincident boundaries, not floor.
+const LEFTOVER_AREA: f64 = 1e-4;
+/// The most passes made in one piece.
+const MAX_PASSES: usize = 2_000;
+
+/// One pass of a blended piece: the loops cut and the region they bound (the floor still to cut
+/// when the tool reaches them, islands as holes; empty for the islands' own pass).
+#[derive(Clone, Debug)]
+pub(crate) struct Pass {
+    pub bounded: Vec<Region2>,
+    pub loops: Vec<Loop2>,
+}
+
+/// The passes of `piece` (a piece of the tool-centre region with at least one island), the wall's
+/// first and the islands' last, at most `s` apart across the floor, with the floor between every
+/// pass and the next within `r` of one of them. `None` when it can't be done (the caller cuts
+/// the piece in offset rings).
+pub(crate) fn passes<K: Regions>(kernel: &K, piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
+        return Ok(None);
+    }
+    let Some(field) = Field::new(piece, s, stop)? else { return Ok(None) };
+    let n0 = ((field.widest / s).ceil() as usize).max(1);
+    for n in [n0, 2 * n0] {
+        if n > MAX_PASSES {
+            return Ok(None);
+        }
+        let Some(made) = make(kernel, piece, &field, n, stop)? else { return Ok(None) };
+        if cover_left(kernel, piece, &made, r, stop)? <= LEFTOVER_AREA {
+            return Ok(Some(made));
+        }
+    }
+    Ok(None)
+}
+
+/// `f` on a grid over the piece, and the widest wall-to-island gap seen.
+struct Field<'a> {
+    piece: &'a Region2,
+    origin: Vec2,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    values: Vec<f64>,
+    widest: f64,
+}
+
+impl<'a> Field<'a> {
+    fn new(piece: &'a Region2, s: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for seg in &piece.outer.segs {
+            let b = seg.bounds();
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return Ok(None);
+        }
+        let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+        let mut cell = CELL_SHARE * s;
+        // Two cells of margin each way, outside the outer loop, so no level set reaches the edge.
+        let nodes = |c: f64| ((w / c).ceil() as usize + 5) * ((h / c).ceil() as usize + 5);
+        while nodes(cell) > MAX_NODES {
+            cell *= 1.5;
+        }
+        let origin = Vec2::new(lo.x - 2.0 * cell, lo.y - 2.0 * cell);
+        let (nx, ny) = ((w / cell).ceil() as usize + 5, (h / cell).ceil() as usize + 5);
+        let mut values = vec![0.0; nx * ny];
+        let mut widest: f64 = 0.0;
+        for j in 0..ny {
+            stop.check()?;
+            for i in 0..nx {
+                let p = Vec2::new(origin.x + i as f64 * cell, origin.y + j as f64 * cell);
+                let (v, gap) = value(piece, p);
+                values[j * nx + i] = v;
+                if let Some(g) = gap {
+                    widest = widest.max(g);
+                }
+            }
+        }
+        if widest <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(Field { piece, origin, cell, nx, ny, values, widest }))
+    }
+
+    fn at(&self, i: usize, j: usize) -> f64 {
+        self.values[j * self.nx + i]
+    }
+
+    fn node(&self, i: usize, j: usize) -> Vec2 {
+        Vec2::new(self.origin.x + i as f64 * self.cell, self.origin.y + j as f64 * self.cell)
+    }
+}
+
+/// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
+/// and, inside the piece, the wall-to-island gap `dO + dI` there.
+fn value(piece: &Region2, p: Vec2) -> (f64, Option<f64>) {
+    let d_out = piece.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    if !piece.outer.contains(p) {
+        return (-d_out, None);
+    }
+    let mut d_in = f64::INFINITY;
+    for hole in &piece.holes {
+        let d = hole.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+        if hole.contains(p) {
+            return (1.0 + d, None);
+        }
+        d_in = d_in.min(d);
+    }
+    let gap = d_out + d_in;
+    if !(gap > 0.0) {
+        return (0.0, None);
+    }
+    (d_out / gap, Some(gap))
+}
+
+/// The `n + 1` passes: the wall's loop, the level sets `k / n` for `k` in `1..n`, the islands'
+/// loops. `None` when a level set leaves the piece or meets an island.
+fn make<K: Regions>(kernel: &K, piece: &Region2, field: &Field, n: usize, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    let outer_ccw = piece.outer.is_ccw();
+    let filled = Region2 { outer: piece.outer.clone(), holes: vec![] };
+    let islands: Vec<Region2> = piece.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: vec![] }).collect();
+    let mut out = vec![Pass { bounded: vec![piece.clone()], loops: vec![piece.outer.clone()] }];
+    for k in 1..n {
+        stop.check()?;
+        let t = k as f64 / n as f64;
+        let loops = level_set(field, t, stop)?;
+        if loops.is_empty() {
+            return Ok(None);
+        }
+        // Higher `f` on each loop's left: a loop round the islands turns as the outer loop does,
+        // one round a low point the other way (a hole of the floor still to cut).
+        let (mut round, mut holes) = (Vec::new(), Vec::new());
+        for lp in loops {
+            if lp.is_ccw() == outer_ccw { round.push(lp) } else { holes.push(lp) }
+        }
+        let as_region = |lp: &Loop2| Region2 { outer: if lp.is_ccw() { lp.clone() } else { lp.reversed() }, holes: vec![] };
+        let union = |list: &[Loop2]| -> Result<Vec<Region2>, ToolpathError> {
+            let mut acc: Vec<Region2> = Vec::new();
+            for lp in list {
+                let one = [as_region(lp)];
+                acc = if acc.is_empty() {
+                    one.to_vec()
+                } else {
+                    kernel.region_boolean(&acc, &one, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+                };
+            }
+            Ok(acc)
+        };
+        let enclosed = union(&round)?;
+        let low = union(&holes)?;
+        // Inside the piece: the loops round the islands within the outer loop, each island wholly
+        // inside them, and the low points' loops on the floor.
+        let area = |r: &[Region2]| r.iter().map(|g| g.area()).sum::<f64>();
+        let cut = |a: &[Region2], b: &[Region2]| kernel.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+        if area(&cut(&enclosed, std::slice::from_ref(&filled))?) > LEFTOVER_AREA
+            || area(&cut(&islands, &enclosed)?) > LEFTOVER_AREA
+            || (!low.is_empty() && area(&cut(&low, std::slice::from_ref(piece))?) > LEFTOVER_AREA)
+        {
+            return Ok(None);
+        }
+        let inside = kernel.region_boolean(&enclosed, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let bounded = if low.is_empty() { inside } else { cut(&inside, &low)? };
+        if bounded.is_empty() {
+            return Ok(None);
+        }
+        let mut loops = round;
+        loops.extend(holes);
+        out.push(Pass { bounded, loops });
+    }
+    out.push(Pass { bounded: Vec::new(), loops: piece.holes.clone() });
+    Ok(Some(out))
+}
+
+/// The floor (mm²) no pass reaches: between each pass and the next, what lies further than `r`
+/// from both. The floor between passes `k` and `k + 1` is `A_k - A_(k+1)` (`A` the regions they
+/// bound, the islands for the last), and a point of it is more than `r` from both exactly when
+/// it is in `A_k` shrunk by `r` and outside `A_(k+1)` grown by `r`.
+fn cover_left<K: Regions>(kernel: &K, piece: &Region2, passes: &[Pass], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
+    let islands: Vec<Region2> = piece.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: vec![] }).collect();
+    let mut left = 0.0;
+    for k in 0..passes.len().saturating_sub(1) {
+        stop.check()?;
+        let here = &passes[k].bounded;
+        let next: &[Region2] = if k + 2 == passes.len() { &islands } else { &passes[k + 1].bounded };
+        let far = offset_regions_until(kernel, here, -r, stop)?;
+        if far.is_empty() {
+            continue;
+        }
+        let reach = offset_regions_until(kernel, next, r, stop)?;
+        let rest = kernel.region_boolean(&far, &reach, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        left += rest.iter().map(|g| g.area()).sum::<f64>();
+    }
+    Ok(left)
+}
+
+/// The closed loops of `f = t` on the grid, each crossing put on the exact `f` by bisection along
+/// its cell edge, thinned within [`THIN_TOL`], higher `f` on each loop's left.
+fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathError> {
+    let (nx, ny) = (field.nx, field.ny);
+    // Edge keys: horizontal edge (i, j)-(i+1, j) is `2 (j nx + i)`, vertical (i, j)-(i, j+1) is
+    // `2 (j nx + i) + 1`.
+    let h_edge = |i: usize, j: usize| 2 * (j * nx + i);
+    let v_edge = |i: usize, j: usize| 2 * (j * nx + i) + 1;
+    let mut next: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut points: std::collections::HashMap<usize, Vec2> = std::collections::HashMap::new();
+    let mut crossing = |key: usize, a: (usize, usize), b: (usize, usize)| {
+        points.entry(key).or_insert_with(|| refine(field, field.node(a.0, a.1), field.node(b.0, b.1), field.at(a.0, a.1), field.at(b.0, b.1), t));
+    };
+    for j in 0..ny - 1 {
+        stop.check()?;
+        for i in 0..nx - 1 {
+            // Corners counter-clockwise from (i, j), and the edges after each.
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let above: [bool; 4] = corners.map(|(a, b)| field.at(a, b) > t);
+            if above.iter().all(|a| *a) || above.iter().all(|a| !*a) {
+                continue;
+            }
+            let edges = [h_edge(i, j), v_edge(i + 1, j), h_edge(i, j + 1), v_edge(i, j)];
+            // Crossings in counter-clockwise order round the cell: (edge, going from above to below).
+            let mut cs: Vec<(usize, bool)> = Vec::new();
+            for e in 0..4 {
+                let (a, b) = (e, (e + 1) % 4);
+                if above[a] != above[b] {
+                    crossing(edges[e], corners[a], corners[b]);
+                    cs.push((edges[e], above[a]));
+                }
+            }
+            // A segment runs from a crossing going out of the higher side to one coming back in,
+            // the higher side on its left. At a saddle the cell's middle says which pairs join.
+            let middle = || {
+                let c = field.node(i, j) + Vec2::new(0.5 * field.cell, 0.5 * field.cell);
+                value(field.piece, c).0 > t
+            };
+            let m = cs.len();
+            if m == 2 {
+                let (out_of, into) = if cs[0].1 { (cs[0].0, cs[1].0) } else { (cs[1].0, cs[0].0) };
+                next.insert(out_of, into);
+            } else if m == 4 {
+                let joined_through_middle = middle();
+                for q in 0..4 {
+                    if cs[q].1 {
+                        // Out of the higher side at q: on to the next crossing coming back in
+                        // (cutting off the lower corner between) when the higher corners join
+                        // through the middle, else back to the one before (cutting off this
+                        // higher corner).
+                        let to = if joined_through_middle { cs[(q + 1) % 4].0 } else { cs[(q + 3) % 4].0 };
+                        next.insert(cs[q].0, to);
+                    }
+                }
+            }
+        }
+    }
+    // Join the segments into loops.
+    let mut loops = Vec::new();
+    let mut keys: Vec<usize> = next.keys().copied().collect();
+    keys.sort_unstable();
+    let mut used = std::collections::HashSet::new();
+    for start in keys {
+        if used.contains(&start) {
+            continue;
+        }
+        let mut pts = Vec::new();
+        let mut at = start;
+        let closed = loop {
+            if !used.insert(at) {
+                break at == start;
+            }
+            let Some(p) = points.get(&at) else { break false };
+            pts.push(*p);
+            let Some(&to) = next.get(&at) else { break false };
+            at = to;
+        };
+        if !closed || pts.len() < 3 {
+            continue;
+        }
+        let thin = thinned(&pts, THIN_TOL);
+        if thin.len() < 3 {
+            continue;
+        }
+        let segs: Vec<Seg2> = (0..thin.len()).map(|k| Seg2::Line { a: thin[k], b: thin[(k + 1) % thin.len()] }).collect();
+        loops.push(Loop2 { segs });
+    }
+    Ok(loops)
+}
+
+/// The point on `a`-`b` where `f = t`, by bisection on the exact `f` (`fa` and `fb` either side).
+fn refine(field: &Field, a: Vec2, b: Vec2, fa: f64, fb: f64, t: f64) -> Vec2 {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    let a_above = fa > t;
+    let _ = fb;
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        let p = a + (b - a) * mid;
+        if (value(field.piece, p).0 > t) == a_above { lo = mid } else { hi = mid }
+        if (hi - lo) * field.cell < 1e-8 {
+            break;
+        }
+    }
+    a + (b - a) * (0.5 * (lo + hi))
+}
+
+/// The closed polygon `pts` with points dropped while every dropped point stays within `tol` of
+/// the chord that replaces it (Douglas-Peucker, split at the two points farthest apart).
+fn thinned(pts: &[Vec2], tol: f64) -> Vec<Vec2> {
+    let n = pts.len();
+    let far = (1..n).max_by(|&a, &b| pts[0].dist(pts[a]).total_cmp(&pts[0].dist(pts[b]))).unwrap_or(0);
+    if far == 0 {
+        return pts.to_vec();
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[far] = true;
+    let mut work = vec![(0, far), (far, n)];
+    while let Some((a, b)) = work.pop() {
+        let (pa, pb) = (pts[a], pts[b % n]);
+        let mut worst = (0.0, a);
+        for (k, p) in pts.iter().enumerate().take(b).skip(a + 1) {
+            let d = Seg2::Line { a: pa, b: pb }.distance_to(*p);
+            if d > worst.0 {
+                worst = (d, k);
+            }
+        }
+        if worst.0 > tol {
+            keep[worst.1] = true;
+            work.push((a, worst.1));
+            work.push((worst.1, b));
+        }
+    }
+    pts.iter().zip(keep).filter_map(|(p, k)| k.then_some(*p)).collect()
+}

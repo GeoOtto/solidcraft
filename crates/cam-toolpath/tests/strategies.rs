@@ -475,6 +475,109 @@ fn no_toolpath_holds_an_arc_a_post_would_round_to_a_full_circle() {
     }
 }
 
+/// The cutting moves at height `z`, split into the closed loops cut one after another (a loop
+/// ends where it started), each sampled every `step` mm.
+fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
+    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    let mut run: Vec<Move> = Vec::new();
+    let mut start: Option<[f64; 3]> = None;
+    let mut at = [f64::NAN; 3];
+    for m in moves {
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if on {
+            if run.is_empty() {
+                start = Some(at);
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0 });
+            }
+            run.push(m.clone());
+            if let Some(s0) = start
+                && v(m.to[0], m.to[1]).dist(v(s0[0], s0[1])) < 1e-6
+                && run.len() > 2
+            {
+                out.push(cut_points_at(&run, z, step));
+                run.clear();
+            }
+        } else {
+            run.clear();
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    out
+}
+
+/// How many times the closed polygon `pts` winds round `c`.
+fn winding(pts: &[Vec2], c: Vec2) -> i32 {
+    let mut turn = 0.0;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0] - c, w[1] - c);
+        turn += a.cross(b).atan2(a.dot(b));
+    }
+    (turn / TAU).round() as i32
+}
+
+#[test]
+fn a_pocket_round_a_boss_blends_its_passes_from_the_wall_to_the_boss() {
+    // George, 2026-12-10: "this should blend from the outside to the inside profiles". A 100 x 60
+    // pocket with a round boss of radius 10 off its middle: every pass is one loop round the boss,
+    // the first the wall's ring and the last the boss's, never closer to the wall or the boss than
+    // the tool, and every floor point the tool can reach is within its radius of a pass.
+    let boss = v(62.0, 28.0);
+    let r = [region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(boss, 10.0)])];
+    let cutter = Cutter { radius: 3.0, centre_cutting: None };
+    let p = passes(0.0, -2.0, 2.0, 2.4);
+    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    let loops = cut_loops_at(&moves, -2.0, 0.25);
+    assert!(loops.len() >= 8, "{} loops", loops.len());
+    for (k, lp) in loops.iter().enumerate() {
+        assert_eq!(winding(lp, boss).abs(), 1, "loop {k} of {} does not go round the boss", loops.len());
+    }
+    // The boss's own ring first, the wall's last.
+    let first_far = loops[0].iter().map(|q| q.dist(boss)).fold(0.0, f64::max);
+    assert!((first_far - 13.0).abs() < 1e-6, "the first loop is the boss's ring: {first_far}");
+    let last = &loops[loops.len() - 1];
+    assert!(last.iter().all(|q| q.x > 3.0 - 1e-6 && q.x < 97.0 + 1e-6 && q.y > 3.0 - 1e-6 && q.y < 57.0 + 1e-6));
+    assert!(last.iter().any(|q| (q.x - 3.0).abs() < 1e-6) && last.iter().any(|q| (q.y - 57.0).abs() < 1e-6), "the last loop is the wall's ring");
+    let cuts: Vec<Vec2> = loops.concat();
+    let allowed = offset_regions(&K, &r, -(3.0 - 1e-6)).unwrap();
+    for q in &cuts {
+        assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
+    }
+    let reach = offset_regions(&K, &offset_regions(&K, &r, -3.0).unwrap(), 3.0).unwrap();
+    let mut left = Vec::new();
+    for i in 0..=200 {
+        for j in 0..=120 {
+            let q = v(i as f64 * 0.5, j as f64 * 0.5);
+            if reach.iter().any(|a| K.region_place(a, q).unwrap() == RegionPlace::Inside) && !cuts.iter().any(|c| c.dist(q) <= 3.0 + 0.01) {
+                left.push(q);
+            }
+        }
+    }
+    assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
+}
+
+#[test]
+fn a_pocket_with_two_bosses_blends_round_both_and_one_without_is_cut_in_rings_as_before() {
+    let (a, b) = (v(30.0, 30.0), v(72.0, 30.0));
+    let r = [region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(a, 8.0), circle(b, 8.0)])];
+    let cutter = Cutter { radius: 3.0, centre_cutting: None };
+    let p = passes(0.0, -2.0, 2.0, 2.4);
+    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    let loops = cut_loops_at(&moves, -2.0, 0.25);
+    // Near the bosses a pass is a loop round one of them; further out one loop goes round both.
+    let round = |c: Vec2| loops.iter().filter(|lp| winding(lp, c).abs() == 1).count();
+    let both = loops.iter().filter(|lp| winding(lp, a).abs() == 1 && winding(lp, b).abs() == 1).count();
+    assert!(round(a) >= 6 && round(b) >= 6 && both >= 3, "round a {}, round b {}, both {both}", round(a), round(b));
+    assert!(loops.iter().all(|lp| winding(lp, a).abs() == 1 || winding(lp, b).abs() == 1), "every pass goes round a boss");
+    // No island: the offset rings, every one round the middle.
+    let plain = [region(rect(0.0, 0.0, 100.0, 60.0), vec![])];
+    let moves = pocket::pocket(&K, &plain, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    let rings = cut_loops_at(&moves, -2.0, 0.25);
+    let first = &rings[rings.len() - 1];
+    assert!(first.iter().any(|q| (q.x - 3.0).abs() < 1e-6), "the wall's ring last");
+}
+
 #[test]
 fn the_pocket_floor_is_cleared_at_every_accepted_stepover() {
     // A 40 mm square, tool radius 5: every floor point a round tool can reach (the wall ring's

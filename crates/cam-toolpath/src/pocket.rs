@@ -11,7 +11,7 @@ use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::link;
+use crate::{blend, link};
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -43,6 +43,7 @@ pub fn pocket<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
+    let parts = part_passes(kernel, &plan, order, cutter.radius, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -52,8 +53,9 @@ pub fn pocket<K: Regions>(
             _ => String::new(),
         };
         path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
-        for part in &order {
-            for (n, (ring, lp)) in part.iter().enumerate() {
+        for part in &parts {
+            let cut = part.iter().enumerate().rev().flat_map(|(k, ring)| ring.loops.iter().map(move |lp| (k, lp)));
+            for (n, (ring, lp)) in cut.enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                 let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
@@ -65,7 +67,7 @@ pub fn pocket<K: Regions>(
                 // one stepover band next to this ring is cut, so the link never buries the tool
                 // deeper than one stepover; the whole tool-centre region would let a link slot
                 // through rings not cut yet (Bench Ben on #145).
-                let bounded = plan.rings.get(*ring).map(|r| r.1.as_slice()).unwrap_or(&[]);
+                let bounded = part.get(ring).map(|r| r.bounded.as_slice()).unwrap_or(&[]);
                 if n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
@@ -81,7 +83,7 @@ pub fn pocket<K: Regions>(
                 // radius, where the swept rings' region grown by the radius is surely cut.
                 if n > 0
                     && plan.stepover_used <= cutter.radius
-                    && let Some((_, swept)) = plan.rings.get(ring + 1)
+                    && let Some(swept) = part.get(ring + 1).map(|r| r.bounded.as_slice())
                     && stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds)?
                 {
                     path.segs_at(&segs, z);
@@ -115,6 +117,37 @@ pub fn pocket<K: Regions>(
         z_above = z;
     }
     Ok(path.finish(passes.clearance_height))
+}
+
+/// Each part's passes, the wall's first: today's offset rings (each ring's regions, every part's,
+/// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
+/// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
+fn part_passes<K: Regions>(
+    kernel: &K,
+    plan: &Rings,
+    order: Vec<Vec<(usize, Loop2)>>,
+    r: f64,
+    stop: Stop,
+) -> Result<Vec<Vec<blend::Pass>>, ToolpathError> {
+    let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
+    let mut out = Vec::with_capacity(order.len());
+    for (j, list) in order.into_iter().enumerate() {
+        if let Some(piece) = wall.get(j)
+            && !piece.holes.is_empty()
+            && let Some(blended) = blend::passes(kernel, piece, r, plan.stepover_used, stop)?
+        {
+            out.push(blended);
+            continue;
+        }
+        let mut rings: Vec<blend::Pass> = plan.rings.iter().map(|(_, regions)| blend::Pass { bounded: regions.clone(), loops: Vec::new() }).collect();
+        for (k, lp) in list {
+            if let Some(ring) = rings.get_mut(k) {
+                ring.loops.push(lp);
+            }
+        }
+        out.push(rings);
+    }
+    Ok(out)
 }
 
 /// The clearing rings of a pocket and the stepover they are spaced at.
