@@ -21,8 +21,11 @@
 //! Not followed move by move, and said so in a finding: engraved text (`G47`, the control's own
 //! letters), the Renishaw probing cycles (`G65 P9811`..`P9816` and the angle cycle `P9843`,
 //! which end where they started; the protected move `P9810` is read as a feed move), the checks
-//! the control makes at the machine (`IF[...]#3000=n`, read as passing), and a turn by `G68`
-//! (read as no turn until `G69`: the post turns by the angle probed at the machine). A block the reader does not know is a
+//! the control makes at the machine (`IF[...]#3000=n`, read as passing), and a turn by `G68 R#v`
+//! after a check on `#v` (read as no turn until `G69`: the post turns by the angle probed at the
+//! machine, within the check's tolerance). Any other `G68` (a typed angle, or a variable with no
+//! check) is unread and X and Y are unknown until `G69`; an `IF` that is not a `#3000` alarm is
+//! unread. A block the reader does not know is a
 //! finding with its line, never skipped silently; the blocks after it are still read.
 //!
 //! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
@@ -115,9 +118,12 @@ struct Reader {
     /// Whether `G20` or `G21` has been read, and whether a motion before it was named.
     units_stated: bool,
     units_named: bool,
-    /// The largest angle (degrees) a check before the turn lets through
-    /// (`IF[ABS[#520]GT<B>]#3000=...`), for the `G68` finding.
-    turn_limit: Option<f64>,
+    /// The largest angle (degrees) each variable may hold, from the checks read so far
+    /// (`IF[ABS[#520]GT<B>]#3000=...` gives `(520, B)`), for a `G68 R#520` after them.
+    guards: Vec<(u32, f64)>,
+    /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
+    /// moves under it are left out of the check rather than checked unturned.
+    turned_unknown: bool,
 }
 
 /// The words of one block, sorted out.
@@ -173,7 +179,8 @@ impl Reader {
             text: String::new(),
             units_stated: false,
             units_named: false,
-            turn_limit: None,
+            guards: Vec::new(),
+            turned_unknown: false,
         }
     }
 
@@ -215,7 +222,7 @@ impl Reader {
     }
 
     /// A move to `to` in the current mode.
-    fn move_to(&mut self, kind: NcMotionKind, to: NcAxes) {
+    fn move_to(&mut self, kind: NcMotionKind, mut to: NcAxes) {
         if !self.units_stated && !self.units_named {
             self.units_named = true;
             self.out.findings.push(NcFinding::NotFollowed {
@@ -227,6 +234,9 @@ impl Reader {
             if to.get(l).is_some() {
                 self.unknown.retain(|u| *u != l);
             }
+        }
+        if self.turned_unknown {
+            self.lose_xy(&mut to);
         }
         self.at = to;
         let mode = self.mode();
@@ -341,8 +351,10 @@ impl Reader {
                     self.units_stated = true;
                 }
                 28 => home = true,
-                // G69 ends a G68 turn, which is read as no turn (see `turn`).
-                40 | 69 | 94 => {}
+                // G69 ends a G68 turn (see `turn`). After one the reader couldn't follow, X and
+                // Y stay unknown until a move names them again.
+                69 => self.turned_unknown = false,
+                40 | 94 => {}
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
                     self.h = Some(h);
@@ -679,12 +691,19 @@ impl Reader {
     /// `G65 P<n>`: a Renishaw probing macro.
     /// `IF[<condition>]#3000=n(MESSAGE)`: an alarm the control raises at the machine when the
     /// condition holds. Read as not raised, and said so. The post's guard before a turn,
-    /// `IF[ABS[#520]GT<B>]`, also gives the largest turn the program can make.
+    /// `IF[ABS[#520]GT<B>]`, also gives the largest angle `#520` can hold. Any other `IF`
+    /// (a `GOTO`, a variable set) is a branch the reader can't follow: unread.
     fn check(&mut self, raw: &str) {
         self.text = raw.to_string();
-        let limit = raw.split_once("]GT").and_then(|(_, rest)| rest.split(']').next()).and_then(|v| v.trim().parse::<f64>().ok());
-        if let Some(b) = limit.filter(|b| b.is_finite() && *b >= 0.0) {
-            self.turn_limit = Some(b);
+        let Some((condition, then)) = if_parts(without_sequence(raw)) else {
+            return self.unread(raw, "an IF the reader can't take apart");
+        };
+        if !then.trim_start().starts_with("#3000=") {
+            return self.unread(raw, "an IF that does more than raise an alarm (#3000): the reader can't follow it");
+        }
+        if let Some(guard) = guard(condition) {
+            self.guards.retain(|(v, _)| *v != guard.0);
+            self.guards.push(guard);
         }
         self.out.findings.push(NcFinding::NotFollowed {
             line: self.line,
@@ -693,21 +712,45 @@ impl Reader {
     }
 
     /// `G68 X Y R`: the control turns the moves after it about X Y by R until `G69`. The post
-    /// writes `R#520`, the angle probed at the machine, which the reader can't know: the moves
-    /// are read unturned, and said so with how far the turn may be.
+    /// writes `R#520`, the angle probed at the machine, after a check that alarms when `#520` is
+    /// over the tolerance: the moves are read unturned, and said so with how far the turn may
+    /// be. Any other `G68` (a typed angle, a variable with no check on it) is unread, and the
+    /// moves under it are left out of the check (X and Y unknown) until `G69`.
     fn turn(&mut self, raw: &str, ws: &[Word]) {
         self.text = raw.to_string();
         if let Some(w) = ws.iter().find(|w| !(matches!(w.letter, 'N' | 'X' | 'Y' | 'R') || (w.letter == 'G' && w.number == Some(68.0)))) {
-            return self.unread(raw, format!("a G68 block with {} in it is not a code this reader knows", w.letter));
+            return self.leave_turned(raw, format!("a G68 block with {} in it is not a code this reader knows", w.letter));
         }
-        let by = match (ws.iter().find(|w| w.letter == 'R').and_then(|w| w.number), self.turn_limit) {
-            (Some(r), _) => format!("by {r} degrees"),
-            (None, Some(b)) => format!("by the angle probed at the machine, up to {b} degrees (the check before it)"),
-            (None, None) => "by an angle set at the machine".into(),
+        if let Some(r) = ws.iter().find(|w| w.letter == 'R').and_then(|w| w.number) {
+            return self.leave_turned(raw, format!("G68 turns the moves after it by {r} degrees, which this reader doesn't do"));
+        }
+        let limit = r_variable(raw).and_then(|v| self.guards.iter().find(|(g, _)| *g == v).map(|(_, b)| *b));
+        let Some(b) = limit else {
+            return self.leave_turned(raw, "G68 turns the moves after it by an angle with no check on it before (IF[ABS[#n]GT...]#3000)");
         };
-        self.out
-            .findings
-            .push(NcFinding::NotFollowed { line: self.line, what: format!("G68 turns the moves after it {by} until G69: they are read unturned") });
+        self.out.findings.push(NcFinding::NotFollowed {
+            line: self.line,
+            what: format!("G68 turns the moves after it by the angle probed at the machine, up to {b} degrees (the check before it) until G69: they are read unturned"),
+        });
+    }
+
+    /// A `G68` the reader can't follow: unread, and X and Y unknown until `G69`.
+    fn leave_turned(&mut self, raw: &str, why: impl Into<String>) {
+        self.unread(raw, format!("{}: the moves until G69 are not checked", why.into()));
+        self.turned_unknown = true;
+        let mut at = self.at;
+        self.lose_xy(&mut at);
+        self.at = at;
+    }
+
+    /// X and Y not known in `to` (under a turn the reader can't follow).
+    fn lose_xy(&mut self, to: &mut NcAxes) {
+        for l in ['X', 'Y'] {
+            to.set(l, None);
+            if !self.unknown.contains(&l) {
+                self.unknown.push(l);
+            }
+        }
     }
 
     fn macro_call(&mut self, b: &Block) -> Result<(), String> {
@@ -733,6 +776,41 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+/// `IF[<condition>]<then>` split at the bracket that closes the condition.
+fn if_parts(t: &str) -> Option<(&str, &str)> {
+    let rest = t.strip_prefix("IF[")?;
+    let mut depth = 1;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&rest[..i], &rest[i + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `ABS[#v]GT<b>`: variable `v` may hold at most `b`, either way.
+fn guard(condition: &str) -> Option<(u32, f64)> {
+    let rest = condition.trim().strip_prefix("ABS[#")?;
+    let (v, rest) = rest.split_once(']')?;
+    let b = rest.trim().strip_prefix("GT")?.trim().parse::<f64>().ok()?;
+    let v = v.trim().parse().ok()?;
+    (b.is_finite() && b >= 0.0).then_some((v, b))
+}
+
+/// The variable in a block's `R#v`.
+fn r_variable(raw: &str) -> Option<u32> {
+    let rest = &raw[raw.find("R#")? + 2..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
 }
 
 /// `raw` without a leading sequence number (`N120 `).

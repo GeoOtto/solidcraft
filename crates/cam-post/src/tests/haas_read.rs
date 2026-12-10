@@ -505,22 +505,72 @@ fn a_program_turned_by_a_probed_angle_reads_unturned_and_says_how_far_it_may_tur
 }
 
 #[test]
-fn a_typed_g68_with_a_number_or_a_move_in_it_is_named() {
+fn a_typed_g68_with_a_number_or_a_move_in_it_is_unread_and_its_moves_left_out() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run(&vf2(), std::slice::from_ref(&tp));
+    for turn in ["N50 G68 X0. Y0. R1.5", "G68 X0. Y0. Z1. R1.5"] {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
+        lines.insert(at, turn);
+        lines.insert(at + 2, "G69");
+        lines.insert(at + 3, "G01 X2. F30.");
+        let r = read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp));
+        assert!(
+            matches!(&r.findings[..], [NcFinding::Unread { line, why, .. }] if *line == at + 1 && why.contains("not checked")),
+            "{turn}: {:?}",
+            r.findings
+        );
+        // The move under the turn has X and Y unknown; the move after G69 names X again.
+        let under = r.motions.iter().find(|m| m.line == at + 2).unwrap();
+        assert!(under.unknown.contains(&'X') && under.unknown.contains(&'Y'), "{turn}: {under:?}");
+        let after = r.motions.iter().find(|m| m.line == at + 4).unwrap();
+        assert!(!after.unknown.contains(&'X') && after.unknown.contains(&'Y'), "{turn}: {after:?}");
+    }
+}
+
+#[test]
+fn a_g68_by_a_variable_is_followed_only_after_a_check_on_that_same_variable() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run(&vf2(), std::slice::from_ref(&tp));
+    let with = |extra: &[&str]| {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
+        for (i, l) in extra.iter().enumerate() {
+            lines.insert(at + i, l);
+        }
+        (at, read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp)))
+    };
+    // No check at all.
+    let (at, r) = with(&["G68 X0. Y0. R#521"]);
+    assert!(matches!(&r.findings[..], [NcFinding::Unread { line, .. }] if *line == at + 1), "{:?}", r.findings);
+    // A check on a different variable gives no limit to this one.
+    let (at, r) = with(&["IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
+    assert!(matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::Unread { line, .. }] if *line == at + 2), "{:?}", r.findings);
+    // The check on the turn's own variable.
+    let (_, r) = with(&["IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
+    assert!(
+        matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::NotFollowed { what, .. }] if what.contains("up to 0.5 degrees")),
+        "{:?}",
+        r.findings
+    );
+}
+
+#[test]
+fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
     let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
     let text = run(&vf2(), std::slice::from_ref(&tp));
     let mut lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
-    lines.insert(at, "N50 G68 X0. Y0. R1.5");
-    lines.insert(at + 1, "G68 X0. Y0. Z1. R1.5");
-    lines.insert(at + 2, "N60 IF[#100GT1.]#3000=3(STOP)");
+    lines.insert(at, "N60 IF[#100GT1.]#3000=3(STOP)");
+    lines.insert(at + 1, "IF[#1GT0]GOTO10");
+    lines.insert(at + 2, "IF[[#1+#2]GT0]#5=1");
     let r = read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp));
     assert!(
         matches!(&r.findings[..], [
-            NcFinding::NotFollowed { line: a, what: wa },
+            NcFinding::NotFollowed { line: a, what },
             NcFinding::Unread { line: b, .. },
-            NcFinding::NotFollowed { line: c, what: wc },
-        ] if *a == at + 1 && wa == "G68 turns the moves after it by 1.5 degrees until G69: they are read unturned"
-            && *b == at + 2 && *c == at + 3 && wc.contains("IF")),
+            NcFinding::Unread { line: c, .. },
+        ] if *a == at + 1 && what.contains("IF") && *b == at + 2 && *c == at + 3),
         "{:?}",
         r.findings
     );
