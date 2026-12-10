@@ -284,7 +284,7 @@ const BORDER_MM: f64 = 12.0;
 fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
     let (w, h) = (page.width_mm, page.height_mm);
     // Per corner (left/right, bottom/top): the box of block words near it.
-    let mut corners: [(usize, [[f64; 2]; 2]); 4] = [(0, [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]]); 4];
+    let mut corners: [(usize, [[f64; 2]; 2], f64); 4] = [(0, [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]], 0.0); 4];
     for s in &page.spans {
         let words = s.text.to_uppercase();
         let hits = words.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|t| BLOCK_WORDS.contains(&t.trim_end_matches('.'))).count();
@@ -304,31 +304,70 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
         }
         let corner = &mut corners[usize::from(right) + 2 * usize::from(top)];
         corner.0 += hits;
+        corner.2 = corner.2.max(s.size);
         for k in 0..2 {
             corner.1[0][k] = corner.1[0][k].min(lo[k]);
             corner.1[1][k] = corner.1[1][k].max(hi[k]);
         }
     }
-    let blocks: Vec<[[f64; 2]; 2]> = corners
+    let mut blocks: Vec<([[f64; 2]; 2], bool)> = corners
         .iter()
         .enumerate()
-        .filter(|(_, (hits, _))| *hits >= BLOCK_WORDS_NEEDED)
-        .map(|(i, (_, b))| {
+        .filter(|(_, (hits, _, _))| *hits >= BLOCK_WORDS_NEEDED)
+        .map(|(i, (_, b, _))| {
             let (right, top) = (i % 2 == 1, i >= 2);
             // The block runs out to the sheet's edges at its corner.
-            [
-                [if right { b[0][0] - BLOCK_MARGIN_MM } else { 0.0 }, if top { b[0][1] - BLOCK_MARGIN_MM } else { 0.0 }],
-                [if right { w } else { b[1][0] + BLOCK_MARGIN_MM }, if top { h } else { b[1][1] + BLOCK_MARGIN_MM }],
-            ]
+            (
+                [
+                    [if right { b[0][0] - BLOCK_MARGIN_MM } else { 0.0 }, if top { b[0][1] - BLOCK_MARGIN_MM } else { 0.0 }],
+                    [if right { w } else { b[1][0] + BLOCK_MARGIN_MM }, if top { h } else { b[1][1] + BLOCK_MARGIN_MM }],
+                ],
+                top,
+            )
         })
         .collect();
+    // A table at a top corner grows down row by row (a revision table's rows under its header):
+    // text no bigger than the block's own, across its width, starting within a row of its bottom.
+    // A bottom corner's block (the title block) does not grow: drawing text may sit right above.
+    let sizes: Vec<f64> = found.iter().map(|c| text_size(page, c)).collect();
+    // The blocks as found, before any table grows: a drawing's note is judged by these, since a
+    // table grown down a column (a revision table over a routing list) passes beside the views.
+    let found_blocks: Vec<[[f64; 2]; 2]> = blocks.iter().map(|(b, _)| *b).collect();
+    for (i, (b, top)) in blocks.iter_mut().enumerate() {
+        let block_size = corners.iter().filter(|(hits, _, _)| *hits >= BLOCK_WORDS_NEEDED).nth(i).map_or(0.0, |(_, _, size)| *size);
+        if !*top || block_size <= 0.0 {
+            continue;
+        }
+        for _ in 0..MAX_TABLE_ROWS {
+            let mut grew = false;
+            for (c, size) in found.iter().zip(&sizes) {
+                let across = c.box_mm[0][0] >= b[0][0] - BLOCK_MARGIN_MM && c.box_mm[1][0] <= b[1][0] + BLOCK_MARGIN_MM;
+                let small = *size > 0.0 && *size <= TABLE_SIZE_SHARE * block_size;
+                let gap = TABLE_ROW_EMS * block_size;
+                // It reaches below the block and starts within a row of it.
+                let next = c.box_mm[0][1] < b[0][1] && c.box_mm[1][1] >= b[0][1] - gap;
+                if across && small && next && !drawing_note(c.kind) {
+                    b[0][1] = c.box_mm[0][1] - 1.0;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
+    let blocks: Vec<[[f64; 2]; 2]> = blocks.into_iter().map(|(b, _)| b).collect();
     for c in found.iter_mut() {
         let centre = [(c.box_mm[0][0] + c.box_mm[1][0]) / 2.0, (c.box_mm[0][1] + c.box_mm[1][1]) / 2.0];
         let text: String = c.lines.concat().chars().filter(|ch| !ch.is_whitespace()).collect();
         let near_edge = c.box_mm[0][0] < BORDER_MM || c.box_mm[0][1] < BORDER_MM || c.box_mm[1][0] > w - BORDER_MM || c.box_mm[1][1] > h - BORDER_MM;
         if near_edge && text.chars().count() <= 2 {
             c.place = Place::Border;
-        } else if blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1]) {
+        } else if (is_sheet_list(&c.lines) && !drawing_note(c.kind))
+            || (if drawing_note(c.kind) { &found_blocks } else { &blocks })
+                .iter()
+                .any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
+        {
             c.place = Place::TitleBlock;
         } else {
             continue;
@@ -337,6 +376,41 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
             c.kind = CalloutKind::Note;
         }
     }
+}
+
+/// The most rows a table grows by from its corner.
+const MAX_TABLE_ROWS: usize = 40;
+/// A table's row is at most this share of the table's own text size.
+const TABLE_SIZE_SHARE: f64 = 1.15;
+/// A table's next row starts within this many of its ems of the last.
+const TABLE_ROW_EMS: f64 = 3.0;
+/// A list on the sheet has at least this many lines.
+const SHEET_LIST_LINES: usize = 5;
+
+/// A hole, thread, frame or chamfer note is the drawing's, even right below a table or beside a list.
+fn drawing_note(kind: CalloutKind) -> bool {
+    matches!(kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer)
+}
+
+/// The biggest text in a callout's box.
+fn text_size(page: &PrintPage, c: &Callout) -> f64 {
+    page.spans
+        .iter()
+        .filter(|s| {
+            s.at[0] >= c.box_mm[0][0] - 0.5 && s.at[0] <= c.box_mm[1][0] + 0.5 && s.at[1] >= c.box_mm[0][1] - 0.5 && s.at[1] <= c.box_mm[1][1] + 0.5
+        })
+        .map(|s| s.size)
+        .fold(0.0, f64::max)
+}
+
+/// A stock list, a parts list or a routing list on the sheet: a block headed as one, or a column
+/// of short word-only lines (REC, SAW, WELD...).
+fn is_sheet_list(lines: &[String]) -> bool {
+    let first = lines.first().map(|l| l.to_uppercase()).unwrap_or_default();
+    let headed = ["STOCK LIST", "PARTS LIST", "BILL OF MATERIAL", "ROUTING"].iter().any(|h| first.contains(h));
+    let column = lines.len() >= SHEET_LIST_LINES
+        && lines.iter().all(|l| l.split_whitespace().count() <= 2 && !l.chars().any(|c| c.is_ascii_digit()) && l.chars().any(char::is_alphabetic));
+    headed || column
 }
 
 /// Every page's callouts, numbered through the print.
@@ -357,7 +431,12 @@ fn is_signed_or_bare_number(text: &str) -> bool {
 
 /// Pieces stacked beside a value become its deviations; the rest are returned as lines of one.
 fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
-    pieces.sort_by(|a, b| b.size.total_cmp(&a.size).then(a.u0.total_cmp(&b.u0)));
+    // Biggest first, by size steps of about 3% (a stacked piece can read a hair bigger than its
+    // value), and within a step a value before a sign or a signed piece, so a value gathers its
+    // tolerance before the tolerance's own pieces are taken as lines.
+    let step = |p: &Piece| if p.size > 0.0 && p.size.is_finite() { -(p.size.ln() / 0.03).round() as i64 } else { 0 };
+    let signed = |p: &Piece| p.text.trim_start().starts_with(['+', '-', '\u{00B1}']);
+    pieces.sort_by(|a, b| step(a).cmp(&step(b)).then(signed(a).cmp(&signed(b))).then(a.u0.total_cmp(&b.u0)));
     let mut taken = vec![false; pieces.len()];
     let mut lines = Vec::new();
     for i in 0..pieces.len() {
@@ -379,8 +458,10 @@ fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
                     }
                     let near_end = p.u0 >= main.u1 - 0.3 * main.size && p.u0 <= end + 1.0 * main.size;
                     let dv = p.v - main.v;
-                    // Stacked: off the value's baseline, above or below.
-                    let off = dv.abs() >= 0.2 * main.size;
+                    // Stacked: off the value's baseline, above or below; a piece much smaller than
+                    // the value may sit only a little off it (a stack set mostly above the line).
+                    let small = p.size <= 0.8 * main.size;
+                    let off = dv.abs() >= 0.2 * main.size || (small && dv.abs() >= 0.1 * main.size);
                     if near_end && off && dv > -0.8 * main.size && dv < 1.2 * main.size {
                         taken[j] = true;
                         end = end.max(p.u1);

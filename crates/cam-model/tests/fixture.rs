@@ -1,8 +1,8 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
-    QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX, OffsetFrom,
+    OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -16,6 +16,7 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         fixture_bodies: vec![],
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding,
         findings: vec![],
         stock_rule: None,
@@ -177,7 +178,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
 }
 
 #[test]
-fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
+fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_with_a_warning() {
     let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
         "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
         "coolant": "flood", "compensation": "computer", "suppressed": false,
@@ -232,18 +233,35 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     };
     assert!(close(passes.top, 25.4));
     assert!(close(s.workholding[0].at.as_ref().unwrap().origin[0], 5.0));
-    // A turn is refused while there are operations, and changes nothing.
+    // A turn goes through with operations (George: "i should be able to change anything"):
+    // they keep their numbers and one warning names them until each is saved again.
     let old = s.wcs.clone();
     let before = s.clone();
     s.wcs.x_axis = [0.0, 1.0, 0.0];
-    let e = s.follow_moved_zero(&old).unwrap_err();
+    s.follow_moved_zero(&old).unwrap();
+    assert_eq!(s.operations, before.operations);
+    let ids: Vec<String> = s.operations.iter().map(|o| o.id.clone()).collect();
+    assert!(
+        matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, why }] if *operations == ids && why.contains("turned")),
+        "{:?}",
+        s.findings
+    );
+    // Turned again: still one warning, the operation named once.
+    let old = s.wcs.clone();
+    s.wcs.x_axis = [-1.0, 0.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    assert!(matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, .. }] if *operations == ids));
+    s.operation_checked(&ids[0]);
+    assert_eq!(s.findings.len(), 1, "one operation still to look at");
+    // A deleted operation drops off too.
+    s.operations.truncate(1);
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
     // An axis read back from a picked face, a hair off, is not a turn.
     let mut nearly = before.clone();
     nearly.wcs.x_axis = [1.0, 1e-11, 0.0];
-    assert!(nearly.follow_moved_zero(&before.wcs).is_ok());
-    assert!(e.contains("make a new setup") && e.contains("Pocket 1"), "{e}");
-    s.wcs = before.wcs.clone();
-    assert_eq!(s, before);
+    nearly.follow_moved_zero(&before.wcs).unwrap();
+    assert!(nearly.findings.is_empty());
 }
 
 #[test]
@@ -456,4 +474,97 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let copy = held.with_pre_op_findings(std::slice::from_ref(&held));
     assert_eq!(copy.findings, vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     assert!(held.findings.is_empty());
+}
+
+fn box_stock() -> Stock {
+    Stock::Box { min: [-50.0, -25.0, -20.0], max: [50.0, 25.0, 0.0], tenon: None }
+}
+
+#[test]
+fn a_setup_without_an_offset_place_reads_none_and_writes_no_key() {
+    let s = setup(box_stock(), vec![]);
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(!text.contains("offset_place"), "{text}");
+    let back: Setup = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.offset_place, None);
+}
+
+#[test]
+fn an_offset_place_round_trips_typed_and_from_a_fixture() {
+    for from in [OffsetFrom::Typed, OffsetFrom::Fixture { use_id: "kurt-dx6-2".into(), mount: [-300.0, -200.0, -500.0] }] {
+        let mut s = setup(box_stock(), vec![]);
+        s.offset_place = Some(OffsetPlace { at: [-381.0, -203.2, -457.2], from });
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Setup = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, s, "{text}");
+    }
+    let typed: OffsetPlace = serde_json::from_str(r#"{"at":[1,2,3],"from":{"kind":"typed"}}"#).unwrap();
+    assert_eq!(typed, OffsetPlace { at: [1.0, 2.0, 3.0], from: OffsetFrom::Typed });
+}
+
+#[test]
+fn an_offset_place_past_the_limit_or_not_finite_is_named() {
+    let ok = OffsetPlace { at: [-OFFSET_PLACE_MAX, 0.0, OFFSET_PLACE_MAX], from: OffsetFrom::Typed };
+    assert_eq!(ok.problem(), None);
+    for at in [[f64::NAN, 0.0, 0.0], [0.0, f64::INFINITY, 0.0], [0.0, 0.0, OFFSET_PLACE_MAX + 1.0]] {
+        assert!(OffsetPlace { at, from: OffsetFrom::Typed }.problem().is_some(), "{at:?}");
+    }
+    let no_id = OffsetPlace { at: [0.0; 3], from: OffsetFrom::Fixture { use_id: " ".into(), mount: [0.0; 3] } };
+    assert!(no_id.problem().is_some());
+    let bad_mount = OffsetPlace { at: [0.0; 3], from: OffsetFrom::Fixture { use_id: "v".into(), mount: [0.0, f64::NAN, 0.0] } };
+    assert!(bad_mount.problem().is_some());
+}
+
+#[test]
+fn a_moved_zero_moves_the_offset_place_by_the_same_amount_and_a_turn_clears_it() {
+    // Zero from the stock top to its bottom-left corner: 50 left, 25 to the front, 20 down. The
+    // part stays on the table, so the register's values move the same way.
+    let mut s = setup(box_stock(), vec![]);
+    let place = OffsetPlace { at: [-400.0, -200.0, -450.0], from: OffsetFrom::Fixture { use_id: "v".into(), mount: [-420.0, -230.0, -500.0] } };
+    s.offset_place = Some(place);
+    let old = s.wcs.clone();
+    s.wcs.origin = [-50.0, -25.0, -20.0];
+    s.follow_moved_zero(&old).unwrap();
+    let moved = s.offset_place.clone().unwrap();
+    assert_eq!(moved.at, [-450.0, -225.0, -470.0]);
+    assert_eq!(moved.from, OffsetFrom::Fixture { use_id: "v".into(), mount: [-420.0, -230.0, -500.0] });
+
+    // A move that would take it past the limit is refused, and nothing changes.
+    let mut far = setup(box_stock(), vec![]);
+    far.offset_place = Some(OffsetPlace { at: [OFFSET_PLACE_MAX, 0.0, 0.0], from: OffsetFrom::Typed });
+    let before = far.clone();
+    far.wcs.origin = [1.0, 0.0, 0.0];
+    assert!(far.follow_moved_zero(&before.wcs).is_err());
+    assert_eq!(far.offset_place, before.offset_place);
+
+    // Turned axes (no operations yet): the part sits another way, the old values are dropped.
+    let old = s.wcs.clone();
+    s.wcs.x_axis = [0.0, 1.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    assert_eq!(s.offset_place, None);
+}
+
+#[test]
+fn a_setup_turned_with_operations_drops_its_offset_place_and_names_the_operations() {
+    let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let mut s = setup(box_stock(), vec![]);
+    s.operations = vec![op.clone()];
+    s.offset_place = Some(OffsetPlace { at: [-400.0, -200.0, -450.0], from: OffsetFrom::Typed });
+    let old = s.wcs.clone();
+    s.wcs.x_axis = [0.0, 1.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    assert_eq!(s.offset_place, None);
+    assert_eq!(s.operations, vec![op]);
+    assert!(
+        s.findings.iter().any(|f| matches!(f, SetupFinding::OperationsNotFollowed { operations, .. } if operations == &vec!["op1".to_string()])),
+        "{:?}",
+        s.findings
+    );
 }
