@@ -44,6 +44,7 @@ fn flat_tool(d: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: d,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -57,6 +58,7 @@ fn flat_tool(d: f64) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
