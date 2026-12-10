@@ -39,20 +39,39 @@ pub struct PostedReport {
     pub notes: Vec<String>,
 }
 
-/// Each length offset's tool length from the tool list: stick-out plus the holder's height (mm).
-/// A tool with a length that is not a number is left out (its moves are then not checked, by
-/// name).
-pub fn tool_lengths(tools: &[Tool]) -> Vec<(u32, f64)> {
-    let mut out: Vec<(u32, f64)> = Vec::new();
+/// Two lengths closer than this (mm) are the same tool length.
+const SAME_LENGTH: f64 = 0.01;
+
+/// Each length offset's tool length from the tool list: stick-out plus the holder's height (mm),
+/// and a plain line for each length offset that two tools of different lengths share (the first
+/// tool's length is the one checked; neither is the safe pick, since a longer tool raises the
+/// spindle and a shorter one lowers it). A tool with a length that is not a number is left out
+/// (its moves are then not checked, by name).
+pub fn tool_lengths(tools: &[Tool]) -> (Vec<(u32, f64)>, Vec<String>) {
+    let mut out: Vec<(u32, f64, u32)> = Vec::new();
+    let mut notes = Vec::new();
     for t in tools {
         let holder: f64 = t.holder.as_ref().map_or(0.0, |h| h.segments.iter().map(|s| s.height).sum());
         let l = t.body_length + holder;
-        if l.is_finite() && l > 0.0 && !out.iter().any(|(h, _)| *h == t.length_offset) {
-            out.push((t.length_offset, l));
+        if !(l.is_finite() && l > 0.0) {
+            continue;
+        }
+        match out.iter().find(|(h, ..)| *h == t.length_offset) {
+            None => out.push((t.length_offset, l, t.number)),
+            Some(&(h, used, first)) if (used - l).abs() > SAME_LENGTH => notes.push(format!(
+                "H{h}: T{first} and T{} have different lengths ({:.3} / {:.3} in); checked with {:.3} in only.",
+                t.number,
+                used / INCH,
+                l / INCH,
+                used / INCH
+            )),
+            Some(_) => {}
         }
     }
-    out
+    (out.into_iter().map(|(h, l, _)| (h, l)).collect(), notes)
 }
+
+const INCH: f64 = 25.4;
 
 /// No machine bodies: travel needs no poses.
 struct JointsOnly;
@@ -79,8 +98,9 @@ pub fn check_posted(
     kinematics: Option<&dyn MachineKinematics>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PostedReport, String> {
-    let lengths = tool_lengths(tools);
+    let (lengths, clashes) = tool_lengths(tools);
     let mut notes = vec!["Tool lengths are taken from the tool list (stick-out plus holder), not measured on the machine.".to_owned()];
+    notes.extend(clashes);
     let used: Vec<WorkOffset> = program
         .motions
         .iter()
@@ -188,8 +208,23 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_length_is_the_stick_out_plus_the_holder() {
-        assert_eq!(tool_lengths(&[tool(1, 40.0, &[30.0, 25.0]), tool(2, 50.0, &[]), tool(1, 99.0, &[])]), vec![(1, 95.0), (2, 50.0)]);
+    fn a_tool_length_is_the_stick_out_plus_the_holder_and_a_shared_h_with_two_lengths_is_named() {
+        // T13 shares H1 with T1 at a different length (99 mm against 95): named, 95 checked.
+        let mut t13 = tool(1, 99.0, &[]);
+        t13.number = 13;
+        let (lengths, notes) = tool_lengths(&[tool(1, 40.0, &[30.0, 25.0]), tool(2, 50.0, &[]), t13]);
+        assert_eq!(lengths, vec![(1, 95.0), (2, 50.0)]);
+        assert_eq!(notes, vec!["H1: T1 and T13 have different lengths (3.740 / 3.898 in); checked with 3.740 in only.".to_owned()]);
+        // The same length on a shared H says nothing.
+        let mut twin = tool(1, 95.0, &[]);
+        twin.number = 13;
+        assert!(tool_lengths(&[tool(1, 40.0, &[30.0, 25.0]), twin]).1.is_empty());
+        // And the note reaches the report.
+        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0)], findings: Vec::new() };
+        let mut t13 = tool(1, 99.0, &[]);
+        t13.number = 13;
+        let r = check_posted(&p, &vertical(), &[tool(1, 40.0, &[30.0, 25.0]), t13], &None, None, &|| false).unwrap();
+        assert!(r.notes.iter().any(|n| n.starts_with("H1: T1 and T13")), "{:?}", r.notes);
     }
 
     #[test]
