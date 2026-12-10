@@ -13,8 +13,8 @@
 use solidcraft_cam_model::{Finding, FindingKind, Move};
 use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
-use solidcraft_math::Seg2Geom;
 use solidcraft_kernel_api::regions::Regions;
+use solidcraft_math::Seg2Geom;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -299,6 +299,10 @@ fn rough_with<K: Regions + Sync>(
             *done_at = Some(z);
         }
     };
+    // At once: for each level, the answers worked out on guesses that have not come true (yet),
+    // each with what it was worked out from; and how the last level kept went.
+    let mut held: Vec<Vec<((f64, Option<f64>), Option<LevelDone>)>> = zs.iter().map(|_| Vec::new()).collect();
+    let mut last = Went::Cut;
     let mut k = 0;
     while k < zs.len() {
         stop.check()?;
@@ -313,22 +317,42 @@ fn rough_with<K: Regions + Sync>(
             k += 1;
             continue;
         };
-        // All the levels left at once: the first from what is known, the others on the guess
-        // that the level above each was cut and done.
-        let (k0, from0, done0, zs) = (k, from, done_at, &zs[..]);
-        let guess = move |j: usize| if j == k0 { (from0, done0) } else { (zs[j - 1], Some(zs[j - 1])) };
+        // All the levels left at once: the first from what is known, the others on a guess of
+        // what the levels above each will have done. The first guess is that each was cut and
+        // done. Once a level has been kept, the guess is that the levels below it go the way it
+        // went: after one that cut nothing and was left, that they are all left too (each then
+        // starts from where this one does); after one with nothing to cut, that none has. A
+        // level's answer is kept only when it was worked out from what really came before it, so
+        // the toolpath is the one made one level after another; an answer worked out on a guess
+        // that has not come true yet is held, and used if it does.
+        let (k0, zs) = (k, &zs[..]);
+        let real = (from, done_at);
+        let guess = move |j: usize| -> (f64, Option<f64>) {
+            if j == k0 {
+                return real;
+            }
+            match last {
+                Went::Cut => (zs[j - 1], Some(zs[j - 1])),
+                Went::NothingToCut => (real.0, Some(zs[j - 1])),
+                Went::Left => real,
+            }
+        };
+        let jobs: Vec<(usize, (f64, Option<f64>))> =
+            (k0..zs.len()).map(|j| (j, guess(j))).filter(|(j, g)| held.get(*j).is_none_or(|h| h.iter().all(|(on, _)| on != g))).collect();
         // How far each level has got (0 to 1, as the bits of an f64: for numbers of one sign
         // their order is the numbers' order, so the largest wins and the share never goes back).
-        let got: Vec<AtomicU64> = (k0..zs.len()).map(|_| AtomicU64::new(0)).collect();
+        let got: Vec<AtomicU64> = jobs.iter().map(|_| AtomicU64::new(0)).collect();
         let mut wait = || {
             let levels: f64 = got.iter().map(|g| f64::from_bits(g.load(Ordering::Relaxed))).sum();
-            shown = shown.max((k0 as f64 + levels) / count as f64);
+            shown = shown.max((k0 as f64 + levels) / count as f64).min(1.0);
             surface_stop.report(shown);
         };
         let made = spread(
-            zs.len() - k0,
+            jobs.len(),
             &|i| {
-                let (from, done_at) = guess(k0 + i);
+                let Some(&(j, (from, done_at))) = jobs.get(i) else {
+                    return LevelDone(Err(ToolpathError::NoGeometry.into()));
+                };
                 let quiet = match flag {
                     Some(f) => solidcraft_cam_surface::Stop::on(f),
                     None => solidcraft_cam_surface::Stop::NEVER,
@@ -340,24 +364,29 @@ fn rough_with<K: Regions + Sync>(
                         g.fetch_max(f.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
                     }
                 };
-                let level = job.level(zs[k0 + i], from, done_at, None, quiet, &reached);
+                let level = job.level(zs[j], from, done_at, None, quiet, &reached);
                 reached(1.0);
                 LevelDone(level)
             },
             &mut wait,
         );
-        for (i, got) in made.into_iter().enumerate() {
-            let j = k0 + i;
-            let z = zs[j];
-            if guess(j) != (from, done_at) {
-                break;
+        for (&(j, on), got) in jobs.iter().zip(made) {
+            if let Some(h) = held.get_mut(j) {
+                h.push((on, got));
             }
+        }
+        for j in k0..zs.len() {
+            let z = zs[j];
+            let Some(at) = held.get(j).and_then(|h| h.iter().position(|(on, _)| *on == (from, done_at))) else {
+                break;
+            };
             stop.check()?;
-            let mut o = match got {
+            let mut o = match held[j].swap_remove(at).1 {
                 Some(LevelDone(o)) => o?,
                 // A job that was lost is done here.
                 None => job.level(z, from, done_at, Some(out.moves.last().map(|m| m.to)), surface_stop, &|_| {})?,
             };
+            held[j].clear();
             // The link into the level, from where the tool really is: the one move its own proof
             // could not cover. Not proved, the level is worked out again as one after another
             // would have (it then tries its coarser outline).
@@ -370,6 +399,13 @@ fn rough_with<K: Regions + Sync>(
                     Err(e) => return Err(e.into()),
                 }
             }
+            last = if o.cut {
+                Went::Cut
+            } else if o.done {
+                Went::NothingToCut
+            } else {
+                Went::Left
+            };
             keep(o, z, &mut out, &mut from, &mut done_at);
             k = j + 1;
             shown = shown.max(k as f64 / count as f64);
@@ -380,6 +416,17 @@ fn rough_with<K: Regions + Sync>(
     // A corner or note met again on every level is listed once (Theo's `across_levels`).
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
+}
+
+/// How a level went, for the guess about the levels below it.
+#[derive(Clone, Copy, PartialEq)]
+enum Went {
+    /// Cut (and so done).
+    Cut,
+    /// Done with nothing to cut: the tool stays where it was.
+    NothingToCut,
+    /// Not cleared and left: the next level starts from what this one did.
+    Left,
 }
 
 /// What every level of one roughing shares.
@@ -602,7 +649,11 @@ impl<K: Regions + Sync> Job<'_, K> {
             if grown.is_empty() {
                 return Ok(());
             }
-            *cover = if cover.is_empty() { grown } else { kernel.region_boolean(cover, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+            *cover = if cover.is_empty() {
+                grown
+            } else {
+                kernel.region_boolean(cover, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+            };
             Ok(())
         };
         for p in &self.stack.pieces {
@@ -633,7 +684,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         // The air within reach of the boundary, clear of the part at this height.
         let near = crate::remaining::grown(kernel, bounds, reach)?;
         let near = kernel.region_boolean(&near, here, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let air = if cover.is_empty() { near.clone() } else { kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+        let air = if cover.is_empty() {
+            near.clone()
+        } else {
+            kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+        };
         if air.is_empty() {
             return Ok(None);
         }
@@ -653,7 +708,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
         let mut kept = Vec::new();
         for piece in joined {
-            let shared = kernel.region_boolean(std::slice::from_ref(&piece), area, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            let shared =
+                kernel.region_boolean(std::slice::from_ref(&piece), area, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
             if !shared.is_empty() {
                 kept.push(piece);
             }
