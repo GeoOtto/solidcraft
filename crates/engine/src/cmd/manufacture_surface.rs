@@ -660,6 +660,9 @@ pub(crate) enum StockTops<'a> {
     Raw(f64),
     /// Nothing could be read: every plunge feeds from where it starts.
     Unknown,
+    /// Heights given by hand, for tests: the answer of [`StockTops::near`] for `(x, y, r)`.
+    #[cfg(test)]
+    Given(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
 }
 
 impl StockTops<'_> {
@@ -670,6 +673,8 @@ impl StockTops<'_> {
             StockTops::Left(s) => s.top_near(x, y, r).ok(),
             StockTops::Raw(top) => Some(Some(*top)),
             StockTops::Unknown => None,
+            #[cfg(test)]
+            StockTops::Given(f) => f(x, y, r),
         }
     }
 }
@@ -677,17 +682,32 @@ impl StockTops<'_> {
 /// The most points a sideways rapid is read at for stock under it.
 const MAX_RAPID_SAMPLES: usize = 2000;
 
+/// How far (mm) a sideways rapid's tip must stay over the stock it crosses (its top already
+/// grown by the stock's cell) to stay a rapid.
+const SIDEWAYS_CLEAR: f64 = 0.25;
+
+/// What [`feed_into_stock`] changed.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Fed {
+    /// Rapids made (partly or wholly) feed moves.
+    pub changed: usize,
+    /// Where the first sideways or slanted rapid fed whole through stock starts: the finishing
+    /// tool cuts stock no roughing took there.
+    pub through: Option<[f64; 3]>,
+}
+
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part
 /// alone: each comes down at a rapid to [`PLUNGE_FROM`] over its first point, which can be deep
 /// inside stock no roughing has taken yet (Sid, 2026-12-10: 195 rapids into the stock on
 /// 102936, up to 16 mm deep, the finishing running before the 3D Adaptive). A rapid into stock
 /// is a crash on the machine, so here each rapid down stops `clearance` above the stock within
-/// `radius` of it and the rest is fed at `plunge_feed`; a rapid sideways or slanted with the
-/// tip below the stock anywhere along it is fed whole. Nothing moves anywhere else:
-/// the same points, only some of the way at the feed. Answers how many rapids changed.
-pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, plunge_feed: f64) -> usize {
+/// `radius` of it and the rest is fed at `plunge_feed` (the first move counts as coming straight
+/// down from above); a rapid sideways or slanted whose tip comes within [`SIDEWAYS_CLEAR`] of the
+/// stock anywhere along it is fed whole. Nothing moves anywhere else: the same points, only some
+/// of the way at the feed.
+pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, plunge_feed: f64) -> Fed {
     let mut out = Vec::with_capacity(moves.len());
-    let mut changed = 0;
+    let mut fed = Fed::default();
     let mut at: Option<[f64; 3]> = None;
     for m in moves.drain(..) {
         // A marker is not a move: its point means nothing.
@@ -697,11 +717,14 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         }
         let from = at;
         at = Some(m.to);
-        let Some(p) = from.filter(|_| matches!(m.kind, MoveKind::Rapid)) else {
+        if !matches!(m.kind, MoveKind::Rapid) {
             out.push(m);
             continue;
-        };
+        }
         let to = m.to;
+        // The first move comes from wherever the tool is (a tool change, the operation before):
+        // taken as straight down from above.
+        let p = from.unwrap_or([to[0], to[1], f64::INFINITY]);
         let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
         if flat <= 1e-9 {
             // Straight up never meets stock the tool did not just come through.
@@ -719,34 +742,40 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 out.push(m);
                 continue;
             }
-            changed += 1;
+            fed.changed += 1;
             if floor < p[2] {
                 out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
             }
             out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
             continue;
         }
-        // Sideways or slanted: fed whole where the tip is below the stock anywhere along it (the
-        // links above the setup's stock stay rapids).
+        // Sideways or slanted: fed whole where the tip comes near the stock anywhere along it
+        // (the links above the stock stay rapids). Samples `step` apart each read a disc reaching
+        // half a step along both ways past the tool, so nothing between two is missed, and the
+        // tip's lowest over that half step.
         let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+        let step = flat / n as f64;
+        let reach = radius.hypot(0.5 * step);
+        let sink = 0.5 * (to[2] - p[2]).abs() / n as f64;
         let low = (0..=n).any(|k| {
             let t = k as f64 / n as f64;
             let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
-            match tops.near(q[0], q[1], radius) {
-                Some(Some(top)) => q[2] < top,
+            match tops.near(q[0], q[1], reach) {
+                Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
                 Some(None) => false,
                 None => true,
             }
         });
         if low {
-            changed += 1;
+            fed.changed += 1;
+            fed.through.get_or_insert(p);
             out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
         } else {
             out.push(m);
         }
     }
     *moves = out;
-    changed
+    fed
 }
 
 impl Remaining for StockLeft<'_> {

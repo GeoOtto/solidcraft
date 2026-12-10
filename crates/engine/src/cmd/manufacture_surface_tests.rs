@@ -677,3 +677,46 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
     let low = lowest_rapid_down(&t).expect("rapids down");
     assert!(low < 21.0, "after the roughing the rapids still stop at {low}");
 }
+
+fn rapid(to: [f64; 3]) -> Move {
+    Move { kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0 }
+}
+
+/// A thin pin (radius 0.05) at (4.5, 1.0), top 5, the rest flat at 0; read over a disc of `r`.
+fn rib() -> StockTops<'static> {
+    StockTops::Given(Box::new(|x: f64, y: f64, r: f64| Some(Some(if (x - 4.5).hypot(y - 1.0) <= 0.05 + r { 5.0 } else { 0.0 }))))
+}
+
+/// Verify Vera (2026-12-10): a rapid passing a thin pin that falls between two samples is
+/// still seen, and fed with a note's point; the first move counts as coming straight down; a
+/// rapid just at the stock's top is fed, one well over it is not.
+#[test]
+fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
+    // Radius 1 along x from 0 to 10: samples at whole x. The pin's edge (y 0.95) is under the
+    // swept tool, but 1.118 from the samples at x 4 and 5: the tool's disc alone misses it, the
+    // half-step reach does not.
+    let tops = rib();
+    let mut moves = vec![rapid([0.0, 0.0, 4.0]), rapid([10.0, 0.0, 4.0])];
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    assert_eq!(moves[1].kind, MoveKind::Linear, "{moves:?}");
+    assert_eq!(fed.through, Some([0.0, 0.0, 4.0]));
+    // Well over the rib: a rapid.
+    let mut moves = vec![rapid([0.0, 0.0, 6.0]), rapid([10.0, 0.0, 6.0])];
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    assert_eq!(moves[1].kind, MoveKind::Rapid);
+    assert_eq!(fed, Fed::default());
+    // Tip at the rib's top: fed.
+    let mut moves = vec![rapid([0.0, 0.0, 5.0]), rapid([10.0, 0.0, 5.0])];
+    assert_eq!(feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0).changed, 1);
+    // The first move straight to a point in the stock: a rapid to 2.54 over it, then fed.
+    let mut moves = vec![rapid([4.5, 1.0, 1.0]), Move { kind: MoveKind::Linear, to: [6.0, 1.0, 1.0], axis: [0.0, 0.0, 1.0], feed: 1000.0 }];
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    assert_eq!(fed.changed, 1);
+    assert_eq!(moves[0].kind, MoveKind::Rapid);
+    assert!((moves[0].to[2] - 7.54).abs() < 1e-9, "{moves:?}");
+    assert_eq!((moves[1].kind.clone(), moves[1].to, moves[1].feed), (MoveKind::Linear, [4.5, 1.0, 1.0], 300.0));
+    // Unknown stock: everything down is fed, from where it starts.
+    let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 3.0])];
+    feed_into_stock(&mut moves, &StockTops::Unknown, 1.0, 2.54, 300.0);
+    assert_eq!(moves.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), [MoveKind::Linear, MoveKind::Linear], "{moves:?}");
+}
