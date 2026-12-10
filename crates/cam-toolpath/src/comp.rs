@@ -20,7 +20,7 @@
 //!   is cut without compensation (as Computer would) and named, never dropped (George's rule).
 
 use cad_values::{Region2, Seg2, Vec2};
-use solidcraft_cam_model::{CompSide, Compensation, Finding, FindingKind, Move, MoveKind, Passes};
+use solidcraft_cam_model::{CompSide, Compensation, Finding, FindingKind, Leads as LeadsSetting, Move, MoveKind, Passes};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -65,15 +65,21 @@ impl Comp {
     /// The compensation `comp` asks for with these passes, or `None` for Computer. The arc is the
     /// passes' leads (else their lead radius, a quarter turn, off as well as on).
     pub fn of(comp: Compensation, passes: &Passes, tool_radius: f64) -> Option<Comp> {
+        Comp::with_leads(comp, passes.leads, passes.lead_radius, tool_radius)
+    }
+
+    /// The compensation `comp` asks for with these leads (else an arc of `lead_radius`, a
+    /// quarter turn, off as well as on), or `None` for Computer.
+    pub fn with_leads(comp: Compensation, leads: Option<LeadsSetting>, lead_radius: f64, tool_radius: f64) -> Option<Comp> {
         let control = match comp {
             Compensation::Computer => return None,
             Compensation::Control => true,
             Compensation::Wear | Compensation::InverseWear => false,
         };
         let finite = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
-        let (radius, sweep, straight, lead_out_arc) = match passes.leads {
+        let (radius, sweep, straight, lead_out_arc) = match leads {
             Some(l) => (finite(l.radius), l.sweep, finite(l.straight), l.lead_out),
-            None => (finite(passes.lead_radius), std::f64::consts::FRAC_PI_2, 0.0, true),
+            None => (finite(lead_radius), std::f64::consts::FRAC_PI_2, 0.0, true),
         };
         let sweep = if sweep.is_finite() && sweep > 0.0 { sweep.min(std::f64::consts::PI) } else { std::f64::consts::FRAC_PI_2 };
         let least = if control { tool_radius + LEAD_MIN } else { LEAD_MIN };
@@ -199,7 +205,7 @@ fn fits<K: Regions>(kernel: &K, p: Vec2, leads: &Leads, keep: &[Region2], place:
 /// One compensated pass round `segs` at `z` on `leads`: down at the straight's start (a zigzag
 /// along it from `z_above` when `ramp` is set, else straight down; the caller has the tool there
 /// already when `there`), compensation on, the straight and arc on, the loop, the arc off,
-/// compensation off, the straight out.
+/// compensation off, the straight out. `heights` are the retract and clearance heights.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cut(
     path: &mut Path,
@@ -208,18 +214,19 @@ pub(crate) fn cut(
     z_above: f64,
     z: f64,
     ramp: Option<f64>,
-    passes: &Passes,
+    heights: (f64, f64),
     there: bool,
 ) -> Result<(), ToolpathError> {
+    let (retract, clearance) = heights;
     let Some(p) = segs.first().map(|s| s.start()) else { return Ok(()) };
     let lead_in_end = leads.lead_in_end(p);
     if !there {
         match ramp.filter(|_| z_above > z + TOL) {
             Some(angle) => {
-                path.retract_and_enter(leads.start, z_above, passes.retract_height, passes.clearance_height);
+                path.retract_and_enter(leads.start, z_above, retract, clearance);
                 zigzag_down(path, leads.start, lead_in_end, z_above, z, angle)?;
             }
-            None => path.retract_and_enter(leads.start, z, passes.retract_height, passes.clearance_height),
+            None => path.retract_and_enter(leads.start, z, retract, clearance),
         }
     }
     let cutting = path.feeds().cutting;

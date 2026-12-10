@@ -406,7 +406,7 @@ pub fn generate_with<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, leads, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let mut heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
@@ -419,6 +419,18 @@ pub fn generate_with<K: Regions>(
                 heights.clearance = heights.clearance.max(heights.retract);
                 fixtures::KeepOut::for_holes(fx, tool, heights.retract)
             });
+            // Wear comp only: the chamfer's tool centre runs `d` off the edge, not the tool
+            // radius the control offsets by, so Control is cut as Computer with a note.
+            let comp = match op.compensation {
+                Compensation::Wear | Compensation::InverseWear => comp::Comp::with_leads(
+                    op.compensation,
+                    Some(leads.unwrap_or(solidcraft_cam_model::Leads::for_tool(tool.diameter))),
+                    0.0,
+                    tool.diameter / 2.0,
+                ),
+                _ => None,
+            };
+            comp_placed = comp.is_some() || op.compensation == Compensation::Control;
             let (moves, found) = chamfer::chamfer_around(
                 kernel,
                 &geometry.regions,
@@ -428,10 +440,17 @@ pub fn generate_with<K: Regions>(
                 *tip_offset,
                 heights,
                 keep.as_ref(),
+                comp.as_ref(),
                 &feeds,
                 stop,
             )?;
             findings = found;
+            if op.compensation == Compensation::Control
+                && let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }))
+            {
+                let text = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
+                findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
+            }
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {

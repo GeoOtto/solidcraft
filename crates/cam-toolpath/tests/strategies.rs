@@ -481,6 +481,48 @@ fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named(
     assert!(tp.control_profile.is_none());
 }
 
+#[test]
+fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
+    // The plate outside and a 19 mm hole picked as an opening, with a .25 90° chamfer mill (d =
+    // 1.016). Wear: one span round the outline and one inside the hole, each in and out on a
+    // 2.54 straight (the shop's arc, D/4, is no bigger than the tool, so it is dropped).
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
+    let chamfer = Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None };
+    let geo =
+        |r: f64| Geometry { regions: plate.clone(), openings: vec![region(circle(v(-27.0, 0.0), r), vec![])], top: Some(0.0), ..Default::default() };
+    let z = -(0.254 + 1.016);
+    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo(9.5)).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let spans = span_leads(&tp.moves);
+    assert_eq!(spans.len(), 2);
+    for ((a, b), (c, d), _, at) in &spans {
+        assert!((a.dist(*b) - 2.54).abs() < 1e-9 && (c.dist(*d) - 2.54).abs() < 1e-9, "{a:?} {b:?} {c:?} {d:?}");
+        assert!((at - z).abs() < 1e-9);
+    }
+    // The hole's lead starts inside it, on the tool centre's side, never closer to the wall.
+    let hole = spans.iter().find(|s| s.0.1.dist(v(-27.0, 0.0)) < 9.5).unwrap();
+    assert!((hole.0.1.dist(v(-27.0, 0.0)) - (9.5 - 1.016)).abs() < 1e-6 && (hole.0.0.dist(v(-27.0, 0.0)) - (9.5 - 1.016 - 2.54)).abs() < 1e-6);
+    for s in solidcraft_cam_model::compensation_spans(&tp.moves).unwrap() {
+        assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| (m.to[2] - z).abs() < 1e-12 || m.kind.is_marker()));
+    }
+    // A 2.2 mm hole leaves the tool centre a circle 2.37 across: no room for the straight, so it
+    // is cut without comp and named; the outline still has its span.
+    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo(2.2)).unwrap();
+    assert_eq!(span_leads(&tp.moves).len(), 1);
+    assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("No room")), "{:?}", tp.findings);
+    // Control: the chamfer's centre isn't a tool radius off the edge, so no comp, one note, and
+    // the same moves as Computer.
+    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Control), &t, &geo(9.5)).unwrap();
+    let plain = generate(&K, &setup(), &op(chamfer), &t, &geo(9.5)).unwrap();
+    assert_eq!(tp.moves, plain.moves);
+    assert!(tp.control_profile.is_none());
+    assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
+}
+
 // ---- pocket --------------------------------------------------------------------------------
 
 #[test]

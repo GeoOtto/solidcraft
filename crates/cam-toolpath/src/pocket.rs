@@ -92,7 +92,16 @@ pub fn pocket_with<K: Regions>(
                             if there {
                                 path.line(v3(leads.start, z), feeds.cutting);
                             }
-                            comp::cut(&mut path, &segs, &leads, z_above, z, passes.ramp_angle, passes, there)?;
+                            comp::cut(
+                                &mut path,
+                                &segs,
+                                &leads,
+                                z_above,
+                                z,
+                                passes.ramp_angle,
+                                (passes.retract_height, passes.clearance_height),
+                                there,
+                            )?;
                             continue;
                         }
                         None => log.missed(&wall, lp, z),

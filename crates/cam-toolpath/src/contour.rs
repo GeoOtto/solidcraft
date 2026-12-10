@@ -73,7 +73,7 @@ pub fn contour_with<K: Regions>(
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
             let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
             if let Some((_, leads)) = &compensated {
-                comp::cut(&mut path, &segs, leads, z_above, z, passes.ramp_angle, passes, false)?;
+                comp::cut(&mut path, &segs, leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                 z_above = z;
                 continue;
             }
@@ -553,7 +553,7 @@ fn pass_round<K: Regions>(
                         log.comp.lifted.get_or_insert([p.x, p.y, z]);
                     } else {
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
-                        comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, passes, false)?;
+                        comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;
                     }
                 }
