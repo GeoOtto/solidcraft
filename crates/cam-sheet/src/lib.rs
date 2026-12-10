@@ -537,6 +537,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
+        SetupFinding::OperationsNotFollowed { operations, why } => {
+            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

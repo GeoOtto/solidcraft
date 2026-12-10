@@ -152,6 +152,12 @@ fn hole_positions_ordinates_and_bolt_circles_are_measured() {
 
     let r = row(&reply, 2);
     assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
+    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named.
+    let r = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "dimension", "value": 0.787, "places": 3}]}));
+    let r = row(&r, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "distance");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("hole position")))), "{r}");
 
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");
@@ -162,4 +168,46 @@ fn hole_positions_ordinates_and_bolt_circles_are_measured() {
     assert_eq!(r["status"], "not_a_size", "{r}");
 
     assert_ne!(row(&reply, 5)["status"], "matched");
+}
+
+#[test]
+fn a_round_parts_holes_are_placed_from_its_centre() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 40, "height": 10, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    for x in [-30.0, 30.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [x, 0, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let callouts = json!([
+        // "30.00": each hole from the centre line.
+        {"number": 1, "kind": "dimension", "value": 30.0, "places": 2},
+        // "Ø60.00 B.C."
+        {"number": 2, "kind": "dimension", "value": 60.0, "places": 2, "diameter_sign": true},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts, "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_from_axis", "{r}");
+    let r = row(&reply, 2);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "bolt_circle", "{r}");
+}
+
+#[test]
+fn whole_numbers_and_a_callouts_own_unit() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        // "2" on an inch print takes the fraction tolerance, not half an inch.
+        {"number": 1, "kind": "dimension", "value": 2.0, "places": 0},
+        {"number": 2, "kind": "tolerance_note", "defaults": [{"places": 0, "fractional": true, "tolerance": 0.015625}, {"places": 3, "tolerance": 0.005}]},
+        // "Ø6.0 MM X .315 DEEP" on an inch print.
+        {"number": 3, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "lines": ["\u{00D8}6.0 MM"]},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    let r = row(&reply, 1);
+    assert_eq!(r["limits_from"], "title_block", "{r}");
+    let limits = r["limits_mm"].as_array().unwrap();
+    assert!((limits[1].as_f64().unwrap() - limits[0].as_f64().unwrap() - 2.0 * 0.015625 * 25.4).abs() < 1e-9, "{r}");
+    let r = row(&reply, 3);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert!((r["value_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{r}");
 }

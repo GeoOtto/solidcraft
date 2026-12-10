@@ -176,7 +176,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
 }
 
 #[test]
-fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
+fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_with_a_warning() {
     let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
         "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
         "coolant": "flood", "compensation": "computer", "suppressed": false,
@@ -231,18 +231,35 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_is_refused() {
     };
     assert!(close(passes.top, 25.4));
     assert!(close(s.workholding[0].at.as_ref().unwrap().origin[0], 5.0));
-    // A turn is refused while there are operations, and changes nothing.
+    // A turn goes through with operations (George: "i should be able to change anything"):
+    // they keep their numbers and one warning names them until each is saved again.
     let old = s.wcs.clone();
     let before = s.clone();
     s.wcs.x_axis = [0.0, 1.0, 0.0];
-    let e = s.follow_moved_zero(&old).unwrap_err();
+    s.follow_moved_zero(&old).unwrap();
+    assert_eq!(s.operations, before.operations);
+    let ids: Vec<String> = s.operations.iter().map(|o| o.id.clone()).collect();
+    assert!(
+        matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, why }] if *operations == ids && why.contains("turned")),
+        "{:?}",
+        s.findings
+    );
+    // Turned again: still one warning, the operation named once.
+    let old = s.wcs.clone();
+    s.wcs.x_axis = [-1.0, 0.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    assert!(matches!(&s.findings[..], [solidcraft_cam_model::SetupFinding::OperationsNotFollowed { operations, .. }] if *operations == ids));
+    s.operation_checked(&ids[0]);
+    assert_eq!(s.findings.len(), 1, "one operation still to look at");
+    // A deleted operation drops off too.
+    s.operations.truncate(1);
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
     // An axis read back from a picked face, a hair off, is not a turn.
     let mut nearly = before.clone();
     nearly.wcs.x_axis = [1.0, 1e-11, 0.0];
-    assert!(nearly.follow_moved_zero(&before.wcs).is_ok());
-    assert!(e.contains("make a new setup") && e.contains("Pocket 1"), "{e}");
-    s.wcs = before.wcs.clone();
-    assert_eq!(s, before);
+    nearly.follow_moved_zero(&before.wcs).unwrap();
+    assert!(nearly.findings.is_empty());
 }
 
 #[test]
@@ -485,4 +502,29 @@ fn a_moved_zero_moves_the_offset_place_by_the_same_amount_and_a_turn_clears_it()
     s.wcs.x_axis = [0.0, 1.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
     assert_eq!(s.offset_place, None);
+}
+
+#[test]
+fn a_setup_turned_with_operations_drops_its_offset_place_and_names_the_operations() {
+    let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    let mut s = setup(box_stock(), vec![]);
+    s.operations = vec![op.clone()];
+    s.offset_place = Some(OffsetPlace { at: [-400.0, -200.0, -450.0], from: OffsetFrom::Typed });
+    let old = s.wcs.clone();
+    s.wcs.x_axis = [0.0, 1.0, 0.0];
+    s.follow_moved_zero(&old).unwrap();
+    assert_eq!(s.offset_place, None);
+    assert_eq!(s.operations, vec![op]);
+    assert!(
+        s.findings.iter().any(|f| matches!(f, SetupFinding::OperationsNotFollowed { operations, .. } if operations == &vec!["op1".to_string()])),
+        "{:?}",
+        s.findings
+    );
 }

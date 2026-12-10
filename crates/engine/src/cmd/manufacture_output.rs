@@ -85,7 +85,7 @@ const MAX_PATH_BYTES: usize = 1024;
 
 use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
 /// What an event is called in `cam.simulate`'s `issues`, and in words.
-pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIssue {
+pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: DisplayUnits) -> SimulationIssue {
     use cam_sim::{EventKind as K, ToolPart};
     let part = |p: ToolPart| match p {
         ToolPart::Flutes => "the flutes",
@@ -98,13 +98,23 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> Si
         K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
         K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
         K::FixtureCollision { part: p } => ("fixture", format!("{} hits a fixture", part(p))),
-        K::OutOfTravel { axis, value } => ("travel", format!("axis {axis} goes past its travel ({value:.3})")),
+        K::OutOfTravel { axis, value } => {
+            // A linear axis in the design's units, a rotary one in degrees (its joint value is radians).
+            let at = if matches!(axis, 'X' | 'Y' | 'Z') { length_words(value, units) } else { format!("{:.3}°", value.to_degrees()) };
+            ("travel", format!("axis {axis} goes past its travel ({at})"))
+        }
         K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
+    };
+    // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
+    let amount = match e.kind {
+        K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
+        K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ => format!("{} deep", length_words(e.depth, units)),
     };
     SimulationIssue {
         operation: operation.into(),
         kind: kind.into(),
-        message: format!("{name}, move {}: {what}, {:.3} mm deep", e.move_index + 1, e.depth),
+        message: format!("{name}, move {}: {what}, {amount}", e.move_index + 1),
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
         design_at: None,
@@ -165,7 +175,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event);
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -282,7 +292,16 @@ fn utc_now() -> Option<String> {
     Some(iso_utc(since.as_secs()))
 }
 
-fn display_units(s: &Session) -> DisplayUnits {
+/// A length of `mm` in the design's units, as the shop reads it: inches to four places, or mm to
+/// three (Vera on #419: the shop works in inches).
+pub(crate) fn length_words(mm: f64, units: DisplayUnits) -> String {
+    match units {
+        DisplayUnits::Inches => format!("{:.4} in", mm / 25.4),
+        DisplayUnits::Millimetres => format!("{mm:.3} mm"),
+    }
+}
+
+pub(crate) fn display_units(s: &Session) -> DisplayUnits {
     if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
 }
 

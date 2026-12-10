@@ -1017,11 +1017,18 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
-    if op == before {
+    let id = op.id.clone();
+    // Saving an operation again is the programmer's look at it after the setup turned or moved.
+    let flagged = s.doc.manufacture.setups[si]
+        .findings
+        .iter()
+        .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
+    if op == before && !flagged {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
-    let id = op.id.clone();
-    manufacture(s).setups[si].operations[oi] = op;
+    let setup = &mut manufacture(s).setups[si];
+    setup.operations[oi] = op;
+    setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
 }
 
@@ -1029,7 +1036,9 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
     let r: OperationRef = crate::schema::read(CMD, p)?;
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let gone = manufacture(s).setups[si].operations.remove(oi);
+    let setup = &mut manufacture(s).setups[si];
+    let gone = setup.operations.remove(oi);
+    setup.operation_checked(&gone.id);
     Ok(json!({ "deleted": gone.id }))
 }
 
