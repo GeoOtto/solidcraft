@@ -330,6 +330,9 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
     // text no bigger than the block's own, across its width, starting within a row of its bottom.
     // A bottom corner's block (the title block) does not grow: drawing text may sit right above.
     let sizes: Vec<f64> = found.iter().map(|c| text_size(page, c)).collect();
+    // The blocks as found, before any table grows: a drawing's note is judged by these, since a
+    // table grown down a column (a revision table over a routing list) passes beside the views.
+    let found_blocks: Vec<[[f64; 2]; 2]> = blocks.iter().map(|(b, _)| *b).collect();
     for (i, (b, top)) in blocks.iter_mut().enumerate() {
         let block_size = corners.iter().filter(|(hits, _, _)| *hits >= BLOCK_WORDS_NEEDED).nth(i).map_or(0.0, |(_, _, size)| *size);
         if !*top || block_size <= 0.0 {
@@ -343,9 +346,7 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
                 let gap = TABLE_ROW_EMS * block_size;
                 // It reaches below the block and starts within a row of it.
                 let next = c.box_mm[0][1] < b[0][1] && c.box_mm[1][1] >= b[0][1] - gap;
-                // A hole, thread, frame or chamfer note is the drawing's, even right below a table.
-                let drawing = matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer);
-                if across && small && next && !drawing {
+                if across && small && next && !drawing_note(c.kind) {
                     b[0][1] = c.box_mm[0][1] - 1.0;
                     grew = true;
                 }
@@ -362,8 +363,10 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
         let near_edge = c.box_mm[0][0] < BORDER_MM || c.box_mm[0][1] < BORDER_MM || c.box_mm[1][0] > w - BORDER_MM || c.box_mm[1][1] > h - BORDER_MM;
         if near_edge && text.chars().count() <= 2 {
             c.place = Place::Border;
-        } else if (is_sheet_list(&c.lines) && !matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt))
-            || blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
+        } else if (is_sheet_list(&c.lines) && !drawing_note(c.kind))
+            || (if drawing_note(c.kind) { &found_blocks } else { &blocks })
+                .iter()
+                .any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
         {
             c.place = Place::TitleBlock;
         } else {
@@ -383,6 +386,11 @@ const TABLE_SIZE_SHARE: f64 = 1.15;
 const TABLE_ROW_EMS: f64 = 3.0;
 /// A list on the sheet has at least this many lines.
 const SHEET_LIST_LINES: usize = 5;
+
+/// A hole, thread, frame or chamfer note is the drawing's, even right below a table or beside a list.
+fn drawing_note(kind: CalloutKind) -> bool {
+    matches!(kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer)
+}
 
 /// The biggest text in a callout's box.
 fn text_size(page: &PrintPage, c: &Callout) -> f64 {
