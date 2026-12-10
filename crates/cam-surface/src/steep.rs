@@ -37,6 +37,7 @@ use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
 use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
+
 use crate::path::{follow, widened};
 use crate::search::{self, Fit, MoveCheck};
 use crate::stack::{Part, Stack};
@@ -279,9 +280,18 @@ fn extent(region: &[Vec<[f64; 2]>]) -> Option<([f64; 2], [f64; 2])> {
     })
 }
 
-/// A pass and its link, smoothed if asked and checked, then kept; or left out and named.
+/// What became of a pass: its moves (link included) smoothed and proved, or where it could not
+/// be proved.
+enum Kept {
+    Moves(Vec<Move>),
+    Unreached([f64; 3]),
+    Nothing,
+}
+
+/// A pass and its link, smoothed if asked and checked: what [`keep`] keeps. `at`: where the tool
+/// is before it.
 #[allow(clippy::too_many_arguments)]
-fn keep(
+fn prove(
     part: &Part3d,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
@@ -289,17 +299,16 @@ fn keep(
     mut section: Vec<Move>,
     cut_from: usize,
     check: &[f64],
-    out: &mut Planned,
-    at: &mut Option<[f64; 3]>,
+    at: Option<[f64; 3]>,
     stop: Stop,
-) -> Result<(), SurfaceError> {
+) -> Result<Kept, SurfaceError> {
     if section.is_empty() {
-        return Ok(());
+        return Ok(Kept::Nothing);
     }
     if let Some(t) = s.smoothing {
         let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), tolerance: check.first().copied().unwrap_or(s.tolerance), stop };
         let cancelled = || stop.check().is_err();
-        let smoothed = solidcraft_cam_smooth::smooth(&section, *at, t, &guard, &|k| k == cut_from, &cancelled).map_err(|e| match e {
+        let smoothed = solidcraft_cam_smooth::smooth(&section, at, t, &guard, &|k| k == cut_from, &cancelled).map_err(|e| match e {
             solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
             solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
         })?;
@@ -308,18 +317,172 @@ fn keep(
     // The last check, at each resolution in turn (a proof at any of them is a proof).
     let mut failed = None;
     for &t in check {
-        match crate::verify::verify(part, stack, Some(region), &section, *at, t, stop) {
-            Ok(()) => {
-                *at = section.last().map(|m| m.to).or(*at);
-                out.moves.extend(section);
-                return Ok(());
-            }
+        match crate::verify::verify(part, stack, Some(region), &section, at, t, stop) {
+            Ok(()) => return Ok(Kept::Moves(section)),
             Err(SurfaceError::Unsafe { x, y, z, .. }) => failed = Some([x, y, z]),
             Err(e) => return Err(e),
         }
     }
-    if let Some(p) = failed {
-        out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
+    Ok(failed.map_or(Kept::Nothing, Kept::Unreached))
+}
+
+/// One pass and its link, proved and kept (or left out and named) in turn.
+#[allow(clippy::too_many_arguments)]
+fn keep(
+    part: &Part3d,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    section: Vec<Move>,
+    cut_from: usize,
+    check: &[f64],
+    out: &mut Planned,
+    at: &mut Option<[f64; 3]>,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    let kept = prove(part, stack, region, s, section, cut_from, check, *at, stop)?;
+    apply(kept, out, at);
+    Ok(())
+}
+
+/// Puts what [`prove`] made into `out`, the tool then where it ends.
+fn apply(kept: Kept, out: &mut Planned, at: &mut Option<[f64; 3]>) {
+    match kept {
+        Kept::Moves(section) => {
+            *at = section.last().map(|m| m.to).or(*at);
+            out.moves.extend(section);
+        }
+        Kept::Unreached(p) => out.findings.push(Finding { at: p, kind: FindingKind::Unreached }),
+        Kept::Nothing => {}
+    }
+}
+
+/// The section for `pts` (a pass, its first point where it starts): the link from `at`, then
+/// the pass at the feed. With where its cut starts.
+fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow) -> (Vec<Move>, usize) {
+    let mut section = Vec::new();
+    let Some(&first) = pts.first() else { return (section, 0) };
+    link(at, first, link_z, s, &mut section);
+    let cut_from = section.len();
+    for &p in &pts[1..] {
+        section.push(mv(MoveKind::Linear, p, s.feed));
+    }
+    (section, cut_from)
+}
+
+/// The passes, each with its link, smoothed, checked and kept (or left out and named) in turn,
+/// as one after another would; but worked out on every core at once (George, 2026-12-08: a
+/// small plate took minutes, the smoothing and last check of each pass waiting on the one
+/// before). Passes come in groups (one per height on the steep side) done group after group.
+/// Each pass is worked out on the guess that the one before it was kept and ends where its last
+/// point is; where a guess turns out wrong (a pass left out, or ending elsewhere), the passes
+/// from there are worked out again from where the tool really is. With `nearest`, the next pass
+/// of a group is the one starting nearest the tool (as the guess sees it), else they go in order.
+#[allow(clippy::too_many_arguments)]
+/// Passes [`keep_all`] proves at once for each worker thread.
+const KEEP_WINDOW_PER_THREAD: usize = 4;
+
+fn keep_all(
+    part: &Part3d,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    link_z: f64,
+    groups: Vec<Vec<Vec<[f64; 3]>>>,
+    check: &[f64],
+    nearest: bool,
+    out: &mut Planned,
+    at: &mut Option<[f64; 3]>,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    let mut left: std::collections::VecDeque<Vec<Vec<[f64; 3]>>> = groups
+        .into_iter()
+        .map(|mut g| {
+            g.retain(|p| p.len() >= 2);
+            g
+        })
+        .filter(|g| !g.is_empty())
+        .collect();
+    let flag = stop.flag();
+    let pick = |g: &[Vec<[f64; 3]>], from: Option<[f64; 3]>| -> usize {
+        if !nearest {
+            return 0;
+        }
+        let from = from.unwrap_or([0.0, 0.0, link_z]);
+        g.iter()
+            .enumerate()
+            .map(|(i, p)| (i, (p[0][0] - from[0]).hypot(p[0][1] - from[1])))
+            .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc })
+            .0
+    };
+    let take = |g: &mut Vec<Vec<[f64; 3]>>, k: usize| if nearest { g.swap_remove(k) } else { g.remove(k) };
+    // Passes proved in one round: a window, never every pass left, so a part where many guesses
+    // go wrong (passes left out, the tool not where the guess put it) costs at most a window's
+    // proofs per wrong guess, not every remaining pass (Verify Vera, 2026-12-09).
+    let window = KEEP_WINDOW_PER_THREAD * solidcraft_cam_par::threads().max(1);
+    while !left.is_empty() {
+        stop.check()?;
+        // The order, which group each pass is of, and where the tool is before each on the guess.
+        let mut order: Vec<Vec<[f64; 3]>> = Vec::new();
+        let mut of: Vec<usize> = Vec::new();
+        let mut guesses: Vec<Option<[f64; 3]>> = Vec::new();
+        let mut guess = *at;
+        for (gi, mut g) in std::mem::take(&mut left).into_iter().enumerate() {
+            while !g.is_empty() {
+                let k = pick(&g, guess);
+                let piece = take(&mut g, k);
+                guesses.push(guess);
+                guess = piece.last().copied();
+                order.push(piece);
+                of.push(gi);
+            }
+        }
+        let n = order.len().min(window);
+        let made = solidcraft_cam_par::try_map(n, |i| {
+            let (Some(pts), Some(&g)) = (order.get(i), guesses.get(i)) else { return Ok(Kept::Nothing) };
+            let (section, cut_from) = section_of(g, pts, link_z, s);
+            prove(part, stack, region, s, section, cut_from, check, g, Stop::quiet(flag))
+        })?;
+        let mut redo = None;
+        for (i, kept) in made.into_iter().enumerate() {
+            if guesses.get(i).copied().flatten() != *at {
+                redo = Some(i);
+                break;
+            }
+            apply(kept, out, at);
+        }
+        // Past the window with every guess right: the rest goes back unproved, and is planned
+        // again from where the tool is (the same order, so the same moves).
+        let (i, wrong) = match redo {
+            Some(i) => (i, true),
+            None if n < order.len() => (n, false),
+            None => break,
+        };
+        // The passes from the wrong guess (or the window's end) on, back in their groups.
+        let rest_of = of.split_off(i);
+        let mut last = None;
+        for (piece, gi) in order.split_off(i).into_iter().zip(rest_of) {
+            match left.back_mut() {
+                Some(g) if last == Some(gi) => g.push(piece),
+                _ => left.push_back(vec![piece]),
+            }
+            last = Some(gi);
+        }
+        // After a wrong guess, the first of them (the nearest of its group to where the tool
+        // really is) is proved from there, so every round keeps at least one pass.
+        if !wrong {
+            continue;
+        }
+        if let Some(g) = left.front_mut() {
+            let k = pick(g, *at);
+            let piece = take(g, k);
+            if g.is_empty() {
+                left.pop_front();
+            }
+            let (section, cut_from) = section_of(*at, &piece, link_z, s);
+            let kept = prove(part, stack, region, s, section, cut_from, check, *at, stop)?;
+            apply(kept, out, at);
+        }
     }
     Ok(())
 }
@@ -367,7 +530,7 @@ fn push(
     let at = |t: f64| [p[0] + t * n[0], p[1] + t * n[1]];
     let clear = |t: f64| -> Result<bool, SurfaceError> {
         let q = at(t);
-        Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
+        clear_at(part, wide, q, z, tol, stop)
     };
     let guess = guess.clamp(step, reach);
     let (mut lo, mut hi);
@@ -411,6 +574,12 @@ fn push(
         }
     }
     Ok(Some(at(lo)))
+}
+
+/// Whether the tool fits with its tip at `q`, height `z`, proved at `tol`. (A coarser first
+/// question was tried: nearly every point asked is near the wall, so it only added work.)
+fn clear_at(part: &Part3d, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
 /// The outward normal of a loop (the allowed side on its left) at each point.
@@ -493,14 +662,13 @@ fn steep_passes(
     // that take far longer than the rest.)
     let flag = stop.flag();
     let mut forward = true;
+    let mut levels: Vec<(f64, Option<Finding>, Vec<Vec<Pushed>>)> = Vec::new();
     for k in 1..=count {
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
         let z = zhi - dz * k as f64;
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
-        if let Some(&p) = level.unsettled.first() {
-            out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
-        }
+        let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
         for lp in &level.loops {
             if lp.len() < 3 {
@@ -537,64 +705,95 @@ fn steep_passes(
                 pieces.push(run);
             }
         }
-        // Proved moves between neighbours; a piece is cut where a move can't be proved. Each
-        // stretch between two neighbours is worked out apart: the points it ends at, in order,
-        // with the places it could not be proved (`Err`: the pass ends at the point before and
-        // starts again at the next).
+        levels.push((z, unsettled, pieces));
+    }
+    // Proved moves between neighbours; a piece is cut where a move can't be proved. Each
+    // stretch between two neighbours, at every height, is worked out apart on every core at once
+    // (George, 2026-12-08: a small plate took minutes, the cores waiting on one hole's stretches
+    // at a time): the points it ends at, in order, with the places it could not be proved (`Err`:
+    // the pass ends at the point before and starts again at the next).
+    let jobs: Vec<(usize, usize, usize)> = levels
+        .iter()
+        .enumerate()
+        .flat_map(|(li, (_, _, pieces))| {
+            pieces.iter().enumerate().flat_map(move |(pi, piece)| (0..piece.len().saturating_sub(1)).map(move |i| (li, pi, i)))
+        })
+        .collect();
+    let stretches = solidcraft_cam_par::try_map(jobs.len(), |j| {
+        let stop = Stop::quiet(flag);
+        let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3])>> = Vec::new();
+        let Some(&(li, pi, i)) = jobs.get(j) else { return Ok(steps) };
+        let Some((z, _, pieces)) = levels.get(li) else { return Ok(steps) };
+        let z = *z;
+        let Some(piece) = pieces.get(pi) else { return Ok(steps) };
+        let (Some(&w0), Some(&w1)) = (piece.get(i), piece.get(i + 1)) else { return Ok(steps) };
+        let mut work = vec![(w0, w1, 0u32)];
+        while let Some((a, b, depth)) = work.pop() {
+            let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
+            let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
+            // Proved at the coarser resolution where the contact is upright, else at the
+            // finer one a sloped contact needs.
+            let ok = crate::region::holds(region, a.p, b.p, 1e-9)
+                && (search::check_move(part, stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
+                    || search::check_move(part, stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
+            let mid = || -> Result<Option<Pushed>, SurfaceError> {
+                let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
+                let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
+                let n = if len > 0.0 { [dy / len, -dx / len] } else { a.n };
+                Ok(push(part, &wide, m, n, z, 0.05 * len, reach, step, fits_tol, stop)?.map(|q| Pushed { p: q, n }))
+            };
+            // Whether the wall stands more than `sag` off the chord's middle (on a hollow
+            // wall): asked at two places on the chord's normal, which is all the sag test
+            // needs, instead of pushing the middle out to the wall. Only then is the
+            // middle pushed, for the point to halve at.
+            let stands_off = || -> Result<bool, SurfaceError> {
+                let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
+                let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
+                let n = if len > 0.0 { [dy / len, -dx / len] } else { a.n };
+                let clear = |t: f64| -> Result<bool, SurfaceError> { clear_at(part, &wide, [m[0] + t * n[0], m[1] + t * n[1]], z, fits_tol, stop) };
+                Ok(if clear(0.0)? { clear(sag)? } else { !clear(-sag)? })
+            };
+            if ok {
+                // Clear, but on a hollow wall the chord can stand off it: halve it too.
+                if depth < MAX_SPLIT
+                    && len > s.tolerance
+                    && stands_off()?
+                    && let Some(m) = mid()?
+                    && (m.p[0] - 0.5 * (a.p[0] + b.p[0])).hypot(m.p[1] - 0.5 * (a.p[1] + b.p[1])) > sag
+                    && sp.steep_at(m.p)
+                    && inside(m.p)
+                {
+                    work.push((m, b, depth + 1));
+                    work.push((a, m, depth + 1));
+                    continue;
+                }
+                steps.push(Ok(pb));
+                continue;
+            }
+            if depth < MAX_SPLIT
+                && len > s.tolerance
+                && let Some(m) = mid()?
+                && inside(m.p)
+            {
+                work.push((m, b, depth + 1));
+                work.push((a, m, depth + 1));
+                continue;
+            }
+            // Not proved: the pass ends here, named, and starts again at `b`.
+            steps.push(Err((pa, pb)));
+        }
+        Ok(steps)
+    })?;
+    let mut stretches = stretches.into_iter();
+    let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
+    for (z, unsettled, pieces) in levels {
+        stop.check()?;
+        out.findings.extend(unsettled);
         let mut proved: Vec<Vec<[f64; 3]>> = Vec::new();
         for piece in pieces {
             let Some(first) = piece.first() else { continue };
-            let stretches = solidcraft_cam_par::try_map(piece.len() - 1, |i| {
-                let stop = Stop::quiet(flag);
-                let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3])>> = Vec::new();
-                let (Some(&w0), Some(&w1)) = (piece.get(i), piece.get(i + 1)) else { return Ok(steps) };
-                let mut work = vec![(w0, w1, 0u32)];
-                while let Some((a, b, depth)) = work.pop() {
-                    let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
-                    let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
-                    // Proved at the coarser resolution where the contact is upright, else at the
-                    // finer one a sloped contact needs.
-                    let ok = crate::region::holds(region, a.p, b.p, 1e-9)
-                        && (search::check_move(part, stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
-                            || search::check_move(part, stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
-                    let mid = || -> Result<Option<Pushed>, SurfaceError> {
-                        let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
-                        let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
-                        let n = if len > 0.0 { [dy / len, -dx / len] } else { a.n };
-                        Ok(push(part, &wide, m, n, z, 0.05 * len, reach, step, fits_tol, stop)?.map(|q| Pushed { p: q, n }))
-                    };
-                    if ok {
-                        // Clear, but on a hollow wall the chord can stand off it: halve it too.
-                        if depth < MAX_SPLIT
-                            && len > s.tolerance
-                            && let Some(m) = mid()?
-                            && (m.p[0] - 0.5 * (a.p[0] + b.p[0])).hypot(m.p[1] - 0.5 * (a.p[1] + b.p[1])) > sag
-                            && sp.steep_at(m.p)
-                            && inside(m.p)
-                        {
-                            work.push((m, b, depth + 1));
-                            work.push((a, m, depth + 1));
-                            continue;
-                        }
-                        steps.push(Ok(pb));
-                        continue;
-                    }
-                    if depth < MAX_SPLIT
-                        && len > s.tolerance
-                        && let Some(m) = mid()?
-                        && inside(m.p)
-                    {
-                        work.push((m, b, depth + 1));
-                        work.push((a, m, depth + 1));
-                        continue;
-                    }
-                    // Not proved: the pass ends here, named, and starts again at `b`.
-                    steps.push(Err((pa, pb)));
-                }
-                Ok(steps)
-            })?;
             let mut cur: Vec<[f64; 3]> = vec![[first.p[0], first.p[1], z]];
-            for step in stretches.into_iter().flatten() {
+            for step in stretches.by_ref().take(piece.len().saturating_sub(1)).flatten() {
                 match step {
                     Ok(pb) => cur.push(pb),
                     Err((pa, pb)) => {
@@ -642,7 +841,7 @@ fn steep_passes(
             CutDirection::Both => forward,
         };
         forward = !forward;
-        let mut left: Vec<Vec<[f64; 3]>> = proved
+        let left: Vec<Vec<[f64; 3]>> = proved
             .into_iter()
             .map(|mut p| {
                 if !towards {
@@ -653,23 +852,9 @@ fn steep_passes(
             })
             .filter(|p| p.len() >= 2)
             .collect();
-        while !left.is_empty() {
-            let from = at.unwrap_or([0.0, 0.0, link_z]);
-            let (best, _) = left
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (i, (p[0][0] - from[0]).hypot(p[0][1] - from[1])))
-                .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc });
-            let piece = left.swap_remove(best);
-            let mut section = Vec::new();
-            link(*at, piece[0], link_z, s, &mut section);
-            let cut_from = section.len();
-            for &p in &piece[1..] {
-                section.push(mv(MoveKind::Linear, p, s.feed));
-            }
-            keep(part, stack, region, s, section, cut_from, &[2.0 * room, 4.0 * resolve], out, at, stop)?;
-        }
+        groups.push(left);
     }
+    keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
     Ok(())
 }
 
@@ -1261,6 +1446,95 @@ fn without_micro_moves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
+    /// between them, passes through it (left out, so the next guess is wrong and is redone).
+    #[test]
+    fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
+        #![allow(clippy::unwrap_used, clippy::expect_used)]
+        let body = solidcraft_kernel::sphere(solidcraft_kernel_api::record::Vec3::ZERO, 10.0).expect("sphere");
+        let part = Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
+        let tool = solidcraft_cam_model::Tool {
+            id: "t".into(),
+            number: 1,
+            length_offset: 1,
+            diameter_offset: 1,
+            kind: solidcraft_cam_model::ToolKind::BallEndMill,
+            description: String::new(),
+            vendor: None,
+            product_id: None,
+            diameter: 6.0,
+            corner_radius: 3.0,
+            tip_angle: None,
+            flute_length: 30.0,
+            shoulder_length: 35.0,
+            body_length: 50.0,
+            overall_length: 85.0,
+            shaft_diameter: 6.0,
+            neck_diameter: None,
+            shaft: Vec::new(),
+            taper_angle: None,
+            flutes: 2,
+            thread_pitch: None,
+            centre_cutting: None,
+            thread_teeth: None,
+            profile_angle: None,
+            tip_diameter: None,
+            material: None,
+            coolant: solidcraft_cam_model::Coolant::Flood,
+            manual_tool_change: false,
+            holder: None,
+            presets: vec![],
+            extra: Default::default(),
+            source: None,
+        };
+        let stack = Stack::of(&tool, 0.0).unwrap();
+        let region = vec![vec![[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]];
+        let s = SteepShallow {
+            slope: 45f64.to_radians(),
+            stepdown: 1.0,
+            stepover: 1.0,
+            overlap: 0.5,
+            shallow_angle: 45f64.to_radians(),
+            top: 40.0,
+            floor: -20.0,
+            tolerance: 0.01,
+            link_z: 30.0,
+            plunge_from: 2.0,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing: None,
+            edge_band: None,
+        };
+        // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
+        let passes: Vec<Vec<[f64; 3]>> = (0..60)
+            .map(|k| {
+                let y = -14.5 + 0.5 * k as f64;
+                let z = if k % 3 == 1 { 0.0 } else { 14.0 };
+                (0..=10).map(|i| [-14.0 + 2.8 * i as f64, y, z]).collect()
+            })
+            .collect();
+        let run = |threads: usize, nearest: bool| {
+            solidcraft_cam_par::with_threads(threads, || {
+                let mut out = Planned::default();
+                let mut at = None;
+                keep_all(&part, &stack, &region, &s, 30.0, vec![passes.clone()], &[0.01], nearest, &mut out, &mut at, Stop::NEVER).unwrap();
+                (out, at)
+            })
+        };
+        for nearest in [false, true] {
+            let one = run(1, nearest);
+            let left_out = one.0.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+            // 17 of the 20 dipped passes reach the sphere (the ball, 13 round its centre); the
+            // other 3 pass by it.
+            assert_eq!(left_out, 17, "every pass through the sphere is left out and named");
+            assert!(one.0.moves.len() > 40 * 11);
+            for threads in [2, 3, 8] {
+                assert_eq!(run(threads, nearest), one, "{threads} threads, nearest {nearest}");
+            }
+        }
+    }
 
     #[test]
     fn a_pass_that_climbs_a_wall_in_tiny_steps_is_marked_steep_on_the_climb_only() {
