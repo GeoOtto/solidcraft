@@ -1196,7 +1196,6 @@ fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface,
     // No corner of the quick outline is more than one cell (across, along, or both: its diagonal)
     // from the place-by-place one.
     let far = farthest_from(&quick.loops, &by_place.loops);
-    eprintln!("{what}: the quick outline is at most {:.2} cells from the place-by-place one", far / cell);
     assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)");
     // The same on one core and on many.
     for cores in [1, 5] {

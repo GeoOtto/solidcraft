@@ -914,9 +914,8 @@ fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_
             panic!("{name}: the path made on facets is not clear of the exact part: {e:?}");
         }
         let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
-        eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
         assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
-        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached { .. })).count();
+        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
         assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
     }
 }
