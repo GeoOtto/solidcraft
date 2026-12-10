@@ -699,11 +699,30 @@ impl<'a> Haas<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        // Each tool's lowest tip Z over the program (the shop's programs list it, so the operator
+        // can check the stick-out): `None` once a toolpath of that tool has no plain work Z.
+        let mut lowest: Vec<(u32, Option<f64>)> = Vec::new();
+        for (tp, slot) in job.setups.iter().flat_map(|s| s.toolpaths.iter()).zip(order.iter()) {
+            if let Ok(Some(t)) = slot {
+                let z = lowest_z(tp);
+                match lowest.iter_mut().find(|(n, _)| *n == t.number) {
+                    Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
+                    None => lowest.push((t.number, z)),
+                }
+            }
+        }
         let mut listed: Vec<u32> = Vec::new();
         for t in order.iter().flatten().flatten() {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
-                let line = format!("T{} D={} CR={} - {}", t.number, self.len(t.diameter), self.len(t.corner_radius), t.description);
+                let mut line = format!("T{} D={} CR={}", t.number, self.len(t.diameter), self.len(t.corner_radius));
+                if let Some(a) = t.tip_angle.filter(|a| a.is_finite() && *a > 0.0) {
+                    line.push_str(&format!(" TIP={}DEG", num(a.to_degrees(), 1).trim_end_matches('.')));
+                }
+                if let Some(z) = lowest.iter().find(|(n, _)| *n == t.number).and_then(|(_, z)| *z) {
+                    line.push_str(&format!(" - ZMIN={}", self.len(z)));
+                }
+                line.push_str(&format!(" - {}", t.description));
                 self.w.comment(&line);
             }
         }
@@ -942,9 +961,10 @@ impl<'a> Haas<'a> {
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next);
+            self.tool_change(tool, next, &tp.operation);
+        } else {
+            self.w.comment(&tp.operation);
         }
-        self.w.comment(&tp.operation);
         // Sections before the first move still set the smoothing level.
         let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
             MoveKind::Section { finishing, .. } => Some(*finishing),
@@ -1058,7 +1078,9 @@ impl<'a> Haas<'a> {
         self.coolant = Coolant::Off;
     }
 
-    fn tool_change(&mut self, tool: &Tool, next: Option<u32>) {
+    /// The tool change before operation `operation`: its name goes before the optional stop
+    /// and `M06` (the shop's programs), so the operator stopped there reads what comes next.
+    fn tool_change(&mut self, tool: &Tool, next: Option<u32>, operation: &str) {
         self.cancel_cycle();
         self.coolant_off();
         if self.dwo {
@@ -1066,6 +1088,7 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        self.w.comment(operation);
         if self.job.options.optional_stop && self.tools_seen && !self.stopped {
             // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
             self.w.block(&["M01"]);
@@ -1411,7 +1434,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next);
+            self.tool_change(tool, next, &tp.operation);
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -1420,8 +1443,8 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
+            self.w.comment(&tp.operation);
         }
-        self.w.comment(&tp.operation);
         self.rpm = 0.0;
         self.clamp_noted = false;
 
@@ -1444,6 +1467,9 @@ impl<'a> Haas<'a> {
         let mut z = vec!["G43".to_string(), format!("H{}", tool.length_offset)];
         z.extend(self.lin_words(start, [false, false, true]));
         self.w.block(&z);
+        // The next tool called up while the probe works, as after any tool's G43 (the shop's
+        // probing programs do the same).
+        self.stage_next();
         self.pos = Some(start);
 
         // The offset again right before the probe goes on, so the error lands in the offset this
@@ -2130,15 +2156,54 @@ fn rotation_refuses(tp: &Toolpath, frame: &Frame) -> Option<String> {
     Some(format!("the part's measured angle turns this setup's program (G68), and the Haas G68 page does not say {code} may run rotated"))
 }
 
-/// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1-S6 for G54-G59,
-/// S154.01-S154.99 for G154 P1-P99.
+/// The lowest Z the tool's tip reaches in `tp`, mm in the setup's work coordinates (the tool
+/// list's `ZMIN`): a hole's bottom, a web's or boss's measuring height, and for an arc off the XY
+/// plane its centre less its radius (it may dip below both ends). `None` for a toolpath on a turned
+/// plane or with a tilted tool, where the program's Z is not the work Z, and for engraving (the
+/// control's own letters).
+fn lowest_z(tp: &Toolpath) -> Option<f64> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let shift = match &tp.work_plane {
+        None => 0.0,
+        Some((o, x, z)) => {
+            let (o, x, _, z) = orthonormal(*o, *x, *z).ok()?;
+            if !(same_dir(x, Vec3::new(1.0, 0.0, 0.0)) && same_dir(z, up)) {
+                return None;
+            }
+            o.z
+        }
+    };
+    let mut low: Option<f64> = None;
+    for m in &tp.moves {
+        let z = match &m.kind {
+            MoveKind::Section { .. } | MoveKind::Manual { .. } => continue,
+            MoveKind::TextEngrave { .. } => return None,
+            _ if !same_dir(Vec3::from(m.axis), up) => return None,
+            MoveKind::Cycle { depth, .. } => m.to[2] - depth,
+            MoveKind::Probe { cycle: ProbeCycle::Web { z, .. } | ProbeCycle::Boss { z, .. }, .. } => z.min(m.to[2]),
+            MoveKind::Arc { center, normal, .. } if normal[2].abs() < 1.0 - 1.0e-9 => {
+                let r = (Vec3::from(m.to) - Vec3::from(*center)).len();
+                (center[2] - r).min(m.to[2])
+            }
+            _ => m.to[2],
+        };
+        if !z.is_finite() {
+            return None;
+        }
+        low = Some(low.map_or(z, |l| l.min(z)));
+    }
+    low.map(|l| l + shift)
+}
+
+/// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1.-S6. for G54-G59 (with the
+/// decimal point the shop's probing programs write), S154.01-S154.99 for G154 P1-P99.
 fn probe_offset_word(offset: &[String]) -> Result<String, String> {
     match offset {
         [g] => g
             .strip_prefix('G')
             .and_then(|n| n.parse::<u32>().ok())
             .filter(|n| (54..=59).contains(n))
-            .map(|n| format!("S{}", n - 53))
+            .map(|n| format!("S{}.", n - 53))
             .ok_or_else(|| format!("work offset {g} cannot be updated by a probe")),
         [g, p] if g == "G154" => p
             .strip_prefix('P')
