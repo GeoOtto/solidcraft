@@ -266,7 +266,7 @@
     "ui.cam_op_tip_bore_on": "Holes: the tool spirals down inside each picked round wall and opens it out to size. Bosses: it spirals down around each picked round boss and cuts it in to size.",
     "ui.cam_op_tip_bore_pitch": "How far the helix goes down each turn. Leave blank for 10% of the tool's diameter.",
     "ui.cam_op_tip_bottom": "How deep the cut goes.",
-    "ui.cam_op_tip_boundary": "Where the tool's centre may go, seen from above: inside the part's outline (the default, grown by the tool's radius and the stock to leave), inside the stock, or inside the outline of faces you pick (to finish just one area).",
+    "ui.cam_op_tip_boundary": "Where the tool's centre may go, seen from above: inside the part's outline (the default, grown by the tool's width and the stock to leave), inside the stock, inside the outline of faces you pick (to finish just one area), or all the way around the part and the stock, so every side is cleared down to the bottom height.",
     "ui.cam_op_tip_by_colour": "Faces by the colour they are shown in, painted here or brought in with the model. Click a colour to add all its faces to the list being picked; click it again to take them out.",
     "ui.cam_op_tip_chamfer_width": "How wide the chamfer is, across the edge.",
     "ui.cam_op_tip_clearance": "The safe height the tool rapids at between areas, clear of the part and the clamps.",

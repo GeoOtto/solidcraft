@@ -456,6 +456,11 @@ pub enum Boundary3d {
     /// "the default should not be for it to cut the entire stock profile. It should just be the
     /// profile of the part").
     Part,
+    /// All the way round the part and the stock (George, 2026-12-09: "id like this to be able to
+    /// go all the way around the part if we want to"): within the box round the stock and the
+    /// part's outline, grown so the tool's edge passes outside both; every side is cleared down
+    /// to the bottom height.
+    Around,
     /// Within the silhouette of these design faces.
     Faces { faces: Vec<String> },
     /// Within these closed loops, exact as given (straight lines, no arcs: a screen that draws

@@ -210,6 +210,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     }
     crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;
     stop.report(1.0);
+    out.findings = crate::steep::held_once(std::mem::take(&mut out.findings));
     Ok(out)
 }
 

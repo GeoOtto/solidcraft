@@ -1150,6 +1150,13 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     }
     let mut chain = vec![si];
     let mut k = si;
+    // The first operation of a setup cut from its own stock has nothing before it to rest from:
+    // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
+    // to avoid these little circles when it is open"; the form turns rest on for every new 3D
+    // Adaptive).
+    if oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
+        return None;
+    }
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
         // Only a setup that runs earlier, each once: a loop of setups is a broken design.
         match mfg.setups.iter().position(|su| su.id == *earlier) {

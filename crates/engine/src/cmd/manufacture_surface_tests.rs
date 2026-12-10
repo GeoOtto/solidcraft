@@ -466,6 +466,24 @@ fn adaptive_roughing_comes_down_beside_the_stock_and_warns_that_the_sides_were_n
     let (mut s, setup) = boss();
     let op = add_op(&mut s, &setup, adaptive(json!([])));
     let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// A first operation with rest on has nothing to rest from: it roughs plainly and comes in from
+/// outside too (George, 2026-12-09: "we want to avoid these little circles when it is open").
+#[test]
+fn rest_adaptive_roughing_also_comes_down_beside_the_stock() {
+    let (mut s, setup) = boss();
+    let mut op = adaptive(json!([]));
+    op["rest"] = json!(true);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// Every level's first descent is straight down and a tool radius clear of the stock (-2..42),
+/// and the sides are flagged once as not checked.
+fn first_entries_stand_beside_the_stock(t: &Toolpath) {
     let mut last: Option<[f64; 3]> = None;
     let mut levels: Vec<f64> = Vec::new();
     for m in &t.moves {
@@ -488,4 +506,29 @@ fn adaptive_roughing_comes_down_beside_the_stock_and_warns_that_the_sides_were_n
     assert!(!levels.is_empty());
     let warned = t.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
     assert_eq!(warned, 1, "{:?}", t.findings);
+}
+
+/// All the way round (George, 2026-12-09: "id like this to be able to go all the way around the
+/// part if we want to"): the tool's centre goes out past the stock (-2..42) by at least its
+/// radius on every side, so no side of the stock is left.
+#[test]
+fn the_around_boundary_takes_the_tool_round_every_side_of_the_stock() {
+    let (mut s, setup) = boss();
+    let mut op = adaptive(json!([]));
+    op["boundary"] = json!({"boundary": "around"});
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let cuts: Vec<[f64; 3]> = t.moves.iter().filter(|m| m.kind == MoveKind::Linear || matches!(m.kind, MoveKind::Arc { .. })).map(|m| m.to).collect();
+    assert!(!cuts.is_empty());
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &cuts {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    // Radius 5: the centre reaches at least -7 and 47 on both axes (less a tolerance).
+    for k in 0..2 {
+        assert!(lo[k] <= -7.0 + 0.2 && hi[k] >= 47.0 - 0.2, "the cuts span {lo:?}..{hi:?}");
+    }
 }

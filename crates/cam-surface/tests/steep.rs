@@ -940,3 +940,26 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     assert!(gaps.is_empty(), "{} gaps, first {:?}", gaps.len(), gaps.iter().take(5).collect::<Vec<_>>());
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
+
+/// Both ways, the tool stays down between passes, or hops just over a gap, instead of going up to
+/// the link height every time (George, 2026-12-09: "it lifts every time when going both ways
+/// instead of doing a small arc").
+#[test]
+fn both_ways_passes_link_low_instead_of_at_the_link_height() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(20.0);
+    let ups = |direction: CutDirection| {
+        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, ..settings() };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+        let up = plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count();
+        up
+    };
+    // One way must go back across for every pass (42 times up here, measured); both ways stays
+    // down or hops low over the boss for nearly all of them (12, measured).
+    let (one, both) = (ups(CutDirection::Climb), ups(CutDirection::Both));
+    assert!(both * 3 < one, "both ways went up to the link height {both} times, one way {one}");
+}
