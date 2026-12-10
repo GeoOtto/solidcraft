@@ -752,6 +752,26 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
 }
 
+/// Angle plan step 2: an angle probe can be programmed, but the post leaves it out by name (a red
+/// warning, the rest of the program posts) until the manual's P9843 page is cited.
+#[test]
+fn an_angle_probe_is_left_out_until_its_manual_page_is_cited() {
+    use solidcraft_cam_model::{AngleSettings, AngleUse, ProbeAxis, ProbeCycle};
+    let angle = ProbeCycle::Angle {
+        axis: ProbeAxis::X,
+        target: 0.0,
+        spacing: 2.0 * IN,
+        nominal_deg: 90.0,
+        angle: AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.5 },
+    };
+    let moves = vec![rapid(p(-0.5, 0.0, 1.0)), guarded(p(-0.5, 0.0, -0.25)), probe_at(p(-0.5, 0.0, -0.25), angle), guarded(p(-0.5, 0.0, 1.0))];
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let (text, warnings) =
+        run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves), face], PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("P9843")), "{warnings:?}");
+    assert!(!text.contains("G65 P9843") && !text.contains("G68") && text.contains("S5000 M03"), "{text}");
+}
+
 #[test]
 fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};

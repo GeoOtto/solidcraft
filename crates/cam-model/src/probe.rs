@@ -59,6 +59,73 @@ pub enum ProbeKind {
     CornerInternal,
 }
 
+/// The shop's default angle tolerance, degrees: past it the control alarms instead of cutting a
+/// part that badly turned (angle plan, until the shop gives its own number).
+pub const DEFAULT_ANGLE_TOLERANCE: f64 = 0.5;
+
+/// What the post does with a measured angle (angle plan, George 2026-12-08: "rotation or
+/// turning c").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AngleUse {
+    /// The program turns the operations after it in the same setup by the measured angle (G68
+    /// on the Haas verticals).
+    Rotate,
+    /// The work offset's C is corrected by the measured angle, on a machine whose table turns
+    /// about Z (the UMCs).
+    TurnC,
+    /// Measure and alarm past the tolerance only. What every file saved before this choice
+    /// existed reads as.
+    #[default]
+    CheckOnly,
+}
+
+/// An angle probe's settings (`Probe::angle`): what the angle is used for and how far off it may
+/// be before the control alarms. Read only on an [`ProbeKind::AngleX`] or [`ProbeKind::AngleY`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AngleSettings {
+    #[serde(default, rename = "use")]
+    pub apply: AngleUse,
+    /// Plus or minus, degrees. The control alarms past it in every mode (Verify Vera on #330).
+    /// The manual's B on O9843 (p. 9-38): plus or minus this many degrees, past which the
+    /// control flags the angle out of tolerance. Degrees, as the shop and the macro speak them
+    /// (the model's other angles are radians).
+    #[serde(default = "default_angle_tolerance")]
+    pub tolerance_deg: f64,
+}
+
+fn default_angle_tolerance() -> f64 {
+    DEFAULT_ANGLE_TOLERANCE
+}
+
+impl Default for AngleSettings {
+    fn default() -> Self {
+        AngleSettings { apply: AngleUse::CheckOnly, tolerance_deg: DEFAULT_ANGLE_TOLERANCE }
+    }
+}
+
+impl AngleSettings {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == AngleSettings::default()
+    }
+
+    /// The default for a new angle probe on a machine: turn C where the table turns about Z,
+    /// rotate the program everywhere else (George's answer).
+    pub fn for_machine(has_c_table: bool) -> Self {
+        AngleSettings { apply: if has_c_table { AngleUse::TurnC } else { AngleUse::Rotate }, ..AngleSettings::default() }
+    }
+
+    /// Whether the tolerance is usable: a positive number below 45 degrees (two touches on a
+    /// face can't tell a turn of 45 degrees or more from a different face).
+    pub fn check(&self) -> Result<(), String> {
+        if self.tolerance_deg.is_finite() && self.tolerance_deg > 0.0 && self.tolerance_deg < 45.0 {
+            Ok(())
+        } else {
+            Err(format!("angle tolerance must be a number of degrees above 0 and below 45, not {}", self.tolerance_deg))
+        }
+    }
+}
+
 /// What a probing operation's measurement updates on the control.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "set", rename_all = "snake_case")]
@@ -134,6 +201,13 @@ pub struct Probe {
     /// out of the file when it is the work offset, so older files read and write unchanged.
     #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
     pub update: ProbeUpdate,
+    /// What an angle probe's result is used for, and its tolerance: the operation's setting, the
+    /// one the form edits. The toolpath copies it onto each [`ProbeCycle::Angle`] it plans (as
+    /// `update` is copied onto each probe move), so the post reads it there; a cycle is only ever
+    /// made from this. Left out of the file when it is the default (check only, 0.5 degrees), so
+    /// older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
+    pub angle: AngleSettings,
 }
 
 fn default_overtravel() -> f64 {
@@ -181,7 +255,17 @@ impl ProbeAxis {
 ///   manual's I and J) is not used: two touches, the corner taken as square to the axes
 ///   (p. 7-13), which is how the shop calls it.
 ///
-/// `axis` of a `Web` or `Pocket` is X or Y, never Z.
+/// - `Angle`: off the face on its normal, level with the middle of the two touches, already at
+///   the measuring height (manual p. 9-38, O9843: no Z move of its own, the stylus beside the
+///   surface at the measuring height). `axis` is the direction the stylus moves to touch (the
+///   manual's X or Y word: X for a face running near Y, Y for one running near X); `target` is
+///   where the face is expected on `axis` midway between the two touches (the manual's X or Y);
+///   `spacing` is the distance between the touches along the other axis (the manual's D);
+///   `nominal_deg` is the face's direction in degrees from +X, counterclockwise seen from +Z (the
+///   manual's A, whose default is 90 probing X and 0 probing Y); `angle` is what the result is
+///   used for, copied from the operation's [`Probe::angle`].
+///
+/// `axis` of a `Web`, `Pocket` or `Angle` is X or Y, never Z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cycle", rename_all = "snake_case")]
 pub enum ProbeCycle {
@@ -191,6 +275,7 @@ pub enum ProbeCycle {
     Bore { diameter: f64 },
     Boss { diameter: f64, z: f64 },
     Corner { internal: bool, x: f64, y: f64 },
+    Angle { axis: ProbeAxis, target: f64, spacing: f64, nominal_deg: f64, angle: AngleSettings },
 }
 
 /// Why a probe cycle was left out of its toolpath (`FindingKind::ProbeCycleLeftOut`).
@@ -249,11 +334,20 @@ impl ProbeCycle {
     ///   the same along Y for the X face ("c and d are equal"). No Z move. The manual does not
     ///   draw the way between the two faces; back through the start is the only way round the
     ///   outside of the corner that stays off the part, and it is what is checked.
+    /// - Angle: along the face (the other linear axis) half the spacing one way, in toward the
+    ///   face to the ball touching it plus Q past, back out, the same at half the spacing the other
+    ///   way, and back to the start. The face's expected place at each touch follows `nominal_deg`;
+    ///   on a face turned by t from square to `axis`, the ball's centre touches r / cos t from the
+    ///   face along `axis`.
+    ///   No Z move. Both touches are swept whichever comes first on the control.
     ///
     /// Refuses (Err) a value that is not a positive number, a web or pocket on Z, a surface start
     /// already at or past the touch point, a web or boss whose `z` is not below the start,
     /// a pocket or bore too narrow for the stylus, and a corner whose start is not more than
-    /// the stylus radius off both faces.
+    /// the stylus radius off both faces, and an angle cycle on Z, with a spacing not above twice
+    /// the stylus radius, a face more than 45 degrees off square to `axis`, a bad tolerance, a
+    /// start not clear of the face by more than r / cos t at either touch, and a start on
+    /// different sides of the face at the two touches.
     pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
         finite_positive("stylus radius", stylus_radius)?;
         finite_positive("overtravel", overtravel)?;
@@ -334,6 +428,56 @@ impl ProbeCycle {
                         out.push(lin(start, feed));
                     }
                 }
+            }
+            ProbeCycle::Angle { axis, target, spacing, nominal_deg, angle } => {
+                let i = external_axis(axis)?;
+                if !(target.is_finite() && nominal_deg.is_finite()) {
+                    return Err("probe angle face position and nominal angle must be finite".into());
+                }
+                finite_positive("angle spacing", spacing)?;
+                if spacing <= 2.0 * r {
+                    return Err(format!("angle touches {spacing} mm apart are too close for a stylus of radius {r} mm"));
+                }
+                // How far the face is turned from square to `axis`: from +Y probing X (the
+                // manual's default A 90), from +X probing Y (default A 0).
+                let square = if i == 0 { 90.0 } else { 0.0 };
+                let turn = nominal_deg - square;
+                if turn.abs() >= 45.0 {
+                    return Err(format!(
+                        "an angle probe in {} measures a face within 45 degrees of {square} degrees from +X, not {nominal_deg} degrees",
+                        if i == 0 { "X" } else { "Y" }
+                    ));
+                }
+                angle.check()?;
+                // Along the face: the other linear axis.
+                let j = 1 - i;
+                let t = turn.to_radians();
+                // How far the face's expected place moves on `axis` per mm along the other axis.
+                let slope = if i == 0 { -t.tan() } else { t.tan() };
+                // The ball's centre touches this far from the face line, along `axis`.
+                let reach = r / t.cos();
+                let mut sides = Vec::with_capacity(2);
+                for side in [-1.0, 1.0] {
+                    let along = side * spacing / 2.0;
+                    let face = target + slope * along;
+                    let gap = face - start[i];
+                    if gap.abs() <= reach {
+                        return Err(format!(
+                            "probe starts {:.4} mm from the face at a touch, not clear of it by more than the stylus's reach {reach:.4} mm",
+                            gap.abs()
+                        ));
+                    }
+                    sides.push(gap.signum());
+                    let dir = gap.signum();
+                    let from = with(start, j, start[j] + along);
+                    out.push(lin(from, feed));
+                    out.push(lin(with(from, i, face - dir * reach + dir * q), feed));
+                    out.push(lin(from, feed));
+                }
+                if sides.first() != sides.last() {
+                    return Err("probe start is on different sides of the face at the two touches".into());
+                }
+                out.push(lin(start, feed));
             }
         }
         Ok(out)
