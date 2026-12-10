@@ -70,9 +70,9 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
 /// program). Taken from the shop's own posted Haas programs: the Fusion survey's 99 Haas NGC
 /// programs, where block numbers from N10 by 5, an optional stop before each tool change and the
 /// next tool called up early are set in every one, and the 2-10865 trial programs (VF-2SS),
-/// which end by bringing the table forward (`G53 Y0.`). Control smoothing (G187) stays off: the
-/// survey reads it as not output while the trial programs write it, so that is the programmer's
-/// call until George says which.
+/// which end by bringing the table forward (`G53 Y0.`) and write control smoothing: G187 P2
+/// roughing, P3 finishing (a bare G187 before drilling). George keeps smoothing on (2026-12-06);
+/// a programmer can turn it off per program.
 #[must_use]
 pub fn haas_shop_post_defaults() -> PostOptions {
     PostOptions {
@@ -81,6 +81,7 @@ pub fn haas_shop_post_defaults() -> PostOptions {
         optional_stop: true,
         prestage_next_tool: true,
         park_at_end: solidcraft_cam_model::ParkAtEnd::TableForward,
+        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
         ..PostOptions::default()
     }
 }

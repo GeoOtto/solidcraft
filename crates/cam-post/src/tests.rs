@@ -1251,7 +1251,8 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
                 && d.sequence_start == Some(10)
                 && d.optional_stop
                 && d.prestage_next_tool
-                && d.park_at_end == ParkAtEnd::TableForward,
+                && d.park_at_end == ParkAtEnd::TableForward
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
             "{}: {d:?}",
             m.name
         );
@@ -1262,7 +1263,13 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
     let paths = [cut("Face", "em"), cut("Spot", "drill")];
     let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
-    assert_block(&text, &["N60 M01", "N65 T2 M06"]);
+    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
+    // An operation that only drills puts the control's own smoothing back first.
+    let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    let text = run_with(&m, 54, &[cut("Face", "em"), holes], m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
+    let after = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(after.contains(" G187\n") && !after.contains("G187 P"), "{text}");
     assert!(text.contains("G53 Y0.\nN") && text.trim_end().ends_with("M30\n%"), "{text}");
 }
 
