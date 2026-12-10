@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, WALL_SKIN_NOTE, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -459,25 +459,28 @@ fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids
 }
 
 #[test]
-fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
-    // A coarse stock grid would say 1.9 mm; the band is still read from at most 0.25 mm (or a
-    // quarter of the stepdown) above each level.
+fn the_stock_s_own_floor_skin_is_used_whole_up_to_the_most_allowed_and_not_at_all_above_it() {
+    // A stock grid that says 0.4 mm: each band is read from 0.4 above its level (a quarter of
+    // the stepdown is more). A coarse one that says 1.9 mm gets no skin: the bands are read from
+    // the levels themselves, as with no skin named.
     let part = dome_on_plate();
     let tool = flat_tool(10.0);
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
-    let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
-    ring.skin = 1.9;
     let s = settings();
-    if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
-        panic!("{e}");
-    }
-    let cap = MAX_FLOOR_SKIN.min(0.25 * s.stepdown);
-    let asked = ring.asked.lock().unwrap();
-    assert!(!asked.is_empty());
     let zs = levels(s.top, s.bottom, s.stepdown).unwrap();
-    for &(low, high) in asked.iter() {
-        assert!(zs.iter().any(|z| (low - (z + cap).min(high)).abs() < 1e-12), "band {low}..{high} not read from a level plus {cap}");
+    for (skin, used) in [(0.4, 0.4), (MAX_FLOOR_SKIN, MAX_FLOOR_SKIN), (MAX_FLOOR_SKIN + 0.01, 0.0), (1.9, 0.0)] {
+        let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+        ring.skin = skin;
+        if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
+            panic!("{e}");
+        }
+        let used: f64 = f64::min(used, 0.25 * s.stepdown);
+        let asked = ring.asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        for &(low, high) in asked.iter() {
+            assert!(zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12), "skin {skin}: band {low}..{high} not read from a level plus {used}");
+        }
     }
 }
 
@@ -676,6 +679,75 @@ fn rough_with(part: &Part3d, s: &Rough3d) -> solidcraft_cam_toolpath::rough3d::R
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     }
+}
+
+/// The boss's own body, a layer `thick` on its walls and a lump on the wall at x = 10 (out to
+/// x = 16, 8 wide), the same at every height up to `top`;
+/// the reader says a cut wall may show `skin` where nothing is left.
+struct Walled {
+    thick: f64,
+    top: f64,
+    skin: f64,
+}
+
+impl Remaining for Walled {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        let h = 10.0 + self.thick;
+        let at = [[-h, -h], [h, -h], [h, -4.0], [16.0, -4.0], [16.0, 4.0], [h, 4.0], [h, h], [-h, h]];
+        let segs = (0..at.len()).map(|i| (at[i], at[(i + 1) % at.len()])).map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) }).collect();
+        Ok(vec![Region2 { outer: Loop2 { segs }, holes: vec![] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+}
+
+fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Roughed {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let outside = Outside { stock: left, fixtures: None };
+    match rough_outside(&K, &boss_on_plate(16.0), &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(left), Stop::NEVER, None, None, Some(outside)) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Rest roughing beside a boss an earlier tool finished: a real lump is left on one wall, and the
+/// stock still shows a 0.25 mm skin on the others (George's plate, 2026-12-10: the rest operation
+/// went round every finished wall, and did the same again when run twice). With the reader's wall
+/// skin only the lump is cut, and the toolpath says so once; with no skin named, or one above
+/// the most allowed, the tool goes round the boss as before; a real layer on the walls is still
+/// cut, with nothing said.
+#[test]
+fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
+    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count();
+    // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
+    let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
+    let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
+    for named in [0.3, MAX_WALL_SKIN] {
+        let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: named });
+        assert!(near(&skin) > 0, "the lump is cut");
+        assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
+        assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
+        // A real layer on the walls, well over the skin, is still cut, and nothing is said.
+        let layer = rest_round_the_boss(&Walled { thick: named + 0.5, top: 16.0, skin: named });
+        assert!(far(&layer) > 0, "a real layer on the far wall is left uncut: {:?}", layer.findings);
+        assert_eq!(notes(&layer), 0, "nothing is left out: {:?}", layer.findings);
+    }
+    // No skin named, or one above the most allowed (a coarse stock): any touch counts, as before.
+    let plain = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0 });
+    assert!(far(&plain) > 0, "with no skin named, any touch counts");
+    assert_eq!(notes(&plain), 0);
+    let coarse = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: MAX_WALL_SKIN + 0.01 });
+    assert_eq!(coarse.moves, plain.moves, "a skin above the most allowed must count as none");
+    assert_eq!(notes(&coarse), 0);
 }
 
 /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): round a dome the levels 4 mm

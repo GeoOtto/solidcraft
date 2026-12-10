@@ -641,6 +641,12 @@ impl Remaining for StockLeft<'_> {
         conservative_erosion(self.cell) + 1.01 * self.cell
     }
 
+    /// A wall cut by an earlier tool keeps the same skin sideways: the conservative copy's
+    /// erosion and one cell.
+    fn wall_skin(&self) -> f64 {
+        self.floor_skin()
+    }
+
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
         // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a
         // section too big to sample at `tol` is sampled in larger squares. Every square touching

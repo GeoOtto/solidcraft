@@ -34,9 +34,31 @@ const STEPS: f64 = 1.5;
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
 
-/// Most material a rest level may leave on a floor an earlier operation cut, mm (Verify Vera,
-/// 2026-12-06: at most this or a quarter of the stepdown, so the finisher's load stays small).
-pub const MAX_FLOOR_SKIN: f64 = 0.25;
+/// The largest stock skin rest roughing allows for, mm (Verify Vera, 2026-12-10). The stock
+/// reader's own bound ([`Remaining::floor_skin`], [`Remaining::wall_skin`]) is used whole up to
+/// this, so a floor or wall an earlier tool cut is not gone over again; a coarser stock, whose
+/// bound is above it, gets no skin at all and its floors and walls are cut over again in the air
+/// (safe, only slower) rather than more than this being left. It never rises without her OK; a
+/// finer stock model brings the bound, and so what is left, down by itself.
+pub const MAX_SKIN: f64 = 0.5;
+/// Most material a rest level may leave on a floor an earlier operation cut, mm: the skin, and
+/// never more than a quarter of the stepdown (Verify Vera, 2026-12-06).
+pub const MAX_FLOOR_SKIN: f64 = MAX_SKIN;
+/// The most rest roughing leaves on a wall an earlier tool cut (mm).
+pub const MAX_WALL_SKIN: f64 = MAX_SKIN;
+/// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].
+fn skin_allowed(bound: f64) -> f64 {
+    if bound <= MAX_SKIN { bound } else { 0.0 }
+}
+/// A cutter's radius must be more than the wall skin by this (mm) for the skin to be taken off
+/// its reach; a smaller cutter reaches as far as its radius.
+const MIN_OVER_WALL_SKIN: f64 = 0.05;
+/// Tool-centre area (mm2) left out by the wall skin below which nothing is said.
+const WALL_SKIN_NOTE_AREA: f64 = 0.01;
+/// How far past the skin a place still counts as beside what is cleared, for the same note.
+const WALL_SKIN_NOTE_EDGE: f64 = 0.02;
+/// The note where rest roughing left a wall's skin alone.
+pub const WALL_SKIN_NOTE: &str = "Walls and floors an earlier tool already cut are not gone over again: up to {} may be left beside them";
 
 /// What a 3D adaptive roughing asks for, in the toolpath frame (mm, radians).
 #[derive(Clone, Debug, PartialEq)]
@@ -370,7 +392,8 @@ fn rough_with<K: Regions + Sync>(
     // What a job on another thread is given: the flag without the progress report, which stays on
     // this thread.
     let flag = surface_stop.flag();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside };
+    let outlines = Outlines::default();
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside, outlines: &outlines };
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -527,6 +550,31 @@ fn rough_with<K: Regions + Sync>(
     Ok(out)
 }
 
+/// The tool-fit outlines worked out so far in one roughing, by height, slack and area, shared by
+/// the levels' threads. An outline is the same whoever works it out, so which thread's is kept
+/// changes nothing.
+#[derive(Default)]
+struct Outlines(std::sync::Mutex<std::collections::HashMap<[u64; 6], std::sync::Arc<waterline::Level>>>);
+
+impl Outlines {
+    fn get(&self, key: [u64; 6]) -> Option<std::sync::Arc<waterline::Level>> {
+        self.0.lock().ok()?.get(&key).cloned()
+    }
+    fn keep(&self, key: [u64; 6], level: waterline::Level) -> std::sync::Arc<waterline::Level> {
+        let level = std::sync::Arc::new(level);
+        if let Ok(mut held) = self.0.lock() {
+            held.insert(key, level.clone());
+        }
+        level
+    }
+}
+
+/// The area of `regions` (mm2).
+fn area_of(regions: &[Region2]) -> f64 {
+    use solidcraft_math::Region2Geom;
+    regions.iter().map(|r| r.area()).sum()
+}
+
 /// How a level went, for the guess about the levels below it.
 #[derive(Clone, Copy, PartialEq)]
 enum Went {
@@ -553,6 +601,7 @@ struct Job<'a, K: Regions + Sync> {
     /// [`crate::adaptive::clear_level_spread`]); `None`, one after another.
     pieces: Option<crate::adaptive::Spread<'a>>,
     outside: Option<Outside<'a>>,
+    outlines: &'a Outlines,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -569,7 +618,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
@@ -592,6 +641,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         let retract = s.retract_height.max(above).max(s.top + s.tolerance);
         let clearance = s.clearance_height.max(retract);
         // Rest roughing: only where the cutter could touch the material left in this level's band.
+        // The stock's wall skin, where it shortened the reach, and the area the whole radius reaches.
+        let mut skinned: Option<(f64, Option<Vec<Region2>>)> = None;
         let (rest, material) = match remaining {
             None => (None, None),
             Some(r) => {
@@ -609,16 +660,33 @@ impl<K: Regions + Sync> Job<'_, K> {
                 // A floor cut at this height before shows as a skin up to `floor_skin` above it,
                 // so the band is read from there. The skin only decides which band is read: the
                 // area, the engagement, every rapid and every stay-down still come from that
-                // section alone, so it can only make the level cut less. Capped, so it never
-                // leaves more than MAX_FLOOR_SKIN or a quarter of the stepdown as a floor layer
-                // (a coarser stock grid then clears its skin again in the air, which is safe).
+                // section alone, so it can only make the level cut less. It never leaves more
+                // than MAX_SKIN or a quarter of the stepdown as a floor layer (a coarser stock
+                // grid gets no skin and clears its floors again in the air, which is safe).
                 let skin = r.floor_skin();
                 if !(skin.is_finite() && skin >= 0.0) {
                     return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
                 }
-                let skin = skin.min(MAX_FLOOR_SKIN).min(0.25 * s.stepdown);
+                let skin = skin_allowed(skin).min(0.25 * s.stepdown);
                 let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
-                let rest = to_clear(kernel, boundary, &section, cutter.radius)?;
+                // A wall an earlier tool cut shows a skin beside it too, joined to the part's own
+                // body in the section. So the cutter counts as reaching material only where it
+                // overlaps the section by more than that skin: the area to clear is the section
+                // grown by the radius less the skin. Only what is cleared is chosen this way; the
+                // engagement, the air beside the stock, every link and every entry still read
+                // the whole section and stock. It can only make the level cut less, and leaves at
+                // most the skin on a wall. A cutter hardly wider than the skin keeps its radius.
+                let wall = r.wall_skin();
+                if !(wall.is_finite() && wall >= 0.0) {
+                    return Err(ToolpathError::Parameter { name: "stock wall skin", value: wall }.into());
+                }
+                let wall = skin_allowed(wall);
+                let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
+                let rest = to_clear(kernel, boundary, &section, reach)?;
+                // What the whole radius would have reached, for the note below.
+                if reach < cutter.radius {
+                    skinned = Some((wall, crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| kernel.region_boolean(boundary, &g, BoolOp::Intersect, BOOLEAN_TOLERANCE).ok())));
+                }
                 if rest.is_empty() {
                     out.done = true;
                     out.quiet = Some(Quiet::NoMaterial);
@@ -652,7 +720,13 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut unsafe_at = None;
         for (k, &slack) in slacks.iter().enumerate() {
             let grown = stack.widened(margin + slack);
-            let level = waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?;
+            // The outline depends only on the height, the slack and the area looked at, not on
+            // what the levels above did: one worked out for a guess serves the level again.
+            let key = [z, slack, at_lo[0], at_lo[1], at_hi[0], at_hi[1]].map(f64::to_bits);
+            let level = match outlines.get(key) {
+                Some(level) => level,
+                None => outlines.keep(key, waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
+            };
             if k == 0
                 && let Some(&p) = level.unsettled.first()
             {
@@ -667,6 +741,22 @@ impl<K: Regions + Sync> Job<'_, K> {
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
             let Ok(area) = kernel.region_boolean(&here, bounds, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
+            // Said once (the levels' notes are joined) where the shortened reach left out a place
+            // the whole radius would have had the tool cut: a place of the whole reach's area
+            // farther than the skin from what is cleared here.
+            if let Some((wall, whole)) = skinned.take() {
+                let left_out = match whole.map(|w| kernel.region_boolean(&here, &w, BoolOp::Intersect, BOOLEAN_TOLERANCE)) {
+                    Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
+                    Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE).map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, BOOLEAN_TOLERANCE)) {
+                        Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
+                        _ => area_of(&all) - area_of(&area) > WALL_SKIN_NOTE_AREA,
+                    },
+                    _ => true,
+                };
+                if left_out {
+                    out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(WALL_SKIN_NOTE, &[wall]) });
+                }
+            }
             if area.is_empty() {
                 out.done = true;
                 out.quiet = Some(Quiet::OutsideBoundary);
