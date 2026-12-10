@@ -1466,6 +1466,10 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     let t = v.top_near(50.0, 20.0, 6.0).unwrap().unwrap();
     assert!((20.0..=20.5 + 1e-9).contains(&t), "{t}");
     assert!(v.top_near(50.0, -3.0, 4.0).unwrap().is_some());
+    // The read is the tool's disc, not its bounding square: the block's corner (0, 0) is 4.24
+    // from (−3, −3), so a 4 radius misses it and a 4.3 one sees it.
+    assert_eq!(v.top_near(-3.0, -3.0, 4.0).unwrap(), None);
+    assert!(v.top_near(-3.0, -3.0, 4.3).unwrap().is_some());
     assert!(v.top_near(50.0, 20.0, f64::NAN).is_err() && v.top_near(50.0, 20.0, -1.0).is_err());
     // Flipped (seen from below, z = −z): the block's bottom at 0 is the top, at 0.
     let flip = Rigid3::frame(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();

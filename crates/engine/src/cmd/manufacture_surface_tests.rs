@@ -676,6 +676,30 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
     let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
     let low = lowest_rapid_down(&t).expect("rapids down");
     assert!(low < 21.0, "after the roughing the rapids still stop at {low}");
+    // The contours on the boss's sides start touching the boss: its wall (and the conservative
+    // copy's skin on it) is not stock to feed down through, so a plunge to a contour well below
+    // the boss's top (20) is not fed from over it (Bill, 2026-12-10: 102936 S&S +15 min).
+    let mut at: Option<[f64; 3]> = None;
+    let mut stop: Option<f64> = None;
+    let mut checked = 0;
+    for m in &t.moves {
+        if let Some(p) = at {
+            let down = m.to[2] < p[2] && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) < 1e-9;
+            if down && m.kind == MoveKind::Rapid {
+                stop = Some(m.to[2]);
+            } else if down && m.kind == MoveKind::Linear && m.to[2] < 17.0 && off_boss(m.to) < 5.5 {
+                if let Some(z) = stop {
+                    assert!(z < 20.0, "a plunge to {:?} beside the boss feeds from {z}, over the boss's top", m.to);
+                    checked += 1;
+                }
+                stop = None;
+            } else {
+                stop = None;
+            }
+        }
+        at = Some(m.to);
+    }
+    assert!(checked > 0, "no plunge beside the boss below 17");
 }
 
 fn rapid(to: [f64; 3]) -> Move {
