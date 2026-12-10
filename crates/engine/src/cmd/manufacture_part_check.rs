@@ -262,9 +262,23 @@ fn check_inner(
             return Ok(None);
         }
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        // One line in the app's log for each solid, so a slow check can be read on the shop's PC
+        // (Bill's 102936 runs, 2026-12-10: nothing said where the time went).
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
-            Ok(f) => Box::new(f),
-            Err((exact, _why)) => exact,
+            Ok(f) => {
+                log::info!(
+                    "part check: {} on facets, {} triangles, slack {:.5} mm (check tolerance {} mm)",
+                    names.join(", "),
+                    f.triangles(),
+                    f.slack(),
+                    base.tolerance
+                );
+                Box::new(f)
+            }
+            Err((exact, why)) => {
+                log::info!("part check: {} measured on the exact faces: {why}", names.join(", "));
+                exact
+            }
         }))
     };
     let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
@@ -338,15 +352,30 @@ fn check_inner(
             clearance_limit: base.clearance_limit.max(allowed),
             ..base.clone()
         };
+        let began = web_time::Instant::now();
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(
+        let answer = check_part_on_cores(
             t,
             tool,
             Some(&placed as &(dyn Obstacle + Sync)),
             fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
             &options,
             cancel,
-        ) {
+        );
+        // Per operation in the app's log: where Simulate's time goes.
+        if let Ok(r) = &answer {
+            log::info!(
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}",
+                op.name,
+                began.elapsed().as_secs_f64(),
+                t.moves.len(),
+                r.cells_searched,
+                r.events.len(),
+                options.tolerance,
+                if r.cancelled { ", stopped" } else { "" }
+            );
+        }
+        match answer {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
