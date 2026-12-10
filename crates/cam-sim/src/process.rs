@@ -825,6 +825,12 @@ impl StockView<'_> {
     /// # Errors
     /// As [`StockView::section_at`], and [`SimError::Option`] when `low` is above `high`.
     pub fn section_between(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, SimError> {
+        self.section_between_with(low, high, tol, true)
+    }
+
+    /// [`StockView::section_between`], with the straight-down short cut of
+    /// [`StockView::marked_squares`] taken (`quick`) or not: the two give the same regions.
+    pub(crate) fn section_between_with(&self, low: f64, high: f64, tol: f64, quick: bool) -> Result<Vec<Region2>, SimError> {
         let tol = crate::positive("tol", tol)?;
         let low = crate::finite("low", low)?;
         let high = crate::finite("high", high)?;
@@ -836,23 +842,46 @@ impl StockView<'_> {
         let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         let mut any = false;
-        for (blo, bhi) in self.grown_boxes() {
-            let (mut zl, mut zh) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut corners = [Vec3::ZERO; 8];
-            for (k, c) in corners.iter_mut().enumerate() {
-                *c = up.point(Vec3::new(
-                    if k & 1 == 0 { blo.x } else { bhi.x },
-                    if k & 2 == 0 { blo.y } else { bhi.y },
-                    if k & 4 == 0 { blo.z } else { bhi.z },
-                ));
-                zl = zl.min(c.z);
-                zh = zh.max(c.z);
+        if quick && self.straight() {
+            // Straight down, a box's corners keep their XY whatever their height and its heights
+            // are its own moved by the view's shift: each column is asked once, its intervals for
+            // the band and its square for the extent (the same numbers as box by box).
+            let s = self.stock;
+            let (cnx, cny) = s.dims();
+            let (g, gz) = self.growth();
+            for j in 0..cny {
+                for i in 0..cnx {
+                    if !s.column(i, j).iter().any(|&(a, b)| (a - gz) + up.shift.z <= high && low <= (b + gz) + up.shift.z) {
+                        continue;
+                    }
+                    any = true;
+                    let (x, y) = s.center(i, j);
+                    for (cx, cy) in [(x - g, y - g), (x + g, y - g), (x - g, y + g), (x + g, y + g)] {
+                        let c = up.point(Vec3::new(cx, cy, 0.0));
+                        lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
+                        hi = Vec2::new(hi.x.max(c.x), hi.y.max(c.y));
+                    }
+                }
             }
-            if zl <= high && low <= zh {
-                any = true;
-                for c in corners {
-                    lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
-                    hi = Vec2::new(hi.x.max(c.x), hi.y.max(c.y));
+        } else {
+            for (blo, bhi) in self.grown_boxes() {
+                let (mut zl, mut zh) = (f64::INFINITY, f64::NEG_INFINITY);
+                let mut corners = [Vec3::ZERO; 8];
+                for (k, c) in corners.iter_mut().enumerate() {
+                    *c = up.point(Vec3::new(
+                        if k & 1 == 0 { blo.x } else { bhi.x },
+                        if k & 2 == 0 { blo.y } else { bhi.y },
+                        if k & 4 == 0 { blo.z } else { bhi.z },
+                    ));
+                    zl = zl.min(c.z);
+                    zh = zh.max(c.z);
+                }
+                if zl <= high && low <= zh {
+                    any = true;
+                    for c in corners {
+                        lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
+                        hi = Vec2::new(hi.x.max(c.x), hi.y.max(c.y));
+                    }
                 }
             }
         }
@@ -866,58 +895,179 @@ impl StockView<'_> {
             )));
         }
         let (nx, ny) = (fx as usize, fy as usize);
-        let mut marked = vec![false; nx * ny];
+        let marked = self.marked_squares(low, high, tol, lo, nx, ny, quick);
+        Ok(regions_of(&marked, nx, ny, lo, tol))
+    }
+
+    /// Whether the view looks straight down the stock's own Z, exactly (turned about it at most):
+    /// then a point's height in the stock is its height in the view moved by the shift, and its
+    /// XY in one does not depend on its height in the other.
+    fn straight(&self) -> bool {
+        let t = &self.to_stock;
+        t.z == Vec3::Z && t.x.z == 0.0 && t.y.z == 0.0
+    }
+
+    /// Which of the `nx × ny` sample squares of `tol` from `lo` (the view's XY) touch material
+    /// grown by [`StockView::growth`] in the band `low..=high`, row after row. The rows are
+    /// worked on every core, each on its own (the answer is the same on any number of cores).
+    ///
+    /// Seen straight down the stock's own Z ([`StockView::straight`], with `quick`), a square's
+    /// box in the stock's frame has the same heights whatever the square, so which columns have
+    /// material in the band is worked out once for all squares instead of interval by interval
+    /// for each. With the view's X and Y along the stock's as well (either way round), the
+    /// columns a square can touch are a run along each axis that depends on the square's place
+    /// along that axis alone, so each run is worked out once and a square asks only whether any
+    /// column of its two runs has material in the band (a table of running sums). The same
+    /// numbers are compared the same way as square by square, so the same squares come out to
+    /// the last one (a test holds the ways together).
+    #[allow(clippy::too_many_arguments)]
+    fn marked_squares(&self, low: f64, high: f64, tol: f64, lo: Vec2, nx: usize, ny: usize, quick: bool) -> Vec<bool> {
         let s = self.stock;
         let cell = s.cell();
         let (cnx, cny) = s.dims();
-        for b in 0..ny {
-            for a in 0..nx {
-                let (u0, v0) = (lo.x + a as f64 * tol, lo.y + b as f64 * tol);
-                // The square's box in the stock's frame.
-                let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-                let mut qhi = -qlo;
-                for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
-                    for z in [low, high] {
-                        let p = self.to_stock.point(Vec3::new(u0 + du, v0 + dv, z));
-                        qlo = qlo.min(p);
-                        qhi = qhi.max(p);
+        let (g, gz) = self.growth();
+        let (c0, d0) = s.center(0, 0);
+        let t = &self.to_stock;
+        let straight = quick && self.straight();
+        // Straight down: every square's box runs between the same two heights of the stock.
+        let (za, zb) = (t.point(Vec3::new(lo.x, lo.y, low)).z, t.point(Vec3::new(lo.x, lo.y, high)).z);
+        let (band_lo, band_hi) = (za.min(zb), za.max(zb));
+        let in_band: Vec<bool> = if straight {
+            (0..cny)
+                .flat_map(|j| (0..cnx).map(move |i| (i, j)))
+                .map(|(i, j)| s.column(i, j).iter().any(|&(a, b)| a - gz <= band_hi && b + gz >= band_lo))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ri = |v: f64, o: f64, n: usize, up: bool| -> usize {
+            let f = (v - o) / cell;
+            let f = if up { f.floor() } else { f.ceil() };
+            (f.max(0.0) as usize).min(n.saturating_sub(1))
+        };
+        // The view's X along the stock's X and its Y along the stock's Y, or the other way round.
+        let along = straight && t.x.y == 0.0 && t.y.x == 0.0;
+        let across = straight && t.x.x == 0.0 && t.y.y == 0.0;
+        if (along || across) && cnx > 0 && cny > 0 {
+            // For the squares at one place along a view axis: whether they are past the stock's
+            // low side, and the run of columns (first, last) along the stock axis that view axis
+            // runs along which they can touch.
+            let runs = |n: usize, view_x: bool| -> Vec<(bool, Option<(usize, usize)>)> {
+                // Which stock axis this view axis runs along.
+                let stock_x = view_x == along;
+                let (o, cn) = if stock_x { (c0, cnx) } else { (d0, cny) };
+                (0..n)
+                    .map(|k| {
+                        let (mut qlo, mut qhi) = (f64::INFINITY, f64::NEG_INFINITY);
+                        for d in [0.0, tol] {
+                            let p = if view_x {
+                                t.point(Vec3::new(lo.x + k as f64 * tol + d, lo.y, low))
+                            } else {
+                                t.point(Vec3::new(lo.x, lo.y + k as f64 * tol + d, low))
+                            };
+                            let q = if stock_x { p.x } else { p.y };
+                            qlo = qlo.min(q);
+                            qhi = qhi.max(q);
+                        }
+                        let past = qhi + g < o - 1e-9;
+                        let (i0, i1) = (ri(qlo - g, o, cn, false), ri(qhi + g, o, cn, true));
+                        let mut run: Option<(usize, usize)> = None;
+                        for i in i0..=i1 {
+                            let c = if stock_x { s.center(i, 0).0 } else { s.center(0, i).1 };
+                            if c + g < qlo || c - g > qhi {
+                                continue;
+                            }
+                            run = Some(run.map_or((i, i), |(first, _)| (first, i)));
+                        }
+                        (past, run)
+                    })
+                    .collect()
+            };
+            let (by_a, by_b) = (runs(nx, true), runs(ny, false));
+            // Running sums of the columns with material in the band: sums[(j, i)] counts those
+            // of columns below j and before i.
+            let w = cnx + 1;
+            let mut sums = vec![0u32; w * (cny + 1)];
+            for j in 0..cny {
+                let mut row = 0u32;
+                for i in 0..cnx {
+                    row += u32::from(in_band.get(j * cnx + i).copied().unwrap_or(false));
+                    let above = sums.get(j * w + i + 1).copied().unwrap_or(0);
+                    if let Some(v) = sums.get_mut((j + 1) * w + i + 1) {
+                        *v = above + row;
                     }
                 }
-                // Columns whose grown box can overlap it: centres within the growth of it.
-                let (g, gz) = self.growth();
-                let (c0, _) = s.center(0, 0);
-                let (_, d0) = s.center(0, 0);
-                let ri = |v: f64, o: f64, n: usize, up: bool| -> usize {
-                    let f = (v - o) / cell;
-                    let f = if up { f.floor() } else { f.ceil() };
-                    (f.max(0.0) as usize).min(n.saturating_sub(1))
-                };
-                if qhi.x + g < c0 - 1e-9 || qhi.y + g < d0 - 1e-9 {
-                    continue;
+            }
+            let count = |(i0, i1): (usize, usize), (j0, j1): (usize, usize)| -> u32 {
+                let at = |j: usize, i: usize| sums.get(j * w + i).copied().unwrap_or(0);
+                (at(j1 + 1, i1 + 1) + at(j0, i0)).wrapping_sub(at(j0, i1 + 1) + at(j1 + 1, i0))
+            };
+            let mut marked = vec![false; nx * ny];
+            for (b, (past_b, run_b)) in by_b.iter().enumerate() {
+                for (a, (past_a, run_a)) in by_a.iter().enumerate() {
+                    if *past_a || *past_b {
+                        continue;
+                    }
+                    let (Some(ra), Some(rb)) = (run_a, run_b) else { continue };
+                    // The runs along the stock's X and Y.
+                    let (ri_x, ri_y) = if along { (*ra, *rb) } else { (*rb, *ra) };
+                    if count(ri_x, ri_y) > 0
+                        && let Some(m) = marked.get_mut(b * nx + a)
+                    {
+                        *m = true;
+                    }
                 }
-                let (i0, i1) = (ri(qlo.x - g, c0, cnx, false), ri(qhi.x + g, c0, cnx, true));
-                let (j0, j1) = (ri(qlo.y - g, d0, cny, false), ri(qhi.y + g, d0, cny, true));
-                let mut hit = false;
-                'cols: for j in j0..=j1 {
-                    for i in i0..=i1 {
-                        let (x, y) = s.center(i, j);
-                        if x + g < qlo.x || x - g > qhi.x || y + g < qlo.y || y - g > qhi.y {
-                            continue;
-                        }
-                        for &(za, zb) in s.column(i, j) {
-                            if za - gz <= qhi.z && zb + gz >= qlo.z {
-                                hit = true;
-                                break 'cols;
+            }
+            return marked;
+        }
+        let row = |b: usize| -> Vec<bool> {
+            (0..nx)
+                .map(|a| {
+                    let (u0, v0) = (lo.x + a as f64 * tol, lo.y + b as f64 * tol);
+                    // The square's box in the stock's frame.
+                    let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                    let mut qhi = -qlo;
+                    for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
+                        for z in [low, high] {
+                            let p = t.point(Vec3::new(u0 + du, v0 + dv, z));
+                            qlo = qlo.min(p);
+                            qhi = qhi.max(p);
+                            if straight {
+                                // The other height moves the corner along the stock's Z only.
+                                break;
                             }
                         }
                     }
-                }
-                if hit && let Some(m) = marked.get_mut(b * nx + a) {
-                    *m = true;
-                }
-            }
-        }
-        Ok(regions_of(&marked, nx, ny, lo, tol))
+                    if straight {
+                        qlo.z = band_lo;
+                        qhi.z = band_hi;
+                    }
+                    // Columns whose grown box can overlap it: centres within the growth of it.
+                    if qhi.x + g < c0 - 1e-9 || qhi.y + g < d0 - 1e-9 {
+                        return false;
+                    }
+                    let (i0, i1) = (ri(qlo.x - g, c0, cnx, false), ri(qhi.x + g, c0, cnx, true));
+                    let (j0, j1) = (ri(qlo.y - g, d0, cny, false), ri(qhi.y + g, d0, cny, true));
+                    for j in j0..=j1 {
+                        for i in i0..=i1 {
+                            let (x, y) = s.center(i, j);
+                            if x + g < qlo.x || x - g > qhi.x || y + g < qlo.y || y - g > qhi.y {
+                                continue;
+                            }
+                            if straight {
+                                if in_band.get(j * cnx + i).copied().unwrap_or(false) {
+                                    return true;
+                                }
+                            } else if s.column(i, j).iter().any(|&(za, zb)| za - gz <= qhi.z && zb + gz >= qlo.z) {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                })
+                .collect()
+        };
+        solidcraft_cam_par::map(ny, row).concat()
     }
 }
 

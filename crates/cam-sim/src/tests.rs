@@ -1330,6 +1330,37 @@ fn a_section_holds_all_the_models_material_and_little_else() {
     assert!(v.section_at(10.0, f64::NAN).is_err());
 }
 
+/// Seen straight down the stock's Z the section works out once which columns have material in
+/// the band; any other view asks each column's intervals for every square. The two ways give the
+/// same regions, on one core and on many, in views square to the stock, turned about Z, shifted
+/// and turned over.
+#[test]
+fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_way() {
+    use solidcraft_cam_par::with_threads;
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let about_z = Rigid3::frame(Vec3::new(7.0, -3.0, 2.5), Vec3::new(c, sn, 0.0), Vec3::new(-sn, c, 0.0)).unwrap();
+    let quarter = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+    let over = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
+    for (name, frame) in [("square", Rigid3::IDENTITY), ("about z", about_z), ("quarter turn", quarter), ("turned over", over)] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        for (lo, hi) in [(12.0, 17.5), (16.0, 19.0), (15.0, 15.0), (0.5, 0.5), (19.99, 30.0)] {
+            let (a, b) = (up.point(Vec3::new(0.0, 0.0, lo)).z, up.point(Vec3::new(0.0, 0.0, hi)).z);
+            for tol in [0.5, 0.13] {
+                let plain = v.section_between_with(a.min(b), a.max(b), tol, false).unwrap();
+                for cores in [1, 4] {
+                    let quick = with_threads(cores, || v.section_between_with(a.min(b), a.max(b), tol, true)).unwrap();
+                    assert!(quick == plain, "{name}, band {lo}..{hi}, squares of {tol}, {cores} cores: the quick section is not the plain one");
+                }
+                assert_eq!(v.section_between(a.min(b), a.max(b), tol).unwrap(), plain);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_band_section_holds_the_material_at_every_height_in_it() {
     // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
@@ -3261,4 +3292,20 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+#[test]
+#[ignore = "timing"]
+fn time_a_plate_section_the_quick_way_and_the_plain_way() {
+    let s = DexelStock::boxed([0.0, 0.0, 0.0], [152.4, 101.6, 19.05], 0.2489).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    for quick in [false, true] {
+        let t = std::time::Instant::now();
+        let sec = v.section_between_with(5.0, 9.0, 0.1, quick).unwrap();
+        eprintln!("quick {quick}: {:.3} s, {} regions", t.elapsed().as_secs_f64(), sec.len());
+    }
+    let t = std::time::Instant::now();
+    let top = v.top();
+    eprintln!("top {top:?}: {:.3} s", t.elapsed().as_secs_f64());
 }
