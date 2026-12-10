@@ -75,7 +75,7 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
 /// programs, where block numbers from N10 by 5, an optional stop before each tool change and the
 /// next tool called up early are set in every one, and the 2-10865 trial programs (VF-2SS),
 /// which end by bringing the table forward (`G53 Y0.`) and write control smoothing: G187 P2
-/// roughing, P3 finishing (a bare G187 before drilling). George keeps smoothing on (2026-12-06);
+/// roughing, P3 finishing, P1 facing (a bare G187 before drilling). George keeps smoothing on (2026-12-06);
 /// a programmer can turn it off per program.
 #[must_use]
 pub fn haas_shop_post_defaults() -> PostOptions {
@@ -85,7 +85,7 @@ pub fn haas_shop_post_defaults() -> PostOptions {
         optional_stop: true,
         prestage_next_tool: true,
         park_at_end: solidcraft_cam_model::ParkAtEnd::TableForward,
-        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
+        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: Some(1) }),
         ..PostOptions::default()
     }
 }

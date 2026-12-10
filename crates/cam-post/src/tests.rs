@@ -1344,7 +1344,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
                 && d.optional_stop
                 && d.prestage_next_tool
                 && d.park_at_end == ParkAtEnd::TableForward
-                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: Some(1) }),
             "{}: {d:?}",
             m.name
         );
@@ -1398,6 +1398,35 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         feeds_source: Default::default(),
         imported: None,
     }
+}
+
+/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
+#[test]
+fn a_facing_operation_is_smoothed_at_the_face_level() {
+    let moves = |finish: bool| vec![section("Pass", finish), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut face = path("Face", "em", 5000.0, moves(false));
+    face.moves.extend([section("Last", true), line(p(2.0, 0.0, 1.0), 10.0)]);
+    let contour = path("Contour", "em", 5000.0, moves(false));
+    let mut s = setup(54);
+    s.operations = vec![operation("Face", Compensation::Computer)];
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone(), contour.clone()], shop.clone(), None).unwrap_or_default();
+    let blocks: Vec<&str> = text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b)).collect();
+    assert_eq!(blocks, ["G187 P1", "G187 P2"], "{text}");
+    // On a 3+2 plane it is still facing.
+    if let Some(op) = s.operations.first_mut()
+        && let OperationKind::ThreeAxis(strategy) = op.kind.clone()
+    {
+        op.kind = OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy };
+    }
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone()], shop.clone(), None).unwrap_or_default();
+    assert!(text.contains("G187 P1") && !text.contains("G187 P3"), "{text}");
+    // With no face level, facing is smoothed like any other operation.
+    let mut plain = shop;
+    plain.smoothing = plain.smoothing.map(|c| ControlSmoothing { face: None, ..c });
+    let text = run_setup(&vf2(), &s, &tools(), &[face], plain, None).unwrap_or_default();
+    assert!(!text.contains("G187 P1") && text.contains("G187 P2") && text.contains("G187 P3"), "{text}");
 }
 
 #[test]
