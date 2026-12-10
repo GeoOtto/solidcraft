@@ -276,17 +276,21 @@ fn an_angle_starts_like_a_side_surface_with_its_touches_1_mm_inside_the_wall_end
     // use and tolerance come from the operation.
     let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
     let mut s = settings(ProbeKind::AngleX);
-    s.angle = AngleSettings { apply: AngleUse::Rotate, tolerance: 0.25 };
+    s.angle = AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.25 };
     let (moves, findings) = probe(&K, &s, &t, &block(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
-    assert_cycle(&moves, [108.08, 25.0, -7.0], &ProbeCycle::Angle { axis: ProbeAxis::X, target: 100.0, spacing: 42.0, nominal: 0.0, angle: s.angle });
+    assert_cycle(
+        &moves,
+        [108.08, 25.0, -7.0],
+        &ProbeCycle::Angle { axis: ProbeAxis::X, target: 100.0, spacing: 42.0, nominal_deg: 90.0, angle: s.angle },
+    );
     // A Y-plane angle on the -Y wall.
     let t = [target("part::south", side(ProbeAxis::Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0))];
     let (moves, _) = probe(&K, &settings(ProbeKind::AngleY), &t, &block(), &ball(), SAFE).unwrap();
     assert_cycle(
         &moves,
         [50.0, -8.08, -7.0],
-        &ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 92.0, nominal: 0.0, angle: AngleSettings::default() },
+        &ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 92.0, nominal_deg: 0.0, angle: AngleSettings::default() },
     );
     // A wall 14 mm long leaves 6 mm between touches, not more than the 6 mm ball: left out.
     let t = [target("part::tab", side(ProbeAxis::X, 1.0, 100.0, (0.0, 14.0), -20.0, 0.0))];

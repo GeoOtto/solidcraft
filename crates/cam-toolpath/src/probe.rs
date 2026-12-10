@@ -384,9 +384,12 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             } else if bottom > equator - WALL_MARGIN {
                 steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::WallTooShort });
             } else {
+                // A wall square to its axis: the manual's default A (p. 9-38), 90 probing X and
+                // 0 probing Y.
+                let nominal_deg = if axis == ProbeAxis::X { 90.0 } else { 0.0 };
                 steps.push(Step::Cycle(Planned {
                     start: point(at + outward * (r + rc), equator - r),
-                    cycle: ProbeCycle::Angle { axis, target: at, spacing, nominal: 0.0, angle: settings.angle },
+                    cycle: ProbeCycle::Angle { axis, target: at, spacing, nominal_deg, angle: settings.angle },
                     at: nominal,
                     names: t.name.clone(),
                 }));
