@@ -501,6 +501,14 @@ fn smoothing_and_block_numbers_follow_the_options() {
 }
 
 #[test]
+fn inch_feeds_are_written_to_thousandths() {
+    // As the shop's programs write them (F38.197, F13.333).
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.5), 13.333), line(p(1.0, 0.0, 0.5), 38.197)];
+    let text = run(&vf2(), &[path("Face", "em", 5000.0, moves)]);
+    assert_block(&text, &["G01 Z0.5 F13.333", "X1. F38.197"]);
+}
+
+#[test]
 fn metric_output_writes_millimetres() {
     let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
     let moves = vec![rapid([0.0, 0.0, 10.0]), Move { kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 }];
