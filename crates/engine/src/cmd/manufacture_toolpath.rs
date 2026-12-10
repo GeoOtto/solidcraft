@@ -910,6 +910,7 @@ fn stopped(stop: Option<&AtomicBool>) -> bool {
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Option<&AtomicBool>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
     Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
 /// its kept compare with the original found when that compare is of this toolpath, original, tool
