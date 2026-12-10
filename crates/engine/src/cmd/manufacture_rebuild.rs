@@ -415,6 +415,14 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         }
         high = high.max(z);
     }
+    // No moves at all (the source's toolpath was out of date): the block's own top and bottom
+    // stand in for the original's depth range.
+    if moves.is_empty() {
+        match (r.heights.top, r.heights.bottom) {
+            (Some(t), Some(b)) => (low, high) = (b, t),
+            _ => return Err("its toolpath was out of date and the job gave no top and bottom to rebuild it from".into()),
+        }
+    }
     if !(low.is_finite() && high.is_finite()) {
         return Err("its original toolpath has no cutting moves to rebuild from".into());
     }

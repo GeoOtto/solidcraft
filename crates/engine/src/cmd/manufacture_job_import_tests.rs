@@ -410,8 +410,8 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
 }
 
 /// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed
-/// at the setup made here; an operation whose source toolpath was out of date is named and left
-/// out, never stored with no moves.
+/// at the setup made here; an out-of-date operation with no top and bottom to rebuild from is
+/// named and left out, never stored with no moves.
 #[test]
 fn stock_from_the_preceding_setup_follows_it_and_an_out_of_date_toolpath_is_named() {
     let dir = folder(&[("o1", "em")], true);
@@ -440,4 +440,61 @@ fn stock_from_the_preceding_setup_follows_it_and_an_out_of_date_toolpath_is_name
     assert_eq!(r["operations"].as_array().unwrap().len(), 1, "{r}");
     let notes = r["notes"].to_string();
     assert!(notes.contains("o2 name") && notes.contains("out of date"), "{notes}");
+}
+
+/// Fusion migration step 3: what a setup says about itself comes over where this design has it
+/// and is named where it doesn't; an out-of-date operation becomes a live one from its rebuild
+/// block with no original and a gap saying so; a suppressed one stays off.
+#[test]
+fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_to_compare() {
+    use crate::cmd::manufacture_toolpath::tests::{floor_face, plate};
+    use solidcraft_doc::manufacture::model::{OperationKind, Strategy};
+    let (mut s, _) = plate();
+    let pocket = json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+                        "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
+    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let dir = plate_job(vec![("stale", "em", json!([]), pocket.clone()), ("off", "em", moves, pocket)]);
+    let path = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let setup = &mut job["setups"][0];
+    setup["op_number"] = json!(50);
+    setup["machine"] = json!("no-such-machine");
+    setup["part_bodies"] = json!(["Part", "Gone"]);
+    setup["fixtures"] = json!([{"library": "Kurt 6in"}]);
+    let stale = &mut job["operations"][0];
+    stale.as_object_mut().unwrap().remove("moves");
+    stale["toolpath"] = json!("out_of_date");
+    stale["optional"] = json!(true);
+    job["operations"][1]["suppressed"] = json!(true);
+    job["programs"] = json!([{"name": "1001", "number": 1001, "comment": "OP50", "operations": ["stale", "off"]}]);
+    std::fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
+
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let notes = r["notes"].to_string();
+    for said in [
+        "\\\"Gone\\\" is not in this design",
+        "library fixture \\\"Kurt 6in\\\" was not placed",
+        "machine \\\"no-such-machine\\\"",
+        "was optional",
+        "number 1001",
+    ] {
+        assert!(notes.contains(said), "{said} not in {notes}");
+    }
+    let made = s.doc.manufacture.setups.last().unwrap().clone();
+    assert_eq!((made.op_number, made.machine.as_deref(), made.part_bodies.clone()), (Some(50), None, vec!["Part".to_string()]));
+
+    // The stale one: live, on, no original under it, and it says why it can't be compared.
+    let ops = &made.operations;
+    assert_eq!(ops.len(), 3, "{r}");
+    let i = ops[0].imported.as_ref().expect("rebuilt");
+    assert!(i.original.is_none() && !ops[0].suppressed && locked::locked_of(&ops[0].kind).is_none());
+    assert!(i.gaps.iter().any(|g| g.contains("nothing to compare")), "{:?}", i.gaps);
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    assert_eq!((faces, passes.top, passes.bottom), (&vec![floor_face(&s)], 20.0, 15.0));
+    // The suppressed one: its rebuilt operation stays off, its original off under it.
+    assert!(ops[1].suppressed && ops[2].suppressed);
+    assert_eq!(ops[1].imported.as_ref().unwrap().original.as_deref(), Some(ops[2].id.as_str()));
+
+    let t = run(&mut s, "cam.toolpath", json!({"operation": ops[0].id.clone()}));
+    assert!(t["toolpath"]["findings"].to_string().contains("import_not_compared"), "{t}");
 }

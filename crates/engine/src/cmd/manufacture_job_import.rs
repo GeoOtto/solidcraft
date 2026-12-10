@@ -79,9 +79,48 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut made_setups = Vec::new();
     for theirs in job.setups {
         let name = check_name(CMD, &theirs.name)?;
+        // Bodies the job names are used only where this design has them; the rest are named.
+        let found = |list: &[String], what: &str, notes: &mut Vec<String>| -> Vec<String> {
+            let mut kept = Vec::new();
+            for b in list {
+                if known.contains(b) {
+                    kept.push(b.clone());
+                } else {
+                    notes.push(format!("Setup {name:?}: the job's {what} {b:?} is not in this design"));
+                }
+            }
+            kept
+        };
+        let their_parts = found(&theirs.part_bodies, "part body", &mut notes);
+        let setup_parts = if their_parts.is_empty() { part_bodies.clone() } else { their_parts };
+        let fixture_bodies = found(&theirs.fixture_bodies, "fixture body", &mut notes);
+        for f in &theirs.fixtures {
+            // Placing a library fixture needs its seat and place, which the job doesn't give yet:
+            // the model's own fixture body is checked instead.
+            let instead = match &f.body {
+                Some(b) if fixture_bodies.contains(b) => format!("its body {b:?} from the model is used instead"),
+                _ => "nothing stands in for it, so the part check can't see it".to_string(),
+            };
+            notes.push(format!("Setup {name:?}: library fixture {:?} was not placed ({instead})", f.library));
+        }
+        let machine = match theirs.machine {
+            Some(m) if program.machines.iter().any(|x| x.id == m) => Some(m),
+            Some(m) => {
+                notes.push(format!("Setup {name:?}: machine {m:?} is not in this design's machines, so none is set"));
+                None
+            }
+            None => None,
+        };
+        let mut theirs_stock = theirs.stock;
+        if let Some(model::Stock::Body { body }) = &theirs_stock
+            && !known.contains(body)
+        {
+            notes.push(format!("Setup {name:?}: its stock body {body:?} is not in this design"));
+            theirs_stock = None;
+        }
         let mut wcs = theirs.wcs;
         mfg::check_wcs(&mut wcs).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
-        let (stock, stock_rule) = match theirs.stock {
+        let (stock, stock_rule) = match theirs_stock {
             Some(mut stock) => {
                 // Stock from an earlier setup names it by the job's id: point it at the setup made
                 // here (cam-import only lets a setup name one before it).
@@ -93,8 +132,8 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 (stock, None)
             }
             // The export gave no stock: a box around the part, as a new setup starts with.
-            None if !part_bodies.is_empty() => {
-                let (stock, rule) = stock_around(CMD, s, &wcs, &part_bodies, StockAround::default())?;
+            None if !setup_parts.is_empty() => {
+                let (stock, rule) = stock_around(CMD, s, &wcs, &setup_parts, StockAround::default())?;
                 (stock, Some(rule))
             }
             None => {
@@ -110,16 +149,16 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         program.setups.push(model::Setup {
             id,
             name,
-            op_number: None,
-            machine: None,
+            op_number: theirs.op_number,
+            machine,
             wcs,
             zero_from: None,
             stock,
             stock_rule,
-            fixture_bodies: Vec::new(),
+            fixture_bodies,
             workholding: Vec::new(),
             findings: Vec::new(),
-            part_bodies: part_bodies.clone(),
+            part_bodies: setup_parts,
             operations: Vec::new(),
             material: None,
             material_text: None,
@@ -134,11 +173,28 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut rebuilt_operations = Vec::new();
     let mut cleared = Vec::new();
     for theirs in job.operations {
-        // An operation whose source toolpath was out of date has no moves to lock; making it from
-        // its rebuild block alone comes with the Fusion migration's step-3 import (plan
-        // `Plan - Fusion migration (2026-12-10).md`). Until then it is named, never stored empty.
+        if theirs.optional || theirs.protected {
+            let marks = [(theirs.optional, "optional"), (theirs.protected, "protected")]
+                .into_iter()
+                .filter(|m| m.0)
+                .map(|m| m.1)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            notes.push(format!("Operation {:?} was {marks} in the other program", theirs.operation.name));
+        }
+        // An operation whose source toolpath was out of date has no moves to lock: it becomes the
+        // live operation its rebuild block describes, with no original kept to compare against
+        // (George, 2026-12-10: never recalculated in the other program).
         if theirs.out_of_date {
-            notes.push(format!("Operation {} was not brought in: its toolpath was out of date in the other program", theirs.operation.name));
+            let name = theirs.operation.name.clone();
+            match out_of_date_op(new_id(s, "op")?, &st, &program, &setup_ids, &tool_ids, theirs, &job.source) {
+                Ok((at, live)) => {
+                    made_operations.push(live.id.clone());
+                    rebuilt_operations.push(live.id.clone());
+                    program.setups[at].operations.push(live);
+                }
+                Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
+            }
             continue;
         }
         let mut op = theirs.operation;
@@ -187,6 +243,8 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                     if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
                         notes.push(format!("Operation {name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
                     } else {
+                        let mut live = live;
+                        live.suppressed = op.suppressed;
                         op.name = original_name(&op.name);
                         op.suppressed = true;
                         made_operations.push(live.id.clone());
@@ -203,6 +261,15 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     notes.extend(cleared.iter().map(|name| {
         format!("Operation {name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")
     }));
+    for p in &job.programs {
+        let number = p.number.map(|n| format!(" (number {n})")).unwrap_or_default();
+        let comment = if p.comment.trim().is_empty() { String::new() } else { format!(", \"{}\"", p.comment.trim()) };
+        notes.push(format!(
+            "The other program posted {:?}{number}{comment} with {} operation(s); Millmold names and numbers its programs by its own rule",
+            p.name,
+            p.operations.len()
+        ));
+    }
     if made_operations.is_empty() {
         return Err(bad(CMD, format!("nothing could be imported from this job. {}", notes.join(" "))));
     }
@@ -219,6 +286,37 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         notes,
     })
     .map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The live operation an out-of-date imported operation becomes from its rebuild block alone, and
+/// the index of its setup. It keeps no original: a gap line says there is nothing to compare it
+/// with, and it stays "not compared".
+fn out_of_date_op(
+    id: String,
+    st: &solidcraft_doc::ModelState,
+    program: &mfg::Manufacture,
+    setup_ids: &BTreeMap<String, usize>,
+    tool_ids: &BTreeMap<String, String>,
+    theirs: import::ImportedOperation,
+    source: &str,
+) -> std::result::Result<(usize, model::Operation), String> {
+    let at = *setup_ids.get(&theirs.setup).ok_or("its setup was not imported")?;
+    let r = theirs.rebuild.as_ref().ok_or("its toolpath was out of date and the job says nothing else about it")?;
+    if program.setups[at].operations.len() >= mfg::MAX_OPERATIONS {
+        return Err("its setup is full".into());
+    }
+    let mut template = theirs.operation;
+    template.tool = tool_ids.get(&template.tool).cloned().ok_or("its tool was left out")?;
+    let mut live = rebuilt_op(id, st, program, at, &template, &[], r, source)?;
+    live.suppressed = template.suppressed;
+    if let Some(imported) = &mut live.imported {
+        imported.original = None;
+        if imported.gaps.len() < model::ImportedFrom::MAX_GAPS {
+            imported.gaps.push("its toolpath was out of date in the other program, so there is nothing to compare it with".into());
+        }
+    }
+    mfg::check_operation(&mut live)?;
+    Ok((at, live))
 }
 
 /// The name the kept original takes beside its rebuilt operation, within the name length.
