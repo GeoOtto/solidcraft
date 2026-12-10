@@ -110,6 +110,8 @@ pub struct MeasuredCounts {
     pub distances: usize,
     pub rounds: usize,
     pub angles: usize,
+    /// Hole positions measured: centre to face, centre to centre, bolt circles.
+    pub positions: usize,
 }
 
 /// One callout's match.
@@ -166,7 +168,7 @@ pub struct Candidate {
 }
 
 /// A face of the model.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct FaceRef {
     pub body: String,
     pub index: usize,

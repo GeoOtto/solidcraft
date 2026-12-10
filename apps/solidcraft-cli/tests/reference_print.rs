@@ -244,4 +244,43 @@ fn a_reference_print_reads_back_as_numbered_callouts() {
         assert_eq!(status(&c["number"]), "not_a_size", "{c}: {matched}");
     }
     assert!(callouts.iter().all(|c| !(c["kind"] == "dimension" && c["value"] == 1.0)), "a hole tag read as a size: {read}");
+
+    // The numbered feature list: one row a drawing callout, nothing from the title block.
+    let list_path = scratch.path("Drilled_REVA.features.json");
+    let run_list = || {
+        Command::new(env!("CARGO_BIN_EXE_solidcraft-cli"))
+            .arg("print-callouts")
+            .arg(&pdf)
+            .args(["--model", &model, "--rev", "A", "--features-out", &list_path])
+            .output()
+            .unwrap()
+    };
+    let saved = report(&run_list());
+    assert_eq!(saved["features"]["suggested_name"], "Drilled_REVA.features.json", "{saved}");
+    let list: Value = serde_json::from_str(&std::fs::read_to_string(&list_path).unwrap()).unwrap();
+    assert_eq!(list["format"], "solidcraft-feature-list");
+    assert_eq!(list["version"], 1);
+    assert_eq!(list["units"], "in");
+    assert_eq!(list["part"]["number"], "Drilled");
+    assert_eq!(list["part"]["revision"], "A");
+    assert_eq!(list["print"]["sha256"].as_str().map(str::len), Some(64));
+    let rows = list["features"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() <= callouts.iter().filter(|c| c["place"] == "drawing").count(), "{list}");
+    let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (1..=rows.len() as u64).collect::<Vec<_>>());
+    let hole = rows.iter().find(|r| r["kind"] == "diameter" && r["count"] == 2).unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(hole["nominal"], 0.394, "{hole}");
+    assert_eq!(hole["status"], "confirmed", "{hole}");
+    assert_eq!(hole["in_tolerance"], true, "{hole}");
+    assert!((hole["model_value"].as_f64().unwrap() - 10.0 / 25.4).abs() < 1e-5, "{hole}");
+    assert_eq!(hole["accepted_by_person"], false);
+    assert_eq!(hole["source"], "text");
+    let area: Vec<f64> = hole["print"]["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(area.iter().all(|v| (0.0..=1.0).contains(v)) && area[0] < area[2] && area[1] < area[3], "{hole}");
+    for r in rows.iter().filter(|r| r["kind"] == "linear" && r["nominal"] == 2.362) {
+        assert_eq!(r["status"], "confirmed", "{r}");
+    }
+    // Never written over.
+    let again = run_list();
+    assert!(!again.status.success(), "the list was written over");
 }
