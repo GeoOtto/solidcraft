@@ -559,7 +559,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
         }
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
-            ui_kit::text(ui, tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
+            ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
         }
         if u.place_beside.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
