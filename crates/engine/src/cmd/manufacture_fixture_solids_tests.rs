@@ -284,3 +284,36 @@ fn kept_models_are_capped_by_count_and_by_size() {
     trim_kept(&mut huge);
     assert!(huge.is_empty(), "a model past the cap is not kept");
 }
+
+#[test]
+fn fixtures_modelled_in_the_design_join_the_solids_in_the_wcs_and_a_missing_one_is_unchecked() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [100, 0, 0], "operation": "new_body", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.create", json!({"wcs": {"origin": [0, 0, 20]}, "fixture_bodies": ["Clamp"]}));
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    assert_eq!(setup.part_bodies, vec!["Part".to_string()], "a fixture body is never part of the part");
+    let st = s.world_state().unwrap();
+    let mut out = FixtureSolids { solids: Vec::new(), parallels: Vec::new(), findings: Vec::new(), unchecked: Vec::new() };
+    add_design_fixtures(&mut out, &setup, &st, &|| false);
+    assert!(out.unchecked.is_empty());
+    assert_eq!(out.solids.len(), 1);
+    assert_eq!((out.solids[0].fixture.as_str(), out.solids[0].body.as_str()), ("Clamp", "Clamp"));
+    // In the WCS, 20 mm below the design's origin.
+    let b = out.solids[0].solid.exact_bounds().unwrap();
+    assert!(near(b.min, [100.0, 0.0, -20.0]) && near(b.max, [110.0, 10.0, -10.0]), "{b:?}");
+    // And it is an obstacle like a library vise.
+    assert_eq!(fixture_obstacles(&out).unwrap().len(), 1);
+
+    // A body the design no longer has is unchecked, never absent; so is everything after a cancel.
+    setup.fixture_bodies = vec!["Clamp".into(), "Gone".into()];
+    let mut out = FixtureSolids { solids: Vec::new(), parallels: Vec::new(), findings: Vec::new(), unchecked: Vec::new() };
+    add_design_fixtures(&mut out, &setup, &st, &|| false);
+    assert_eq!(out.solids.len(), 1);
+    assert_eq!(out.unchecked, vec![Unchecked { fixture: "Gone".into(), reason: "the design has no body \"Gone\"".into() }]);
+    let mut out = FixtureSolids { solids: Vec::new(), parallels: Vec::new(), findings: Vec::new(), unchecked: Vec::new() };
+    add_design_fixtures(&mut out, &setup, &st, &|| true);
+    assert!(out.solids.is_empty());
+    assert_eq!(out.unchecked.len(), 2);
+    assert!(out.unchecked.iter().all(|u| u.reason == CANCELLED));
+}
