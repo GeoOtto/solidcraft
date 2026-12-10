@@ -18,7 +18,7 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -62,6 +62,9 @@ pub struct PlacedBody {
     /// The model's frame in the setup's WCS: the motion that takes the model's coordinates to the
     /// WCS for this body.
     pub frame: Frame,
+    /// The file the body is in: `None` for the fixture's own model, else a fitted jaw set's own
+    /// model (`JawSet::model`).
+    pub model: Option<ModelRef>,
 }
 
 /// One fixture placed.
@@ -254,11 +257,23 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                 PartRole::FixedJaw => fx,
                 PartRole::Base => f,
             };
-            bodies.extend(part.bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at) }));
+            // A fitted set from its own file stands in for the bodies it replaces.
+            let replaced = |b: &String| sets[i].is_some_and(|s| s.replaces.contains(b));
+            bodies.extend(
+                part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at), model: None }),
+            );
         }
         if let Some(set) = sets[i] {
-            bodies.extend(set.fixed_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&fx) }));
-            bodies.extend(set.moving_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&mv) }));
+            // The set's own file sits at `set.frame` in the fixture model's frame.
+            let own = match (&set.model, &set.frame) {
+                (Some(_), Some(sf)) => Some(rigid(sf, "jaw set frame")?),
+                _ => None,
+            };
+            let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
+            let (fx_set, mv_set) = (at(&fx), at(&mv));
+            let body = |b: &String, frame: &Rigid3| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(frame), model: set.model.clone() };
+            bodies.extend(set.fixed_bodies.iter().map(|b| body(b, &fx_set)));
+            bodies.extend(set.moving_bodies.iter().map(|b| body(b, &mv_set)));
         }
         fixtures.push(PlacedFixture {
             id: u.use_id().to_string(),
@@ -490,8 +505,8 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
     Ok((mv, Some(fx)))
 }
 
-/// The jaw set a fixture that holds the stock uses: the one named in its config; else, with none
-/// named, its dovetail set for a stock with a tenon (a dovetail fixture grips the tenon itself),
+/// The jaw set a fixture that holds the stock uses: the one named in its config; none when the
+/// config says plain jaws; else, its dovetail set for a stock with a tenon (a dovetail fixture grips the tenon itself),
 /// its gripper set when the config says gripper (a tenon wins over gripper), else none (the jaws
 /// the model shows). A set picked so is named in a [`SetupFinding::JawSetPicked`]; one wanted
 /// that the fixture lacks, or whose seat is missing or unusable (its bite is never guessed),
@@ -499,6 +514,9 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
 fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<(Option<&'a JawSet>, bool), PlaceError> {
     if u.config.jaw_set.is_some() {
         return Ok((jaw_set(u)?, false));
+    }
+    if u.config.plain_jaws {
+        return Ok((None, false));
     }
     let tenon = matches!(stock, Stock::Box { tenon: Some(_), .. });
     let wanted = if tenon {

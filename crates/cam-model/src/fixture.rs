@@ -182,6 +182,20 @@ pub struct JawSet {
     /// gripper or dovetail set is used only with its own `seat` (the bite is never guessed).
     #[serde(default, skip_serializing_if = "JawGrip::is_plain")]
     pub grips: JawGrip,
+    /// The jaw plates' own model file, when this version is not part of the fixture's model (a
+    /// soft-jaw or dovetail-jaw design of its own). Then `fixed_bodies` and `moving_bodies` name
+    /// bodies of this file. `None`: they are bodies of the fixture's model, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    /// Where this set's own `model` sits in the fixture model's frame, with the fixture at its
+    /// model opening. `None`: the files share their frame. Unused without `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+    /// Bodies of the fixture's model this set takes the place of (its plain jaw plates): left out
+    /// of solids, the view, keep-outs and checks while the set is fitted. Required when `model` is
+    /// set and the fixture has jaw parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
 }
 
 /// What a jaw set grips, for picking it by itself: square stock in gripper jaws (the vise set to
@@ -237,10 +251,14 @@ pub struct FixtureConfig {
     /// The name it is saved under; empty for a setup's own unsaved choice.
     #[serde(default)]
     pub name: String,
-    /// A `JawSet` by name; `None` picks by itself: the fixture's dovetail set for a stock with a
+    /// A `JawSet` by name; `None` (and not `plain_jaws`) picks by itself: the fixture's dovetail set for a stock with a
     /// tenon, its gripper set when `gripper` is on, else the jaws the model shows.
     #[serde(default)]
     pub jaw_set: Option<String>,
+    /// The jaws the model shows, on purpose: no set is fitted and none is picked by itself, even
+    /// for a stock with a tenon or with `gripper` on. Never with `jaw_set`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_jaws: bool,
     /// Square stock held in the gripper jaws (the fixture's `JawGrip::Gripper` set).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gripper: bool,

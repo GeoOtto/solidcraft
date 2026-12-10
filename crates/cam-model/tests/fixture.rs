@@ -43,7 +43,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default() }],
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![] }],
         seat: Some(seat),
         mounts: vec![Frame::IDENTITY],
         stations: vec![],
@@ -51,7 +51,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![FixtureConfig {
             name: "soft, 90".into(),
-            jaw_set: Some("soft".into()),
+            jaw_set: Some("soft".into()), plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -106,7 +106,7 @@ fn workholding_and_a_tenon_round_trip() {
                 def: plate,
                 config: FixtureConfig {
                     name: String::new(),
-                    jaw_set: None,
+                    jaw_set: None, plain_jaws: false,
                     gripper: false,
                     opening: Opening::Value { mm: 0.0 },
                     grip: None,
@@ -133,7 +133,7 @@ fn a_config_with_only_a_name_takes_the_defaults() {
         c,
         FixtureConfig {
             name: "plain".into(),
-            jaw_set: None,
+            jaw_set: None, plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -432,8 +432,11 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         moving_bodies: vec!["DtB".into()],
         seat: def.seat,
         grips: JawGrip::Dovetail { rule: DovetailRule { angle: 20f64.to_radians(), height: 2.032, width_min: 10.0, width_max: 60.0 } },
+        model: None,
+        frame: None,
+        replaces: vec![],
     });
-    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper });
+    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![] });
     let mut config = def.configs[0].clone();
     config.gripper = true;
     let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None }]);
@@ -526,6 +529,31 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let copy = held.with_pre_op_findings(std::slice::from_ref(&held));
     assert_eq!(copy.findings, vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     assert!(held.findings.is_empty());
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_round_trips_and_old_sets_write_none_of_it() {
+    let old = JawSet {
+        name: "soft".into(),
+        fixed_bodies: vec!["A".into()],
+        moving_bodies: vec![],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: vec![],
+    };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("model") && !text.contains("frame") && !text.contains("replaces"), "{text}");
+    let new = JawSet {
+        model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
+        frame: Some(Frame { origin: [0.0, 0.0, 5.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        replaces: vec!["Jaw plate".into()],
+        ..old
+    };
+    let text = serde_json::to_string(&new).unwrap();
+    assert!(text.contains(r#""model":{"path":"jaws/dt.step""#) && text.contains(r#""replaces":["Jaw plate"]"#), "{text}");
+    assert_eq!(serde_json::from_str::<JawSet>(&text).unwrap(), new);
 }
 
 fn box_stock() -> Stock {

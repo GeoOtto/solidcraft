@@ -643,7 +643,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     };
     let config = FixtureConfig {
         name: String::new(),
-        jaw_set: None,
+        jaw_set: None, plain_jaws: false,
         gripper: false,
         opening: Opening::Value { mm: 0.0 },
         grip: None,

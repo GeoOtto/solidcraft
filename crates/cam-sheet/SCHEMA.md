@@ -65,6 +65,7 @@ a setup's machine is not the planned one.
 | `stock_box` | `{"min":[x,y,z],"max":[x,y,z]}` or null | The stock's bounding box in the WCS, for every stock kind (a `body` or `from_setup` stock's comes from the model) |
 | `part` | object or null | The part in the WCS: `bounds` (a box), `flats` (`point`, unit outward `normal`), `rounds` (`center`, unit `axis`, `diameter`, `internal`: hole or boss) |
 | `fixtures` | array | Fixture bodies in the WCS: `name`, `bounds` (a box), `top_faces` (Z of each face pointing up the WCS Z) |
+| `workholding` | array, left out when empty | The fixtures in the setup's order, as fitted: `id` (in the setup), `name` (the library's), `jaws` (the jaw set fitted, e.g. `"gripper"` or `"dovetail"`; left out for the plain jaws). A set picked for the stock also has a `jaw_set_picked` finding |
 | `min_z`, `max_z` | number or null | Lowest and highest tool tip over the setup |
 | `cutting_distance`, `rapid_distance` | number | mm |
 | `feed_time` | number | Seconds at the programmed feeds (dwells included) |
