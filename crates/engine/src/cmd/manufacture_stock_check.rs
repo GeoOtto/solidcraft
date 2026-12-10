@@ -57,7 +57,8 @@ pub(crate) fn holds(kind: &str) -> bool {
 }
 
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:
-/// the column's half diagonal (the grid) plus the flutes' erosion, √3·cell/2 each.
+/// the column's half diagonal (the grid) plus the flutes' erosion, cell/√2 each (the skin across,
+/// `cam_sim::conservative_skin`).
 pub(crate) fn margin(cell: f64) -> f64 {
     2.0 * conservative_erosion(cell)
 }

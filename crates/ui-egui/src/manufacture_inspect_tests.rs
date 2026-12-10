@@ -65,3 +65,32 @@ fn accessibility_turns_the_analysis_on_and_off() {
     start(&mut h.app, ACCESSIBILITY);
     assert_eq!(h.app.session.active_analysis(), None);
 }
+
+#[test]
+fn a_change_while_the_card_measures_waits_for_that_read() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    pocket(&mut h);
+    start(&mut h.app, MIN_RADIUS);
+    let first = CARD.with(|c| c.borrow().as_ref().map(|k| (k.read.clone(), k.job.is_some())));
+    assert!(first.as_ref().is_some_and(|(_, running)| *running), "the first read runs beside the window");
+    // The model changes while it runs: no second read starts.
+    h.app.run("solid.box", json!({"length": 2, "width": 2, "height": 2, "corner": [50, 50, 0], "body_name": "Extra"})).unwrap();
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    refresh(&mut h.app, &mut card);
+    assert_eq!(Some(card.read.clone()), first.map(|(read, _)| read), "still the first read");
+    // Its answer in, the old answer lights nothing on the changed model.
+    poll(&mut card, true);
+    card.lit = Some(Row::Size(0));
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    assert!(highlighted(&h.app).is_empty() && !lights(&h.app), "an old answer's faces are not lit on a changed model");
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    // The next read starts on the model as it is now.
+    assert!(card.job.is_none() && card.reply.is_ok());
+    refresh(&mut h.app, &mut card);
+    assert_eq!(card.read.0, h.app.session.revision);
+    assert!(card.job.is_some());
+    poll(&mut card, true);
+    let bodies = card.reply.as_ref().ok().map(|r| r["bodies"].clone());
+    assert_eq!(bodies, Some(json!(["Plate", "Extra"])));
+}
