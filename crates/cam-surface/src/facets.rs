@@ -352,12 +352,7 @@ impl Facets {
             return None;
         }
         let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
-        Some((
-            ix(lo[0], self.origin[0], self.nx),
-            ix(hi[0], self.origin[0], self.nx),
-            ix(lo[1], self.origin[1], self.ny),
-            ix(hi[1], self.origin[1], self.ny),
-        ))
+        Some((ix(lo[0], self.origin[0], self.nx), ix(hi[0], self.origin[0], self.nx), ix(lo[1], self.origin[1], self.ny), ix(hi[1], self.origin[1], self.ny)))
     }
 
     /// Every triangle whose box meets `lo..hi`, each once, in the index's order; `f` answers
