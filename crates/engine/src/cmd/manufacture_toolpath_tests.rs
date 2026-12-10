@@ -1630,3 +1630,74 @@ fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_po
     run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin": [-5.0, -5.0, 21.0]}}));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"], json!([]));
 }
+
+/// Sam (2026-12-10): a thread mill on a picked hole said there was no geometry to cut. The hole
+/// (by its wall or its top edge) reaches the strategy as a thread hole with its diameter, and
+/// Generate threads it.
+#[test]
+fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
+    let (mut s, setup) = plate();
+    let wall = hole_face(&s);
+    let rim = edge_where(&s, |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    for pick in [&wall, &rim] {
+        let st = s.world_state().unwrap();
+        let su = &s.doc.manufacture.setups[0];
+        let frame = Frame::of_wcs(&su.wcs).unwrap();
+        let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
+        let (g, used) = geometry(&st, su, &frame, &strategy).unwrap();
+        assert!(g.holes.is_empty() && used == ["Part"]);
+        let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
+        assert!(
+            (t.at.x - 45.0).hypot(t.at.y - 20.0) < 1e-9
+                && (t.top - 20.0).abs() < 1e-9
+                && (t.depth - 10.0).abs() < 1e-9
+                && (t.diameter - 6.0).abs() < 1e-9,
+            "{t:?}"
+        );
+    }
+    // Through Generate with a 4 mm single-tooth thread mill: helical moves inside the hole.
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("thread_mill");
+    mill["diameter"] = json!(4.0);
+    mill["shaft_diameter"] = json!(4.0);
+    mill["thread_pitch"] = json!(1.0);
+    mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
+    // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
+    // oversize).
+    let threaded = |s: &mut Session, major: Option<f64>| {
+        let mut kind = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [wall], "internal": true, "pitch": 1.0});
+        if let Some(m) = major {
+            kind["major_diameter"] = json!(m);
+        }
+        let op = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 300.0, "plunge_feed": 100.0}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        (moves_of(s, &op), findings)
+    };
+    let (moves, findings) = threaded(&mut s, Some(7.0));
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
+    let (_, findings) = threaded(&mut s, None);
+    let assumed: Vec<f64> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("tap drill") => {
+                assert!((f.at[0] - 45.0).abs() < 1e-9 && (f.at[1] - 20.0).abs() < 1e-9, "{f:?}");
+                lengths.first().copied()
+            }
+            _ => None,
+        })
+        .collect();
+    let depth = solidcraft_cam_toolpath::thread::INTERNAL_DEPTH_PER_PITCH;
+    assert!(matches!(assumed.as_slice(), [m] if (m - (6.0 + 2.0 * depth)).abs() < 1e-9), "{findings:?}");
+}
