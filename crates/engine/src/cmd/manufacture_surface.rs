@@ -499,6 +499,8 @@ pub(crate) struct StockLeft<'a> {
     skin: ConservativeSkin,
     /// Whether the view's X and Y lie along the stock's (either way round).
     square: bool,
+    /// The stock's top in this view, once asked.
+    top: std::sync::OnceLock<Option<f64>>,
 }
 
 impl<'a> StockLeft<'a> {
@@ -513,7 +515,7 @@ impl<'a> StockLeft<'a> {
         let cell = stock.dexels.cell();
         let along = |p: solidcraft_math::Vec3, q: solidcraft_math::Vec3| (p.x * q.x + p.y * q.y + p.z * q.z).abs() > 1.0 - 1e-9;
         let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
-        Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down), square })
+        Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down), square, top: std::sync::OnceLock::new() })
     }
 
     /// How far a wall an earlier tool cut can show past where it is, across (the conservative
@@ -587,8 +589,10 @@ impl Remaining for StockLeft<'_> {
         Ok(regions.iter().map(|r| Region2 { outer: fit(&r.outer, true), holes: r.holes.iter().map(|h| fit(h, false)).collect() }).collect())
     }
 
+    /// Asked at every level and the same every time (the stock does not change while it is
+    /// read), so it is worked out once.
     fn top(&self) -> Option<f64> {
-        self.view.top()
+        *self.top.get_or_init(|| self.view.top())
     }
 }
 
