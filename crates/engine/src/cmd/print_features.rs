@@ -5,8 +5,10 @@
 //! sheet, the model's measured value and whether that is within the limits.
 //!
 //! Only the drawing's callouts become rows: the title block's default tolerances, border text and
-//! hole-table tags do not. Every row is read from the print's text (`source: text`) and waits for
-//! a person to accept it (`accepted_by_person: false`); a row the model agrees with exactly is
+//! hole-table tags do not. Every row is read from the print's text (`source: text`), or off a
+//! picture of a scanned page (`source: scan`, which `checked` keeps `needs_review` with no in or out
+//! of tolerance until a person accepts it), and waits for a person to accept it
+//! (`accepted_by_person: false`); a row the model agrees with exactly is
 //! `confirmed`, a near miss or a choice `needs_review`, and a callout with no size near it
 //! `unmatched`. Nothing is written to disk here: the caller saves the list.
 
@@ -228,6 +230,9 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             (true, Some(v), Some([lo, hi])) => Some([tidy((lo - v) / per), tidy((hi - v) / per)]),
             _ => None,
         };
+        if c.scan && default_applied {
+            list.warnings.push(format!("F{number}: its limits are the title block's defaults, read from a scan"));
+        }
         for n in &row.notes {
             list.warnings.push(format!("F{number}: {n}"));
         }
@@ -257,7 +262,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             model_value,
             in_tolerance,
             status,
-            source: FeatureSource::Text,
+            source: if c.scan { FeatureSource::Scan } else { FeatureSource::Text },
             accepted_by_person: false,
             operation: None,
             picture: None,

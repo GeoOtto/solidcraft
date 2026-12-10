@@ -45,6 +45,10 @@ commands. So:
 - A list made from a print whose sha256 has changed is a new list: acceptances never carry across.
 - Each scan row gets a crop of its box (the `picture` field, a plain file name beside the list), so the
   person compares the number with the print, not with our reading of it.
+  The crop comes from the picture the row was read off (the smallest picture on the page holding its
+  box, so a detail pasted over the scan is cropped from the detail). A scan row with no crop says why
+  in the list's warnings (`F<n>: no picture crop could be made: <why>`), and E4 must not let a person
+  accept a scan row that has no `picture` (Vera, #478).
 
 ## Privacy
 
