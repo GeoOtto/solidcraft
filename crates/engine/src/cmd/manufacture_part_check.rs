@@ -404,7 +404,7 @@ fn check_inner(
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
             log::info!(
-                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}",
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}{}",
                 op.name,
                 began.elapsed().as_secs_f64(),
                 t.moves.len(),
