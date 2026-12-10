@@ -285,7 +285,6 @@ pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
-mod manufacture_pictures;
 mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
 mod manufacture_tools;
