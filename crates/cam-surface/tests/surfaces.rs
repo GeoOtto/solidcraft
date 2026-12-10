@@ -1272,3 +1272,126 @@ fn the_quick_level_keeps_each_surface_group_s_own_offset() {
     let plain = reach(&grouped, 0, "group 0");
     assert!(plain <= 2.0 + 1e-9 && plain >= 2.0 - 3.0 * cell, "the same faces in group 0 let it out to 2: {plain}");
 }
+
+/// Each pass of `moves` (a run of cutting moves along X at one Y, from the plunge's end), as its
+/// Y and its tip points in order.
+fn passes_along_x(moves: &[solidcraft_cam_model::Move], feed: f64, plunge_feed: f64) -> Vec<(f64, Vec<[f64; 3]>)> {
+    use solidcraft_cam_model::MoveKind;
+    let mut out: Vec<(f64, Vec<[f64; 3]>)> = Vec::new();
+    let mut open = false;
+    for m in moves {
+        let on_pass = open && out.last().is_some_and(|(y, _)| m.to[1] == *y) && (m.feed == feed || matches!(m.kind, MoveKind::Arc { .. }));
+        if on_pass {
+            if let Some((_, pts)) = out.last_mut() {
+                pts.push(m.to);
+            }
+        } else if m.kind == MoveKind::Linear && m.feed == plunge_feed {
+            out.push((m.to[1], vec![m.to]));
+            open = true;
+        } else {
+            open = false;
+        }
+    }
+    out
+}
+
+/// The height of the polyline `pts` (in X order either way) at `x`, `None` off its ends.
+fn height_along(pts: &[[f64; 3]], x: f64) -> Option<f64> {
+    pts.windows(2).find_map(|w| {
+        let (a, b) = (w[0], w[1]);
+        let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+        (x >= lo - 1e-12 && x <= hi + 1e-12).then(|| if hi - lo < 1e-15 { a[2].max(b[2]) } else { a[2] + (b[2] - a[2]) * (x - a[0]) / (b[0] - a[0]) })
+    })
+}
+
+/// Smoothed Parallel passes ride the followed heights, never below them and never more than the
+/// smoothing tolerance above, at every place along them (Verify Vera on the raised passes); with
+/// smoothing off the passes are the followed points themselves, to the bit.
+#[test]
+fn smoothed_parallel_passes_stay_between_the_followed_heights_and_the_smoothing_tolerance_above() {
+    use solidcraft_cam_model::{CutDirection, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let set = |smoothing: Option<f64>, floor: f64| Parallel {
+        stepover: 8.0,
+        angle: 0.0,
+        floor,
+        tolerance: TOL / 2.0,
+        link_z: 5.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing,
+    };
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -30.0), Vec3::new(30.0, 30.0, 0.0)));
+    let bowl = ok(solidcraft_kernel::sphere(Vec3::ZERO, 15.0));
+    let cavity = Part3d::read(&[ok(solidcraft_kernel::boolean(&block, &bowl, BoolOp::Cut)).unwrap().record()], &Frame::IDENTITY).unwrap();
+    let sphere = sphere_part(20.0);
+    let cases: [(&Part3d, Stack, f64, f64); 2] = [(&sphere, ball(10.0), 16.0, 0.0), (&cavity, ball(8.0), 7.0, -100.0)];
+    for (part, stack, half, floor) in cases {
+        let square = vec![vec![[-half, -half], [half, -half], [half, half], [-half, half]]];
+        let plain = parallel::parallel(part, &stack, &square, &set(None, floor), Stop::NEVER).unwrap();
+        let smooth = parallel::parallel(part, &stack, &square, &set(Some(TOL / 2.0), floor), Stop::NEVER).unwrap();
+        let followed = passes_along_x(&plain.moves, 1000.0, 300.0);
+        assert!(followed.len() >= 3, "{} passes", followed.len());
+        // Off: each pass is exactly what following its line gives.
+        for (y, pts) in &followed {
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            let f = solidcraft_cam_surface::path::follow(part, &stack, [a[0], a[1]], [b[0], b[1]], floor, TOL / 2.0, Stop::NEVER).unwrap();
+            assert_eq!(&f.points, pts, "pass at y {y}");
+        }
+        // On: every place along every smoothed cutting move, against the followed pass under it.
+        let mut checked = 0;
+        let mut at: Option<[f64; 3]> = None;
+        for m in &smooth.moves {
+            let cutting = matches!(m.kind, MoveKind::Arc { .. }) || (m.kind == MoveKind::Linear && m.feed == 1000.0);
+            if let Some(p) = at
+                && cutting
+                && let Some((_, pts)) = followed.iter().find(|(y, _)| *y == p[1] && *y == m.to[1])
+            {
+                let start = Move { kind: MoveKind::Rapid, to: p, axis: m.axis, feed: 0.0 };
+                for q in densely(&[start, m.clone()]) {
+                    let Some(h) = height_along(pts, q[0]) else { continue };
+                    assert!(q[2] >= h - 1e-9, "below the followed height {h} at {q:?}");
+                    assert!(q[2] <= h + TOL / 2.0 + 1e-9, "more than the smoothing tolerance above {h} at {q:?}");
+                    checked += 1;
+                }
+            }
+            at = Some(m.to);
+        }
+        assert!(checked > 1000, "{checked} places checked");
+    }
+}
+
+/// Raised by twice the chord sag, smoothed Parallel passes take arcs on a flat-topped stretch and
+/// on a 30 degree slope of a lying cylinder, where passes sitting on the followed heights took
+/// none (the proof's lowered tool sat in the part at every arc's start).
+#[test]
+fn smoothed_parallel_passes_take_arcs_on_a_near_flat_and_on_a_thirty_degree_slope() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    // Axis along Y through the origin, radius 30: the slope at X is asin(X / 30).
+    let body = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, -20.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 30.0, 40.0));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let set = Parallel {
+        stepover: 4.0,
+        angle: 0.0,
+        floor: -40.0,
+        tolerance: TOL / 2.0,
+        link_z: 40.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: Some(TOL / 2.0),
+    };
+    // Near flat (up to 8 degrees) and round 30 degrees (24 to 37).
+    for (x0, x1, what) in [(-4.0, 4.0, "near flat"), (12.0, 18.0, "30 degree slope")] {
+        let area = vec![vec![[x0, -10.0], [x1, -10.0], [x1, 10.0], [x0, 10.0]]];
+        let made = parallel::parallel(&part, &stack, &area, &set, Stop::NEVER).unwrap();
+        let arcs = made.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
+        eprintln!("{what}: {arcs} arcs in {} moves", made.moves.len());
+        assert!(arcs > 0, "{what}: no arcs");
+    }
+}

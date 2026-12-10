@@ -187,8 +187,10 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
     for (mut f, held) in followed.into_iter().flatten() {
         stop.check()?;
-        for p in &mut f.points {
-            p[2] += lift;
+        if lift > 0.0 {
+            for p in &mut f.points {
+                p[2] += lift;
+            }
         }
         let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
         pass_starts.push(out.moves.len());
