@@ -427,3 +427,82 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
         }
     }
 }
+
+/// The exact signed distance at `p` to `body`: the kernel's point classification and its
+/// nearest point on the faces.
+fn exact_signed(body: &solidcraft_kernel::Body, p: Vec3) -> f64 {
+    let faces: Vec<usize> = (0..body.face_count()).collect();
+    let d = body.closest_to_point(&faces, &[], [p.x, p.y, p.z]).unwrap().unwrap().distance;
+    match body.classify_point(p).unwrap() {
+        solidcraft_kernel::PointClass::Inside => -d,
+        solidcraft_kernel::PointClass::OnBoundary => 0.0,
+        solidcraft_kernel::PointClass::Outside => d,
+    }
+}
+
+/// The facets' own distance against the exact one at points through and around `body`'s box:
+/// never further apart than half the slack taken off (the facets' chord and the body's
+/// tolerance), which is what makes the value given a lower bound.
+fn facets_within_half_their_slack(name: &str, body: solidcraft_kernel::Body, chord: f64, per_side: u32) {
+    let b = body.exact_bounds().unwrap();
+    let (lo, hi) = (Vec3::new(b.min.x, b.min.y, b.min.z), Vec3::new(b.max.x, b.max.y, b.max.z));
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![body.clone()]).unwrap(), chord, 0.01).unwrap();
+    let mut worst = 0.0_f64;
+    let mut slack = 0.0;
+    let pad = (hi - lo) * 0.1;
+    for i in 0..per_side {
+        for j in 0..per_side {
+            for k in 0..per_side {
+                // Off the grid's even spacing, so points fall near faces at all heights.
+                let f = |n: u32| (f64::from(n) + 0.37) / f64::from(per_side);
+                let p = Vec3::new(
+                    lo.x - pad.x + (hi.x - lo.x + 2.0 * pad.x) * f(i),
+                    lo.y - pad.y + (hi.y - lo.y + 2.0 * pad.y) * f(j),
+                    lo.z - pad.z + (hi.z - lo.z + 2.0 * pad.z) * f(k),
+                );
+                let (mesh, s) = facets.mesh_distance(p);
+                slack = s;
+                worst = worst.max((mesh - exact_signed(&body, p)).abs());
+            }
+        }
+    }
+    eprintln!("{name}: {} facets, worst |mesh - exact| {worst:.6} mm, slack {slack:.6} mm", facets.triangles());
+    assert!(worst <= slack / 2.0, "{name}: {worst} over half the slack {slack}");
+}
+
+#[test]
+fn the_facets_of_fillets_tori_spheres_and_splines_stand_within_half_their_slack() {
+    use solidcraft_kernel::build::{loft, sphere, torus};
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let chord = 0.00125;
+    let block = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let filleted = solidcraft_kernel::fillet_radii(&block, &[(Vec3::new(40.0, 15.0, 20.0), 5.0)]).unwrap();
+    facets_within_half_their_slack("fillet", filleted, chord, 9);
+    facets_within_half_their_slack("torus", torus(Vec3::new(0.0, 0.0, 0.0), 20.0, 6.0).unwrap(), chord, 9);
+    facets_within_half_their_slack("sphere", sphere(Vec3::new(0.0, 0.0, 0.0), 12.0).unwrap(), chord, 9);
+    // Square to circle: sides on B-spline (rational) surfaces.
+    let square = Loop2::polygon(&[Vec2::new(-20.0, -20.0), Vec2::new(20.0, -20.0), Vec2::new(20.0, 20.0), Vec2::new(-20.0, 20.0)]);
+    let lofted = loft(&[(Plane::XY, square), (Plane::XY.offset(40.0), Loop2::circle(Vec2::ZERO, 10.0))]).unwrap();
+    facets_within_half_their_slack("loft", lofted, chord, 9);
+}
+
+#[test]
+fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slack() {
+    // 1.6 m across: the mesher keeps to a millionth of the body (about 0.0023 mm), not the
+    // 0.00125 asked, and the slack must allow for it.
+    let big = cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 800.0, 300.0).unwrap();
+    let diagonal = 1600.0_f64.hypot(1600.0).hypot(300.0);
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![big.clone()]).unwrap(), 0.00125, 0.01).unwrap();
+    let (_, slack) = facets.mesh_distance(Vec3::new(0.0, 0.0, 0.0));
+    assert!(slack >= 2.0 * diagonal * 1e-6, "{slack}");
+    // Round the wall, a little in and out, at several heights: within half the slack.
+    for i in 0..48 {
+        let a = std::f64::consts::TAU * f64::from(i) / 48.0 + 0.013;
+        for (r, z) in [(799.999, 10.0), (800.001, 150.0), (800.0, 290.0), (799.9, 50.0)] {
+            let p = Vec3::new(r * a.cos(), r * a.sin(), z);
+            let (mesh, s) = facets.mesh_distance(p);
+            let exact = exact_signed(&big, p);
+            assert!((mesh - exact).abs() <= s / 2.0, "{p:?}: mesh {mesh}, exact {exact}, slack {s}");
+        }
+    }
+}
