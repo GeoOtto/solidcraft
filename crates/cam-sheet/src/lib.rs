@@ -14,6 +14,7 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+pub mod features;
 pub mod job;
 pub mod motion;
 pub mod pictures;
@@ -531,6 +532,15 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::PreOpMissing { pre_op } => {
+            ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
+        }
+        SetupFinding::PreOpDiffers { other, what } => {
+            ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
+        }
+        SetupFinding::OperationsNotFollowed { operations, why } => {
+            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -657,6 +667,22 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::EditLeftUncut { length: run, .. } => {
             ("edit_left_uncut", format!("Not cut: removed by a hand edit for {} {place}", length(*run, units, true)))
         }
+        FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
+            use solidcraft_cam_model::ProbeLeftOut;
+            let why = match why {
+                ProbeLeftOut::NoClearApproach => "no clear way to it",
+                ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::Collision => "the probe would hit something on the way",
+                ProbeLeftOut::TooNarrow => "too narrow for the stylus",
+                ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
+            };
+            (
+                "probe_cycle_left_out",
+                format!("Probe cycle not posted: {} at {feature} {place} ({why}). The work offset is not checked there.", probe_name(*cycle)),
+            )
+        }
+        FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => ("scribe_line_left_out", format!("Nothing scribed: {why}")),
+        FindingKind::ScribeLineLeftOut { line, why } => ("scribe_line_left_out", format!("Scribe line {line} not marked: {why}")),
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
@@ -666,6 +692,37 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::HeightUnresolved { height, why } => {
+            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+        }
+        FindingKind::EngraveCharsLeftOut { cut, left_out } => {
+            ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
+        }
+        FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => {
+            ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
+        }
+        FindingKind::ZeroPicksMoved { why, .. } => ("zero_picks_moved", format!("Zero not confirmed: {why}")),
+        FindingKind::LockedNotChecked => {
+            ("locked_not_checked", "Imported toolpath not checked against the part, fixtures and stock: check it before posting".to_string())
+        }
+        FindingKind::LockedModelChanged { import } => {
+            ("locked_model_changed", format!("Imported toolpath made for an older version of model {import}: not checked against this model"))
+        }
+        FindingKind::LockedMovesMissing => {
+            ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
+        }
+        FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
+        FindingKind::ManualPassThrough { lines, moves } => (
+            "manual_pass_through",
+            if *moves {
+                format!(
+                    "{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time"
+                )
+            } else {
+                format!("{lines} typed NC lines posted as typed, not checked or simulated")
+            },
+        ),
+        FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -770,6 +827,7 @@ fn strategy_words(op: &Operation) -> String {
                 MultiAxisStrategy::Swarf { .. } => "Swarf",
                 MultiAxisStrategy::MultiAxisContour { .. } => "Multi-axis contour",
                 MultiAxisStrategy::Flow { .. } => "Flow",
+                MultiAxisStrategy::Locked(_) => "Imported toolpath (multi-axis)",
             }
             .to_string();
         }
@@ -797,9 +855,56 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
         Strategy::Engrave(_) => "Engrave",
+        Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::DovetailFlanks { .. } => "Dovetail flanks",
+        Strategy::Locked(_) => "Imported toolpath",
+        Strategy::ManualNc(m) => return manual_name(&m.action),
     }
     .to_string()
+}
+
+/// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
+/// "Comment: ...", "Typed NC lines (3)".
+fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
+    use solidcraft_cam_model::ManualAction as A;
+    match a {
+        A::Comment { text } => format!("Comment: {}", text.trim().to_uppercase()),
+        A::Stop { text } if text.trim().is_empty() => "Stop".to_string(),
+        A::Stop { text } => format!("Stop: {}", text.trim().to_uppercase()),
+        A::OptionalStop => "Optional stop".to_string(),
+        A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
+        A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+    }
+}
+
+/// A number with at most three decimals and no trailing zeros ("2", "0.5").
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0');
+    s.trim_end_matches('.').to_string()
+}
+
+/// A probe type in the words the shop's probing forms use.
+fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
+    use solidcraft_cam_model::ProbeKind as K;
+    match k {
+        K::SurfaceZ => "single surface Z",
+        K::SurfaceX => "single surface X",
+        K::SurfaceY => "single surface Y",
+        K::RectBoss => "rectangular boss",
+        K::RectPocket => "rectangular hole",
+        K::WebX => "X web",
+        K::WebY => "Y web",
+        K::PocketX => "X channel",
+        K::PocketY => "Y channel",
+        K::Bore => "bore",
+        K::Boss => "circular boss",
+        K::AngleX => "X-plane angle",
+        K::AngleY => "Y-plane angle",
+        K::CornerExternal => "outside corner",
+        K::CornerInternal => "inside corner",
+    }
 }
 
 /// The shop's op number in a setup's name: `OP` (any case), then an optional space, `_` or `-`,
@@ -858,7 +963,7 @@ pub fn from_json(text: &str) -> Result<SetupSheet, String> {
 }
 
 /// Names Windows keeps for devices, with or without an extension (`CON`, `nul.txt`, `COM1`).
-fn windows_reserved(stem: &str) -> bool {
+pub(crate) fn windows_reserved(stem: &str) -> bool {
     let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))
