@@ -93,6 +93,12 @@ pub(crate) fn arc_clear(
     // Chords sagging at most a quarter of the tolerance, at least 1e-6 mm.
     let sag = (0.25 * tol).max(1.0e-6);
     let grown = widened(stack, sag);
+    // Where the widened tool, lowered by the sag, already sits in the part at the arc's start, no
+    // arc from there can be proved clear: the chords' proof below would refuse it too, only
+    // slower (a fitter tries several arcs from one point after a refusal).
+    if starts_in_part(part, &grown, [from[0], from[1], from[2] - sag], 0.25 * tol, stop)? {
+        return Ok(false);
+    }
     // A helix (its ends at different heights along the plane's normal) climbs evenly with the
     // angle, as its chords do between their ends: the chords sag from it only in the plane.
     let c = (0..3).find(|&c| arc.normal[c].abs() == 1.0).unwrap_or(2);
@@ -109,6 +115,25 @@ pub(crate) fn arc_clear(
         at = p;
     }
     Ok(true)
+}
+
+/// Whether `stack` with its tip standing at `p` is found in the part: a move from `p` then
+/// can't be proved clear either, since its sweep holds that placement. Only a hit counts (an
+/// unsure answer says nothing). The last answer is kept per thread, so a fitter asking again from
+/// the same point pays once (a kept answer could only ever refuse an arc, never let one through
+/// unproved: the chords below still prove every arc this lets go on).
+fn starts_in_part(part: &dyn Surface, stack: &Stack, p: P, resolve: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    type Key = (usize, [u64; 3], u64, Stack);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Key, bool)>> = const { std::cell::RefCell::new(None) };
+    }
+    let key: Key = ((part as *const dyn Surface).cast::<()>() as usize, p.map(f64::to_bits), resolve.to_bits(), stack.clone());
+    if let Some(hit) = LAST.with(|l| l.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, inside)| *inside)) {
+        return Ok(hit);
+    }
+    let inside = part.check_move(stack, p, p, resolve, stop)? == MoveCheck::Hit;
+    LAST.with(|l| *l.borrow_mut() = Some((key, inside)));
+    Ok(inside)
 }
 
 /// Whether the arc's tool-centre footprint lies in the loops. An arc in XZ or YZ stands over a
