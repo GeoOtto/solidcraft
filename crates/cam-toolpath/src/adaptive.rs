@@ -703,7 +703,9 @@ pub fn next_front<K: Regions>(
     // Where pieces of the last front's region meet as they grow (a ragged region of material
     // left, a hole closing), neither quick growth applies; the growth made by cutting the moved
     // sides where they cross ([`crate::dilate`]) is the same region as the bands' and takes
-    // thousandths of the time. Where the kernel refuses that front, the bands build it as before.
+    // thousandths of the time. It is given only when it holds every side of the last front's
+    // region (so the front never shrinks). Where the kernel refuses that front, the bands build
+    // it as before.
     if let Some(grown) = crate::dilate::grow_any(prev, ae) {
         match front_from(kernel, &grown, prev, piece) {
             Err(ToolpathError::Kernel(_)) => {}
