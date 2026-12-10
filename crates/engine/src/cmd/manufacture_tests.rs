@@ -482,6 +482,47 @@ fn bad_stock_sizes_are_refused_and_change_nothing() {
 }
 
 #[test]
+fn a_tenon_with_no_width_is_two_thirds_of_the_stock_across_it() {
+    let mut s = session_with_part();
+    let angle = std::f64::consts::FRAC_PI_4;
+    let width = |s: &mut Session, i: usize| stock_of(s, i)["tenon"]["width"].as_f64().unwrap_or(f64::NAN);
+    // Along X the width is across Y (40 mm), along Y across X (60 mm).
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 2.032, "angle": angle, "along": "x"}}}));
+    assert!((width(&mut s, 0) - 40.0 * 2.0 / 3.0).abs() < 1e-9);
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": null, "height": 2.032, "angle": angle, "along": "y"}}}),
+    );
+    assert!((width(&mut s, 1) - 40.0).abs() < 1e-9);
+    // Stock around the part: the width follows the stock made, not the part.
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": {"height": 2.032, "angle": angle, "along": "x"}}}),
+    );
+    let st = stock_of(&mut s, 2);
+    let across = st["max"][1].as_f64().unwrap_or(f64::NAN) - st["min"][1].as_f64().unwrap_or(f64::NAN);
+    assert!((width(&mut s, 2) - across * 2.0 / 3.0).abs() < 1e-9);
+    // A tall tenon is narrowed so its far face is no wider than the stock (45 deg, 10 mm tall on
+    // 40 mm across: 40 - 20 = 20 mm, under 2/3 of 40), and one with no width left is refused.
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 10.0, "angle": angle, "along": "x"}}}));
+    assert!((width(&mut s, 3) - 20.0).abs() < 1e-9, "{}", width(&mut s, 3));
+    let before = s.doc.manufacture.clone();
+    let too_tall = json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"height": 20.0, "angle": angle, "along": "x"}}});
+    let e = s.execute("cam.setup.create", &too_tall).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("too tall"), "{e}");
+    assert_eq!(s.doc.manufacture, before);
+    // A typed width is kept as typed.
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_fixed": {"size": [60.0, 40.0, 30.0], "tenon": {"width": 12.7, "height": 2.032, "angle": angle, "along": "x"}}}),
+    );
+    assert_eq!(width(&mut s, 4), 12.7);
+}
+
+#[test]
 fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
     let mut s = session_with_part();
     let tenon = json!({"width": 10.0, "height": 5.0, "angle": 0.2, "along": "x"});

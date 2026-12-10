@@ -102,7 +102,8 @@ pub struct StockAround {
     #[serde(default)]
     pub round_to: Option<f64>,
     /// A dovetail blank's tenon on a box: `{"width", "height", "angle" (radians), "along": "x"|"y"}`
-    /// (mm), its foot at the box's bottom. "Update Stock" keeps it.
+    /// (mm), its foot at the box's bottom. "Update Stock" keeps it. Left out (or null), `width` is
+    /// 2/3 of the stock across the tenon, set once when the stock is made.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub tenon: Option<Value>,
