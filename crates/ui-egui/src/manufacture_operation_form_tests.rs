@@ -1733,6 +1733,7 @@ fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
     d.engrave_feed = 500.0;
     let folder_text = app.preferences.cam_tool_library.clone();
     run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null}));
+    crate::manufacture_window::forget_shop_defaults();
     let shop = crate::manufacture_window::shop_defaults(&mut app);
     assert_eq!(shop.as_ref(), Some(&d));
 

@@ -196,24 +196,9 @@ pub(crate) fn new_operation_form(
         return Err(tr!("ui.cam.no_tools").to_string());
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
+    let shop = shop_defaults(app);
     let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
-    Ok(form.seeded(&app.session.doc, program, shop_defaults(app)))
-}
-
-/// The shop's starting values for a new operation (`shop-defaults.json` in the tool library
-/// folder), read each time a new operation's form opens; `None` when there is no folder, no file,
-/// or a file that can't be read (the form's built-in values are then the same numbers).
-pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
-    let folder = app.preferences.cam_tool_library.trim().to_string();
-    if folder.is_empty() {
-        return None;
-    }
-    let answer = app.session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
-    let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
-    if answer["found"] != true || broken {
-        return None;
-    }
-    serde_json::from_value(answer["defaults"].clone()).ok()
+    Ok(form.seeded(&app.session.doc, program, shop))
 }
 
 /// How long a read of the shop's file serves the forms before it is read again: the file sits on
