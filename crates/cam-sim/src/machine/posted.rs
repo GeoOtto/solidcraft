@@ -7,12 +7,14 @@
 //!   call 3), and a line says so.
 //! - With every offset the program uses given ([`PostedOffsets`]), the program is replayed
 //!   ([`super::replay`]) and checked by [`super::check_path`]: travel on every axis, and the
-//!   machine's bodies when a kinematics for the machine is given. Without one, a machine that has
-//!   bodies has them listed as not checked; travel is still checked.
+//!   machine's bodies, placed by the kinematics given or else by the machine's own axes
+//!   ([`super::MachineChain`]). A machine whose axes cannot place them has them listed as not
+//!   checked; travel is still checked.
 //! - Without them, or with one the program uses missing, the windows are worked out instead.
 
 use solidcraft_cam_model::{Machine, NcMode, NcReadBack, Tool, Vec3, WorkOffset};
 
+use super::chain::MachineChain;
 use super::fit::{PostedFit, WINDOWS_ASSUME, fit};
 use super::replay::{NotChecked, ReplayOptions, replay};
 use super::scene::{MachineCheck, SceneOptions, check_path};
@@ -120,14 +122,18 @@ pub fn check_posted(
     let r = replay(program, machine, &options, cancel)?;
     let check = match kinematics {
         Some(k) => check_path(machine, k, &r.samples, None, SceneOptions::default(), cancel),
-        None => {
-            // Bodies with no kinematics to place them: travel alone, and every body named.
-            let bare = Machine { models: Vec::new(), ..machine.clone() };
-            check_path(&bare, &JointsOnly, &r.samples, None, SceneOptions::default(), cancel).map(|mut c| {
-                c.not_checked.extend(machine.models.iter().map(|b| format!("{} ({}): no machine model to place it yet", b.id, b.name)));
-                c
-            })
-        }
+        // The machine's own axes place its bodies.
+        None => match MachineChain::new(machine) {
+            Ok(k) => check_path(machine, &k, &r.samples, None, SceneOptions::default(), cancel),
+            Err(e) => {
+                // Bodies with nothing to place them: travel alone, and every body named.
+                let bare = Machine { models: Vec::new(), ..machine.clone() };
+                check_path(&bare, &JointsOnly, &r.samples, None, SceneOptions::default(), cancel).map(|mut c| {
+                    c.not_checked.extend(machine.models.iter().map(|b| format!("{} ({}): not placed ({e})", b.id, b.name)));
+                    c
+                })
+            }
+        },
     }
     .map_err(|e| e.to_string())?;
     Ok(PostedReport { check: PostedCheck::Full { check, not_checked: r.not_checked }, notes })
@@ -249,21 +255,61 @@ mod tests {
         assert!(matches!(check_posted(&p, &vertical(), &tools, &other, None, &|| false).unwrap().check, PostedCheck::Windows(_)));
     }
 
-    #[test]
-    fn machine_bodies_with_no_kinematics_are_named_not_passed() {
-        let mut m = vertical();
-        m.models.push(solidcraft_cam_model::MachineBody {
-            id: "table".into(),
-            name: "Table".into(),
+    fn body(
+        id: &str,
+        on: solidcraft_cam_model::BodyMount,
+        role: solidcraft_cam_model::BodyRole,
+        min: Vec3,
+        max: Vec3,
+    ) -> solidcraft_cam_model::MachineBody {
+        solidcraft_cam_model::MachineBody {
+            id: id.into(),
+            name: id.into(),
             source: String::new(),
-            on: solidcraft_cam_model::BodyMount::Frame,
-            role: solidcraft_cam_model::BodyRole::Table,
-            shape: solidcraft_cam_model::BodyShape::Primitives { shapes: Vec::new() },
+            on,
+            role,
+            shape: solidcraft_cam_model::BodyShape::Primitives { shapes: vec![solidcraft_cam_model::Primitive::Box { min, max }] },
             envelope: Vec::new(),
-        });
-        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0)], findings: Vec::new() };
-        let r = check_posted(&p, &m, &[tool(1, 40.0, &[])], &Some(vec![(G54, [-700.0, -200.0, -300.0])]), None, &|| false).unwrap();
-        let PostedCheck::Full { check, .. } = &r.check else { panic!() };
-        assert!(check.not_checked.iter().any(|n| n.starts_with("table (Table)")), "{:?}", check.not_checked);
+        }
+    }
+
+    #[test]
+    fn the_machine_bodies_are_placed_by_its_own_axes_and_checked() {
+        // The head (on Z) reaches 50 mm below the gauge line; the table top is at machine Z −400.
+        // G54 Z at −500 and no length offset: Z100 puts the head's bottom at −350 (clear), Z10 at
+        // −440 (into the table).
+        let mut m = vertical();
+        m.models = vec![
+            body(
+                "head",
+                solidcraft_cam_model::BodyMount::Axis { address: 'Z' },
+                solidcraft_cam_model::BodyRole::Head,
+                [-60.0, -60.0, 50.0],
+                [60.0, 60.0, 400.0],
+            ),
+            body(
+                "table",
+                solidcraft_cam_model::BodyMount::Frame,
+                solidcraft_cam_model::BodyRole::Table,
+                [-900.0, -600.0, -450.0],
+                [100.0, 100.0, -400.0],
+            ),
+        ];
+        let mut a = mv(1, -50.0, 100.0);
+        let mut b = mv(2, -50.0, 10.0);
+        a.h = None;
+        b.h = None;
+        let p = NcReadBack { motions: vec![a, b], findings: Vec::new() };
+        let r = check_posted(&p, &m, &[], &Some(vec![(G54, [-300.0, -200.0, -500.0])]), None, &|| false).unwrap();
+        let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
+        let hits: Vec<(&str, &str, usize)> = check
+            .findings
+            .iter()
+            .filter_map(|f| match f {
+                MachineFinding::Collision { a, b, line, .. } => Some((a.as_str(), b.as_str(), *line)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits, vec![("head", "table", 2)], "{:?}", check.findings);
     }
 }

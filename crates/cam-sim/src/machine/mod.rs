@@ -7,12 +7,14 @@
 //! before the work offsets' places are known; the pairs table
 //! (step 4) and the posted-against-toolpath comparison (step 6) build on it.
 
+pub mod chain;
 pub mod fit;
 pub mod pair;
 pub mod posted;
 pub mod replay;
 pub mod scene;
 
+pub use chain::MachineChain;
 pub use fit::{OffsetWindow, PastTravel, PostedFit, WINDOWS_ASSUME, fit};
 pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
