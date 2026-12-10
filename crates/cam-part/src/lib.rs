@@ -43,6 +43,7 @@ mod bound;
 mod facets;
 #[cfg(test)]
 mod tests;
+mod whole;
 
 /// The default reach of the exact measure outside a body's box, mm: cam-sim's default
 /// `clearance_limit` of 5 mm, so every clearance a default check reports is exact.
@@ -70,6 +71,8 @@ struct Member {
     tolerance: f64,
     faces: Vec<usize>,
     bounds: Vec<FaceBound>,
+    /// Its edges, walked ([`whole::Seams`]); `None` when the kernel cannot walk them.
+    seams: Option<whole::Seams>,
     lo: Vec3,
     hi: Vec3,
 }
@@ -97,6 +100,43 @@ impl std::fmt::Debug for PartSolid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PartSolid").field("bodies", &self.members.len()).field("lo", &self.lo).field("hi", &self.hi).finish()
     }
+}
+
+/// The body's edges walked, each with how far it stands off the faces it bounds. An edge
+/// shared by exactly two faces, both on surfaces known in closed form, is measured: the most
+/// any point of its walked line is from either surface ([`SurfaceBound::off_along`]). Any other
+/// edge (open, a closed face's seam, more than two faces, a face on a spline) keeps the most the
+/// body states (its own tolerance, the edge's, any vertex's). A file's stated figure is one for
+/// all its edges (a STEP's uncertainty, 0.01 mm in George's 102936), far above what clean
+/// geometry is off by. Measured once, here, the same on any number of cores. `None` when the
+/// kernel cannot walk the edges or name their faces.
+fn seams_of(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<whole::Seams> {
+    let lines = body.edge_polylines(whole::EDGE_CHORD).ok()?;
+    let faces = body.edge_faces_and_points();
+    if faces.len() != lines.len() {
+        return None;
+    }
+    let vertices = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v)).fold(tolerance, f64::max);
+    let off: Vec<f64> = lines
+        .iter()
+        .zip(&faces)
+        .enumerate()
+        .map(|(e, (points, (on, _)))| {
+            let stated = body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices));
+            let [f, g] = on.as_slice() else { return stated };
+            let (Some(f), Some(g)) = (bounds.get(*f as usize), bounds.get(*g as usize)) else { return stated };
+            let mut worst = 0.0_f64;
+            for w in points.windows(2) {
+                let [a, b] = w else { return stated };
+                match (f.surface.off_along(*a, *b), g.surface.off_along(*a, *b)) {
+                    (Some(x), Some(y)) => worst = worst.max(x).max(y),
+                    _ => return stated,
+                }
+            }
+            if points.len() < 2 { stated } else { worst }
+        })
+        .collect();
+    whole::Seams::new(lines, &off)
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> ObstacleError {
@@ -142,7 +182,8 @@ impl PartSolid {
             if !(tolerance.is_finite() && tolerance >= 0.0) {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
-            members.push(Member { body, tolerance, faces, bounds, lo: blo, hi: bhi });
+            let seams = seams_of(&body, &bounds, tolerance);
+            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
@@ -179,6 +220,45 @@ impl PartSolid {
     #[must_use]
     pub fn spline_tolerance(&self) -> f64 {
         self.spline_tolerance
+    }
+
+    /// What the faces of body `member` (in the order given to [`PartSolid::new`]) say of the
+    /// cylinder, from their own surfaces, boxes and edges ([`whole`]): `None` is "not known";
+    /// else it holds no point of any face so long as none of the points given (one on each
+    /// surface it crosses) is on the body.
+    pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Option<Vec<Vec3>> {
+        let m = self.members.get(member)?;
+        let seams = m.seams.as_ref()?;
+        // Clear of the body's box by more than any edge of it may be off.
+        let by = seams.most();
+        if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) {
+            return Some(Vec::new());
+        }
+        if !seams.clear_of(c) {
+            return None;
+        }
+        let mut ask = Vec::new();
+        for f in &m.bounds {
+            match f.surface.crossing(c, f.lo, f.hi) {
+                whole::Crossing::Misses => {}
+                whole::Crossing::Maybe(p) => ask.push(p),
+                whole::Crossing::Unknown => return None,
+            }
+        }
+        Some(ask)
+    }
+
+    /// The part as if its bodies were modelled to `mm` (an imported STEP's tolerance), its
+    /// faces meeting at their edges only to within that: tests only.
+    #[cfg(test)]
+    pub(crate) fn with_body_tolerance(mut self, mm: f64) -> PartSolid {
+        for m in &mut self.members {
+            m.tolerance = mm;
+            if let Some(s) = &mut m.seams {
+                s.met_within(mm);
+            }
+        }
+        self
     }
 
     /// The same solid with spline faces bounded to `mm` (above zero; finer is slower).

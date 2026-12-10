@@ -1,0 +1,305 @@
+//! Whether a whole cylinder (a tool's flutes at one pose) holds no point of a face, said from
+//! the face's own surface.
+//!
+//! The facets say it only for a cylinder further than their slack from every triangle, and the
+//! slack carries the body's tolerance: on an imported part modelled to 0.01 mm it is above
+//! anything a tool may be shrunk by at a 0.01 mm check, so a tool standing on a wall was never
+//! cleared whole and every pose went to the cell search (George's 102936: 6.26 M cells for a
+//! contour of 37 moves). A face lies on its surface and inside its box, so a cylinder that
+//! holds no point of the untrimmed surface inside that box holds no point of the face:
+//! - a plane: the cylinder is all on one side of it;
+//! - a cylinder or cone about an axis along the tool's: the tool's disc is all inside or all
+//!   outside the surface's circles at its heights.
+//!
+//! A surface the cylinder does cross may still carry a face that it does not reach (the top of
+//! a boss beside the tool, a wall's plane carried on past its corner). A face ends at its
+//! edges, and what of its surface is in the cylinder is in one piece (a plane's is convex, a
+//! cylinder's or cone's an arc over the heights): so where no edge comes near the cylinder the
+//! face holds all of that piece or none, and one point of it says which. The caller asks the
+//! facets whether that point is on the body ([`Crossing::Maybe`]).
+//!
+//! Edges ([`Seams`]): two faces meet at an edge only to within the edge's tolerance, and a
+//! face's boundary may stand that far off the edge's curve. A cylinder that comes within it of
+//! any edge (as walked here, a chord off the curve) is not said: a tool 0.005 into the 0.01 gap
+//! between two planes holds no point of either, and is in the part (Vera's condition).
+//!
+//! Any other face (and an axis not along the tool's) is not said here: the facets are asked.
+
+use solidcraft_math::{Vec3, Vec3Geom};
+
+use crate::bound::{Profile, SurfaceBound};
+
+/// Lengths are compared with this much to spare, so rounding never calls a touch a miss.
+const SPARE: f64 = 1e-9;
+
+/// The solid cylinder of `radius` about the line from `p0` to `p1` (unit `axis` from `p0`),
+/// with its box.
+pub(crate) struct Cylinder {
+    p0: Vec3,
+    p1: Vec3,
+    axis: Vec3,
+    radius: f64,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl Cylinder {
+    /// The cylinder about the line through `base` along unit `axis`, between heights `h0` and
+    /// `h1` (`h0` ≤ `h1`) along it.
+    pub(crate) fn new(base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Cylinder {
+        let (p0, p1) = (base + axis * h0, base + axis * h1);
+        // Its box: the two end discs, each `radius` × √(1 − axisᵢ²) wide along axis i.
+        let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
+        let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
+        Cylinder { p0, p1, axis, radius, lo: p0.min(p1) - w, hi: p0.max(p1) + w }
+    }
+
+    /// Whether no point of the line from `a` to `b` is within `by` of the cylinder (as the
+    /// cylinder `by` wider and longer either way, which holds every such point).
+    fn clear_of_line(&self, a: Vec3, b: Vec3, by: f64) -> bool {
+        let length = (self.p1 - self.p0).dot(self.axis);
+        let (wa, wb) = (a - self.p0, b - self.p0);
+        let (ha, hb) = (wa.dot(self.axis), wb.dot(self.axis));
+        // The part of the line between the grown ends' heights, as shares of it.
+        let (low, high) = (-by, length + by);
+        let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
+        if (hb - ha).abs() > 1e-300 {
+            let (t0, t1) = ((low - ha) / (hb - ha), (high - ha) / (hb - ha));
+            s0 = s0.max(t0.min(t1));
+            s1 = s1.min(t0.max(t1));
+        } else if ha < low || ha > high {
+            return true;
+        }
+        if s0 > s1 {
+            return true;
+        }
+        // Its least distance from the axis there.
+        let (qa, qb) = (wa - self.axis * ha, wb - self.axis * hb);
+        let d = qb - qa;
+        let at = if d.len2() > 1e-300 { (-qa.dot(d) / d.len2()).clamp(s0, s1) } else { s0 };
+        (qa + d * at).len() > self.radius + by + SPARE
+    }
+
+    /// Whether the cylinder's box is clear of the box `lo..hi`.
+    pub(crate) fn box_clear_of(&self, lo: Vec3, hi: Vec3) -> bool {
+        apart((self.lo, self.hi), (lo, hi))
+    }
+}
+
+/// Whether two boxes are surely apart.
+fn apart(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
+    let gap = |alo: f64, ahi: f64, blo: f64, bhi: f64| alo > bhi + SPARE || blo > ahi + SPARE;
+    gap(a.0.x, a.1.x, b.0.x, b.1.x) || gap(a.0.y, a.1.y, b.0.y, b.1.y) || gap(a.0.z, a.1.z, b.0.z, b.1.z)
+}
+
+/// What a face's surface says of a cylinder.
+pub(crate) enum Crossing {
+    /// The cylinder holds no point of the surface inside the face's box.
+    Misses,
+    /// It holds a piece of the surface, all in one, with this point in it: the face holds all
+    /// of the piece or none where no edge comes near the cylinder.
+    Maybe(Vec3),
+    /// Not said here.
+    Unknown,
+}
+
+impl SurfaceBound {
+    /// What this surface, inside the box `lo..hi` (a face on it), says of the cylinder.
+    pub(crate) fn crossing(&self, c: &Cylinder, lo: Vec3, hi: Vec3) -> Crossing {
+        if c.box_clear_of(lo, hi) {
+            return Crossing::Misses;
+        }
+        match self {
+            SurfaceBound::Plane { origin, normal } => plane_crossing(c, *origin, *normal),
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => line_crossing(c, *origin, *axis, *r0, *slope),
+            _ => Crossing::Unknown,
+        }
+    }
+}
+
+fn plane_crossing(c: &Cylinder, origin: Vec3, normal: Vec3) -> Crossing {
+    // The cylinder's reach either way of its axis along the normal: that of its end discs.
+    let along = normal.dot(c.axis);
+    let reach = c.radius * (1.0 - along * along).max(0.0).sqrt() + SPARE;
+    let (s0, s1) = (normal.dot(c.p0 - origin), normal.dot(c.p1 - origin));
+    if s0.min(s1) > reach || s0.max(s1) < -reach {
+        return Crossing::Misses;
+    }
+    // A point of the plane in the cylinder: where the axis goes through it between the ends,
+    // or (a plane along the axis) the nearest to the middle of the axis.
+    if (s0 < -SPARE && s1 > SPARE) || (s0 > SPARE && s1 < -SPARE) {
+        return Crossing::Maybe(c.p0 + (c.p1 - c.p0) * (s0 / (s0 - s1)));
+    }
+    let mid = (c.p0 + c.p1) * 0.5;
+    let s = normal.dot(mid - origin);
+    if along.abs() <= 1e-9 && s.abs() < c.radius - SPARE {
+        return Crossing::Maybe(mid - normal * s);
+    }
+    Crossing::Unknown
+}
+
+/// A cylinder (`slope` 0) or cone of radius `r0` + h × `slope` at height h along unit `axis`
+/// from `origin`.
+fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64) -> Crossing {
+    // Only about an axis along the tool's. What little the two lean apart moves a point of the
+    // cylinder at most `lean` across the surface's axis and along it: given up below.
+    let sine = axis.cross(c.axis).len();
+    if !(sine <= 1e-6) {
+        return Crossing::Unknown;
+    }
+    let lean = ((c.p1 - c.p0).len() + c.radius) * sine + SPARE;
+    let from_axis = |p: Vec3| {
+        let w = p - origin;
+        let h = w.dot(axis);
+        (w - axis * h, h)
+    };
+    let ((q0, h0), (q1, h1)) = (from_axis(c.p0), from_axis(c.p1));
+    let (d_lo, d_hi) = (q0.len().min(q1.len()) - lean, q0.len().max(q1.len()) + lean);
+    let (h_lo, h_hi) = (h0.min(h1) - lean, h0.max(h1) + lean);
+    // The surface's radii over those heights (both sheets of a cone: through its apex, 0).
+    let (ra, rb) = (r0 + h_lo * slope, r0 + h_hi * slope);
+    let r_lo = if (ra < 0.0) == (rb < 0.0) { ra.abs().min(rb.abs()) } else { 0.0 };
+    let r_hi = ra.abs().max(rb.abs());
+    if !(d_lo.is_finite() && d_hi.is_finite() && r_hi.is_finite()) {
+        return Crossing::Unknown;
+    }
+    // The tool's disc all inside the least circle, or all outside the largest.
+    if d_hi + c.radius + SPARE < r_lo || d_lo - c.radius > r_hi + SPARE {
+        return Crossing::Misses;
+    }
+    // A point of the surface in the cylinder: at the middle height, on the side of the
+    // surface's axis the tool's is (any side, about the same axis).
+    let (centre, h) = ((q0 + q1) * 0.5, (h0 + h1) * 0.5);
+    let radius = (r0 + h * slope).abs();
+    let d = centre.len();
+    let toward = if d > 1e-9 { centre * (1.0 / d) } else { across(axis) };
+    if (ra < 0.0) == (rb < 0.0) && (d - radius).abs() < c.radius - lean - (q1 - q0).len() {
+        return Crossing::Maybe(origin + axis * h + toward * radius);
+    }
+    Crossing::Unknown
+}
+
+/// A unit direction square to unit `axis`.
+fn across(axis: Vec3) -> Vec3 {
+    let pick = if axis.x.abs() <= axis.y.abs() && axis.x.abs() <= axis.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if axis.y.abs() <= axis.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    (pick - axis * pick.dot(axis)).normalized().unwrap_or(Vec3::new(1.0, 0.0, 0.0))
+}
+
+/// How fine a body's edges are walked for [`Seams`] (mm off the curve).
+pub(crate) const EDGE_CHORD: f64 = 0.001;
+
+/// A body's edges, walked: where its faces meet.
+pub(crate) struct Seams {
+    edges: Vec<Seam>,
+}
+
+struct Seam {
+    lo: Vec3,
+    hi: Vec3,
+    points: Vec<Vec3>,
+    /// How near this edge's line a boundary of a face on it may be.
+    allow: f64,
+}
+
+impl Seams {
+    /// The edges `lines` (each walked within [`EDGE_CHORD`] of its curve). `off` gives, for
+    /// each, how far its curve stands off the faces it bounds: measured where every one of
+    /// them is on a surface in closed form (`Some`), else the tolerance the body states for it.
+    pub(crate) fn new(lines: Vec<Vec<Vec3>>, off: &[f64]) -> Option<Seams> {
+        if lines.len() != off.len() {
+            return None;
+        }
+        let mut edges = Vec::with_capacity(lines.len());
+        for (points, &off) in lines.into_iter().zip(off) {
+            let first = *points.first()?;
+            let (lo, hi) = points.iter().fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+            if !(lo.is_finite() && hi.is_finite() && off.is_finite() && off >= 0.0) {
+                return None;
+            }
+            // The curve is within the chord of the line, a face's boundary within `off` of the
+            // curve (measured on the line: the chord again).
+            edges.push(Seam { lo, hi, points, allow: off + 2.0 * EDGE_CHORD + SPARE });
+        }
+        Some(Seams { edges })
+    }
+
+    /// The same edges, each standing `off` from its faces.
+    #[cfg(test)]
+    pub(crate) fn met_within(&mut self, off: f64) {
+        for e in &mut self.edges {
+            e.allow = off + 2.0 * EDGE_CHORD + SPARE;
+        }
+    }
+
+    /// The most any edge's line may be from a boundary of a face on it.
+    pub(crate) fn most(&self) -> f64 {
+        self.edges.iter().map(|e| e.allow).fold(0.0, f64::max)
+    }
+
+    /// Whether every edge stays further from the cylinder than a face's boundary may be from it.
+    pub(crate) fn clear_of(&self, c: &Cylinder) -> bool {
+        self.edges.iter().all(|e| {
+            let by = Vec3::new(e.allow, e.allow, e.allow);
+            if c.box_clear_of(e.lo - by, e.hi + by) {
+                return true;
+            }
+            match e.points.as_slice() {
+                [only] => c.clear_of_line(*only, *only, e.allow),
+                points => points.windows(2).all(|w| matches!(w, [a, b] if c.clear_of_line(*a, *b, e.allow))),
+            }
+        })
+    }
+}
+
+impl SurfaceBound {
+    /// No point of the line from `a` to `b` is further than this from the whole surface, where
+    /// that is known in closed form: a plane (the further end), a cylinder, cone or sphere (the
+    /// distance less the radius is convex along the line: its ends, and what its middle says
+    /// of how far it can dip between them). `None` for any other surface.
+    pub(crate) fn off_along(&self, a: Vec3, b: Vec3) -> Option<f64> {
+        let mid = (a + b) * 0.5;
+        // The most of |f| on the line, f convex: its ends, or as far below zero as it can go
+        // (a convex f is nowhere below 2 f(middle) − the larger end).
+        let most = |f: &dyn Fn(Vec3) -> f64| {
+            let (fa, fb, fm) = (f(a), f(b), f(mid));
+            fa.abs().max(fb.abs()).max(fa.max(fb) - 2.0 * fm)
+        };
+        let d = match self {
+            SurfaceBound::Plane { origin, normal } => normal.dot(a - *origin).abs().max(normal.dot(b - *origin).abs()),
+            SurfaceBound::Revolved { origin, axis, profile } => {
+                let polar = |p: Vec3| {
+                    let w = p - *origin;
+                    let h = w.dot(*axis);
+                    ((w.len2() - h * h).max(0.0).sqrt(), h)
+                };
+                match *profile {
+                    // Either sheet's distance is at least the surface's.
+                    Profile::Line { r0, slope } => {
+                        let sheet = |sign: f64| {
+                            most(&|p| {
+                                let (rho, h) = polar(p);
+                                rho - sign * (r0 + slope * h)
+                            })
+                        };
+                        sheet(1.0).min(sheet(-1.0)) / (1.0 + slope * slope).sqrt()
+                    }
+                    // A sphere; a torus's is not convex along a line.
+                    Profile::Circle { centre, radius } => {
+                        if centre != 0.0 {
+                            return None;
+                        }
+                        most(&|p| (p - *origin).len() - radius)
+                    }
+                }
+            }
+            SurfaceBound::Patches(_) | SurfaceBound::BoxOnly => return None,
+        };
+        d.is_finite().then_some(d)
+    }
+}
