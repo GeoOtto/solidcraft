@@ -48,12 +48,7 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
 
 /// [`offset_regions_until`] by the bands and the kernel's booleans alone: the reference the
 /// quick constructions are held to.
-pub(crate) fn offset_by_booleans<K: Regions>(
-    kernel: &K,
-    regions: &[Region2],
-    distance: f64,
-    stop: Stop,
-) -> Result<Vec<Region2>, ToolpathError> {
+pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], distance: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     if distance.abs() <= TOL || regions.is_empty() {
         return Ok(regions.to_vec());
     }
@@ -289,7 +284,7 @@ mod tests {
         // Seeded unions of disks and boxes, some with a box cut out: wherever a quick offset
         // answers, it is the booleans' region, and it answers for most of them.
         let k = Solidcore;
-        let mut seed: u64 = 0x0ff5_e7_2026_1210;
+        let mut seed: u64 = 0x0ff5_e700_2026_1210;
         let mut next = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -309,9 +304,14 @@ mod tests {
                 };
                 pieces.push(Region2 { outer, holes: Vec::new() });
             }
-            let Ok(mut shape) = pieces.into_iter().try_fold(Vec::new(), |acc: Vec<Region2>, p| {
-                if acc.is_empty() { Ok(vec![p]) } else { k.region_boolean(&acc, &[p], BoolOp::Union, 1e-6) }
-            }) else {
+            let Ok(mut shape) =
+                pieces.into_iter().try_fold(
+                    Vec::new(),
+                    |acc: Vec<Region2>, p| {
+                        if acc.is_empty() { Ok(vec![p]) } else { k.region_boolean(&acc, &[p], BoolOp::Union, 1e-6) }
+                    },
+                )
+            else {
                 continue;
             };
             if next() < 0.5 {
