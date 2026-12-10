@@ -3,7 +3,7 @@
 use solidcraft_cam_model::{Coolant, Move, MoveKind, Tool, ToolKind, Toolpath};
 use solidcraft_cam_sim::{BoxSolid, CylinderSolid, Obstacle, PartCheckOptions, check_part};
 use solidcraft_kernel::build::{box_solid, cylinder};
-use solidcraft_math::{Vec2, Vec3, Vec3Geom};
+use solidcraft_math::{Vec2, Vec2Geom, Vec3, Vec3Geom};
 
 use crate::{PartSolid, SPLINE_TOLERANCE};
 
@@ -445,9 +445,7 @@ fn a_flat_beside_a_wall_of_an_imported_part_is_cleared_whole_too() {
     for z in [18.0, 22.0] {
         let r = check_part(&round_the_boss(z, 0.0, 90.0), &tool, Some(&facets), None, &opts).unwrap();
         assert!(r.events.is_empty(), "{:?}", r.events);
-        // The few poses passing the boss's seam (an edge of one face, kept at the file's 0.01)
-        // are still searched.
-        assert!(r.cells_searched < 8_000, "{z}: {} cells", r.cells_searched);
+        assert!(r.cells_searched < 2_000, "{z}: {} cells", r.cells_searched);
     }
     // 0.1 into the floor, or into the wall, the same gouges as the exact part finds.
     let exact = imported_plate_with_a_boss();
@@ -745,4 +743,201 @@ fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str) -> solidcraft
     let mut read = solidcraft_kernel::step_import(&loose).unwrap();
     assert_eq!(read.bodies.len(), 1);
     read.bodies.remove(0).body
+}
+
+/// A little random number maker, the same numbers on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn between(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.next()
+    }
+
+    fn unit(&mut self) -> Vec3 {
+        loop {
+            let v = Vec3::new(self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0));
+            if (0.1..=1.0).contains(&v.len()) {
+                return v.normalized().unwrap();
+            }
+        }
+    }
+}
+
+/// The distance from `p` to the whole surface, worked out apart from [`crate::bound`]: for a
+/// plane along its normal, a cylinder or cone in the plane through its axis and `p` (to the
+/// nearer of the two lines the surface cuts it in), a sphere from its centre.
+fn surface_distance(s: &crate::bound::SurfaceBound, p: Vec3) -> f64 {
+    use crate::bound::{Profile, SurfaceBound};
+    match s {
+        SurfaceBound::Plane { origin, normal } => (p - *origin).dot(*normal).abs(),
+        SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => {
+            let w = p - *origin;
+            let h = w.dot(*axis);
+            let rho = (w - *axis * h).len();
+            // The lines (r0 + slope t, t) and (−r0 − slope t, t) in that plane, from (ρ, h).
+            let to_line = |sign: f64| {
+                let (q, d) = (Vec2::new(sign * r0, 0.0), Vec2::new(sign * slope, 1.0));
+                let t = (Vec2::new(rho, h) - q).dot(d) / d.dot(d);
+                (Vec2::new(rho, h) - (q + d * t)).len()
+            };
+            to_line(1.0).min(to_line(-1.0))
+        }
+        SurfaceBound::Revolved { origin, profile: Profile::Circle { centre, radius }, .. } if *centre == 0.0 => ((p - *origin).len() - radius).abs(),
+        other => panic!("no distance for {other:?}"),
+    }
+}
+
+/// The most of [`surface_distance`] over `n` + 1 evenly spaced points from `a` to `b`.
+fn walked_most(s: &crate::bound::SurfaceBound, a: Vec3, b: Vec3, n: usize) -> f64 {
+    (0..=n).map(|i| surface_distance(s, a + (b - a) * (i as f64 / n as f64))).fold(0.0, f64::max)
+}
+
+#[test]
+fn no_point_of_a_line_is_further_from_a_surface_than_its_bound_says() {
+    // Vera's check of the bound an edge's walked line is measured with: 10,000 points of each
+    // line never further from the surface than it, on random planes, cylinders, cones and
+    // spheres, with lines near the surface, crossing it, and chords that dip inside it (a
+    // cylinder's or sphere's concave side, worst at the middle).
+    use crate::bound::{Profile, SurfaceBound};
+    let mut dice = Dice(0x5a5a_1234);
+    let mut tried = 0;
+    for _ in 0..400 {
+        let origin = Vec3::new(dice.between(-50.0, 50.0), dice.between(-50.0, 50.0), dice.between(-50.0, 50.0));
+        let axis = dice.unit();
+        let across = axis.any_perp().normalized().unwrap();
+        let other = axis.cross(across);
+        let radius = dice.between(0.5, 40.0);
+        let slope = dice.between(-1.5, 1.5);
+        let surfaces = [
+            SurfaceBound::Plane { origin, normal: axis },
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0: radius, slope: 0.0 } },
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0: radius, slope } },
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre: 0.0, radius } },
+        ];
+        for s in &surfaces {
+            // A point on the surface at angle `t` round the axis and height `h` (a sphere's
+            // at latitude `h` / radius).
+            let on = |t: f64, h: f64| match s {
+                SurfaceBound::Plane { .. } => origin + across * (radius * t.cos()) + other * (radius * t.sin()),
+                SurfaceBound::Revolved { profile: Profile::Line { r0, slope }, .. } => {
+                    let r = r0 + slope * h;
+                    origin + axis * h + (across * t.cos() + other * t.sin()) * r
+                }
+                _ => {
+                    let lat = (h / radius).clamp(-1.0, 1.0).asin();
+                    origin + (axis * lat.sin() + (across * t.cos() + other * t.sin()) * lat.cos()) * radius
+                }
+            };
+            let (t, h) = (dice.between(0.0, 6.3), dice.between(-radius, radius) * 0.9);
+            let lines = [
+                // A short chord on the surface (a walked edge's), a long one across it.
+                (on(t, h), on(t + dice.between(1e-4, 0.05), h + dice.between(-0.01, 0.01))),
+                (on(t, h), on(t + dice.between(0.5, 3.0), dice.between(-radius, radius) * 0.9)),
+                // Anywhere near.
+                (on(t, h) + dice.unit() * dice.between(0.0, 0.1), on(t, h) + dice.unit() * dice.between(0.0, 5.0)),
+                // A point.
+                (on(t, h) + dice.unit() * 0.003, on(t, h) + dice.unit() * 0.003),
+            ];
+            for (a, b) in lines {
+                let Some(bound) = s.off_along(a, b) else { panic!("{s:?}") };
+                let walked = walked_most(s, a, b, 10_000);
+                assert!(walked <= bound + 1e-9 * (1.0 + bound), "{s:?} {a:?} {b:?}: walked {walked} over the bound {bound}");
+                tried += 1;
+            }
+        }
+    }
+    assert_eq!(tried, 400 * 4 * 4);
+}
+
+/// Each edge of `body` [`crate::edges_off`] measured, its exact curve walked at 10,000 points:
+/// never further from its faces' surfaces than measured (and the walk's chord, the line being
+/// that near the curve). Gives how many edges were measured of how many.
+fn edges_hold_to_their_measure(body: &solidcraft_kernel::Body) -> (usize, usize) {
+    let part = PartSolid::new(vec![body.clone()]).unwrap();
+    let m = &part.members[0];
+    let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
+    let faces = m.body.edge_faces_and_points();
+    let mut measured = 0;
+    for (e, &(off, sure)) in off.iter().enumerate() {
+        if !sure {
+            continue;
+        }
+        measured += 1;
+        let curve = m.body.edge_curve(e).unwrap();
+        let [t0, t1] = curve.interval();
+        for &f in &faces[e].0 {
+            let s = &m.bounds[f as usize].surface;
+            let most = (0..=10_000).map(|i| surface_distance(s, curve.point(t0 + (t1 - t0) * i as f64 / 10_000.0).unwrap())).fold(0.0, f64::max);
+            assert!(most <= off + crate::whole::EDGE_CHORD, "edge {e} face {f}: {most} over {off}");
+        }
+    }
+    (measured, off.len())
+}
+
+#[test]
+fn every_edge_of_planes_cylinders_and_spheres_is_measured_and_holds_to_it() {
+    let mut dice = Dice(0x00c0_ffee);
+    for round in 0..6 {
+        let at = Vec3::new(dice.between(-30.0, 30.0), dice.between(-30.0, 30.0), dice.between(-30.0, 30.0));
+        let axis = dice.unit();
+        let (r, h) = (dice.between(1.0, 25.0), dice.between(1.0, 30.0));
+        let bodies = [
+            box_solid(at, at + Vec3::new(dice.between(1.0, 50.0), dice.between(1.0, 50.0), dice.between(1.0, 50.0))).unwrap(),
+            cylinder(at, axis, r, h).unwrap(),
+            solidcraft_kernel::build::sphere(at, r).unwrap(),
+            // A frustum, and a cone to a point.
+            solidcraft_kernel::build::revolve_about_axis(at, axis, &[[0.0, 0.0], [r, 0.0], [r * 0.4, h], [0.0, h]]).remove(0),
+            solidcraft_kernel::build::revolve_about_axis(at, axis, &[[0.0, 0.0], [r, 0.0], [0.0, h]]).remove(0),
+        ];
+        for (k, body) in bodies.iter().enumerate() {
+            for b in [body.clone(), through_step(body, "0.01")] {
+                let (measured, all) = edges_hold_to_their_measure(&b);
+                // Every edge of a box, cylinder or sphere (seams and poles too). A cone the
+                // kernel holds on a spline form is bounded by the form's patches, so the edges
+                // on it keep the stated tolerance.
+                let want = if k < 3 { all } else { 0 };
+                assert_eq!(measured, want, "round {round} body {k}: {measured} of {all} edges measured");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_seam_is_measured_against_its_one_face() {
+    // The boss read back at 0.01: its seam (and every edge) measured, as near as the walk.
+    let boss = cylinder(Vec3::new(57.0, 56.0, 18.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 12.0).unwrap();
+    let read = PartSolid::new(vec![through_step(&boss, "0.01")]).unwrap();
+    let m = &read.members[0];
+    let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
+    assert!(off.iter().all(|&(o, sure)| sure && o < crate::whole::EDGE_CHORD), "{off:?}");
+    // Its seam moved 0.004 out from the axis (the face meeting itself only to within that): held
+    // to 0.004 and the walk, not to 0.
+    use solidcraft_kernel::api::record::brep::Curve;
+    let mut record = boss.record().clone();
+    let mut seam = None;
+    for (i, e) in record.edges.iter_mut().enumerate() {
+        if e.uses.len() == 2
+            && e.uses[0].face == e.uses[1].face
+            && let Curve::Line { start, end } = &mut e.curve
+        {
+            for p in [start, end] {
+                let (dx, dy) = (p[0] - 57.0, p[1] - 56.0);
+                let k = (20.0 + 0.004) / dx.hypot(dy);
+                (p[0], p[1]) = (57.0 + dx * k, 56.0 + dy * k);
+            }
+            seam = Some(i);
+        }
+    }
+    let seam = seam.unwrap();
+    let moved = solidcraft_kernel::Body::from_record(record).unwrap();
+    let part = PartSolid::new(vec![moved]).unwrap();
+    let m = &part.members[0];
+    let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
+    let (o, sure) = off[seam];
+    assert!(sure && (0.004 - 1e-9..0.004 + crate::whole::EDGE_CHORD).contains(&o), "{o} {sure}");
 }
