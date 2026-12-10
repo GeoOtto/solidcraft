@@ -453,14 +453,17 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert_eq!(ids.len(), 6);
     for m in &all {
         assert_eq!(m.post, "haas-ngc");
-        assert!(m.table_axes.is_empty() && !m.tcpc && !m.dynamic_work_offset);
+        assert!(!m.tcpc && !m.dynamic_work_offset);
         assert!(!solidcraft_cam_kinematics::pivot_is_nominal(m), "{}: no rotary, nothing nominal", m.id);
-        assert_eq!(m.head_axes.len(), 3);
+        // On a vertical the head carries Z and the table X and Y (saddle Y on the base first).
+        assert_eq!(m.head_axes.iter().map(|a| a.address).collect::<String>(), "Z");
+        assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "YX");
+        assert!(m.head_axes.iter().chain(&m.table_axes).all(|a| a.kind == AxisKind::Linear));
         assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
         assert_eq!(m.proshop_resources.len(), 1);
     }
     let vf2 = vf_2ss();
-    let travel = |m: &Machine, a: char| m.head_axes.iter().find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
+    let travel = |m: &Machine, a: char| m.head_axes.iter().chain(&m.table_axes).find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
     assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);
     assert!((travel(&vf2, 'Y') + 406.4).abs() < 1e-9);
     assert!((travel(&vf2, 'Z') + 508.0).abs() < 1e-9);
