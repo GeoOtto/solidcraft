@@ -122,3 +122,13 @@ Defaults until he says otherwise (told 2026-12-10): every design with CAM, count
 ## Not in this plan
 
 Changing anything in Fusion. Reading `.f3d` files in Millmold. Templates (111 designs) and the Library project as jobs: the templates come over as bodies through the fixture library's own plan, not as jobs. SurfCAM, which has its own plan.
+
+## Vera's points (plan check, review 6272146389, 2026-12-10), each step's PR is held to them
+
+1. **Units at the API.** Fusion's API gives lengths in cm and angles in radians; expression text is in the document's unit. The exporter writes mm and says so; the reader keeps refusing a bundle without its unit. Step 1's proof includes an inch design with a known dimension (1.000 in reads as 25.4 mm in picks, heights, stock to leave, tool sizes and moves).
+2. **Moves from the neutral post follow the Locked rules (#248).** The frame is stated (model coordinates, or the setup WCS with its transform; 3+2 moves un-rotated into the model). Tip or centre is stated (Fusion posts the tip). Comp is stated: a control or wear comp op is a nominal path and comes over marked so. Cycles are expanded or canned as stated, with the arc plane. Feeds in mm/min with rpm and spindle direction. The `.cps` is written from scratch from Fusion's documented post API, never adapted from Autodesk's sample posts.
+3. **A locked op keeps the document's own tool.** Its moves were made with that stick-out, holder and length. The bundle carries the document tool's geometry for the part, holder and fixture checks; the library match is the link only, and a difference is a finding naming it. A library tool never silently replaces it.
+4. **Out-of-date toolpaths:** settings only, red, not compared (George's answer). The exporter checks each op's toolpath is valid before posting it, and never posts a stale op's moves.
+5. **Suppressed ops** come over suppressed and never post. Optional and protected marks are kept as shown attributes. Program numbers follow George's O-number rule; a Fusion number that differs is shown with a note.
+6. **Stock:** from the preceding setup = Conservative stock or a gap. A relative box comes over as the computed box with its rule as a note, never re-derived from Fusion's offsets.
+7. **Checks:** the hand-written round-trip set adds an inch design and a comp-in-control op. A locked op is part-checked against the bundle's tool geometry before it can post.
