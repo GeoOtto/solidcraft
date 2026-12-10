@@ -187,6 +187,28 @@ fn an_outside_contour_follows_the_loop_of_a_picked_edge_a_radius_away() {
     assert!(at_bottom >= 4, "{at_bottom}");
 }
 
+/// A contour picked by every edge of the outline reads the body's edges and its faces on that
+/// level once (Sam's timings, 2026-12-10), and still gives the one loop they make.
+#[test]
+fn a_contour_picked_by_all_four_bottom_edges_reads_one_loop() {
+    let (s, _) = plate();
+    let bottom = |f: fn(&Vec3) -> bool| edge_where(&s, f);
+    let picks = [
+        bottom(|p| p.z.abs() < 1e-9 && p.y.abs() < 1e-9),
+        bottom(|p| p.z.abs() < 1e-9 && (p.x - 60.0).abs() < 1e-9),
+        bottom(|p| p.z.abs() < 1e-9 && (p.y - 40.0).abs() < 1e-9),
+        bottom(|p| p.z.abs() < 1e-9 && p.x.abs() < 1e-9),
+    ];
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let (regions, used, z) = edge_loops(&st, &su.part_bodies, &frame, &picks).unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].outer.segs.len(), 4);
+    assert_eq!(used, ["Part"; 4]);
+    assert!(z.is_some_and(|z| z.abs() < 1e-9), "{z:?}");
+}
+
 #[test]
 fn measure_gives_heights_in_the_setup_wcs() {
     let (mut s, setup) = plate();

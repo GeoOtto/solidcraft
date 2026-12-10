@@ -275,10 +275,21 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
     let mut used = Vec::new();
+    // Each body's edges, and its faces on each level, are read once for all the picks: both read
+    // the whole body, and a contour round a part picks every edge of its outline (Sam's timings,
+    // 2026-12-10: a 2 x 1 in bar's contour took 1.0 s, all of it here).
+    let mut edges_of: Vec<(String, Vec<(Vec<u32>, Vec<Vec3>)>)> = Vec::new();
+    let mut faces_on: Vec<(String, f64, Vec<solidcraft_kernel_api::regions::PlanarFaceOn>)> = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
-        let all = b.body.edge_faces_and_points();
-        let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+        let at = match edges_of.iter().position(|(n, _)| *n == b.name) {
+            Some(i) => i,
+            None => {
+                edges_of.push((b.name.clone(), b.body.edge_faces_and_points()));
+                edges_of.len() - 1
+            }
+        };
+        let (faces, pts) = edges_of[at].1.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
         let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
         if hi - lo > 1e-6 {
             return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
@@ -291,7 +302,16 @@ fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String
         };
         let plane = frame.plane_at((lo + hi) / 2.0)?;
         level_z.get_or_insert((lo + hi) / 2.0);
-        let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+        let z = (lo + hi) / 2.0;
+        let on_at = match faces_on.iter().position(|(n, h, _)| *n == b.name && (*h - z).abs() <= 1e-9) {
+            Some(i) => i,
+            None => {
+                let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+                faces_on.push((b.name.clone(), z, on));
+                faces_on.len() - 1
+            }
+        };
+        let on = &faces_on[on_at].2;
         let local: Vec<Vec2> = pts
             .iter()
             .map(|p| {
