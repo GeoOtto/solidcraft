@@ -57,6 +57,8 @@ pub struct Planned {
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
+/// How many chord sags a smoothed pass rides above the heights followed.
+const LIFT_SAGS: f64 = 2.0;
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
     Move { kind, to, axis: AXIS, feed }
@@ -176,8 +178,16 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     // Where each pass's cutting moves start: smoothing never joins two passes, or a pass and its link.
     let mut pass_starts = Vec::new();
     let mut last: Option<[f64; 3]> = None;
-    for (f, held) in followed.into_iter().flatten() {
+    // With smoothing, each pass rides `lift` above the heights followed: the arc proof lowers the
+    // tool by its chords' sag and widens it as much, so a pass sitting exactly on the part would
+    // refuse nearly every arc. Twice the sag clears that on any slope up to 60 degrees; the fit
+    // then keeps the rest of the smoothing tolerance, so lift and fit together stay within it.
+    let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
+    for (mut f, held) in followed.into_iter().flatten() {
         stop.check()?;
+        for p in &mut f.points {
+            p[2] += lift;
+        }
         let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
         pass_starts.push(out.moves.len());
         link(part, stack, region, &mut out, last, first, link_z, s, stop)?;
@@ -201,7 +211,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
         // Each pass is a run of its own, fitted apart from the others on every core at once.
         let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), tolerance: s.tolerance, flag };
         let cancelled = || Stop::quiet(flag).check().is_err();
-        let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
+        let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
             .map_err(|e| match e {
                 solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
                 solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
