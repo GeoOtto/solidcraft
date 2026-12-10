@@ -180,7 +180,9 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let mut last: Option<[f64; 3]> = None;
     // With smoothing, each pass rides `lift` above the heights followed: the arc proof lowers the
     // tool by its chords' sag and widens it as much, so a pass sitting exactly on the part would
-    // refuse nearly every arc. Twice the sag clears that on any slope up to 60 degrees; the fit
+    // refuse nearly every arc. On a slope at angle a the widened, lowered tool reaches s(sin a +
+    // cos a) into the face along its normal and a raise h moves it out by h cos a, so h must be
+    // at least s(1 + tan a): twice the sag clears slopes up to 45 degrees (Verify Vera). The fit
     // then keeps the rest of the smoothing tolerance, so lift and fit together stay within it.
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
     for (mut f, held) in followed.into_iter().flatten() {
