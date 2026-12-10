@@ -1696,6 +1696,44 @@ fn an_overlap_is_within_the_erosion_exactly_up_to_its_depth() {
     }
 }
 
+/// A cut along y 20 at Z10 from outside the block (x −10) to x 50, with the flutes eroded by
+/// 0.6 (a skin is left in the columns beside the cut, as Conservative stock keeps it), then
+/// `after`; the stock is `height` tall.
+fn cut_then(after: Vec<Move>, height: f64) -> SimReport {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, height], tenon: None }, 0.5).unwrap();
+    let mut moves = vec![rapid([-10.0, 20.0, height + 40.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0])];
+    moves.extend(after);
+    let tp = path(moves);
+    crate::sim::simulate_eroded(&tp, &flat(10.0), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+}
+
+fn rapids_into_stock(r: &SimReport) -> Vec<usize> {
+    r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })).map(|e| e.move_index).collect()
+}
+
+#[test]
+fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_tool() {
+    // Verify Vera's rule (2026-12-10): 102936's floor retracts read as rapids into stock against
+    // the skin Conservative stock keeps beside a cut. The climb below the tool's top at the start
+    // is that pose's own envelope, which the cut checked.
+    // 1. A cut, then straight up: nothing.
+    let r = cut_then(vec![rapid([50.0, 20.0, 60.0])], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // 2. Material above the tool's top (it is 30 long, its top at 40 at the start; the stock is
+    // 60 tall): the column 40..60 is in it, 20 deep.
+    let r = cut_then(vec![rapid([50.0, 20.0, 80.0])], 60.0);
+    let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { part: ToolPart::Holder })).unwrap();
+    assert_eq!(e.move_index, 3);
+    assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
+    // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
+    // second (after a rapid) meets the skin.
+    let r = cut_then(vec![rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![4], "{:?}", r.events);
+    // 4. Moved 0.01 across while climbing: not straight up, checked whole.
+    let r = cut_then(vec![rapid([50.01, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![3], "{:?}", r.events);
+}
+
 /// A slot 10 deep along X at y 20, then a rapid back along it at `z`.
 fn back_along(model: StockModel, z: f64) -> SimReport {
     let opts = ProcessOptions { cell: Some(0.25), model, ..ProcessOptions::default() };
