@@ -978,11 +978,12 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     model::check_formulas(&op).map_err(|e| bad(cmd, e))?;
     let mut formula_findings = Vec::new();
     if !op.formulas.is_empty() {
-        let (worked, findings) = super::manufacture_formulas::reworked(&s.doc, &op);
-        op = worked;
-        formula_findings = findings;
+        let r = super::manufacture_formulas::reworked(&s.doc, &op);
+        op = if r.heights { super::manufacture_formulas::settle_heights(s, si, r.op)? } else { r.op };
+        formula_findings = r.findings;
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
+    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
@@ -1061,9 +1062,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     let formula_findings = if op.formulas.is_empty() {
         Vec::new()
     } else {
-        let (worked, findings) = super::manufacture_formulas::reworked(&s.doc, &op);
-        op = worked;
-        findings
+        let r = super::manufacture_formulas::reworked(&s.doc, &op);
+        op = if r.heights { super::manufacture_formulas::settle_heights(s, si, r.op)? } else { r.op };
+        r.findings
     };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;

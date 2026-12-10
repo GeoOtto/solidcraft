@@ -47,12 +47,21 @@ pub(crate) fn work_out(doc: &Document, tool: Option<&Tool>, text: &str, unit: Fo
     if value.is_finite() { Ok(value) } else { Err("it does not give a number".into()) }
 }
 
+/// What [`reworked`] gives: the operation, its formula warnings, and whether a formula set a
+/// height's offset (then its heights must be resolved again, [`settle_heights`]).
+pub(crate) struct Reworked {
+    pub(crate) op: Operation,
+    pub(crate) findings: Vec<SetupFinding>,
+    pub(crate) heights: bool,
+}
+
 /// The operation with its formulas worked out again, and the warnings for the formulas not used
 /// (each a `FormulaNotUsed` for this operation). Each formula is tried on its own: a refused one
 /// keeps its box's last number and does not stop the others.
-pub(crate) fn reworked(doc: &Document, op: &Operation) -> (Operation, Vec<SetupFinding>) {
+pub(crate) fn reworked(doc: &Document, op: &Operation) -> Reworked {
     let mut out = op.clone();
     let mut findings = Vec::new();
+    let mut heights = false;
     let not_used = |field: &str, why: String| SetupFinding::FormulaNotUsed { operation: op.id.clone(), field: field.to_string(), why };
     for field in mfg::model::drop_stale_formulas(&mut out) {
         findings.push(not_used(&field, "the operation no longer has that box, so the formula was dropped".into()));
@@ -71,11 +80,23 @@ pub(crate) fn reworked(doc: &Document, op: &Operation) -> (Operation, Vec<SetupF
             .and_then(|()| mfg::check_operation(&mut trial))
             .and_then(|()| tool.map_or(Ok(()), |t| mfg::check_operation_tool(&trial, t)));
         match checked {
-            Ok(()) => out = trial,
+            Ok(()) => {
+                heights |= f.field.starts_with("passes.height_refs.") && trial != out;
+                out = trial;
+            }
             Err(why) => findings.push(not_used(&f.field, format!("its answer was refused: {why}"))),
         }
     }
-    (out, findings)
+    Reworked { op: out, findings, heights }
+}
+
+/// `op` (of setup `si`) with its heights resolved again from its references, after a formula
+/// moved an offset: the absolute heights every strategy reads never stay behind. A height that
+/// can't be resolved keeps the last absolutes; Generate names it (`HeightUnresolved`) as before.
+pub(crate) fn settle_heights(s: &mut Session, si: usize, op: Operation) -> crate::Result<Operation> {
+    let st = s.world_state()?;
+    let (moved, _unresolved) = super::manufacture_heights::resolved_operation(&st, &s.doc.manufacture.setups[si], &op);
+    Ok(moved.unwrap_or(op))
 }
 
 fn short(s: &str) -> String {
@@ -109,13 +130,14 @@ pub(crate) fn rework_tool_users(s: &mut Session, tools: &[String]) -> Vec<String
             if op.formulas.is_empty() || !tools.contains(&op.tool) {
                 continue;
             }
-            let (new, findings) = reworked(&s.doc, op);
+            let r = reworked(&s.doc, op);
+            let new = if r.heights { settle_heights(s, si, r.op.clone()).unwrap_or(r.op) } else { r.op };
             let id = new.id.clone();
-            if new != *op {
+            if new != s.doc.manufacture.setups[si].operations[oi] {
                 manufacture(s).setups[si].operations[oi] = new;
                 changed.push(id.clone());
             }
-            set_findings(s, si, &id, findings);
+            set_findings(s, si, &id, r.findings);
         }
     }
     changed

@@ -185,3 +185,39 @@ fn a_new_operation_keeps_and_works_out_its_formulas() {
         .to_string();
     assert!(findings(&mut s).iter().any(|f| f["operation"] == json!(bad)));
 }
+
+#[test]
+fn a_formula_on_a_height_offset_moves_the_absolute_heights_with_it() {
+    let (mut s, op) = setup_with_op();
+    // Top on the model's top (the 20 mm box), bottom measured down from the top.
+    let r = |kind: &str, offset: f64| json!({"from": {"kind": kind}, "offset": offset});
+    let mut kind = face();
+    kind["passes"]["height_refs"] =
+        json!({"top": r("model_top", 0.0), "bottom": r("top", -1.0), "clearance": r("top", 10.0), "retract": r("top", 3.0)});
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    run(&mut s, "cam.operation.resolve_heights", json!({}));
+    let formulas = json!([{"field": "passes.height_refs.bottom.offset", "text": "-flute / 2", "unit": "mm"}]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": formulas}));
+    let p = op_json(&mut s)["kind"]["passes"].clone();
+    assert!((p["height_refs"]["bottom"]["offset"].as_f64().unwrap() + 11.0).abs() < 1e-9);
+    // The absolute bottom every strategy reads moved with it: 20 - 11.
+    let (top, bottom) = (p["top"].as_f64().unwrap(), p["bottom"].as_f64().unwrap());
+    assert!((bottom - (top - 11.0)).abs() < 1e-6, "top {top} bottom {bottom}");
+    // And again when the tool changes.
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill(30.0)]}));
+    let p = op_json(&mut s)["kind"]["passes"].clone();
+    assert!((p["bottom"].as_f64().unwrap() - (p["top"].as_f64().unwrap() - 15.0)).abs() < 1e-6, "{p}");
+}
+
+#[test]
+fn a_plain_number_typed_over_a_formula_wins_on_the_next_tool_change() {
+    let (mut s, op) = setup_with_op();
+    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": "flute - 2", "unit": "mm"}]}));
+    // The form saves a typed 3 mm as the number, with the formulas list less that box's.
+    let mut kind = op_json(&mut s)["kind"].clone();
+    kind["passes"]["stepdown"] = json!(3.0);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind, "formulas": []}));
+    assert!(op_json(&mut s).get("formulas").is_none());
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill(30.0)]}));
+    assert!((stepdown(&mut s) - 3.0).abs() < 1e-9, "the typed number stays");
+}
