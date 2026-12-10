@@ -1472,6 +1472,7 @@ mod tests {
             overall_length: 85.0,
             shaft_diameter: 6.0,
             neck_diameter: None,
+            shaft: Vec::new(),
             taper_angle: None,
             flutes: 2,
             thread_pitch: None,
@@ -1485,6 +1486,7 @@ mod tests {
             holder: None,
             presets: vec![],
             extra: Default::default(),
+            source: None,
         };
         let stack = Stack::of(&tool, 0.0).unwrap();
         let region = vec![vec![[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]];
