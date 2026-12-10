@@ -44,6 +44,7 @@ fn slot(y: f64, z: f64) -> Toolpath {
         work_plane: None,
         moves: vec![mv(MoveKind::Rapid, [5.0, y, 15.0]), mv(MoveKind::Linear, [5.0, y, z]), mv(MoveKind::Linear, [35.0, y, z]), mv(MoveKind::Rapid, [35.0, y, 15.0])],
         findings: Vec::new(),
+        control_profile: None,
     }
 }
 
