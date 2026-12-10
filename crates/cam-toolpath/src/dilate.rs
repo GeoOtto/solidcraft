@@ -511,7 +511,7 @@ mod tests {
                 // One shape in four is also held against the booleans' growth, area for area.
                 if shape % 4 == 0 && d < 4.0 {
                     let k = Solidcore;
-                    if let Ok(slow) = offset_regions(&k, &regions, d) {
+                    if let Ok(slow) = offset_by_booleans(&k, &regions, d, crate::Stop::NEVER) {
                         for (a, b, what) in [(&got, &slow, "more"), (&slow, &got, "less")] {
                             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
                             assert!(area(&extra) < 1e-6, "shape {shape} d {d}: {what} than the booleans by {} mm2", area(&extra));
