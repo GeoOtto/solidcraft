@@ -742,8 +742,9 @@ impl StockView<'_> {
         })
     }
 
-    /// No material is higher than this along the view's Z (the model's material grown by a cell,
-    /// so stock the model's grid only just misses is under it too), or `None` when none is left.
+    /// No material is higher than this along the view's Z (each column's material grown as its
+    /// view needs, see [`StockModel::Conservative`], so stock the model's grid only just misses
+    /// is under it too), or `None` when none is left.
     #[must_use]
     pub fn top(&self) -> Option<f64> {
         let up = self.to_stock.inverse();
@@ -760,7 +761,7 @@ impl StockView<'_> {
     }
 
     /// No material is higher than this along the view's Z through `(x, y)` of the view (the
-    /// model's material grown by a cell, as for [`StockView::top`]), or `None` when none is over
+    /// material grown as for [`StockView::top`]), or `None` when none is over
     /// that point. Too high is the safe side: a retract over it clears the stock.
     ///
     /// # Errors
@@ -803,10 +804,12 @@ impl StockView<'_> {
     }
 
     /// The material at height `z` of the view, as regions in the view's XY: a superset of the
-    /// model's material (every point of the model's material at that height is inside, the
-    /// material grown by one cell of the model's grid; then each sample square of `tol` touching
-    /// it is taken whole), as lines along the view's X and Y. Empty when no material is at that
-    /// height.
+    /// model's material (every point of the model's material at that height is inside: each
+    /// column's material grown as its view needs, see [`StockModel::Conservative`], then each
+    /// sample square of `tol` touching it taken whole), as lines along the view's X and Y. Empty
+    /// when no material is at that height. Read straight down the stock's Z, a section shows at most
+    /// [`conservative_skin`] more than a Conservative stock's real material across, plus a sample
+    /// square's reach (√2·`tol`, 2·`tol` in a view turned about Z), and nothing more along Z.
     ///
     /// # Errors
     /// [`SimError::Option`] for a `tol` or `z` that is not a finite number above zero, and

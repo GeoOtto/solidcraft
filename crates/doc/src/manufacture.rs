@@ -169,6 +169,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.material_text = None;
             dropped.push(format!("setup {:?}: material text cleared", setup.name));
         }
+        if let Some(why) = setup.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+            setup.offset_place = None;
+            dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -205,6 +209,14 @@ fn windows_device(name: &str) -> bool {
         stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
     };
     ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
+}
+
+/// Checks a setup's work offset place on the machine (`None` is fine: not known).
+pub fn check_offset_place(place: Option<&model::OffsetPlace>) -> Result<(), Refusal> {
+    match place.and_then(model::OffsetPlace::problem) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -845,6 +857,40 @@ pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refu
     Ok(())
 }
 
+/// Checks where a rebuilt operation came from: texts within their caps, and `original` a name.
+/// Whether `original` is still in the setup is not checked here: the programmer deletes it once
+/// happy, and an operation it names that is gone is simply no longer compared with.
+pub fn check_imported(i: &solidcraft_cam_model::ImportedFrom) -> Result<(), Refusal> {
+    use solidcraft_cam_model::ImportedFrom;
+    if i.source.chars().count() > ImportedFrom::MAX_TEXT_CHARS {
+        return Err(format!("`imported.source` must be at most {} characters", ImportedFrom::MAX_TEXT_CHARS));
+    }
+    if let Some(o) = &i.original
+        && !name_is_valid(o)
+    {
+        return Err(format!("`imported.original` must name an operation (at most {MAX_NAME_CHARS} characters)"));
+    }
+    if i.gaps.len() > ImportedFrom::MAX_GAPS || i.gaps.iter().any(|g| g.trim().is_empty() || g.chars().count() > ImportedFrom::MAX_TEXT_CHARS) {
+        return Err(format!(
+            "`imported.gaps` holds at most {} lines, each set and at most {} characters",
+            ImportedFrom::MAX_GAPS,
+            ImportedFrom::MAX_TEXT_CHARS
+        ));
+    }
+    if let Some(c) = &i.compared {
+        sha256_hex("imported.compared.key", &c.key)?;
+        if !(c.cell.is_finite() && c.cell > 0.0 && c.cell <= MAX_LENGTH) {
+            return Err("`imported.compared.cell` must be a grid size above 0".into());
+        }
+        non_negative_length("imported.compared.deeper", c.deeper)?;
+        non_negative_length("imported.compared.leaves", c.leaves)?;
+        for at in [&c.deeper_at, &c.leaves_at].into_iter().flatten() {
+            point("imported.compared", at)?;
+        }
+    }
+    Ok(())
+}
+
 /// Under the control's comp an imported toolpath is a nominal path, and the control must be told
 /// which side: `Outside` or `Inside`, and none under computer comp.
 fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_cam_model::Compensation) -> Result<(), Refusal> {
@@ -984,6 +1030,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
         check_manual_op(op)?;
     }
     check_edits(&op.edits)?;
+    if let Some(i) = &op.imported {
+        check_imported(i)?;
+    }
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
         | OperationKind::Positional { strategy: Strategy::Locked(l), .. }
@@ -2128,5 +2177,27 @@ mod tests {
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
         assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_loaded_offset_place_past_the_limit_is_cleared_and_a_good_one_kept() {
+        let setup = |at: f64| {
+            serde_json::json!({"id": "s", "name": "OP50", "op_number": null, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "offset_place": {"at": [at, -200.0, -450.0], "from": {"kind": "typed"}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []})
+        };
+        let mut m: Manufacture = match serde_json::from_value(serde_json::json!({"setups": [setup(-400.0), setup(1.0e9)]})) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(m.setups[0].offset_place.as_ref().map(|p| p.at), Some([-400.0, -200.0, -450.0]));
+        assert_eq!(m.setups[1].offset_place, None);
+        assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
+        let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
+        assert!(check_offset_place(Some(&far)).is_err());
     }
 }

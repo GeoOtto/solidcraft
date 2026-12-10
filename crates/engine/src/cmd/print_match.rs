@@ -48,6 +48,12 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
          angles, positions}, left_out",
     )];
 
+/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// reads a few millionths of a millimetre either side once converted.
+/// How a matched size's note starts when a hole position fits too (print.features keys on it).
+pub(crate) const ALSO_POSITION: &str = "also a hole position";
+
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
@@ -75,7 +81,7 @@ const ACROSS: f64 = 1e-6;
 const SAME_MM: f64 = 1e-6;
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 
 /// A size of the model.
 #[derive(Clone)]
@@ -99,7 +105,7 @@ fn cosine(a: [f64; 3], b: [f64; 3]) -> f64 {
     affine::distance_along([0.0; 3], b, a)
 }
 
-fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "print.match";
     let params: PrintMatchParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.callouts.len() > MAX_CALLOUTS {
@@ -530,7 +536,7 @@ fn major_mm(thread: &str) -> Option<f64> {
 }
 
 /// The unit one callout is in: the print's, unless its own words name the other ("Ø5.0 MM").
-fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
+pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
     let words: Vec<String> = c
         .lines
         .iter()
@@ -660,7 +666,7 @@ fn match_one(
     for s in sizes {
         let Some(rank) = kinds.iter().position(|k| *k == s.what) else { continue };
         let off = s.size - value;
-        let within = s.size >= limits[0] - 1e-9 && s.size <= limits[1] + 1e-9;
+        let within = s.size >= limits[0] - LIMIT_SLACK_MM && s.size <= limits[1] + LIMIT_SLACK_MM;
         if !within && off.abs() > NEAR_WIDTHS * width {
             continue;
         }
@@ -690,8 +696,11 @@ fn match_one(
                     cand.within = false;
                 }
             }
-            if let (Some(depth), Some(have), false) = (c.depth, s.depth, c.thru) {
-                let want = depth * callout_scale(c, scale);
+            // A callout that names its own unit ("Ø6.0 MM X .315 DEEP" on an inch print) may mix
+            // units, so its depth's unit is not known: no depth note rather than a wrong one.
+            let own_unit = callout_scale(c, scale) != scale;
+            if let (Some(depth), Some(have), false, false) = (c.depth, s.depth, c.thru, own_unit) {
+                let want = depth * scale;
                 if (have - want).abs() > width.max(0.0005 * MM_PER_INCH) {
                     row.notes.push(format!("depth on the print {want:.4} mm, the model's {have:.4} mm"));
                 }
@@ -751,7 +760,7 @@ fn match_one(
         && !found.first().is_some_and(|(_, f)| POSITIONS.contains(&f.what.as_str()))
         && let Some(other) = found.iter().skip(1).find(|(_, c)| c.within && POSITIONS.contains(&c.what.as_str()))
     {
-        row.notes.push(format!("also a hole position ({}) within the limits", other.1.what));
+        row.notes.push(format!("{ALSO_POSITION} ({}) within the limits", other.1.what));
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
     row

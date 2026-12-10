@@ -152,12 +152,13 @@ fn hole_positions_ordinates_and_bolt_circles_are_measured() {
 
     let r = row(&reply, 2);
     assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
-    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named.
+    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named
+    // (print.features keys on this note's start).
     let r = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "dimension", "value": 0.787, "places": 3}]}));
     let r = row(&r, 1);
     assert_eq!(r["status"], "matched", "{r}");
     assert_eq!(r["candidates"][0]["what"], "distance");
-    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("hole position")))), "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a hole position (")))), "{r}");
 
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");
@@ -200,7 +201,7 @@ fn whole_numbers_and_a_callouts_own_unit() {
         {"number": 1, "kind": "dimension", "value": 2.0, "places": 0},
         {"number": 2, "kind": "tolerance_note", "defaults": [{"places": 0, "fractional": true, "tolerance": 0.015625}, {"places": 3, "tolerance": 0.005}]},
         // "Ø6.0 MM X .315 DEEP" on an inch print.
-        {"number": 3, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "lines": ["\u{00D8}6.0 MM"]},
+        {"number": 3, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "depth": 0.315, "lines": ["\u{00D8}6.0 MM X .315 DEEP"]},
     ]);
     let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
     let r = row(&reply, 1);
@@ -210,4 +211,122 @@ fn whole_numbers_and_a_callouts_own_unit() {
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");
     assert!((r["value_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{r}");
+    // The depth's unit is not known when the callout mixes units: no depth note rather than a wrong one.
+    let notes = r["notes"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(!notes.iter().any(|n| n.contains("depth")), "{r}");
+}
+
+#[test]
+fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        // Title block and border text are not rows.
+        {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+        {"number": 2, "page": 1, "kind": "dimension", "place": "border", "value": 4.0, "lines": ["4"]},
+        // "2X Ø.394 THRU" in the upper left of a 432 x 279 mm sheet.
+        {"number": 3, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true,
+         "lines": ["2X \u{00D8}.394 THRU"], "box_mm": [[43.2, 223.2], [86.4, 251.1]]},
+        // A zero ordinate and a hole tag are not rows.
+        {"number": 4, "page": 1, "kind": "dimension", "value": 0.0, "places": 0, "lines": ["0"]},
+        {"number": 5, "page": 1, "kind": "note", "lines": ["A1"]},
+        // "1.575 +.001/-.000": 40.005 mm is outside.
+        {"number": 6, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+        // "Ø6.0 MM" on an inch print is written in inches.
+        {"number": 7, "page": 1, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "lines": ["\u{00D8}6.0 MM"]},
+        {"number": 8, "page": 1, "kind": "note", "lines": ["BREAK ALL EDGES"]},
+        {"number": 9, "page": 1, "kind": "dimension", "value": 5.0, "places": 2, "lines": ["5.00"]},
+        // Sheet text that is not a balloon: a revision table's letters and date, a view label and
+        // its arrow's letter, a stacked tolerance's leftover piece.
+        {"number": 10, "page": 1, "kind": "note", "lines": ["A+ B+"]},
+        {"number": 11, "page": 1, "kind": "note", "lines": ["12/04/23"]},
+        {"number": 12, "page": 1, "kind": "note", "lines": ["SECTION A-A"]},
+        {"number": 13, "page": 1, "kind": "note", "lines": ["A"]},
+        {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
+        // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
+        {"number": 15, "page": 1, "kind": "dimension", "value": 0.7874016, "places": 7, "deviations": [0.001, 0.0], "lines": [".7874016 +.001 -.000"]},
+        // ".236" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
+        {"number": 16, "page": 1, "kind": "dimension", "value": 0.236, "places": 3, "lines": [".236"]},
+        {"number": 17, "page": 1, "kind": "chamfer", "count": 4, "value": 0.125, "degrees": 45.0, "lines": ["4X 1/8\" X 45\u{00B0}"]},
+        // ".394" is a 10 mm hole and also the side hole's 10 mm from the bottom: nothing says
+        // diameter, so it stays a length and a person picks. Spaces in brackets are tidied.
+        {"number": 18, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394 [ 10.0 ]"]},
+    ]);
+    let reply = run(
+        &mut s,
+        "print.features",
+        json!({
+            "callouts": callouts,
+            "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}, {"number": 2, "width_mm": 279.0, "height_mm": 216.0, "scan": true}],
+            "part": {"number": "2-99999", "revision": "B"},
+            "print": {"file": "2-99999_Rev_B.pdf"},
+            "units": "in",
+        }),
+    );
+    assert_eq!(reply["file_name"], "2-99999_REVB.features.json", "{reply}");
+    let list = &reply["list"];
+    assert_eq!(list["format"], "solidcraft-feature-list");
+    assert_eq!(list["units"], "in");
+    assert_eq!(list["print"]["pages"], 2);
+    let rows = list["features"].as_array().unwrap();
+    let texts: Vec<&str> = rows.iter().map(|r| r["nominal_text"].as_str().unwrap()).collect();
+    assert_eq!(
+        texts,
+        [
+            "2X \u{00D8}.394 THRU",
+            "1.5752 +.0001 -.0000",
+            "\u{00D8}6.0 MM",
+            "BREAK ALL EDGES",
+            "5.00",
+            ".7874016 +.001 -.000",
+            ".236",
+            "4X 1/8\" X 45\u{00B0}",
+            ".394 [10.0]"
+        ],
+        "{reply}"
+    );
+    let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(
+        (rows[7]["kind"].as_str(), rows[7]["angle"].as_f64(), rows[7]["count"].as_u64()),
+        (Some("chamfer"), Some(45.0), Some(4)),
+        "{}",
+        rows[7]
+    );
+    assert_eq!(rows[6]["kind"], "diameter", "{}", rows[6]);
+    assert_eq!((rows[8]["kind"].as_str(), rows[8]["status"].as_str()), (Some("linear"), Some("needs_review")), "{}", rows[8]);
+    assert_eq!(rows[1]["kind"], "linear", "a width stays linear");
+    assert_eq!(rows[5]["in_tolerance"], true, "{}", rows[5]);
+
+    let hole = &rows[0];
+    assert_eq!(hole["kind"], "diameter");
+    assert_eq!(hole["count"], 2);
+    assert_eq!(hole["status"], "confirmed");
+    assert_eq!(hole["in_tolerance"], true);
+    assert_eq!(hole["default_applied"], true, "{hole}");
+    assert_eq!((hole["default_upper"].as_f64(), hole["default_lower"].as_f64()), (Some(0.005), Some(-0.005)), "{hole}");
+    assert!(hole["upper"].is_null(), "{hole}");
+    assert!((hole["model_value"].as_f64().unwrap() - 10.0 / 25.4).abs() < 1e-5, "{hole}");
+    assert_eq!(hole["print"]["box"], json!([0.1, 0.1, 0.2, 0.2]), "{hole}");
+    assert_eq!(hole["accepted_by_person"], false);
+
+    let outside = &rows[1];
+    assert_eq!(outside["status"], "needs_review", "{outside}");
+    assert_eq!(outside["in_tolerance"], false);
+    assert_eq!(outside["upper"], 0.0001);
+    assert_eq!(outside["lower"], 0.0);
+    assert_eq!(outside["default_applied"], false);
+    assert!(outside.get("default_upper").is_none(), "{outside}");
+
+    let metric = &rows[2];
+    assert!((metric["nominal"].as_f64().unwrap() - 6.0 / 25.4).abs() < 1e-6, "{metric}");
+    assert_eq!(metric["status"], "confirmed", "{metric}");
+
+    assert_eq!(rows[3]["kind"], "note");
+    assert_eq!(rows[4]["status"], "unmatched");
+    assert_eq!(reply["unmatched"], 1);
+    assert!(reply["needs_review"].as_u64().is_some_and(|n| n >= 1), "{reply}");
+    let warnings = list["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("page 2 "))), "{list}");
+
+    assert!(s.execute("print.features", &json!({"callouts": [], "part": {"number": " "}, "print": {"file": "x.pdf"}})).is_err());
 }

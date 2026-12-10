@@ -185,9 +185,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     let mut unchecked = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
+    // Not checked at all and checked only in part stay apart: under the go-through rule these
+    // lines are all that stands between the programmer and a gouge, so neither may soften.
     for (op, why) in check.unchecked {
         if seen.insert((op.clone(), why.clone())) {
             unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+        }
+    }
+    for (op, why) in check.partly {
+        if seen.insert((op.clone(), why.clone())) {
+            unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }
     }
     if check.cancelled {
@@ -433,7 +440,25 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::LockedHolderUnproved { reason } => {
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
-                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
+                FindingKind::ImportGap { text } => format!("{op} was rebuilt from an imported job without this: {text}"),
+                FindingKind::ImportNotCompared => {
+                    format!("{op} was rebuilt from an imported job and is not yet compared with its original toolpath")
+                }
+                FindingKind::ImportOriginalActive { original } => {
+                    format!("{op} and its original imported toolpath {original} are both on, so both would cut")
+                }
+                FindingKind::ImportCutsDeeper { by, at_least, .. } => {
+                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                }
+                FindingKind::ImportLeavesMore { by, at_least, .. } => {
+                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                }
+                FindingKind::ImportCompareCoarse { cell } => {
+                    format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
+                }
+                FindingKind::NotMade { why, lengths } => {
+                    format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {
@@ -480,6 +505,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
+/// A length for a sheet line, in the design's units.
+fn length_in(mm: f64, units: DisplayUnits) -> String {
+    match units {
+        DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
+        DisplayUnits::Millimetres => format!("{mm:.3} mm"),
+    }
+}
+
 pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
     let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
     Some(if why.is_empty() {
@@ -683,8 +716,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
-    let (post_left_out, post_notes) = post_warning_lines(&setup, &programs);
+    let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
     left_out.extend(post_left_out);
+    // The programs read back and run on the machine: a rotary past its travel or a program wider
+    // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
+    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
+    post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
     let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
@@ -693,6 +730,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
+    unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
@@ -702,7 +740,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);

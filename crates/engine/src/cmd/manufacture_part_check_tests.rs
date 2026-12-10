@@ -171,7 +171,7 @@ fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     // Still checked against the plate, and the lost body named.
     let check = coarse(&s, &setup, &paths, &never);
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "{check:?}");
-    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
     // With no part body left, nothing reads as clear.
     run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
     let check = coarse(&s, &setup, &paths, &never);
@@ -214,7 +214,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
-    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
 }
 

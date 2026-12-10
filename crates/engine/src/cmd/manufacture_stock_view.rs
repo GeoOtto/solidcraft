@@ -243,9 +243,9 @@ pub(crate) fn gather<'a>(
                 continue;
             };
             // An operation nothing could be made for has an empty toolpath saying why
-            // (`FindingKind::NotGenerated`): it cuts nothing, so it is named like one with none.
+            // (`FindingKind::NotMade`): it cuts nothing, so it is named like one with none.
             let made = toolpath_of(s, st, &o.id).ok().filter(|(t, _, _)| {
-                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotGenerated { .. }))
+                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. }))
             });
             match made {
                 Some((t, _, _)) => runs.push((t, tool)),

@@ -591,7 +591,16 @@ fn a_stop_reaches_every_core_while_their_pieces_run() {
     // watch), and each piece is one long pose search: the stop still ends them all at once.
     use solidcraft_cam_par::with_threads;
     let opts = PartCheckOptions { resolution: 0.002, ..PartCheckOptions::default() };
-    let tp = wall_pass(-5.0);
+    // Ten passes along the wall, so the whole check is far more work than any delay between
+    // the stop and the pieces seeing it (one pass alone failed now and then under load, Vera
+    // 2026-12-10: 9 486 cells searched after the stop against 84 194 for the whole check).
+    let mut moves = vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0])];
+    for _ in 0..5 {
+        moves.push(line([60.0, -5.0, 10.0]));
+        moves.push(line([-10.0, -5.0, 10.0]));
+    }
+    moves.push(rapid([-10.0, -5.0, 30.0]));
+    let tp = path(moves);
     let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let stopped = with_threads(4, || {
@@ -1141,6 +1150,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         fixture_bodies: Vec::new(),
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),

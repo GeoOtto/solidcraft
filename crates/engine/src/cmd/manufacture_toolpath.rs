@@ -115,11 +115,13 @@ pub(crate) fn locate<'a>(
     };
     let what = if kind == RefKind::Face { "face" } else { "edge" };
     if let Some(body) = body {
-        let b = st.body(body).ok_or_else(|| format!("`{reference}`: no body named {body:?}"))?;
+        let b = st.body(body).ok_or_else(|| format!("`{reference}`: body {body:?} is no longer in the design"))?;
         if b.body.is_mesh() {
             return Err(format!("`{reference}`: body {body:?} is a mesh, which has no exact faces to machine"));
         }
-        return index_on(b).map(|i| (b, i)).ok_or_else(|| format!("`{reference}`: body {body:?} has no {what} named {name:?}"));
+        return index_on(b).map(|i| (b, i)).ok_or_else(|| {
+            format!("`{reference}`: that {what} ({name}) is no longer on body {body:?}; the model changed since it was picked, so pick it again")
+        });
     }
     let mut found = None;
     for b in bodies.iter().filter_map(|n| st.body(n)) {
@@ -136,7 +138,7 @@ pub(crate) fn locate<'a>(
             found = Some((b, i));
         }
     }
-    found.ok_or_else(|| format!("no part body of the setup has a {what} named {name:?}"))
+    found.ok_or_else(|| format!("no part body of the setup has that {what} ({name}); the model changed since it was picked, so pick it again"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -277,16 +279,16 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// axis, above a wall) stands for the sharp edge the chamfer replaced: its loop is the wall's
 /// outline, read from a section of the part at the edge's height, and the height is the chamfer
 /// face's top.
-struct EdgeLoops {
+pub(crate) struct EdgeLoops {
     /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
     /// (the flat face's, or the top of the modelled chamfer the edge is under).
-    loops: Vec<(Region2, bool, f64)>,
+    pub(crate) loops: Vec<(Region2, bool, f64)>,
     /// The bodies they came from.
     used: Vec<String>,
     /// The height of the first edge, or of the top of the first modelled chamfer.
     top: Option<f64>,
     /// Edges whose loop could not be closed, said as findings (where, in words).
-    findings: Vec<Finding>,
+    pub(crate) findings: Vec<Finding>,
     /// Modelled chamfers the picks stand on: where, and the face's angle from the tool axis
     /// (radians), to check against the tool.
     chamfers: Vec<([f64; 3], f64)>,
@@ -317,7 +319,7 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
     chamfer.filter(|_| wall)
 }
 
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut found = EdgeLoops { loops: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     for reference in edges {
@@ -697,7 +699,11 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     Ok(out)
 }
 
-/// The geometry `strategy` cuts, in `frame`, and the bodies it was read from.
+/// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
+/// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
+/// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
+/// picked gives no geometry, and the strategy names that. An error is left only for what is
+/// read as one piece (a contour's joined edges) or can't be checked at all.
 fn geometry(
     st: &ModelState,
     setup: &Setup,
@@ -708,22 +714,35 @@ fn geometry(
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
     let mut findings = Vec::new();
+    let mut left = Vec::new();
     let mut g = Geometry::default();
+    // The readers name the pick by its stored reference; the shop reads "this pick" (the view
+    // shows which).
+    let mut leave_out = |reference: &str, why: String| {
+        let why = why.replace(&format!("`{reference}`"), "this pick");
+        let why = match why.strip_prefix("this pick") {
+            Some(rest) => format!("This pick{rest}"),
+            None => why,
+        };
+        left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
+    };
     match strategy {
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
-            if faces.is_empty() {
-                return Err("pick the pocket's floor faces".into());
-            }
             for reference in faces {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.regions.extend(floor(frame, b, i, reference)?);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((regions, body)) => {
+                        g.regions.extend(regions);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
+            // Nothing picked gives no geometry, and the strategy names that.
             if edges.is_empty() {
-                return Err("pick the edges to follow".into());
+                return Ok((g, used, findings));
             }
             let found = edge_loops(st, bodies, frame, edges)?;
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
@@ -770,65 +789,73 @@ fn geometry(
             }
         }
         Strategy::Slot { edges, .. } => {
-            if edges.is_empty() {
-                return Err("pick the edges along the slot's centre".into());
-            }
             for reference in edges {
-                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
-                g.paths.push(vec![straight_edge(frame, b, index, reference)?]);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((straight_edge(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((seg, body)) => {
+                        g.paths.push(vec![seg]);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Drill { holes, chamfer, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
             for reference in holes {
-                let (h, _, body) = drill_hole(st, bodies, frame, reference, chamfer.is_some())?;
-                g.holes.push(h);
-                used.push(body);
+                match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
+                    Ok((h, _, body)) => {
+                        g.holes.push(h);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::ThreadMill { holes, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
             // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
             // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                let (h, diameter, body) = drill_hole(st, bodies, frame, reference, false)?;
-                g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
-                used.push(body);
+                match drill_hole(st, bodies, frame, reference, false) {
+                    Ok((h, diameter, body)) => {
+                        g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Bore { holes, internal, .. } => {
-            if holes.is_empty() {
-                return Err("pick the round walls to bore".into());
-            }
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.bores.push(bore_hole(frame, b, i, reference, *internal)?);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face)
+                    .and_then(|(b, i)| Ok((bore_hole(frame, b, i, reference, *internal)?, b.name.clone())))
+                {
+                    Ok((h, body)) => {
+                        g.bores.push(h);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Trace { curves, .. } => {
-            if curves.is_empty() {
-                return Err("pick the edges to trace".into());
-            }
             for reference in curves {
-                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
-                g.paths.push(vec![level_edge(frame, b, index, reference)?]);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((level_edge(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((seg, body)) => {
+                        g.paths.push(vec![seg]);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Probe(p) => {
-            if p.target.is_empty() {
-                return Err("pick the faces to probe".into());
-            }
             for reference in &p.target {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.probe_targets.push(ProbeTarget { name: reference.clone(), feature: probe_target(frame, b, i, reference)? });
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((probe_target(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((feature, body)) => {
+                        g.probe_targets.push(ProbeTarget { name: reference.clone(), feature });
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
@@ -847,6 +874,24 @@ fn geometry(
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
     }
+    // A pick left out has no place of its own: it is shown where the operation's geometry
+    // starts, else at the frame's zero.
+    use solidcraft_math::prelude::*;
+    let start = g
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| g.holes.first().map(|h| h.at))
+        .or_else(|| g.bores.first().map(|h| h.at))
+        .or_else(|| g.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map(|p| [p.x, p.y, g.top.or_else(|| g.holes.first().map(|h| h.top)).unwrap_or(0.0)]);
+    if let Some(at) = start {
+        for f in &mut left {
+            f.at = at;
+        }
+    }
+    findings.extend(left);
     Ok((g, used, findings))
 }
 
@@ -1134,8 +1179,19 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
             serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
         }
     }
-    // A scribe reads imported curves (and where earlier setups leave the stock).
+    // An imported toolpath also depends on its stored moves being there (their content is named by
+    // the operation's checksum).
+    if let Some(l) = solidcraft_doc::manufacture_locked::locked_of(&op.kind) {
+        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
+    }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // A rebuilt operation's kept compare names its original and the original's tool, so its
+    // findings change with them.
+    if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
+        let original = setup.operations.iter().find(|o| o.id == id);
+        serde_json::to_string(&original).ok()?.hash(&mut h);
+        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -1275,7 +1331,7 @@ fn stock_before(
                 // Generate never refuses: one it could not make is an empty toolpath saying why,
                 // and it is skipped the same way.
                 Ok((t, _, _)) => match t.findings.iter().find_map(|f| match &f.kind {
-                    FindingKind::NotGenerated { why } => Some(why.clone()),
+                    FindingKind::NotMade { why, .. } => Some(why.clone()),
                     _ => None,
                 }) {
                     Some(why) => skipped.push((o.name.clone(), why)),
@@ -1427,7 +1483,7 @@ pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>
 /// the background): it changes whenever any of the setup's operations gets a different current
 /// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
 /// any of them has no current toolpath (not generated yet, or out of date). One that nothing could
-/// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
+/// be made for has one, empty, with its [`FindingKind::NotMade`]. Each call checks the
 /// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
 /// frame.
 ///
@@ -1509,7 +1565,44 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
+
+/// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
+/// its kept compare with the original found when that compare is of this toolpath, original, tool
+/// and stock, else "not yet compared". The setup and operation are in the toolpath's key, so they
+/// are kept with it.
+fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, original_tool: Option<&Tool>, toolpath: &mut Toolpath) {
+    let Some(i) = &op.imported else { return };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
+    let now = tool.zip(original_tool).and_then(|(t, ot)| super::manufacture_import_compare::key(setup, op, t, ot, toolpath));
+    match (&i.compared, now) {
+        (Some(c), Some(k)) if c.key == k => toolpath.findings.extend(super::manufacture_import_compare::findings(c)),
+        _ => toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared }),
+    }
+}
+
+/// `toolpath` with a [`FindingKind::ImportOriginalActive`] added when its operation was rebuilt from
+/// an imported job and it and the original imported toolpath kept beside it are both on (both
+/// would cut). Asked every time a toolpath is handed out, because suppressing the original changes
+/// no key of this operation.
+fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some((setup, op)) = mfg.find_operation(op_id).and_then(|(si, oi)| mfg.setups.get(si).and_then(|su| Some((su, su.operations.get(oi)?))))
+    else {
+        return toolpath;
+    };
+    let original = op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    match original {
+        Some(o) if !op.suppressed && !o.suppressed => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
+            Arc::new(held)
+        }
+        _ => toolpath,
+    }
 }
 
 /// A strategy's refusal of heights it can't cut between, in the words on the operation's form
@@ -1539,7 +1632,7 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 
 /// [`toolpath_with`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
-/// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
+/// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
 /// other until what it depends on changes. Only an operation that isn't in the program, or a
 /// stop ([`STOPPED`], never kept), is an error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
@@ -1597,10 +1690,11 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`). A Manual NC entry
     // takes no edits (`doc::manufacture` refuses them): it has no tool, so it skips them here.
-    let toolpath = match (tool, &frame) {
+    let mut toolpath = match (tool, &frame) {
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
+    import_findings(setup, op, tool, super::manufacture_import_compare::original_tool(mfg, setup, op), &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -1666,14 +1760,17 @@ fn strategy_toolpath(
     let op_id = op.id.as_str();
     // Only a Manual NC entry comes without its tool (`made_toolpath`).
     let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
+    // An imported toolpath is read from the design, never made: its findings are red warnings
+    // (not checked, model changed, moves missing, holder unproved) that post with it.
+    if let Some(tool) = tool
+        && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
+    {
+        return Ok((Arc::new(t), Vec::new(), None));
+    }
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    // Its moves are stored in the design, never made; reading them comes with the job import.
-    if matches!(strategy, Strategy::Locked(_)) {
-        return Err("imported toolpaths can't be shown in this version yet".into());
-    }
     // The strategy's toolpath: kept when only the hand edits changed, else made again.
     let kept_raw = {
         let kept = store();
@@ -1760,7 +1857,7 @@ fn strategy_toolpath(
 }
 
 /// The toolpath of an operation nothing could be made for: no moves, and one
-/// [`FindingKind::NotGenerated`] at the zero of its frame saying `why`.
+/// [`FindingKind::NotMade`] at the zero of its frame saying `why`.
 fn not_generated(op: &Operation, why: String) -> Toolpath {
     let work_plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
@@ -1773,7 +1870,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         coolant: op.coolant,
         work_plane,
         moves: Vec::new(),
-        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why, lengths: Vec::new() } }],
         control_profile: None,
     }
 }

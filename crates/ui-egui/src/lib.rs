@@ -193,6 +193,7 @@ pub mod manufacture_feeds;
 mod manufacture_fixture_library;
 mod manufacture_fixture_view;
 mod manufacture_generate;
+pub mod manufacture_inspect;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
@@ -3681,6 +3682,10 @@ impl SolveApp {
             key_tips::toggle();
             return;
         }
+        if manufacture_inspect::handles(id) {
+            manufacture_inspect::start(self, id);
+            return;
+        }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import" | "cam.fixtures.library")
             || manufacture_window::operation_type(id).is_some()
         {
@@ -4506,6 +4511,7 @@ impl SolveApp {
         if let Some(d) = &self.dialog {
             v.extend(d.highlighted(&self.session));
         }
+        v.extend(manufacture_inspect::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
@@ -5952,6 +5958,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_inspect::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());

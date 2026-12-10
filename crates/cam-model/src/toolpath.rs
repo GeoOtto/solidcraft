@@ -130,6 +130,27 @@ pub enum FindingKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lengths: Vec<f64>,
     },
+    /// The whole operation cut nothing: whatever stopped its strategy (a value it can't use,
+    /// nothing picked, a tool that can't do it, a piece not built yet...) became this finding on
+    /// an empty toolpath instead of a refusal (George's go-through rule, 2026-12-08). `why` is one
+    /// plain sentence for the machinist, written like a [`FindingKind::Note`]'s: each length is in
+    /// `lengths` (mm) and read where `why` holds `{}`; read it with [`note_text`]. `at` is the
+    /// first point of the picked geometry, or the frame's origin. Work not done ranks red, never
+    /// as a plain `Note` (Verify Vera on #324): Post holds it. The one kind for an operation that
+    /// cuts nothing, whatever stopped it (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet); files saved with the older `not_generated` read as this.
+    #[serde(alias = "not_generated")]
+    NotMade {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// One of the operation's picks (a face, edge or hole it names) could not be read, so it was
+    /// left out and the rest was cut (George's go-through rule, 2026-12-08). `pick` is the
+    /// reference as the operation stores it; `why` one plain sentence saying what is wrong with
+    /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
+    /// red (Verify Vera on #283): Post holds it.
+    PickLeftOut { pick: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -169,29 +190,55 @@ pub enum FindingKind {
     ZeroPicksMoved { by: f64, why: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
-    /// fixtures changed since. Post holds it.
+    /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
+    /// the responsibility).
     LockedNotChecked,
     /// The imported model `import` changed after the locked toolpath was imported (its stored
-    /// file's hash differs): the moves were made for another model. Post holds it.
+    /// file's hash differs): the moves were made for another model. Shown red; it still posts.
     LockedModelChanged { import: String },
     /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
-    /// or bounds; the operation has no moves. Post holds it.
+    /// or bounds; the operation has no moves, so it posts nothing. Shown red.
     LockedMovesMissing,
     /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
-    /// Post holds it.
+    /// Shown red; it still posts.
     LockedHolderUnproved { reason: String },
     /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
     /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
     /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
-    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
-    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
-    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
-    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
-    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
-    NotGenerated { why: String },
+    /// A rebuilt operation's line of what did not carry over from the source job
+    /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
+    ImportGap { text: String },
+    /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
+    /// nothing says it cuts what the source cut. Shown red; it still posts.
+    ImportNotCompared,
+    /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
+    /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
+    ImportOriginalActive { original: String },
+    /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
+    /// finding's point), compared on a grid of `cell` mm; by at least `by` when `at_least` (the
+    /// number is how far across the original reaches as deep, a lower bound). Shown red, first; it
+    /// still posts.
+    ImportCutsDeeper {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation leaves up to `by` mm more than its original did (at least `by` when
+    /// `at_least`), on a grid of `cell` mm. Shown red; it still posts.
+    ImportLeavesMore {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation matches its original within the tolerance, but only on a grid of
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
+    /// it still posts.
+    ImportCompareCoarse { cell: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -222,15 +269,26 @@ impl FindingKind {
             Self::FixtureUnchecked { .. }
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. }
-            | Self::NotGenerated { .. }
+            // Rebuilt from another program's job: red until compared with the source's toolpath
+            // and every gap is seen. Under George's rule (2026-12-08) they still post.
+            | Self::ImportGap { .. }
+            | Self::ImportNotCompared
+            | Self::ImportOriginalActive { .. }
+            | Self::ImportCutsDeeper { .. }
+            | Self::ImportLeavesMore { .. }
+            | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            // Imported toolpaths: shown red at the top until checked as the design is now. Under
+            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
+            | Self::NotMade { .. }
+            | Self::PickLeftOut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

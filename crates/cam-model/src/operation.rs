@@ -31,6 +31,76 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// Set when the operation was rebuilt from another CAM program's job (plan
+    /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
+    /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
+    /// made here. Every rebuilt operation's toolpath carries red findings until it is compared with
+    /// the source's; it still posts (George's go-through rule, 2026-12-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportedFrom>,
+}
+
+/// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision
+/// reads the source program's name or words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportedFrom {
+    /// The exporter's words for the source operation ("SurfCAM 2014: 2D Pocket, op 3").
+    pub source: String,
+    /// The id of the suppressed operation in the same setup holding the source's own moves as a
+    /// [`Strategy::Locked`] toolpath, kept to compare with and deleted by the programmer once
+    /// happy. `None`: no original was kept, or it was deleted. Both unsuppressed is a finding (both
+    /// would cut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    /// What did not carry over, one line each in shop words ("2 of 5 picked edges are not on this
+    /// model", "SurfCAM's cusp height has no Millmold setting; step-over used"). Each is a red
+    /// finding on the toolpath.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+    /// The last comparison of this operation's cut with its original's, when one was made. It
+    /// counts only while its `key` is the key of the operation's toolpath, original, tool and
+    /// stock as they are now; otherwise the operation is "not yet compared" again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<ImportCompare>,
+}
+
+impl ImportedFrom {
+    /// At most this many gap lines are kept.
+    pub const MAX_GAPS: usize = 200;
+    /// Longest `source` or gap line, in characters.
+    pub const MAX_TEXT_CHARS: usize = 2000;
+    /// How far a rebuilt cut may differ from its original's before it is red, mm (0.002 in,
+    /// George's plan default).
+    pub const COMPARE_TOLERANCE: f64 = 0.0508;
+}
+
+/// How a rebuilt operation's cut differs from its original's: both run through the same stock on
+/// a dexel grid of `cell` mm, and the material left compared column by column, both ways. The
+/// heights are exact along the tool axis; across, a difference smaller than `cell` may not show,
+/// so a `cell` coarser than [`ImportedFrom::COMPARE_TOLERANCE`] is said (Verify Vera, #338).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportCompare {
+    /// SHA-256 hex of what was compared: the rebuilt toolpath's moves, the original's moves hash,
+    /// both tools and the stock.
+    pub key: String,
+    /// The grid, mm.
+    pub cell: f64,
+    /// Most the rebuilt operation cuts deeper or wider than the original, mm (0 when nowhere),
+    /// and where, in the operation's frame.
+    pub deeper: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deeper_at: Option<crate::Vec3>,
+    /// `deeper` came from how far across the original reaches as deep, so the real difference is
+    /// at least that (Verify Vera, #350).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deeper_at_least: bool,
+    /// Most it leaves above what the original left, mm (0 when nowhere), and where.
+    pub leaves: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_at: Option<crate::Vec3>,
+    /// The same for `leaves`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_at_least: bool,
 }
 
 /// Where an operation's speeds and feeds came from.
@@ -657,12 +727,13 @@ pub enum MultiAxisStrategy {
 /// - The moves are never regenerated. Generate returns the stored moves with findings.
 /// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
 ///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
-/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
-///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The operation carries the warning [`crate::FindingKind::LockedNotChecked`] until the part
+///   check (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`. It
+///   posts with the warning (George, 2026-12-08: the programmer takes the responsibility).
 /// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
 ///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
 /// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
-///   it re-holds; nothing touches another operation's item.
+///   it is unchecked again; nothing touches another operation's item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LockedToolpath {
     /// Key of the stored move list in the design's CAM store.
