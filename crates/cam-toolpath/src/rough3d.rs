@@ -737,7 +737,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let kept: Vec<Region2> = band
             .into_iter()
             .filter(|piece| {
-                let size: f64 = piece.loops().map(|lp| solidcraft_math::Loop2Geom::signed_area(lp)).sum::<f64>().max(0.0);
+                let size: f64 = piece.loops().map(solidcraft_math::Loop2Geom::signed_area).sum::<f64>().max(0.0);
                 let edge: f64 = piece.loops().map(|lp| crate::geom2::length(&lp.segs)).sum();
                 edge > 0.0 && 2.0 * size / edge >= 2.0 * w
             })

@@ -527,9 +527,11 @@ fn the_around_boundary_takes_the_tool_round_every_side_of_the_stock() {
             hi[k] = hi[k].max(p[k]);
         }
     }
-    // Radius 5: the centre reaches at least -7 and 47 on both axes (less a tolerance).
+    // The tool's centre passes well outside the stock (-2..42) on every side, so no side is left.
+    // (A lap wholly in the air beside the stock cuts nothing and is left out since Theo's
+    // out-of-air ring, so the centre need not reach a whole radius out.)
     for k in 0..2 {
-        assert!(lo[k] <= -7.0 + 0.2 && hi[k] >= 47.0 - 0.2, "the cuts span {lo:?}..{hi:?}");
+        assert!(lo[k] <= -4.0 && hi[k] >= 44.0, "the cuts span {lo:?}..{hi:?}");
     }
 }
 
