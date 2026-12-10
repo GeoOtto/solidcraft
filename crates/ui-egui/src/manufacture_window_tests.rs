@@ -508,7 +508,11 @@ fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it(
     assert!(near(mm(setup_params(&doc, &spaced).unwrap())), "spaced");
     let with_units = SetupForm { offset_place: "-381mm, -8, -444.5 mm".into(), ..f.clone() };
     assert!(near(mm(setup_params(&doc, &with_units).unwrap())), "with_units");
-    for bad in ["1, 2", "1, 2, 3, 4", "a, b, c"] {
+    for spaced_units in ["-15 in -8 in -17.5 in", "-381 mm -203.2mm -444.5 mm", "-15in -8 -17.5 in"] {
+        let f = SetupForm { offset_place: spaced_units.into(), ..f.clone() };
+        assert!(near(mm(setup_params(&doc, &f).unwrap())), "{spaced_units}");
+    }
+    for bad in ["1, 2", "1, 2, 3, 4", "a, b, c", "a b c", "1 in 2 in"] {
         assert!(setup_params(&doc, &SetupForm { offset_place: bad.into(), ..f.clone() }).is_err(), "{bad}");
     }
 

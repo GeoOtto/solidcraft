@@ -258,6 +258,7 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     // Every rebuilt operation generates as a live one, red until compared; the original being
     // off, only that.
     for live in [&ops[0], &ops[2], &ops[4]] {
+        run(&mut s, "cam.operation.generate", json!({"operation": live.id}));
         let t = run(&mut s, "cam.toolpath", json!({"operation": live.id}));
         let kinds: Vec<&str> = t["toolpath"]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap_or("")).collect();
         assert!(kinds.contains(&"import_not_compared") && !kinds.contains(&"import_original_active"), "{t}");
@@ -389,6 +390,7 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
     let kinds = |s: &mut Session| -> Vec<String> {
+        run(s, "cam.operation.generate", json!({"operation": op}));
         let t = run(s, "cam.toolpath", json!({"operation": op}));
         t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str().map(str::to_string)).collect()
     };
@@ -456,6 +458,7 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     let dir = plate_job(vec![("stale", "em", json!([]), pocket.clone()), ("off", "em", moves, pocket)]);
     let path = dir.path().join("job.json");
     let mut job: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    job["bodies"] = json!([{"name": "Part", "role": "part", "source": "t"}, {"name": "Gone", "role": "part", "source": "t"}]);
     let setup = &mut job["setups"][0];
     setup["op_number"] = json!(50);
     setup["machine"] = json!("no-such-machine");
@@ -495,6 +498,7 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     assert!(ops[1].suppressed && ops[2].suppressed);
     assert_eq!(ops[1].imported.as_ref().unwrap().original.as_deref(), Some(ops[2].id.as_str()));
 
+    run(&mut s, "cam.operation.generate", json!({"operation": ops[0].id.clone()}));
     let t = run(&mut s, "cam.toolpath", json!({"operation": ops[0].id.clone()}));
     assert!(t["toolpath"]["findings"].to_string().contains("import_not_compared"), "{t}");
 }

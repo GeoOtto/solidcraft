@@ -52,6 +52,16 @@ pub(crate) fn check_programs(
     // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
     // checked on the machine; else each offset's window.
     let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
+    // The probing ranges are gone then, so say where the check put the offset (Verify Vera, #445).
+    if let Some(p) = &setup.offset_place {
+        out.notes.push(format!(
+            "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
+            offset_name(setup.wcs.offset),
+            length_words(p.at[0], units),
+            length_words(p.at[1], units),
+            length_words(p.at[2], units)
+        ));
+    }
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
