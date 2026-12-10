@@ -56,6 +56,7 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `places` | number or null | Decimal places as printed |
 | `upper`, `lower` | number or null | Signed deviations from the nominal (`lower` is usually negative or 0) |
 | `default_applied` | bool | The title block's default tolerance applies (then `upper`/`lower` are null) |
+| `default_upper`, `default_lower` | number, optional | The title block's default limits that apply, signed deviations in the print's units; only when `default_applied` (added 2026-12-10 within version 1) |
 | `gdt` | object or null | `characteristic` (words, e.g. `position`), `tolerance`, `modifier` (`MMC`, `LMC` or null), `datums` |
 | `thread` | string or null | The thread's designation, e.g. `1/4-20 UNC-2B` |
 | `drawing_spec` | string | The whole callout text |
@@ -67,3 +68,5 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `accepted_by_person` | bool | A person has seen and accepted it |
 | `operation` | object or null | `setup_id`, `op_number` (the ProShop op: the setup's op number, as on the setup sheet) |
 | `picture` | string or null | The callout cropped from the print, beside this file |
+
+**The tolerance a reader writes:** `upper`/`lower` when they are set; else `default_upper`/`default_lower` when `default_applied`; else none (never zero). Default limits on a row the default does not apply to, or with the lower above the upper, are left out with a warning.

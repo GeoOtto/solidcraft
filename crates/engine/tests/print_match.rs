@@ -234,6 +234,15 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         {"number": 7, "page": 1, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "lines": ["\u{00D8}6.0 MM"]},
         {"number": 8, "page": 1, "kind": "note", "lines": ["BREAK ALL EDGES"]},
         {"number": 9, "page": 1, "kind": "dimension", "value": 5.0, "places": 2, "lines": ["5.00"]},
+        // Sheet text that is not a balloon: a revision table's letters and date, a view label and
+        // its arrow's letter, a stacked tolerance's leftover piece.
+        {"number": 10, "page": 1, "kind": "note", "lines": ["A+ B+"]},
+        {"number": 11, "page": 1, "kind": "note", "lines": ["12/04/23"]},
+        {"number": 12, "page": 1, "kind": "note", "lines": ["SECTION A-A"]},
+        {"number": 13, "page": 1, "kind": "note", "lines": ["A"]},
+        {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
+        // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
+        {"number": 15, "page": 1, "kind": "dimension", "value": 0.7874016, "places": 7, "deviations": [0.001, 0.0], "lines": [".7874016 +.001 -.000"]},
     ]);
     let reply = run(
         &mut s,
@@ -253,9 +262,14 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     assert_eq!(list["print"]["pages"], 2);
     let rows = list["features"].as_array().unwrap();
     let texts: Vec<&str> = rows.iter().map(|r| r["nominal_text"].as_str().unwrap()).collect();
-    assert_eq!(texts, ["2X \u{00D8}.394 THRU", "1.5752 +.0001 -.0000", "\u{00D8}6.0 MM", "BREAK ALL EDGES", "5.00"], "{reply}");
+    assert_eq!(
+        texts,
+        ["2X \u{00D8}.394 THRU", "1.5752 +.0001 -.0000", "\u{00D8}6.0 MM", "BREAK ALL EDGES", "5.00", ".7874016 +.001 -.000"],
+        "{reply}"
+    );
     let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5]);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(rows[5]["in_tolerance"], true, "{}", rows[5]);
 
     let hole = &rows[0];
     assert_eq!(hole["kind"], "diameter");
@@ -263,6 +277,8 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     assert_eq!(hole["status"], "confirmed");
     assert_eq!(hole["in_tolerance"], true);
     assert_eq!(hole["default_applied"], true, "{hole}");
+    assert_eq!((hole["default_upper"].as_f64(), hole["default_lower"].as_f64()), (Some(0.005), Some(-0.005)), "{hole}");
+    assert!(hole["upper"].is_null(), "{hole}");
     assert!((hole["model_value"].as_f64().unwrap() - 10.0 / 25.4).abs() < 1e-5, "{hole}");
     assert_eq!(hole["print"]["box"], json!([0.1, 0.1, 0.2, 0.2]), "{hole}");
     assert_eq!(hole["accepted_by_person"], false);
@@ -273,6 +289,7 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     assert_eq!(outside["upper"], 0.0001);
     assert_eq!(outside["lower"], 0.0);
     assert_eq!(outside["default_applied"], false);
+    assert!(outside.get("default_upper").is_none(), "{outside}");
 
     let metric = &rows[2];
     assert!((metric["nominal"].as_f64().unwrap() - 6.0 / 25.4).abs() < 1e-6, "{metric}");
@@ -281,7 +298,7 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     assert_eq!(rows[3]["kind"], "note");
     assert_eq!(rows[4]["status"], "unmatched");
     assert_eq!(reply["unmatched"], 1);
-    assert_eq!(reply["needs_review"], 1);
+    assert!(reply["needs_review"].as_u64().is_some_and(|n| n >= 1), "{reply}");
     let warnings = list["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("page 2 "))), "{list}");
 

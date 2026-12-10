@@ -19,6 +19,8 @@ fn feature(number: u32) -> Feature {
         upper: Some(0.002),
         lower: Some(0.0),
         default_applied: false,
+        default_upper: None,
+        default_lower: None,
         gdt: None,
         thread: None,
         drawing_spec: "4X Ø.250 +.002/-.000 THRU".into(),
@@ -193,4 +195,32 @@ fn old_rows_read_with_defaults() {
     let f = &l.features[0];
     assert_eq!((f.count, f.accepted_by_person, f.operation.is_none(), f.nominal), (1, false, true, None));
     assert_eq!(l.units, PrintUnits::Millimetres);
+}
+
+/// The title block's default limits ride on a default row, and only there, low below high.
+#[test]
+fn default_limits_ride_on_a_default_row() {
+    let mut d = feature(1);
+    (d.upper, d.lower, d.default_applied, d.default_upper, d.default_lower) = (None, None, true, Some(0.005), Some(-0.005));
+    let mut wrong_way = feature(2);
+    (wrong_way.upper, wrong_way.lower, wrong_way.default_applied) = (None, None, true);
+    (wrong_way.default_upper, wrong_way.default_lower) = (Some(-0.005), Some(0.005));
+    let mut not_default = feature(3);
+    (not_default.default_upper, not_default.default_lower) = (Some(0.005), Some(-0.005));
+    let mut nan = feature(4);
+    (nan.upper, nan.lower, nan.default_applied, nan.default_upper, nan.default_lower) = (None, None, true, Some(f64::NAN), Some(-0.005));
+    let text = to_json(list(vec![d, wrong_way, not_default, nan])).expect("written");
+    let l = from_json(&text).expect("read");
+    let f = &l.features;
+    assert_eq!((f[0].upper, f[0].lower, f[0].default_upper, f[0].default_lower), (None, None, Some(0.005), Some(-0.005)));
+    assert_eq!((f[1].default_upper, f[1].default_lower), (None, None));
+    assert_eq!((f[2].default_upper, f[2].default_lower), (None, None));
+    assert_eq!((f[2].upper, f[2].lower), (Some(0.002), Some(0.0)), "its own limits are kept");
+    assert_eq!((f[3].default_upper, f[3].default_lower), (None, Some(-0.005)));
+    let w = l.warnings.join("\n");
+    for words in ["F2: the default lower limit is above", "F3: default limits on a row", "F4: the default upper is not a number"] {
+        assert!(w.contains(words), "{words} in {w}");
+    }
+    // A file without them reads as before, and a row without them writes no keys.
+    assert!(!text.contains("\"default_upper\": null"));
 }

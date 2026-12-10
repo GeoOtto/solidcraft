@@ -48,6 +48,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
          angles, positions}, left_out",
     )];
 
+/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// reads a few millionths of a millimetre either side once converted.
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
@@ -660,7 +663,7 @@ fn match_one(
     for s in sizes {
         let Some(rank) = kinds.iter().position(|k| *k == s.what) else { continue };
         let off = s.size - value;
-        let within = s.size >= limits[0] - 1e-9 && s.size <= limits[1] + 1e-9;
+        let within = s.size >= limits[0] - LIMIT_SLACK_MM && s.size <= limits[1] + LIMIT_SLACK_MM;
         if !within && off.abs() > NEAR_WIDTHS * width {
             continue;
         }
