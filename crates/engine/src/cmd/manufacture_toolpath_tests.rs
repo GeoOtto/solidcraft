@@ -212,6 +212,7 @@ fn measure_gives_heights_in_the_setup_wcs() {
     assert!(z(2, "z_min").abs() < 1e-9 && z(2, "z_max").abs() < 1e-9);
     assert_eq!(items[3]["kind"], "plane");
     assert!((m["part_top"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    assert!(m["part_bottom"].as_f64().unwrap().abs() < 1e-9);
     assert!((m["stock_top"].as_f64().unwrap() - 21.0).abs() < 1e-9);
     assert!(m["stock_bottom"].as_f64().unwrap().abs() < 1e-9);
     assert!(refused(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": ["Part::no such face"]})).contains("no such face"));

@@ -256,6 +256,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
+        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => tr!("ui.cam.finding.scribe_nothing", why = why).to_string(),
@@ -333,7 +334,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
         let r =
-            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
         return r.interact(egui::Sense::click()).clicked();
     }
     let found = findings_count(app, operation);

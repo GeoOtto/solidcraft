@@ -189,6 +189,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_engrave_view;
+pub mod manufacture_feeds;
 pub mod manufacture_inspect;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
@@ -198,6 +199,8 @@ pub mod manufacture_setup;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
+mod manufacture_tool_figure;
+mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
@@ -4509,6 +4512,7 @@ impl SolveApp {
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
         v.extend(sketch_text_move::highlighted(self));
+        v.extend(manufacture_operation_form::highlighted(self));
         v
     }
 

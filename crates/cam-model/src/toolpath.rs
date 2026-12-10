@@ -59,6 +59,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
+    /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
+    /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
+    /// (integrator).
+    HolderLimited { lift: f64 },
     /// A hand edit of the toolpath (`Operation.edits`) that could not be applied to this toolpath
     /// and was skipped; the rest of the edits and the toolpath still stand. `at` is the pass it
     /// named (its start) or the middle of its boundary; `edit` is the edit's id.
@@ -257,7 +262,8 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. } => false,
+            | Self::FixtureBlocked { .. }
+            | Self::HolderLimited { .. } => false,
         }
     }
 }
