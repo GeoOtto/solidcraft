@@ -2,18 +2,20 @@
 //! each cycle (G81, G83, G84, ...).
 
 use cad_values::Vec2;
-use solidcraft_cam_model::{DrillCycle, Move, MoveKind};
+use solidcraft_cam_model::{DrillCycle, Finding, FindingKind, HoleChamfer, Move, MoveKind, Tool};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
 
 /// A hole to drill: its axis position in the frame's XY plane, the Z of its top and how deep it
-/// goes below that (mm, positive).
+/// goes below that (mm, positive), and its diameter where known (mm; read by a hole chamfer
+/// given as a width).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,
     pub top: f64,
     pub depth: f64,
+    pub diameter: Option<f64>,
 }
 
 /// Clearance plane above the stock top when the operation names none (mm).
@@ -61,6 +63,101 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
     }
     Ok(moves)
 }
+
+/// `holes` with each depth set so a pointed `tool` (its `tip_angle` the included angle, its
+/// `tip_diameter` the flat at the point) plunged to it leaves `chamfer` on the hole's top edge
+/// (George, 2026-12-07): the cone is `(D - flat) / 2 / tan(half angle)` deep where it is `D`
+/// across, `D` the chamfer's top diameter (the hole's diameter plus twice a width). Findings,
+/// never refusals, for what the tool can't make (George's rule): a chamfer wider than the tool
+/// is cut as wide as the tool goes (one note counting every hole cut so); a hole with no
+/// diameter to measure a width from, a top diameter no bigger than the hole or than the tool's
+/// flat, or a hole narrower than the tool's flat (the flat would cut a ledge into the top face
+/// round it, Vera on #238) is left out and named. Errs only for a tip angle that is not a usable
+/// angle or a chamfer size that is not a positive length.
+pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Result<(Vec<Hole>, Vec<Finding>), ToolpathError> {
+    // A tool with no point (an end mill) can't size a chamfer by depth: every hole is left
+    // out, named once, never plunged to a guessed depth (Vera, #236).
+    let Some(angle) = tool.tip_angle else {
+        let at = holes.first().map_or([0.0; 3], |h| [h.at.x, h.at.y, h.top]);
+        let text = "Holes not chamfered: the tool has no point angle, so the chamfer's depth can't be worked out (pick a spot drill, chamfer mill or countersink)";
+        return Ok((Vec::new(), vec![Finding { at, kind: FindingKind::note(text, &[]) }]));
+    };
+    if !(angle.is_finite() && angle > 0.0 && angle < std::f64::consts::PI) {
+        return Err(ToolpathError::Parameter { name: "tool tip angle", value: angle });
+    }
+    let size = match chamfer {
+        HoleChamfer::Width { width } => width,
+        HoleChamfer::TopDiameter { diameter } => diameter,
+    };
+    if !(size.is_finite() && size > 0.0) {
+        return Err(ToolpathError::Parameter { name: "chamfer size", value: size });
+    }
+    let flat = tool.tip_diameter.filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0);
+    let slope = (angle / 2.0).tan();
+    let mut kept = Vec::with_capacity(holes.len());
+    let mut findings = Vec::new();
+    // Holes cut narrower than asked: where their note goes, how many, the widest asked.
+    let mut wide: Option<(usize, [f64; 3], usize, f64)> = None;
+    for h in holes {
+        let at = |z: f64| [h.at.x, h.at.y, z];
+        let bore = h.diameter.filter(|d| d.is_finite() && *d > 0.0);
+        let wanted = match (chamfer, bore) {
+            (HoleChamfer::Width { width }, Some(d)) => d + 2.0 * width,
+            (HoleChamfer::Width { .. }, None) => {
+                let text = "Hole left out: its diameter is not known, so a chamfer width can't be measured from it (give the top diameter)";
+                findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[]) });
+                continue;
+            }
+            (HoleChamfer::TopDiameter { diameter }, _) => diameter,
+        };
+        if let Some(d) = bore
+            && wanted <= d + TOL
+        {
+            let text = "Hole left out: the chamfer's top diameter {} is no bigger than the hole ({})";
+            findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[wanted, d]) });
+            continue;
+        }
+        if wanted <= flat + TOL {
+            let text = "Hole left out: the chamfer's top diameter {} is no bigger than the tool's flat ({})";
+            findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[wanted, flat]) });
+            continue;
+        }
+        // A flat wider than the hole sits below the top face all round it at any chamfer
+        // depth: it would cut a ledge the model keeps, so the hole is left out.
+        if let Some(d) = bore
+            && flat > d + TOL
+        {
+            let text = "The tool's flat {} is wider than the hole {}: hole left out, pick a pointed tool";
+            findings.push(Finding { at: at(h.top), kind: FindingKind::note(text, &[flat, d]) });
+            continue;
+        }
+        let across = if wanted > tool.diameter + TOL {
+            let w = wide.get_or_insert((findings.len(), at(h.top), 0, wanted));
+            w.2 += 1;
+            w.3 = w.3.max(wanted);
+            tool.diameter
+        } else {
+            wanted
+        };
+        let depth = (across - flat) / 2.0 / slope;
+        if !(depth.is_finite() && depth > 0.0) {
+            continue;
+        }
+        kept.push(Hole { depth, ..*h });
+    }
+    if let Some((i, at, n, asked)) = wide {
+        let text = match n {
+            1 => "Chamfer {} across asked, the tool makes {} at most: cut at {}".to_string(),
+            n => format!("Chamfers up to {{}} across asked, the tool makes {{}} at most: {n} holes cut at {{}}"),
+        };
+        let note = Finding { at, kind: FindingKind::note(text, &[asked, tool.diameter, tool.diameter]) };
+        findings.insert(i.min(findings.len()), note);
+    }
+    Ok((kept, findings))
+}
+
+/// Closer than this (mm), two diameters are the same.
+const TOL: f64 = 1e-6;
 
 fn check_cycle(cycle: DrillCycle) -> Result<(), ToolpathError> {
     let (name, v, positive) = match cycle {
