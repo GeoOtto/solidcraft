@@ -2328,6 +2328,60 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
 }
 
+#[test]
+fn a_playback_steps_one_move_at_a_time_both_ways() {
+    // Two slots: each is place (no time), rapid down, feed, rapid up. The moves start at
+    // 0, 0.15, 7.35 | 7.5, 7.68, 14.88, and the playback ends at 15.06. The placing moves take no
+    // time, so they share a stop with the rapid after them.
+    let (p, _) = two_slots(1);
+    let stops = [0.0, 0.15, 7.35, 7.5, 7.68, 14.88, 15.06];
+    let mut t = 0.0;
+    for want in &stops[1..] {
+        t = p.step(t, true);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert!(near(p.step(t, true), 15.06, 1e-9));
+    for want in stops[..6].iter().rev() {
+        t = p.step(t, false);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert_eq!(p.step(t, false), 0.0);
+    // From the middle of a move: forward to the next move's start, back to this one's.
+    assert!(near(p.step(3.0, true), 7.35, 1e-9) && near(p.step(3.0, false), 0.15, 1e-9));
+    // A time a hair off a stop (a slider, a frame clock) counts as on it.
+    assert!(near(p.step(7.35 + 1e-12, false), 0.15, 1e-9) && near(p.step(7.35 - 1e-12, true), 7.5, 1e-9));
+    // Any time is taken and the answer stays in the playback.
+    for t in [f64::NAN, -3.0, f64::NEG_INFINITY] {
+        assert!(near(p.step(t, true), 0.15, 1e-9) && p.step(t, false) == 0.0, "{t}");
+    }
+    for t in [1e99, f64::INFINITY] {
+        assert!(near(p.step(t, true), 15.06, 1e-9) && near(p.step(t, false), 14.88, 1e-9), "{t}");
+    }
+    // Stepping forward always moves on until the end, and the stock there is the stop's stock.
+    let none = || false;
+    let at = p.step(7.5, true);
+    assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
+}
+
+#[test]
+fn a_move_of_an_operation_has_its_time_on_the_playback_clock() {
+    // The same two slots: in each, move 0 places the tool (no time), 1 is the rapid down, 2 the
+    // feed and 3 the rapid up.
+    let (p, _) = two_slots(1);
+    let at = |op: &str, m: usize| p.time_of(op, m).unwrap();
+    for (m, want) in [(0, 0.0), (1, 0.0), (2, 0.15), (3, 7.35)] {
+        assert!(near(at("a", m), want, 1e-9), "a {m}: {}", at("a", m));
+    }
+    // The second slot starts where the first ends; its placing move takes no time, so it is
+    // marked where the next move starts.
+    for (m, want) in [(0, 7.5), (1, 7.5), (2, 7.68), (3, 14.88)] {
+        assert!(near(at("b", m), want, 1e-9), "b {m}: {}", at("b", m));
+    }
+    // Past its last move: the operation's end. An operation not played has no time.
+    assert!(near(at("a", 99), 7.5, 1e-9) && near(at("b", 99), 15.06, 1e-9));
+    assert_eq!(p.time_of("c", 0), None);
+}
+
 /// A solid that answers only its distance and its box, like a part read from the model: no flat
 /// disc measured whole, no boxes bounded.
 struct DistanceOnly<S>(S);
