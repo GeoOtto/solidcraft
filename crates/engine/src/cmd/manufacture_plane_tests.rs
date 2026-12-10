@@ -433,9 +433,14 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
     let lines: Vec<&str> = text.lines().collect();
     // Each tilted operation: the table turns (B and C with the work offset), then G254, and G255
     // before the next turn and at the end.
-    let dwo: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.trim() == "G254").map(|(i, _)| i).collect();
+    // A block is the code alone, whether or not the post numbers its lines (N55 G254).
+    let block_is = |l: &str, code: &str| {
+        let words: Vec<&str> = l.split_whitespace().filter(|w| !w.strip_prefix('N').is_some_and(|n| n.parse::<u64>().is_ok())).collect();
+        words == [code]
+    };
+    let dwo: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| block_is(l, "G254")).map(|(i, _)| i).collect();
     assert_eq!(dwo.len(), 2, "{text}");
-    assert!(lines.iter().filter(|l| l.trim() == "G255").count() >= 2, "{text}");
+    assert!(lines.iter().filter(|l| block_is(l, "G255")).count() >= 2, "{text}");
     let turn_before = |i: usize| lines[..i].iter().rev().find(|l| l.contains('B')).copied().unwrap_or("");
     let b_of = |line: &str| line.split_whitespace().find_map(|w| w.strip_prefix('B')).and_then(|v| v.parse::<f64>().ok()).unwrap_or(f64::NAN);
     // Signed: both faces come up on the B+ side (see the test above).
