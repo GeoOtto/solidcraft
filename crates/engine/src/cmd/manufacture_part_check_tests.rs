@@ -345,7 +345,7 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     // George, 2026-12-10: "We don't have to gouge check if we never gouge". A 3D strategy drops
     // the tool on the part itself; its flutes on feed moves are not checked again by default.
     let (mut s, setup) = plate();
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "stepover": 1.0, "angle": 0.0}));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes(20.0, 15.0), "angle": 0.0, "tolerance": 0.01}));
     let t = through_the_plate(&op, 0.0);
     let paths = [(op.clone(), t.clone())];
     let left_out = super::part_gouges_watched(&s, &setup, &paths, &never, &|_| {}, false).unwrap();
