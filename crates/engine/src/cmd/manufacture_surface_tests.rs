@@ -625,3 +625,55 @@ fn contour3d_cuts_only_the_boss_sides() {
     let cuts = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
     assert!(cuts(&ss) > cuts(&t), "steep and shallow {} vs contour {}", cuts(&ss), cuts(&t));
 }
+
+/// The lowest end of a rapid that goes down, or `None` with none.
+fn lowest_rapid_down(t: &Toolpath) -> Option<f64> {
+    let mut at: Option<[f64; 3]> = None;
+    let mut low: Option<f64> = None;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Rapid
+            && m.to[2] < p[2]
+        {
+            low = Some(low.map_or(m.to[2], |l: f64| l.min(m.to[2])));
+        }
+        at = Some(m.to);
+    }
+    low
+}
+
+/// Finishing knows only the part: with nothing roughed first, Steep and shallow's plunges came
+/// down at a rapid to 2.54 over each contour, deep in the stock (Sid, 2026-12-10, on George's
+/// plate: 195 rapids into the stock). Made as the program makes it, each rapid stops 2.54 over
+/// the stock left before it (the whole stock here, top 21 grown by its cell) and the rest is fed;
+/// after a roughing that cleared round the boss, the rapids come down low again.
+#[test]
+fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let (bare, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let low = lowest_rapid_down(&bare).expect("rapids down");
+    assert!(low < 21.0, "the passes alone rapid down to {low}: the test needs them inside the stock");
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let low = lowest_rapid_down(&t).expect("rapids down");
+    assert!(low >= 21.0 + 2.54 - 1e-9, "a rapid comes down to {low}, inside 2.54 of the stock's top (21)");
+    // The same points, only some of the way at the feed.
+    let ends = |t: &Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid).count();
+    assert!(ends(&t) > ends(&bare), "no plunge was fed");
+    assert!(t.moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == 300.0).count() > 0, "the plunges feed at the plunge feed");
+    for m in &t.moves {
+        assert!(bare.moves.iter().any(|b| b.to == m.to) || m.kind == MoveKind::Rapid, "a new point {:?} that is not a rapid's stop", m.to);
+    }
+    assert!(!t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not be read"))), "{:?}", t.findings);
+
+    // A roughing first clears round the boss: plunges there rapid well below the stock's top.
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, adaptive(json!([])));
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let low = lowest_rapid_down(&t).expect("rapids down");
+    assert!(low < 21.0, "after the roughing the rapids still stop at {low}");
+}

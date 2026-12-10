@@ -1195,16 +1195,21 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     Some((h.finish(), setup.id.clone()))
 }
 
-/// For a rest-roughing operation (`oi` of setup `si`), the setups whose operations make the stock
+/// For a rest-roughing operation (`oi` of setup `si`), or a 3D finishing one (Parallel, Steep
+/// and shallow, 3D Contour: their plunges feed from above the stock left, see
+/// [`super::manufacture_surface::feed_into_stock`]), the setups whose operations make the stock
 /// it starts from, first to run first: its own, and before it each setup whose leftover stock
 /// that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
     let op = mfg.setups.get(si)?.operations.get(oi)?;
-    let rest = match &op.kind {
-        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => matches!(st, Strategy::Adaptive3d { rest: true, .. }),
-        OperationKind::MultiAxis(_) => false,
+    let (rest, finish) = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => (
+            matches!(st, Strategy::Adaptive3d { rest: true, .. }),
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }),
+        ),
+        OperationKind::MultiAxis(_) => (false, false),
     };
-    if !rest {
+    if !rest && !finish {
         return None;
     }
     let mut chain = vec![si];
@@ -1212,8 +1217,8 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
-    // Adaptive).
-    if oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
+    // Adaptive). A finishing one reads the setup's own stock.
+    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
@@ -1794,12 +1799,23 @@ fn strategy_toolpath(
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
     // simulation's conservative stock (never less than is there).
     let chain = rest_chain(mfg, si, oi);
+    let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
+    // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
+    // the raw stock's top (said in a note); a stop still stops it.
+    let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
             stop.report(0.0);
-            let made = stock_before(s, st, chain, si, oi, stop)?;
+            let made = match stock_before(s, st, chain, si, oi, stop) {
+                Ok(made) => Some(made),
+                Err(why) if finishing && !stopped(stop) => {
+                    unread = Some(why);
+                    None
+                }
+                Err(why) => return Err(why),
+            };
             stop.report(STOCK_SHARE);
-            Some(made)
+            made
         }
         None => None,
     };
@@ -1811,15 +1827,31 @@ fn strategy_toolpath(
         _ => None,
     };
     let skipped = before.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
-    let left = match before.as_ref().map(|(p, _)| p.after_setup(&setup.id).ok_or("the simulation did not reach this setup")) {
-        Some(stock) => Some(super::manufacture_surface::StockLeft::new(stock?, setup, work_plane)?),
+    let left = match before.as_ref().map(|(p, _)| {
+        p.after_setup(&setup.id)
+            .ok_or_else(|| "the simulation did not reach this setup".to_string())
+            .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
+    }) {
+        Some(Ok(left)) => Some(left),
+        Some(Err(why)) if finishing => {
+            unread = Some(why);
+            None
+        }
+        Some(Err(why)) => return Err(why),
         None => None,
     };
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
-    // every other strategy.
+    // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
+    // from above it afterwards.
+    let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
     let (mut raw, mut used) =
-        match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, left.as_ref().map(|l| l as &dyn Remaining), inner)? {
-            Some(made) => made,
+        match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, rest_stock, inner)? {
+            Some(mut made) => {
+                if finishing {
+                    feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
+                }
+                made
+            }
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
@@ -1854,6 +1886,48 @@ fn strategy_toolpath(
         }
     }
     Ok((Arc::new(raw), used, None))
+}
+
+/// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
+/// conservative in-process stock), the rest fed ([`super::manufacture_surface::feed_into_stock`]).
+/// With no stock left to read (`unread` says why, or the view can't be read), the setup's raw
+/// stock top is used, and a note says so; with neither, every plunge is fed from the link height.
+fn feed_finishing(
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    left: Option<&super::manufacture_surface::StockLeft<'_>>,
+    unread: Option<String>,
+    toolpath: &mut Toolpath,
+) {
+    use super::manufacture_surface::{PLUNGE_FROM, StockTops, feed_into_stock};
+    if toolpath.moves.is_empty() {
+        return;
+    }
+    let radius = 0.5 * tool.diameter.max(0.0);
+    // A toolpath was made, so its feeds were read; failing that there is nothing to feed at.
+    let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool) else { return };
+    let plunge = feeds.plunge;
+    // The view must be one the stock's top can be read in: tried once at the first move.
+    let first = toolpath.moves[0].to;
+    let readable = left.filter(|l| l.top_near(first[0], first[1], radius).is_ok());
+    let raw_top = || solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(_, hi)| hi[2]);
+    let (tops, note) = match (readable, raw_top()) {
+        (Some(l), _) => (StockTops::Left(l), None),
+        (None, Some(top)) => (
+            StockTops::Raw(top),
+            Some(format!(
+                "The stock left by the operations before could not be read{}: plunges feed from above the raw stock's top. Check that the roughing has run",
+                unread.map(|why| format!(" ({why})")).unwrap_or_default()
+            )),
+        ),
+        (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
+    };
+    feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, plunge);
+    if let Some(text) = note {
+        toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
+    }
 }
 
 /// The toolpath of an operation nothing could be made for: no moves, and one
