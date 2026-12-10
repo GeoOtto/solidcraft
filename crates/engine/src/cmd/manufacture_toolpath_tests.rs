@@ -662,6 +662,36 @@ fn a_rest_toolpath_is_made_again_when_an_operation_before_it_changes() {
     assert_eq!(key_of(&s, &first).unwrap().0, after_first);
 }
 
+#[test]
+fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_again_when_something_does() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    // Which stocks are kept for this design, oldest first.
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.stock) as usize).collect::<Vec<_>>();
+    let one = kept(&s);
+    assert_eq!(one.len(), 1, "the stock the rest read is kept");
+    // The rest operation's own feed changed: it is made again, on the very same stock.
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "cutting_feed": 900.0}));
+    let again = run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    assert_eq!(again["generated"][0]["reused"], json!(false), "{again}");
+    assert_eq!(kept(&s), one, "nothing before it changed: no new stock");
+    // The operation before it changed: the stock is simulated again, and what the rest cuts
+    // follows it (a shallower roughing leaves the levels below it).
+    let full = cut_length(&moves_of(&mut s, &first));
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": shallow}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let two = kept(&s);
+    assert_eq!(two.len(), 2, "a new stock beside the old one");
+    assert_eq!(two[0], one[0]);
+    assert_ne!(two[1], one[0]);
+    let below = cut_length(&moves_of(&mut s, &rest));
+    assert!(below > 0.1 * full && below < full, "rest {below} vs full {full}");
+}
+
 /// The rest operation's findings that name an operation before it as left out.
 fn rest_skipped(s: &mut Session, rest: &str) -> Vec<(String, String)> {
     run(s, "cam.operation.generate", json!({"operation": rest}));
