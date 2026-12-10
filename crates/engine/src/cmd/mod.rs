@@ -259,6 +259,7 @@ pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 mod manufacture_heights;
+mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_output;
