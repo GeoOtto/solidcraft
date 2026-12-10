@@ -152,12 +152,13 @@ fn hole_positions_ordinates_and_bolt_circles_are_measured() {
 
     let r = row(&reply, 2);
     assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
-    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named.
+    // 20 mm is the block's height and also each hole's distance from the front face: the size wins, the position is named
+    // (print.features keys on this note's start).
     let r = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "dimension", "value": 0.787, "places": 3}]}));
     let r = row(&r, 1);
     assert_eq!(r["status"], "matched", "{r}");
     assert_eq!(r["candidates"][0]["what"], "distance");
-    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("hole position")))), "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a hole position (")))), "{r}");
 
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");
@@ -243,9 +244,12 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
         // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
         {"number": 15, "page": 1, "kind": "dimension", "value": 0.7874016, "places": 7, "deviations": [0.001, 0.0], "lines": [".7874016 +.001 -.000"]},
-        // ".394" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
-        {"number": 16, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+        // ".236" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
+        {"number": 16, "page": 1, "kind": "dimension", "value": 0.236, "places": 3, "lines": [".236"]},
         {"number": 17, "page": 1, "kind": "chamfer", "count": 4, "value": 0.125, "degrees": 45.0, "lines": ["4X 1/8\" X 45\u{00B0}"]},
+        // ".394" is a 10 mm hole and also the side hole's 10 mm from the bottom: nothing says
+        // diameter, so it stays a length and a person picks. Spaces in brackets are tidied.
+        {"number": 18, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394 [ 10.0 ]"]},
     ]);
     let reply = run(
         &mut s,
@@ -274,13 +278,14 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
             "BREAK ALL EDGES",
             "5.00",
             ".7874016 +.001 -.000",
-            ".394",
-            "4X 1/8\" X 45\u{00B0}"
+            ".236",
+            "4X 1/8\" X 45\u{00B0}",
+            ".394 [10.0]"
         ],
         "{reply}"
     );
     let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(
         (rows[7]["kind"].as_str(), rows[7]["angle"].as_f64(), rows[7]["count"].as_u64()),
         (Some("chamfer"), Some(45.0), Some(4)),
@@ -288,6 +293,7 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         rows[7]
     );
     assert_eq!(rows[6]["kind"], "diameter", "{}", rows[6]);
+    assert_eq!((rows[8]["kind"].as_str(), rows[8]["status"].as_str()), (Some("linear"), Some("needs_review")), "{}", rows[8]);
     assert_eq!(rows[1]["kind"], "linear", "a width stays linear");
     assert_eq!(rows[5]["in_tolerance"], true, "{}", rows[5]);
 
@@ -323,4 +329,26 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("page 2 "))), "{list}");
 
     assert!(s.execute("print.features", &json!({"callouts": [], "part": {"number": " "}, "print": {"file": "x.pdf"}})).is_err());
+}
+
+/// A plain "4.8" from a face to a hole whose drill is 4.9: the nearer position wins, the round
+/// size is named, and the feature list asks a person (104082's M3 hole).
+#[test]
+fn a_plain_length_nearer_a_hole_position_than_its_drill_is_the_position() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 2.45, "height": 20, "base": [4.8, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let callout = json!({"number": 1, "page": 1, "kind": "dimension", "value": 4.8, "places": 1, "deviations": [0.3, -0.3], "lines": ["4.8"]});
+    let reply = run(&mut s, "print.match", json!({"callouts": [callout.clone()], "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_to_face", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a round size (")))), "{r}");
+
+    let reply =
+        run(&mut s, "print.features", json!({"callouts": [callout], "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "mm"}));
+    let f = &reply["list"]["features"][0];
+    assert_eq!((f["kind"].as_str(), f["status"].as_str()), (Some("linear"), Some("needs_review")), "{f}");
+    assert!((f["model_value"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{f}");
 }

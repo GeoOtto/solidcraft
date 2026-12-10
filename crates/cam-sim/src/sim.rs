@@ -174,20 +174,47 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// [`SimError`] for a tool or option that cannot be simulated, or past the work caps. A move that
 /// cannot be followed is not an error: it is listed in [`SimReport::left_out`] and the run goes on.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
-    simulate_eroded(toolpath, tool, stock, options, 0.0)
+    simulate_eroded(toolpath, tool, stock, options, Erosion::default())
 }
 
-/// [`simulate`], but the material is taken out by the flutes shrunk by `erode` all round
-/// ([`Cutter::eroded_flutes`]); the events are still found with the whole tool.
+/// How far the flutes are shrunk before they take material out: `across` by a disk square to
+/// the axis ([`Cutter::eroded_across`]), `all_round` by a ball ([`Cutter::eroded_flutes`]); with
+/// both, by a ball of their sum (which holds the disk and the ball together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Erosion {
+    pub across: f64,
+    pub all_round: f64,
+}
+
+impl Erosion {
+    pub(crate) fn round(d: f64) -> Erosion {
+        Erosion { across: 0.0, all_round: d }
+    }
+
+    pub(crate) fn total(self) -> f64 {
+        self.across.max(0.0) + self.all_round.max(0.0)
+    }
+}
+
+/// [`simulate`], but the material is taken out by the flutes shrunk by `erode`; the events are
+/// still found with the whole tool.
 pub(crate) fn simulate_eroded(
     toolpath: &Toolpath,
     tool: &Tool,
     stock: &mut DexelStock,
     options: &SimOptions,
-    erode: f64,
+    erode: Erosion,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
-    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
+    let erode_by = erode.total();
+    let shrunk = if erode.all_round > 0.0 {
+        Cutter::eroded_flutes(tool, erode_by)?
+    } else if erode.across > 0.0 {
+        Cutter::eroded_across(tool, erode.across)?
+    } else {
+        Some(cutter.clone())
+    };
+    let erode = erode_by;
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
@@ -342,6 +369,17 @@ pub struct PartCheckOptions {
     /// Where the tool is before the first move; `None` takes the first move's end.
     pub start: Option<[f64; 3]>,
     pub max_events: usize,
+    /// Whether the flutes are checked against the part on feed moves. Off for a toolpath its
+    /// strategy made against the part itself (3D finishing and roughing drop the tool on the
+    /// part, so its flutes cannot go in deeper than the strategy's own tolerance): checking it
+    /// again was most of Simulate's time (George, 2026-12-10: "We don't have to gouge check if we
+    /// never gouge"). The shank, the holder, rapids and the fixtures are checked all the same.
+    #[serde(default = "checked")]
+    pub flutes_on_feeds: bool,
+}
+
+fn checked() -> bool {
+    true
 }
 
 impl Default for PartCheckOptions {
@@ -356,6 +394,7 @@ impl Default for PartCheckOptions {
             clearance_limit: 5.0,
             start: None,
             max_events: 1000,
+            flutes_on_feeds: true,
         }
     }
 }
@@ -970,6 +1009,7 @@ struct PartPlan {
     radial: f64,
     axial: f64,
     cap: usize,
+    flutes_on_feeds: bool,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1002,7 +1042,7 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, spans, left_out })
+        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, flutes_on_feeds: options.flutes_on_feeds, spans, left_out })
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
@@ -1042,7 +1082,7 @@ impl PartPlan {
             let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
             let rim = hc + radial;
             *cells += 1;
-            let clear = rim > inward && matches!(obstacle.signed_distance(frame.tip + frame.axis * hc), Ok(d) if d > rim - inward);
+            let clear = rim > inward && matches!(obstacle.signed_distance_over(frame.tip + frame.axis * hc, rim - inward), Ok(d) if d > rim - inward);
             if clear && hc < top {
                 let above = reach(inward);
                 match self.cylinders_miss(obstacle, frame, hc, top, &above, cells) {
@@ -1110,6 +1150,8 @@ impl PartPlan {
             asked += 1;
             // Each point asked counted as a cell searched.
             *cells += 1;
+            // Asked plainly: up a wall each point would be in a facet part's thin band, and an
+            // exact distance for each of a hundred points a pose costs more than the search.
             let Ok(d) = obstacle.signed_distance(frame.tip + frame.axis * m) else { return false };
             if !(d.is_finite() && d > 0.0) {
                 return false;
@@ -1185,8 +1227,8 @@ impl PartPlan {
                 let frame = Frame::new(pose.tip, pose.axis);
                 for (part_kind, surf) in &self.by_part {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
-                    if let Some(obstacle) = part {
-                        let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                    let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                    if let Some(obstacle) = part.filter(|_| self.flutes_on_feeds || !grow) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.

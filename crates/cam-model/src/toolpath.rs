@@ -100,12 +100,21 @@ pub enum FindingKind {
     /// plain sentence for the machinist, written like a [`FindingKind::Note`]'s: each length is in
     /// `lengths` (mm) and read where `why` holds `{}`; read it with [`note_text`]. `at` is the
     /// first point of the picked geometry, or the frame's origin. Work not done ranks red, never
-    /// as a plain `Note` (Verify Vera on #324): Post holds it.
+    /// as a plain `Note` (Verify Vera on #324): Post holds it. The one kind for an operation that
+    /// cuts nothing, whatever stopped it (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet); files saved with the older `not_generated` read as this.
+    #[serde(alias = "not_generated")]
     NotMade {
         why: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lengths: Vec<f64>,
     },
+    /// One of the operation's picks (a face, edge or hole it names) could not be read, so it was
+    /// left out and the rest was cut (George's go-through rule, 2026-12-08). `pick` is the
+    /// reference as the operation stores it; `why` one plain sentence saying what is wrong with
+    /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
+    /// red (Verify Vera on #283): Post holds it.
+    PickLeftOut { pick: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -158,12 +167,6 @@ pub enum FindingKind {
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
     /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
-    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
-    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
-    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
-    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
-    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
-    NotGenerated { why: String },
     /// A rebuilt operation's line of what did not carry over from the source job
     /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
     ImportGap { text: String },
@@ -225,7 +228,6 @@ impl FindingKind {
             Self::FixtureUnchecked { .. }
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
-            | Self::NotGenerated { .. }
             // Rebuilt from another program's job: red until compared with the source's toolpath
             // and every gap is seen. Under George's rule (2026-12-08) they still post.
             | Self::ImportGap { .. }
@@ -245,6 +247,7 @@ impl FindingKind {
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
+            | Self::PickLeftOut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

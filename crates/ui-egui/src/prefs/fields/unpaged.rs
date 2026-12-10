@@ -25,6 +25,10 @@ macro_rules! unpaged_preferences {
             /// The local appearance library the Appearance panel loads whenever it opens (#20361); empty:
             /// none, the panel opens with no library, as it always has. Set by the panel's own checkbox.
             appearance_library: String = String::new();
+            /// Simulate and Post check the cutting edges of every operation against the part, also
+            /// those whose 3D strategy made the toolpath against the part itself (they cannot cut
+            /// into it, so they are left out by default: George, 2026-12-10). Slow on a big 3D finish.
+            cam_check_every_operation: bool = false, PAGE_MANUFACTURE => check_id_help("prefs.manufacture.check_every_operation", "prefs.manufacture.check_every_operation_help");
             /// The CAM fixture library folder (`library.json` and the fixtures' model files; a local
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
