@@ -19,7 +19,7 @@ use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
-use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until};
+use crate::offset::BOOLEAN_TOLERANCE;
 use crate::{Stop, ToolpathError};
 
 /// The grid's cell as a share of the stepover.
@@ -65,7 +65,7 @@ pub(crate) fn passes<K: Regions>(kernel: &K, piece: &Region2, r: f64, s: f64, st
             Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG make kernel {e}"); return Ok(None) }
             Err(e) => return Err(e),
         };
-        match cover_left(kernel, piece, &made, r, stop) {
+        match cover_left(piece, &field, &made, r, stop) {
             Ok(left) if left <= LEFTOVER_AREA => return Ok(Some(made)),
             Ok(left) => eprintln!("BLENDDBG cover left {left} n={n}"),
             Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG cover kernel {e}"); return Ok(None) }
@@ -123,6 +123,11 @@ impl<'a> Field<'a> {
             return Ok(None);
         }
         Ok(Some(Field { piece, origin, cell, nx, ny, values, widest }))
+    }
+
+    /// The grid's width and height.
+    fn span(&self) -> Vec2 {
+        Vec2::new((self.nx - 1) as f64 * self.cell, (self.ny - 1) as f64 * self.cell)
     }
 
     fn at(&self, i: usize, j: usize) -> f64 {
@@ -214,26 +219,50 @@ fn make<K: Regions>(kernel: &K, piece: &Region2, field: &Field, n: usize, stop: 
     Ok(Some(out))
 }
 
-/// The floor (mm²) no pass reaches: between each pass and the next, what lies further than `r`
-/// from both. The floor between passes `k` and `k + 1` is `A_k - A_(k+1)` (`A` the regions they
-/// bound, the islands for the last), and a point of it is more than `r` from both exactly when
-/// it is in `A_k` shrunk by `r` and outside `A_(k+1)` grown by `r`.
-fn cover_left<K: Regions>(kernel: &K, piece: &Region2, passes: &[Pass], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
-    let islands: Vec<Region2> = piece.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: vec![] }).collect();
-    let mut left = 0.0;
-    for k in 0..passes.len().saturating_sub(1) {
-        stop.check()?;
-        let here = &passes[k].bounded;
-        let next: &[Region2] = if k + 2 == passes.len() { &islands } else { &passes[k + 1].bounded };
-        let far = offset_regions_until(kernel, here, -r, stop)?;
-        if far.is_empty() {
-            continue;
-        }
-        let reach = offset_regions_until(kernel, next, r, stop)?;
-        let rest = kernel.region_boolean(&far, &reach, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        left += rest.iter().map(|g| g.area()).sum::<f64>();
+/// The floor (mm², sampled) that no pass is proved to reach. Every point of the piece must lie
+/// within `r` of some pass (the wall's and the islands' loops included). Distance to a set of
+/// loops moves no faster than the point does, so a grid sample `q` within `r - h·√2/2` of a pass
+/// (`h` the spacing) proves every point of its cell within `r`. A sample outside the piece needs
+/// no check: a piece point in its cell is that close to the piece's own edge, which is a pass.
+/// No kernel calls: the blended loops have many sides, which the region offsets refuse.
+fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
+    let h = field.cell.min(0.25 * r);
+    let need = r - h * std::f64::consts::FRAC_1_SQRT_2;
+    let (lo, nx, ny) = (field.origin, (field.span().x / h).ceil() as usize + 1, (field.span().y / h).ceil() as usize + 1);
+    if nx.saturating_mul(ny) > 4 * MAX_NODES {
+        return Ok(f64::INFINITY);
     }
-    Ok(left)
+    // Every pass's sides in buckets `r` wide; a side within `r` of a sample is in its bucket or
+    // one next to it.
+    let (bx, by) = ((field.span().x / r).ceil() as usize + 1, (field.span().y / r).ceil() as usize + 1);
+    let mut buckets: Vec<Vec<Seg2>> = vec![Vec::new(); bx * by];
+    let index = |v: f64, n: usize| ((v.max(0.0) / r) as usize).min(n - 1);
+    for seg in passes.iter().flat_map(|p| p.loops.iter()).flat_map(|lp| lp.segs.iter()) {
+        let b = seg.bounds();
+        for j in index(b.min.y - lo.y, by)..=index(b.max.y - lo.y, by) {
+            for i in index(b.min.x - lo.x, bx)..=index(b.max.x - lo.x, bx) {
+                buckets[j * bx + i].push(*seg);
+            }
+        }
+    }
+    let mut missed = 0usize;
+    for j in 0..ny {
+        stop.check()?;
+        for i in 0..nx {
+            let q = Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
+            if !piece.outer.contains(q) || piece.holes.iter().any(|hole| hole.contains(q)) {
+                continue;
+            }
+            let (ci, cj) = (index(q.x - lo.x, bx), index(q.y - lo.y, by));
+            let near = (cj.saturating_sub(1)..=(cj + 1).min(by - 1))
+                .flat_map(|y| (ci.saturating_sub(1)..=(ci + 1).min(bx - 1)).map(move |x| y * bx + x))
+                .any(|k| buckets[k].iter().any(|seg| seg.distance_to(q) <= need));
+            if !near {
+                missed += 1;
+            }
+        }
+    }
+    Ok(missed as f64 * h * h)
 }
 
 /// The closed loops of `f = t` on the grid, each crossing put on the exact `f` by bisection along

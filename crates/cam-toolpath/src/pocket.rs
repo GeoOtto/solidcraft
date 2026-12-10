@@ -71,7 +71,7 @@ pub fn pocket<K: Regions>(
                 if n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
-                    && link_inside(kernel, bounded, h, p)?
+                    && or_lift(link_inside(kernel, bounded, h, p))?
                 {
                     path.line(v3(p, z), feeds.cutting);
                     path.segs_at(&segs, z);
@@ -84,7 +84,7 @@ pub fn pocket<K: Regions>(
                 if n > 0
                     && plan.stepover_used <= cutter.radius
                     && let Some(swept) = part.get(ring + 1).map(|r| r.bounded.as_slice())
-                    && stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds)?
+                    && or_lift(stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds))?
                 {
                     path.segs_at(&segs, z);
                     continue;
@@ -255,6 +255,15 @@ fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Resul
         }
     }
     Ok(0)
+}
+
+/// A link the kernel can't judge (it refuses some many-sided blended loops) is not taken: the
+/// tool lifts instead.
+fn or_lift(linked: Result<bool, ToolpathError>) -> Result<bool, ToolpathError> {
+    match linked {
+        Err(ToolpathError::Kernel(_)) => Ok(false),
+        other => other,
+    }
 }
 
 /// Feeds from the tool's point to `to` at height `z` along a route inside `swept` (tool centres
