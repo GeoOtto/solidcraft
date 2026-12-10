@@ -858,3 +858,35 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     assert!(matches!(check_setup(&s, &shifted), ZeroCheck::Moved { by } if (by - 0.25).abs() < 1e-9));
     assert!(close(origin(&mut s, 0), stored));
 }
+
+/// Where the work offset sits on the machine (#433): typed on create or update, carried by a
+/// zero move, cleared with `null`, a value past the limit refused with nothing changed.
+#[test]
+fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
+    let place = |s: &mut Session| program(s)["setups"][0]["offset_place"].clone();
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"offset_place": {"at": [-400.0, -200.0, -450.0]}}))["setup"].clone();
+    assert_eq!(place(&mut s), json!({"at": [-400.0, -200.0, -450.0], "from": {"kind": "typed"}}));
+
+    // Zero moves 10 mm in X and 20 mm up on the part: the register's values move the same way.
+    let o = origin(&mut s, 0);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [o[0] + 10.0, o[1], o[2] + 20.0]}}));
+    assert_eq!(place(&mut s)["at"], json!([-390.0, -200.0, -430.0]));
+
+    // A typed value in the same call wins over the carried one.
+    let o = origin(&mut s, 0);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [o[0] + 5.0, o[1], o[2]]}, "offset_place": {"at": [1.0, 2.0, 3.0]}}));
+    assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+
+    // Past the limit or not a number: refused, nothing changes.
+    for at in [json!([0.0, 0.0, 1.0e6]), json!([0.0, "x", 0.0])] {
+        assert!(s.execute("cam.setup.update", &json!({"setup": id, "offset_place": {"at": at}})).is_err(), "{at}");
+        assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+    }
+
+    // Left out keeps it; null clears it, and then no key is written.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "name": "OP50"}));
+    assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
+    assert_eq!(place(&mut s), Value::Null);
+}
