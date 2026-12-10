@@ -624,6 +624,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let tp = generate(&K, &probe_setup(), &op, &probe_tool(), &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
     let vise = FixtureDef {
+        proshop: None,
         id: "vise-6".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,
@@ -643,6 +644,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let config = FixtureConfig {
         name: String::new(),
         jaw_set: None,
+        gripper: false,
         opening: Opening::Value { mm: 0.0 },
         grip: None,
         turn: QuarterTurn::R0,

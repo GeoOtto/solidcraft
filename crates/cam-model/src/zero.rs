@@ -101,6 +101,12 @@ pub struct FixtureDatum {
     /// stock, whenever the stock changes). A zero on it says so when it is picked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moves_with_jaw: bool,
+    /// It rides the fixed jaw. On a centering vise (`Slide::centering`) that jaw moves too, so it
+    /// moves with the opening as `moves_with_jaw` does; on any other fixture it stands with the
+    /// fixture. A datum with neither stands with the fixture (on a centering vise, the middle
+    /// line between the jaws).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_fixed_jaw: bool,
 }
 
 /// A pick's exact geometry in design coordinates: what [`solve`] works from.

@@ -544,6 +544,23 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
+        SetupFinding::JawSetMissing { fixture, wanted, why } if why.is_empty() => (
+            "jaw_set_missing",
+            format!("Fixture {fixture} has no {wanted} jaws with their height set: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JawSetMissing { fixture, wanted, why } => (
+            "jaw_set_missing",
+            format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
+            "opening_not_on_stock",
+            format!(
+                "{fixture}: the jaws are opened to {}, but the stock is {} across them: set the opening to the stock",
+                length(*opening, units, true),
+                length(*stock, units, true)
+            ),
+        ),
+        SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
