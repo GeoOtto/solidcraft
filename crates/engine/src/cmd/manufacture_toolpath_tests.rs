@@ -588,6 +588,15 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     run(&mut s, "cam.operation.update", json!({"operation": drill, "suppressed": true}));
     assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, None);
     let _ = spotted;
+    // A drill the bore's own size is a pilot too: only the finishing ring is left (Bench Ben).
+    let mut same = tool_of("T5", 5, "drill", 6.0);
+    same["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [same]}));
+    let same_drill = drill_op(&mut s, "T5");
+    run(&mut s, "cam.operation.generate", json!({"operation": same_drill}));
+    assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, Some(6.0));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
     // Picked as a boss, the hole is refused by name.
     let wrong = bore(&mut s, false);
     assert!(geometry_of(&s, &wrong).unwrap_err().contains("is a hole"));
