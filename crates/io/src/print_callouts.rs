@@ -360,9 +360,9 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
         let near_edge = c.box_mm[0][0] < BORDER_MM || c.box_mm[0][1] < BORDER_MM || c.box_mm[1][0] > w - BORDER_MM || c.box_mm[1][1] > h - BORDER_MM;
         if near_edge && text.chars().count() <= 2 {
             c.place = Place::Border;
-        } else if is_sheet_list(&c.lines) {
-            c.place = Place::TitleBlock;
-        } else if blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1]) {
+        } else if is_sheet_list(&c.lines)
+            || blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
+        {
             c.place = Place::TitleBlock;
         } else {
             continue;
