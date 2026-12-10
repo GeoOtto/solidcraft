@@ -231,12 +231,13 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         }
         Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
     };
-    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    let mut state =
+        State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
     tick(&mut state);
     assert!(state.running.is_none());
     let last = state.last.unwrap();
     assert!(last.held, "a stopped post says nothing was written");
-    let mut state = State { last: None, running: Some(running(None)) };
+    let mut state = State { last: None, running: Some(running(None)), ..State::default() };
     tick(&mut state);
     assert_eq!(state.last.unwrap().tone, Tone::Error);
     // Still running: nothing changes.
@@ -250,6 +251,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             done: rx,
             step: Arc::default(),
         }),
+        ..State::default()
     };
     tick(&mut state);
     assert!(state.running.is_some() && state.last.is_none());
@@ -285,7 +287,7 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     crate::i18n::install();
     let (r, _tx) = waiting("cam.simulate");
     let stop = r.stop.clone();
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
     assert!(state.running.is_none(), "the window is free at once");
@@ -295,11 +297,179 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     // line names the check it waits on.
     let (r, tx) = waiting("cam.post");
     *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
     assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
     tx.send(Ok(json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"]}))).unwrap();
     tick(&mut state);
     assert!(state.running.is_none() && state.last.unwrap().held);
+}
+
+/// The buttons' and Stop's state as assistive technology reports them: (label, enabled).
+fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, setup));
+    out.textures_delta.clear();
+    let Some(update) = out.platform_output.accesskit_update else { return Vec::new() };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+        .map(|(_, n)| (n.label().unwrap_or_default().to_string(), !n.is_disabled()))
+        .collect()
+}
+
+#[test]
+fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_its_stop() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let simulate = tr!("manufacture.output.simulate").to_string();
+    let post = tr!("manufacture.output.post").to_string();
+    let stop = tr!("manufacture.output.stop").to_string();
+    let seen = buttons(&mut h.app, None);
+    assert!(seen.contains(&(simulate.clone(), false)) && seen.contains(&(post.clone(), false)), "shown greyed: {seen:?}");
+    assert!(!seen.iter().any(|(l, _)| *l == stop), "{seen:?}");
+    // A post started on a setup that is no longer picked still shows its line and Stop.
+    let (r, _tx) = waiting("cam.post");
+    h.app.manufacture_actions.running = Some(r);
+    let seen = buttons(&mut h.app, None);
+    assert!(seen.contains(&(stop, true)), "{seen:?}");
+    assert!(seen.contains(&(simulate, false)), "{seen:?}");
+}
+
+#[test]
+fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
+    let v = json!({"issues": [
+        {"operation": "op1", "kind": "gouge", "message": "Face, move 3: the tool cuts into the part", "move_index": 2},
+        {"operation": "op1", "kind": "rapid_into_stock", "message": "Face, move 5: a rapid", "move_index": 4},
+        {"operation": "op2", "kind": "fixture", "message": "Drill, move 1", "move_index": 0},
+        {"operation": "op3", "kind": "not_generated", "message": "Pocket has no toolpath yet"},
+        {"operation": "op2", "kind": "gouge", "message": "odd", "move_index": -1},
+    ]});
+    let marks = marks_of(&v);
+    let seen: Vec<(&str, usize, bool)> = marks.iter().map(|m| (m.operation.as_str(), m.move_index, m.red)).collect();
+    assert_eq!(seen, vec![("op1", 2, true), ("op1", 4, false), ("op2", 0, true)], "no move, no mark");
+    assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
+    assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
+    // Hostile answers never panic.
+    for v in [json!(null), json!({"issues": 3}), json!({"issues": [1, {"move_index": "x"}, {"operation": 4}]})] {
+        let _ = (marks_of(&v), problems_of(&v));
+    }
+}
+
+/// A toolpath stand-in: only its identity counts.
+fn path() -> Paths {
+    Arc::new(Vec::new())
+}
+
+fn quiet_outcome() -> Outcome {
+    Outcome { setup: "s".into(), text: String::new(), tone: Tone::Done, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
+}
+
+#[test]
+fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpaths() {
+    let rev = (1, 7);
+    let (a, b) = (path(), path());
+    let now: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
+    let mut c = Check { seen: Some(((rev, fingerprint(&now)), 10.0)), now: now.clone(), all_made: true, ..Check::default() };
+    assert!(!should_start(&c, Some("s"), true, rev, 10.5), "still being edited");
+    assert!(should_start(&c, Some("s"), true, rev, 10.0 + CHECK_AFTER), "quiet long enough");
+    assert!(!should_start(&c, None, true, rev, 20.0), "no setup shown");
+    assert!(!should_start(&c, Some("s"), false, rev, 20.0), "nothing to cut");
+    assert!(!should_start(&c, Some("s"), true, (1, 8), 20.0), "a revision not seen yet starts its own quiet moment");
+    c.all_made = false;
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "a toolpath still to be made: Generate makes it, not the check");
+    c.all_made = true;
+    c.done = Some(Checked {
+        setup: "s".into(),
+        revision: rev,
+        toolpaths: now.clone(),
+        outcome: quiet_outcome(),
+        problems: vec![("op1".into(), 2)],
+        marks: Vec::new(),
+        marked_on: fingerprint(&now),
+    });
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
+    assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
+    // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
+    let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
+    c.now = again.clone();
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "the change starts its own quiet moment");
+    c.seen = Some(((rev, fingerprint(&again)), 20.0));
+    assert!(should_start(&c, Some("s"), true, rev, 20.0 + CHECK_AFTER));
+    c.off = true;
+    assert!(!should_start(&c, Some("s"), true, rev, 30.0), "the switch is off");
+    c.off = false;
+    let (run, _tx) = waiting("cam.simulate");
+    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new() });
+    assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
+}
+
+#[test]
+fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
+    let (a, b) = (path(), path());
+    let checked: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
+    let mark = |op: &str| PlayMark { operation: op.into(), move_index: 3, red: true, text: "m".into() };
+    let marks = vec![mark("op1"), mark("op2"), mark("gone")];
+    assert_eq!(marks_holding(&marks, &checked, &checked).len(), 2, "an operation never checked has no marks");
+    // op2 made again: its marks go, op1's stay.
+    let now: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
+    let kept = marks_holding(&marks, &checked, &now);
+    assert_eq!(kept.iter().map(|m| m.operation.as_str()).collect::<Vec<_>>(), vec!["op1"]);
+    assert!(same_toolpath(&checked, &now, "op1") && !same_toolpath(&checked, &now, "op2"));
+    assert!(!same_toolpaths(&checked, &now) && same_toolpaths(&checked, &checked.clone()));
+    // Made again while the check ran: what it found there is not kept. Made by the check: kept.
+    let start: Toolpaths = vec![("op1".into(), a.clone())];
+    let end: Toolpaths = vec![("op1".into(), path()), ("op2".into(), b.clone())];
+    let held = checked_toolpaths(&start, &end);
+    assert_eq!(held.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>(), vec!["op2"]);
+    assert_ne!(fingerprint(&checked), fingerprint(&now));
+}
+
+#[test]
+fn a_finished_background_check_counts_problems_under_its_operations_until_the_design_changes() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = (h.app.session.uid, h.app.session.doc_revision());
+    // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
+    // in the tree, and the outcome is still its words.
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    tx.send(Ok(json!({"issues": [{"operation": "op1", "kind": "gouge", "message": "m", "move_index": 1}], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none());
+    let done = c.done.clone().unwrap();
+    assert_eq!(done.outcome.tone, Tone::Error);
+    assert!(done.problems.is_empty() && done.marks.is_empty(), "op1 has no toolpath now, so nothing is kept for it");
+    assert_eq!(operation_problems(&h.app, "op1"), 0);
+    // A problem kept for a toolpath that is still current is counted under its operation.
+    let p = path();
+    h.app.manufacture_actions.check.now = vec![("op1".into(), p.clone())];
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.toolpaths = vec![("op1".into(), p.clone())];
+        d.problems = vec![("op1".into(), 1)];
+    }
+    assert_eq!(operation_problems(&h.app, "op1"), 1);
+    assert_eq!(operation_problems(&h.app, "op2"), 0);
+    h.app.manufacture_actions.check.now = vec![("op1".into(), path())];
+    assert_eq!(operation_problems(&h.app, "op1"), 0, "made again: not counted");
+    // Stop: it ends and is not started again on the same design.
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    check_stopped(&mut h.app);
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
+    assert!(!should_start(c, Some("s"), true, at, f64::MAX));
+    // An answer for a design that has since changed is let go.
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check = Check::default();
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new() });
+    tx.send(Ok(json!({"issues": []}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_none());
 }

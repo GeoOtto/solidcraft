@@ -8,7 +8,7 @@
 //! `cam-plan/INTERFACES.md`). It reads no other CAM product's format, and nothing it reads decides
 //! anything by a source program's name: the `source` texts are shown, never parsed.
 //!
-//! What the folder holds, for exporter authors:
+//! The full format, for exporter authors, is `FORMAT.md` beside this crate. In short:
 //!
 //! - `units`: `"inch"` or `"mm"`, for every length, point and feed in `job.json` and the moves
 //!   files. Tools are the exception: `tools` lists each tool exactly as a
@@ -316,6 +316,7 @@ struct JobFile {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BodyIn {
     name: String,
     role: BodyRole,
@@ -324,6 +325,7 @@ struct BodyIn {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProgramIn {
     name: String,
     #[serde(default)]
@@ -334,6 +336,7 @@ struct ProgramIn {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FixtureIn {
     library: String,
     #[serde(default)]
@@ -349,7 +352,7 @@ enum StockIn {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum StockKindIn {
     Box { min: Vec3, max: Vec3 },
     RelativeBox { min: Vec3, max: Vec3, rule: String },
@@ -360,6 +363,7 @@ enum StockKindIn {
 
 /// A stock box, in the setup's WCS (as `Stock::Box`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BoxIn {
     min: Vec3,
     max: Vec3,
@@ -367,6 +371,7 @@ struct BoxIn {
 
 /// A setup: its WCS origin and axes in the model's coordinates (as `Wcs`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetupIn {
     id: String,
     name: String,
@@ -412,6 +417,7 @@ enum Spindle {
 /// A 3+2 work plane, in the setup's WCS (as `OperationKind::Positional`); the moves are then in
 /// this plane.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PlaneIn {
     origin: Vec3,
     x_axis: Vec3,
@@ -419,6 +425,7 @@ struct PlaneIn {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OpIn {
     id: String,
     name: String,
@@ -658,11 +665,8 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
                 p.name
             ));
         }
-        if p.number.is_some_and(|n| n > MAX_PROGRAM_NUMBER) || p.operations.len() > MAX_OPERATIONS {
-            return refuse(format!(
-                "program {}: its number is at most {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} operations",
-                p.name
-            ));
+        if p.number.is_some_and(|n| n == 0 || n > MAX_PROGRAM_NUMBER) || p.operations.len() > MAX_OPERATIONS {
+            return refuse(format!("program {}: its number is 1 to {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} operations", p.name));
         }
         let mut held = Vec::new();
         for id in p.operations {

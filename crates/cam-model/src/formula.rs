@@ -148,13 +148,14 @@ macro_rules! passes_arms {
             | Strategy::Trace { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Scribe { passes, .. }
-            | Strategy::DovetailFlanks { passes, .. } => Some(passes),
+            | Strategy::DovetailFlanks { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. } => Some(passes),
             // No `Passes` of their own: their lengths are not kept as formulas yet.
             Strategy::Chamfer2d { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
             | Strategy::Engrave(_)

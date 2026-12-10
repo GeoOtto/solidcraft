@@ -101,6 +101,9 @@ pub struct Callout {
     pub qualifiers: Vec<String>,
     /// The title block's default tolerances, for a [`CalloutKind::ToleranceNote`].
     pub defaults: Vec<DefaultTolerance>,
+    /// Read off a picture of the print (a scan), not its text: never a dimension until a person
+    /// accepts it.
+    pub scan: bool,
 }
 
 /// Where on the sheet a callout sits.
@@ -181,17 +184,18 @@ fn join(pieces: &[Piece]) -> String {
 
 /// Group a page's spans into callouts, numbered from `first`.
 pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
-    // Spans by reading direction, in whole degrees.
-    let mut directions: Vec<(i64, Vec<&TextSpan>)> = Vec::new();
+    // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
+    // in: a numbered group is one callout, whatever lies near it.
+    let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
     for s in &page.spans {
-        let key = s.angle.round() as i64;
+        let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
             None => directions.push((key, vec![s])),
         }
     }
     let mut found = Vec::new();
-    for (key, spans) in directions {
+    for ((key, group), spans) in directions {
         let (c, s) = ((key as f64).to_radians().cos(), (key as f64).to_radians().sin());
         let pieces: Vec<Piece> = spans
             .iter()
@@ -211,7 +215,14 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
                 }
             })
             .collect();
-        for lines in blocks(lines_of(stacked(pieces))) {
+        let lines = lines_of(stacked(pieces));
+        if group.is_some() {
+            if !lines.is_empty() {
+                found.push(read_block(page.number, key as f64, &lines));
+            }
+            continue;
+        }
+        for lines in blocks(lines) {
             found.push(read_block(page.number, key as f64, &lines));
         }
     }
@@ -330,6 +341,9 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
     // text no bigger than the block's own, across its width, starting within a row of its bottom.
     // A bottom corner's block (the title block) does not grow: drawing text may sit right above.
     let sizes: Vec<f64> = found.iter().map(|c| text_size(page, c)).collect();
+    // The blocks as found, before any table grows: a drawing's note is judged by these, since a
+    // table grown down a column (a revision table over a routing list) passes beside the views.
+    let found_blocks: Vec<[[f64; 2]; 2]> = blocks.iter().map(|(b, _)| *b).collect();
     for (i, (b, top)) in blocks.iter_mut().enumerate() {
         let block_size = corners.iter().filter(|(hits, _, _)| *hits >= BLOCK_WORDS_NEEDED).nth(i).map_or(0.0, |(_, _, size)| *size);
         if !*top || block_size <= 0.0 {
@@ -343,7 +357,7 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
                 let gap = TABLE_ROW_EMS * block_size;
                 // It reaches below the block and starts within a row of it.
                 let next = c.box_mm[0][1] < b[0][1] && c.box_mm[1][1] >= b[0][1] - gap;
-                if across && small && next {
+                if across && small && next && !drawing_note(c.kind) {
                     b[0][1] = c.box_mm[0][1] - 1.0;
                     grew = true;
                 }
@@ -360,8 +374,10 @@ fn place_callouts(page: &PrintPage, found: &mut [Callout]) {
         let near_edge = c.box_mm[0][0] < BORDER_MM || c.box_mm[0][1] < BORDER_MM || c.box_mm[1][0] > w - BORDER_MM || c.box_mm[1][1] > h - BORDER_MM;
         if near_edge && text.chars().count() <= 2 {
             c.place = Place::Border;
-        } else if is_sheet_list(&c.lines)
-            || blocks.iter().any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
+        } else if (is_sheet_list(&c.lines) && !drawing_note(c.kind))
+            || (if drawing_note(c.kind) { &found_blocks } else { &blocks })
+                .iter()
+                .any(|b| centre[0] >= b[0][0] && centre[0] <= b[1][0] && centre[1] >= b[0][1] && centre[1] <= b[1][1])
         {
             c.place = Place::TitleBlock;
         } else {
@@ -381,6 +397,11 @@ const TABLE_SIZE_SHARE: f64 = 1.15;
 const TABLE_ROW_EMS: f64 = 3.0;
 /// A list on the sheet has at least this many lines.
 const SHEET_LIST_LINES: usize = 5;
+
+/// A hole, thread, frame or chamfer note is the drawing's, even right below a table or beside a list.
+fn drawing_note(kind: CalloutKind) -> bool {
+    matches!(kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer)
+}
 
 /// The biggest text in a callout's box.
 fn text_size(page: &PrintPage, c: &Callout) -> f64 {
@@ -651,6 +672,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         degrees: None,
         qualifiers: Vec::new(),
         defaults: Vec::new(),
+        scan: false,
     };
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;
