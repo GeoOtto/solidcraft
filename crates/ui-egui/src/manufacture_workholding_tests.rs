@@ -200,7 +200,7 @@ fn a_folder_of_models_with_no_library_list_says_so() {
 #[test]
 fn ticking_parallels_fills_in_the_shops_height() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     u.parallels = false;
     u.parallel_height.clear();
     tick_parallels(&mut u, "1.5");
@@ -210,7 +210,7 @@ fn ticking_parallels_fills_in_the_shops_height() {
     tick_parallels(&mut u, "1.5");
     tick_parallels(&mut u, "1.5");
     assert_eq!(u.parallel_height, "2");
-    let mut none = fresh_use(&doc, &vise());
+    let mut none = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     none.parallels = false;
     none.parallel_height.clear();
     tick_parallels(&mut none, "");
