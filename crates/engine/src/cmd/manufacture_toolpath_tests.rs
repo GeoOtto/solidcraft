@@ -1182,7 +1182,9 @@ fn a_drill_op_leaves_out_only_a_hole_it_cannot_read_and_drills_the_rest() {
 }
 
 /// A toolpath's import findings: gap lines, "not compared", and whether the original is also on.
+/// `cam.toolpath` reads only a current toolpath, so it is generated first.
 fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
+    run(s, "cam.operation.generate", json!({"operation": op}));
     let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
     t.findings
         .into_iter()
