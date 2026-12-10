@@ -914,9 +914,57 @@ fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_
             panic!("{name}: the path made on facets is not clear of the exact part: {e:?}");
         }
         let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
-        eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
         assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
-        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached { .. })).count();
+        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
         assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
     }
+}
+
+/// The boss's own body and, off its side, a fin `thick` across (x 22..22+thick, y -3..3), up to 16.
+struct Finned {
+    thick: f64,
+    skin: f64,
+}
+
+impl Remaining for Finned {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > 16.0 {
+            return Ok(Vec::new());
+        }
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            let at = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+            let segs = (0..4).map(|i| Seg2::Line { a: Vec2::new(at[i][0], at[i][1]), b: Vec2::new(at[(i + 1) % 4][0], at[(i + 1) % 4][1]) }).collect();
+            Region2 { outer: Loop2 { segs }, holes: vec![] }
+        };
+        Ok(vec![rect(-10.0, -10.0, 10.0, 10.0), rect(22.0, -3.0, 22.0 + self.thick, 3.0)])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+}
+
+/// A fin thinner than the stock's wall skin is the skin alone (Sam, 2026-12-10: a sliver on his
+/// plate's top level ended in "no room for an entry helix" and an Unreached): nothing is cut
+/// round it and nothing is said. A fin well over the skin is cut.
+#[test]
+fn a_piece_of_material_thinner_than_the_wall_skin_is_left_quietly() {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let run = |left: &Finned| {
+        let outside = Outside { stock: left, fixtures: None };
+        match rough_outside(&K, &boss_on_plate(16.0), &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(left), Stop::NEVER, None, None, Some(outside)) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let by_fin = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] > 15.5 && q[0] > 15.5).count();
+    let thin = run(&Finned { thick: 0.2, skin: 0.3 });
+    assert_eq!(by_fin(&thin), 0, "a fin thinner than the skin was cut round");
+    assert!(!thin.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", thin.findings);
+    let thick = run(&Finned { thick: 2.0, skin: 0.3 });
+    assert!(by_fin(&thick) > 0, "a real fin is left: {:?}", thick.findings);
 }
