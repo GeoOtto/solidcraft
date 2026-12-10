@@ -44,8 +44,21 @@ pub const MAX_SKIN: f64 = 0.5;
 /// Most material a rest level may leave on a floor an earlier operation cut, mm: the skin, and
 /// never more than a quarter of the stepdown (Verify Vera, 2026-12-06).
 pub const MAX_FLOOR_SKIN: f64 = MAX_SKIN;
-/// The most rest roughing leaves on a wall an earlier tool cut (mm).
+/// The most of the stock's own skin rest roughing leaves on a wall an earlier tool cut (mm).
 pub const MAX_WALL_SKIN: f64 = MAX_SKIN;
+/// The most a wall skin may come to with the section's own sample squares on top of the stock's
+/// skin, mm (0.024 in; Verify Vera, 2026-12-10): [`MAX_SKIN`] is on the stock's own skin
+/// ([`Remaining::wall_skin`]), and what a section at the operation's tolerance adds
+/// ([`Remaining::section_spread`]) rides on top of it, but the two together stay at or under
+/// this. Over it, no wall skin at all: a coarse-tolerance operation goes round cut walls again
+/// in the air rather than more than this being left on one.
+pub const MAX_WALL_SKIN_WITH_SECTION: f64 = 0.6;
+/// The wall skin allowed for: the stock's `own` and the section's `spread` together, or none
+/// when the stock names none, its own is above [`MAX_WALL_SKIN`], or the two together are above
+/// [`MAX_WALL_SKIN_WITH_SECTION`].
+fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
+    if own > 0.0 && own <= MAX_WALL_SKIN && own + spread <= MAX_WALL_SKIN_WITH_SECTION { own + spread } else { 0.0 }
+}
 /// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].
 fn skin_allowed(bound: f64) -> f64 {
     if bound <= MAX_SKIN { bound } else { 0.0 }
@@ -676,11 +689,13 @@ impl<K: Regions + Sync> Job<'_, K> {
                 // engagement, the air beside the stock, every link and every entry still read
                 // the whole section and stock. It can only make the level cut less, and leaves at
                 // most the skin on a wall. A cutter hardly wider than the skin keeps its radius.
-                let wall = r.wall_skin(s.tolerance);
-                if !(wall.is_finite() && wall >= 0.0) {
-                    return Err(ToolpathError::Parameter { name: "stock wall skin", value: wall }.into());
+                let (wall, spread) = (r.wall_skin(), r.section_spread(s.tolerance));
+                for (name, value) in [("stock wall skin", wall), ("stock section spread", spread)] {
+                    if !(value.is_finite() && value >= 0.0) {
+                        return Err(ToolpathError::Parameter { name, value }.into());
+                    }
                 }
-                let wall = skin_allowed(wall);
+                let wall = wall_skin_allowed(wall, spread);
                 let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
                 let rest = to_clear(kernel, boundary, &section, reach)?;
                 // What the whole radius would have reached, for the note below.

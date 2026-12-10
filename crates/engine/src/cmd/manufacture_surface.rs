@@ -651,12 +651,16 @@ impl Remaining for StockLeft<'_> {
         self.skin.along + 0.01 * self.cell
     }
 
-    /// A wall an earlier tool cut can still show this much sideways: the same skin, across, and
-    /// the section's own sample squares of `tol`, each taken whole where it touches material
-    /// (their diagonal when they lie square to the stock's columns, twice their side when the
-    /// view is turned about Z).
-    fn wall_skin(&self, tol: f64) -> f64 {
-        self.skin.across + 0.01 * self.cell + if self.square { std::f64::consts::SQRT_2 } else { 2.0 } * tol.max(0.0)
+    /// A wall an earlier tool cut can still show this much sideways (the same skin, across).
+    fn wall_skin(&self) -> f64 {
+        self.skin.across + 0.01 * self.cell
+    }
+
+    /// The section's own sample squares of `tol`, each taken whole where it touches material:
+    /// their diagonal when they lie square to the stock's columns, twice their side when the
+    /// view is turned about Z.
+    fn section_spread(&self, tol: f64) -> f64 {
+        if self.square { std::f64::consts::SQRT_2 * tol.max(0.0) } else { 2.0 * tol.max(0.0) }
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
