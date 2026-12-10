@@ -547,9 +547,15 @@ pub fn finish_tolerance() -> f64 {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "boundary", rename_all = "snake_case")]
 pub enum Boundary3d {
-    /// Within the setup's stock outline.
+    /// Within the setup's stock outline. What a saved operation without a boundary reads (it
+    /// meant the stock when saved); a new operation starts with `Part`.
     #[default]
     Stock,
+    /// Within the outline of the part seen along the tool axis, grown by the tool's diameter
+    /// and the radial stock to leave, so the tool reaches round the outside walls (George, 2026-12-08:
+    /// "the default should not be for it to cut the entire stock profile. It should just be the
+    /// profile of the part").
+    Part,
     /// Within the silhouette of these design faces.
     Faces { faces: Vec<String> },
     /// Within these closed loops, exact as given (straight lines, no arcs: a screen that draws
