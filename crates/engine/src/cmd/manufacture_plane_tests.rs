@@ -13,6 +13,16 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
+/// `cam.work_plane` for a plane the machine can't turn to: given anyway (George's go-through
+/// rule), with `reachable` false and why in the note. Returns the note.
+fn unreachable(s: &mut Session, params: Value) -> String {
+    let r = run(s, "cam.work_plane", params);
+    assert_eq!(r["reachable"], json!(false), "{r}");
+    assert!(r["rotary"].as_array().is_some_and(Vec::is_empty), "{r}");
+    assert!(r["z_axis"].as_array().is_some_and(|z| z.len() == 3), "the plane is still given: {r}");
+    r["note"].as_str().unwrap_or_default().to_string()
+}
+
 fn refused(s: &mut Session, id: &str, params: Value) -> String {
     match s.execute(id, &params) {
         Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
@@ -124,19 +134,19 @@ fn the_machine_decides_what_can_be_reached() {
     let (mut s, setup) = plate();
     let right = face_named(&s, plane_facing([1.0, 0.0, 0.0]));
     let bottom = face_named(&s, plane_facing([0.0, 0.0, -1.0]));
-    // No machine: a face pointing down is refused, a side face is not.
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    // No machine: a face pointing down is given with why it can't be reached; a side face is fine.
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("points down"), "{e}");
     // The UMC-750: B -35..+120, so the side is B90 and the bottom (B180) is out of reach.
     add_machine(&mut s, &setup, solidcraft_cam_kinematics::umc_750());
     let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
     let b = r["rotary"].as_array().unwrap().iter().find(|p| p["address"] == "B").expect("B");
     assert!((b["degrees"].as_f64().unwrap().abs() - 90.0).abs() < 1e-6, "{r}");
-    assert!(r.get("note").is_none(), "{r}");
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    assert!(r.get("note").is_none() && r["reachable"] == json!(true), "{r}");
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("can't reach") && e.contains("outside the rotary limits"), "{e}");
     // A machine the kinematics can't model (one rotary table axis): the limits go unchecked
-    // with a note, but a tool pointing down is still refused.
+    // with a note, and a tool pointing down is marked out of reach.
     let mut fourth = solidcraft_cam_kinematics::umc_750();
     fourth.id = "hmc".into();
     fourth.name = "4th axis".into();
@@ -144,20 +154,20 @@ fn the_machine_decides_what_can_be_reached() {
     add_machine(&mut s, &setup, fourth);
     let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
     assert!(r["note"].as_str().is_some_and(|n| n.contains("not checked")), "{r}");
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("points down"), "{e}");
-    // A three-axis machine takes only the WCS Z.
+    // A three-axis machine reaches only the WCS Z.
     let mut vertical = solidcraft_cam_kinematics::umc_750();
     vertical.id = "vf2".into();
     vertical.name = "VF-2SS".into();
     vertical.table_axes.clear();
     add_machine(&mut s, &setup, vertical);
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    let e = unreachable(&mut s, json!({"setup": setup, "face": right}));
     assert!(e.contains("no rotary axes"), "{e}");
     let top = face_named(&s, plane_facing([0.0, 0.0, 1.0]));
-    run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}));
-    // A given plane is checked the same way.
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}}));
+    assert_eq!(run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}))["reachable"], json!(true));
+    // A given plane is checked the same way; an unusable one is still refused.
+    let e = unreachable(&mut s, json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}}));
     assert!(e.contains("no rotary axes"), "{e}");
     let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [1, 0, 0]}}));
     assert!(e.contains("right angles"), "{e}");
@@ -310,4 +320,141 @@ fn a_boss_chamfer_of_flats_and_cone_corners_is_one_closed_ring() {
             "an open end at {p:?}"
         );
     }
+}
+
+/// The 2.5D tests' plate (60 x 40 x 20, a 20 x 20 x 5 pocket cut into the top at x, y 10..30,
+/// a tool T1 of 10 mm, stock around it) with a 5 mm hole 8 deep into the +X side at (y 10,
+/// z 10), the top far corner cut off 18 mm back along each edge (a face leaning out along
+/// (1, 1, 1), room for the 10 mm cutter), and the setup on the UMC-750.
+fn umc_plate() -> (Session, String) {
+    let (mut s, setup) = super::super::manufacture_toolpath::tests::plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2.5, "height": 8, "base": [60, 10, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.vertex_chamfer", json!({"vertices": [[60, 40, 20]], "distance": 18, "body": "Part"}));
+    add_machine(&mut s, &setup, solidcraft_cam_kinematics::umc_750());
+    (s, setup)
+}
+
+/// The flat face of Part facing `normal` whose plane passes nearest `through`.
+fn flat_face_at(s: &Session, normal: [f64; 3], through: [f64; 3]) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let off = |i: usize| match solidcraft_kernel::face_surface(&b.body, i) {
+        Some(FaceSurface::Plane { normal: n, point }) => {
+            let n = n.vec();
+            (n.x * normal[0] + n.y * normal[1] + n.z * normal[2] > 0.999)
+                .then(|| (n.x * (point.x - through[0]) + n.y * (point.y - through[1]) + n.z * (point.z - through[2])).abs())
+        }
+        _ => None,
+    };
+    let i = (0..names.len()).filter_map(|i| off(i).map(|d| (i, d))).min_by(|a, b| a.1.total_cmp(&b.1)).expect("face").0;
+    format_geometry_ref("Part", &names[i])
+}
+
+fn rotary_of(r: &Value, address: &str) -> f64 {
+    r["rotary"].as_array().unwrap().iter().find(|p| p["address"] == address).and_then(|p| p["degrees"].as_f64()).expect("rotary")
+}
+
+#[test]
+fn the_tool_axis_points_out_of_the_material_on_faces_made_by_cuts_and_chamfers() {
+    // Verify Vera (#444): a face a cut or chamfer made can hold its surface reversed; the tool
+    // axis must still be its outward side, or the tool would come at the part from inside it.
+    let (mut s, setup) = umc_plate();
+    let wcs = s.doc.manufacture.setup(&setup).unwrap().wcs.clone();
+    assert!(wcs.x_axis == [1.0, 0.0, 0.0] && wcs.z_axis == [0.0, 0.0, 1.0], "the plate's WCS is the design's axes: {wcs:?}");
+    let k = 1.0 / 3f64.sqrt();
+    // (face's outward normal, a point inside the face, design coordinates)
+    let faces = [
+        ([k, k, k], [54.0, 34.0, 14.0], "the chamfer"),
+        ([1.0, 0.0, 0.0], [10.0, 20.0, 17.5], "the pocket's wall at x 10"),
+        ([0.0, 0.0, 1.0], [20.0, 20.0, 15.0], "the pocket's floor"),
+        ([1.0, 0.0, 0.0], [60.0, 30.0, 5.0], "the +X side"),
+    ];
+    for (normal, on, what) in faces {
+        let face = flat_face_at(&s, normal, on);
+        let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": face}));
+        let z = three(&r["z_axis"]);
+        let st = s.world_state().unwrap();
+        let b = &st.body("Part").unwrap().body;
+        let at = |d: f64| b.classify_point(solidcore_record::Vec3::new(on[0] + z[0] * d, on[1] + z[1] * d, on[2] + z[2] * d)).unwrap();
+        assert_eq!(at(1.0), solidcraft_kernel::PointClass::Outside, "{what}: 1 mm along the tool axis must be air: {r}");
+        assert_eq!(at(-1.0), solidcraft_kernel::PointClass::Inside, "{what}: 1 mm back along the tool axis must be the part: {r}");
+    }
+    // B's sign, not its size (the command rounds to a thousandth of a degree): B turns about
+    // (0, -1, 0), so the +X side comes up at B+90 and the leaning chamfer at B+54.736 (the B-
+    // answers are past the -35 limit).
+    let side = flat_face_at(&s, [1.0, 0.0, 0.0], [60.0, 30.0, 5.0]);
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": side}));
+    assert!((rotary_of(&r, "B") - 90.0).abs() < 1e-6, "{r}");
+    let corner = flat_face_at(&s, [k, k, k], [54.0, 34.0, 14.0]);
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": corner}));
+    assert!((rotary_of(&r, "B") - k.acos().to_degrees()).abs() < 1e-3, "{r}");
+}
+
+#[test]
+fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
+    use super::super::manufacture_toolpath::tests::{add_op, passes};
+    let (mut s, setup) = umc_plate();
+    let plane_of = |s: &mut Session, face: &str| {
+        let p = run(s, "cam.work_plane", json!({"setup": setup, "face": face}));
+        json!({"kind": "positional", "origin": p["origin"].clone(), "x_axis": p["x_axis"].clone(), "z_axis": p["z_axis"].clone()})
+    };
+    // The leaning chamfer cleared flat (a pocket on its own face, 0.5 mm down to the face), and
+    // the side hole drilled square into the +X side.
+    let k = 1.0 / 3f64.sqrt();
+    let corner = flat_face_at(&s, [k, k, k], [54.0, 34.0, 14.0]);
+    let mut pocket = plane_of(&mut s, &corner);
+    pocket["strategy"] = json!({"strategy": "pocket2d", "faces": [corner], "passes": passes(0.5, 0.0)});
+    let pocket = add_op(&mut s, &setup, pocket);
+    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.5).abs() < 1e-9));
+    let side = flat_face_at(&s, [1.0, 0.0, 0.0], [60.0, 30.0, 5.0]);
+    let mut drill = plane_of(&mut s, &side);
+    drill["strategy"] = json!({"strategy": "drill", "holes": [side_hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let drill = add_op(&mut s, &setup, drill);
+    let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(g["failed"].as_array().is_none_or(Vec::is_empty), "{g}");
+    for op in [&pocket, &drill] {
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+        assert!(t["toolpath"]["work_plane"].is_array() && t["stats"]["moves"].as_u64().unwrap() >= 2, "{t}");
+        let findings = t["toolpath"]["findings"].as_array().unwrap();
+        assert!(findings.iter().all(|f| f["kind"]["kind"] != "not_generated"), "{t}");
+    }
+    let dir = std::env::temp_dir().join(format!("solidcraft-3plus2-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("op10.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy()}));
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{r}: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(r["alerts"].as_array().is_none_or(|a| a.iter().all(|a| !a.as_str().unwrap_or("").contains("left out"))), "{r}\n{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    // Each tilted operation: the table turns (B and C with the work offset), then G254, and G255
+    // before the next turn and at the end.
+    // A block is the code alone, whether or not the post numbers its lines (N55 G254).
+    let block_is = |l: &str, code: &str| {
+        let words: Vec<&str> = l.split_whitespace().filter(|w| !w.strip_prefix('N').is_some_and(|n| n.parse::<u64>().is_ok())).collect();
+        words == [code]
+    };
+    let dwo: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| block_is(l, "G254")).map(|(i, _)| i).collect();
+    assert_eq!(dwo.len(), 2, "{text}");
+    assert!(lines.iter().filter(|l| block_is(l, "G255")).count() >= 2, "{text}");
+    let turn_before = |i: usize| lines[..i].iter().rev().find(|l| l.contains('B')).copied().unwrap_or("");
+    let b_of = |line: &str| line.split_whitespace().find_map(|w| w.strip_prefix('B')).and_then(|v| v.parse::<f64>().ok()).unwrap_or(f64::NAN);
+    // Signed: both faces come up on the B+ side (see the test above).
+    let tips: Vec<f64> = dwo.iter().map(|&i| b_of(turn_before(i))).collect();
+    let lean = k.acos().to_degrees();
+    assert!(tips.iter().any(|b| (b - lean).abs() < 1e-3) && tips.iter().any(|b| (b - 90.0).abs() < 1e-3), "{tips:?}\n{text}");
+    // After G254 the plane's first point comes as X Y, then Z on its own block.
+    for &i in &dwo {
+        let next: Vec<&str> = lines[i + 1..].iter().copied().take(3).collect();
+        assert!(next.iter().any(|l| l.contains('X') && l.contains('Y') && !l.contains('Z')), "{next:?}\n{text}");
+    }
+    // In 3+2 C stays within ±180°, so no G28 unwind between turns (that is only written past
+    // ±180°, Setting 108); the program ends with the rotaries home.
+    assert!(!text.contains("G28 C"), "{text}");
+    let end = lines.iter().rposition(|l| l.contains("M30")).unwrap();
+    assert!(lines[..end].iter().rev().take(6).any(|l| l.contains("B0.") && l.contains("C0.")), "{text}");
 }

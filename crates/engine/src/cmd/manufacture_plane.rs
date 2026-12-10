@@ -384,8 +384,9 @@ fn deg(r: f64) -> String {
     format!("{:.3}", r.to_degrees()).trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Whether `machine` can turn the part to `plane` (WCS): the rotary positions, or why not. The
-/// WCS is taken square to the table at the all-zero pose (the usual probed G54).
+/// Where `machine` turns the part for `plane` (WCS): the rotary positions and a note on what
+/// was not checked, or why it can't (`Err`, in words). The WCS is taken square to the table at
+/// the all-zero pose (the usual probed G54).
 /// Why a tool axis pointing down is refused where no machine model says otherwise.
 const DOWN: &str = "this tool axis points down: no tool reaches a face from below. Give the setup a five-axis machine that tilts that far, or set up the part the other way up";
 
@@ -448,12 +449,19 @@ fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(CMD, "give exactly one of `face` and `plane`")),
     };
     let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id));
-    let (rotary, note) = match machine {
-        Some(m) => reach(m, (origin, x_axis, z_axis)).map_err(|e| bad(CMD, e))?,
-        None if z_axis[2] < -LEVEL => return Err(bad(CMD, DOWN)),
-        None => (Vec::new(), Some("the setup has no machine, so its rotary limits were not checked".to_string())),
+    // A plane the machine can't turn to is still given, with why (George's go-through rule,
+    // 2026-12-08: the programmer decides; the setup's machine may still change, and Post leaves
+    // out an operation it can't turn to, with a red warning). Only unusable input is refused.
+    let reached = match machine {
+        Some(m) => reach(m, (origin, x_axis, z_axis)),
+        None if z_axis[2] < -LEVEL => Err(DOWN.to_string()),
+        None => Ok((Vec::new(), Some("the setup has no machine, so its rotary limits were not checked".to_string()))),
     };
-    Ok(json!(WorkPlaneResult { origin, x_axis, z_axis, rotary, note }))
+    let (rotary, note, reachable) = match reached {
+        Ok((rotary, note)) => (rotary, note, true),
+        Err(why) => (Vec::new(), Some(why), false),
+    };
+    Ok(json!(WorkPlaneResult { origin, x_axis, z_axis, rotary, note, reachable }))
 }
 
 #[cfg(test)]

@@ -25,8 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe,
-    ProbeKind, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -35,6 +36,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
+
+use solidcraft_cam_library::shop_defaults::ShopDefaults;
 
 use crate::SolveApp;
 use crate::length_input;
@@ -219,6 +222,8 @@ pub struct GroupForm {
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
 const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
+    // The shop finds a part by its outside corner (Post thread, 2026-12-08), so it is near the top.
+    ProbeKind::CornerExternal,
     ProbeKind::RectBoss,
     ProbeKind::WebX,
     ProbeKind::WebY,
@@ -231,6 +236,7 @@ const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::PocketX,
     ProbeKind::PocketY,
     ProbeKind::RectPocket,
+    ProbeKind::CornerInternal,
 ];
 
 /// The surface groups' roles, in the Role list's order.
@@ -268,8 +274,16 @@ const RETRACT_ABOVE: f64 = 5.0;
 const CLEARANCE_ABOVE_INCH: f64 = 0.4 * 25.4;
 const RETRACT_ABOVE_INCH: f64 = 0.2 * 25.4;
 
-/// How far above the top a new operation's clearance and retract heights start, mm: round
-/// numbers in the design's unit.
+/// How far above the top a new operation's clearance and retract heights start, mm: the shop's
+/// values when it has a file, else round numbers in the design's unit.
+fn above_for(doc: &Document, shop: Option<&ShopDefaults>) -> (f64, f64) {
+    if let Some(d) = shop {
+        return (d.clearance_above, d.retract_above);
+    }
+    above(doc)
+}
+
+/// The built-in heights above the top, mm: round numbers in the design's unit.
 fn above(doc: &Document) -> (f64, f64) {
     if length_input::unit(doc) == "in" { (CLEARANCE_ABOVE_INCH, RETRACT_ABOVE_INCH) } else { (CLEARANCE_ABOVE, RETRACT_ABOVE) }
 }
@@ -310,6 +324,10 @@ pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
 /// The form's state: text fields as typed, in the design's unit.
 #[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture) a new
+    /// operation was seeded from; `None`: the shop has no file, so the built-in values. Only new
+    /// values come from it: what the form sends is always the numbers it shows.
+    pub(crate) shop: Option<ShopDefaults>,
     /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
     /// library name (it reads the shared drive), so the tool list can offer them under the job's.
     pub(crate) library: Option<(String, Vec<Value>)>,
@@ -332,6 +350,10 @@ pub struct OperationForm {
     pub plane_flip: bool,
     /// What `cam.work_plane` said of the plane: the rotary positions, or what it did not check.
     pub plane_info: Option<String>,
+    /// The setup's machine can't turn the part to the plane: `plane_info` says why, in red. The
+    /// plane is kept all the same (George's go-through rule, 2026-12-08); Post leaves the
+    /// operation out with a red warning if the machine still can't.
+    pub plane_out_of_reach: bool,
     /// Why the last face or edge pick for the plane did not go through.
     pub plane_note: Option<String>,
     /// Where the next click in the view goes.
@@ -428,6 +450,8 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
+    /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
+    pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -496,6 +520,14 @@ pub struct OperationForm {
     pub probe_feed: String,
     pub probe_clearance: String,
     pub from_stock: bool,
+    /// Probing a bore or a boss: what the measurement corrects (0 the work offset, 1 a tool's
+    /// offset), the tool whose offset it is (never a probe) and the null band (a length).
+    pub probe_update: usize,
+    pub probe_update_tool: String,
+    pub probe_null_band: String,
+    /// An angle probing's settings (P9843), kept as the operation has them until the form shows
+    /// them, so an edit never drops them.
+    pub probe_angle: AngleSettings,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -514,7 +546,7 @@ pub struct OperationForm {
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
     pub auto_name: String,
-    pub named_for: Option<(String, StrategyChoice)>,
+    pub named_for: Option<(String, StrategyChoice, Option<&'static str>)>,
     /// The heights as the form last filled them itself. Measuring again (a pick added or taken
     /// out, a new type or plane) refills only a height still holding that value: one the person
     /// typed stays (Ben, 2026-12-06).
@@ -647,6 +679,7 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
         let mut form = OperationForm {
+            shop: None,
             library: None,
             setup: setup.to_string(),
             editing: None,
@@ -657,6 +690,7 @@ impl OperationForm {
             plane_x_edge: None,
             plane_flip: false,
             plane_info: None,
+            plane_out_of_reach: false,
             plane_note: None,
             pick_into: PickInto::Geometry,
             single_edges: false,
@@ -733,6 +767,7 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             from_outside: false,
+            rest: false,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -766,10 +801,14 @@ impl OperationForm {
             boundary_region: None,
             groups: Vec::new(),
             probe_kind: 0,
+            probe_update: 0,
+            probe_update_tool: String::new(),
+            probe_null_band: len(0.0),
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             from_stock: false,
+            probe_angle: AngleSettings::default(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -793,6 +832,58 @@ impl OperationForm {
         // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
         // preset gives none (George, 2026-12-07).
         form
+    }
+
+    /// A new operation's form seeded from the shop's starting values (`None`: the shop has no
+    /// file, and the form keeps its built-in values, which are the same numbers). Every value
+    /// lands in a box the form shows and sends as it stands, so a saved operation never depends
+    /// on the file (Verify Vera, plan "Lean forms and shop defaults").
+    pub(crate) fn seeded(mut self, doc: &Document, program: &Value, shop: Option<ShopDefaults>) -> OperationForm {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let deg = |v: f64| format!("{} deg", trim_number(v));
+        // The same top `new` started the heights from.
+        let (_, top) = program_of(program).setup(&self.setup).and_then(stock_z).unwrap_or((0.0, 0.0));
+        self.clearance = len(top + d.clearance_above);
+        self.retract = len(top + d.retract_above);
+        self.filled.clearance = Some(self.clearance.clone());
+        self.filled.retract = Some(self.retract.clone());
+        // The lead radius follows the tool, at the shop's share of its diameter (Verify Vera on
+        // #462); the file's fixed `lead_radius` seeds nothing.
+        if let Some(tool) = program_of(program).tool(&self.tool)
+            && tool.diameter > 0.0
+        {
+            self.lead_radius = len(tool.diameter * d.lead_radius_of_diameter);
+        }
+        self.ramp_angle = deg(d.ramp_angle);
+        self.finish_stepover = len(d.finish_stepover);
+        self.tip_offset = len(d.chamfer_tip_offset);
+        self.dwell = trim_number(d.drill_dwell);
+        self.rigid = d.rigid_tap;
+        self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.bore_finish = d.bore_finish_turns.to_string();
+        self.spring_pass = d.spring_pass;
+        self.slope = deg(d.steep_angle);
+        self.probe_clearance = len(d.probe_clearance);
+        self.letter_height = len(d.engrave_height);
+        self.depth = len(d.engrave_depth);
+        self.engrave_clearance = len(d.engrave_clearance);
+        if self.strategy == StrategyChoice::Engrave {
+            self.cutting_feed = mm_per_min(doc, d.engrave_feed);
+            self.plunge_feed = mm_per_min(doc, d.engrave_plunge);
+        }
+        self.shop = Some(d);
+        self
+    }
+
+    /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
+    fn lead_share(&self) -> f64 {
+        self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
+    }
+
+    /// An engraving's feed and plunge, mm/min: the shop's, else George's built-in values.
+    fn engrave_feeds(&self) -> (f64, f64) {
+        self.shop.as_ref().map_or((ENGRAVE_FEED, ENGRAVE_PLUNGE), |d| (d.engrave_feed, d.engrave_plunge))
     }
 
     /// The form for the operation `op` of the program, as it is saved.
@@ -858,12 +949,14 @@ impl OperationForm {
                     self.stepdown.clear();
                 }
             }
-            Strategy::Pocket2d { faces, passes, .. } => {
+            Strategy::Pocket2d { faces, passes, rest } => {
+                self.rest = *rest;
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, .. } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest } => {
                 self.geometry = faces.clone();
+                self.rest = *rest;
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
                 self.from_outside = *from_outside;
@@ -989,6 +1082,15 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                match &probe.update {
+                    ProbeUpdate::WorkOffset => self.probe_update = 0,
+                    ProbeUpdate::ToolOffset { tool, null_band } => {
+                        self.probe_update = 1;
+                        self.probe_update_tool = tool.clone();
+                        self.probe_null_band = len(*null_band);
+                    }
+                }
+                self.probe_angle = probe.angle;
             }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
@@ -1091,8 +1193,9 @@ impl OperationForm {
             return;
         }
         if self.strategy == StrategyChoice::Engrave {
-            self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-            self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+            let (feed, plunge) = self.engrave_feeds();
+            self.cutting_feed = mm_per_min(doc, feed);
+            self.plunge_feed = mm_per_min(doc, plunge);
         }
         let d = tool.diameter;
         if d > 0.0 {
@@ -1106,7 +1209,7 @@ impl OperationForm {
                 (StrategyChoice::Contour, None) => String::new(),
                 (_, None) => len(d * 0.5),
             };
-            self.lead_radius = len(d * 0.25);
+            self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
     }
@@ -1117,7 +1220,8 @@ impl OperationForm {
     /// last (or nothing); a name typed in is never replaced. An operation being edited follows the
     /// same rule when its saved name is one the form made (George, 2026-12-08).
     pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
-        let key = (self.tool.clone(), self.strategy);
+        let stage = stage_word(self.strategy, self.leaves_stock(doc));
+        let key = (self.tool.clone(), self.strategy, stage);
         if self.named_for.as_ref() == Some(&key) {
             return;
         }
@@ -1132,9 +1236,15 @@ impl OperationForm {
             .setup(&self.setup)
             .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
             .unwrap_or_default();
-        let name = default_name(doc, p.tool(&self.tool), self.strategy, &taken);
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, stage, &taken);
         self.name = name.clone();
         self.auto_name = name;
+    }
+
+    /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
+    /// above zero (a box that doesn't read counts as none).
+    fn leaves_stock(&self, doc: &Document) -> bool {
+        [&self.radial_stock, &self.axial_stock].iter().any(|t| length_input::eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
     }
 
     /// Change the operation's type in place, keeping what still applies: the tool and its
@@ -1173,8 +1283,9 @@ impl OperationForm {
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
             match (choice, tool.and_then(|t| t.presets.first())) {
                 (StrategyChoice::Engrave, _) => {
-                    self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-                    self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+                    let (feed, plunge) = self.engrave_feeds();
+                    self.cutting_feed = mm_per_min(doc, feed);
+                    self.plunge_feed = mm_per_min(doc, plunge);
                 }
                 (_, Some(p)) => {
                     self.cutting_feed = mm_per_min(doc, p.cutting_feed);
@@ -1209,8 +1320,9 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + above(doc).0));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + above(doc).1));
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
@@ -1300,14 +1412,14 @@ impl OperationForm {
                     entry: self.contour_entry,
                 }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: false },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
             StrategyChoice::Adaptive => Strategy::Adaptive2d {
                 faces: geometry,
                 passes: passes()?,
                 optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
                 from_outside: self.from_outside,
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
-                rest: false,
+                rest: self.rest,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
@@ -1471,18 +1583,27 @@ impl OperationForm {
         let len = |text: &str, label: &str| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
+        let probe = PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ);
+        // A tool's offset is corrected only from a bore or a boss; on any other type the choice
+        // is not shown and the work offset is what is set.
+        let update = if self.probe_update == 1 && updates_tool(probe) {
+            if self.probe_update_tool.trim().is_empty() {
+                return Err(tr!("ui.cam_op_probe_update_no_tool").to_string());
+            }
+            ProbeUpdate::ToolOffset { tool: self.probe_update_tool.clone(), null_band: len(&self.probe_null_band, tr!("ui.cam_op_probe_null_band"))? }
+        } else {
+            ProbeUpdate::WorkOffset
+        };
         Ok(Probe {
-            probe: PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ),
+            probe,
             target: if self.from_stock { Vec::new() } else { target },
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
-            // The form doesn't show what the measurement updates yet: the work offset.
-            update: Default::default(),
-            // Nor the angle settings: the default, check only.
-            angle: Default::default(),
+            update,
+            angle: self.probe_angle,
         })
     }
 
@@ -1671,6 +1792,7 @@ impl OperationForm {
             self.plane_x_edge = None;
             self.plane_flip = false;
             self.plane_info = None;
+            self.plane_out_of_reach = false;
             self.plane_note = None;
         }
         let after = self.plane().copied();
@@ -1685,8 +1807,9 @@ impl OperationForm {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);
             self.engrave_top = len(0.0);
-            self.clearance = len(above(doc).0);
-            self.retract = len(above(doc).1);
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            self.clearance = len(clearance);
+            self.retract = len(retract);
         }
     }
 
@@ -2007,6 +2130,25 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
     }
 }
 
+/// The shop's stage word for an operation (George, 2026-12-06): adaptive clearing roughs
+/// (`RGH`); a cutting type that finishes walls or floors is a finish (`FN`), or a semi-finish
+/// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
+fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
+    match choice {
+        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        StrategyChoice::Contour
+        | StrategyChoice::Pocket
+        | StrategyChoice::Slot
+        | StrategyChoice::Parallel
+        | StrategyChoice::SteepShallow
+        | StrategyChoice::Bore => Some(if leaves_stock { "SF" } else { "FN" }),
+        _ => None,
+    }
+}
+
+/// Every stage word a made name may end in.
+const STAGE_WORDS: [&str; 3] = ["RGH", "SF", "FN"];
+
 /// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
 /// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
 /// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
@@ -2083,6 +2225,8 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
         Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => head,
         _ => name,
     };
+    // Any stage word is the form's: it follows the stock to leave.
+    let base = STAGE_WORDS.iter().find_map(|w| base.strip_suffix(w).and_then(|b| b.strip_suffix(' '))).unwrap_or(base);
     let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
     if code.is_empty() {
         return tool.is_none();
@@ -2109,14 +2253,18 @@ fn code_length_in(doc: &Document, mm: f64) -> String {
     }
 }
 
-/// A new operation's name: the tool's code and what the operation does, numbered 1, 2... when the
-/// setup already has an operation by that name. Without a tool, what it does alone.
-fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, taken: &[&str]) -> String {
+/// A new operation's name: the tool's code, what the operation does and its stage, numbered
+/// 1, 2... when the setup already has an operation by that name (`EM .5 Pocket SF 1`). Without a
+/// tool, what it does alone.
+fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, stage: Option<&str>, taken: &[&str]) -> String {
     let word = strategy_word(choice);
-    let base = match tool {
+    let mut base = match tool {
         Some(t) => format!("{} {word}", tool_code(doc, t)),
         None => word.to_string(),
     };
+    if let Some(stage) = stage {
+        base = format!("{base} {stage}");
+    }
     if !taken.contains(&base.as_str()) {
         return base;
     }
@@ -2976,8 +3124,8 @@ pub(crate) fn plane_info(answer: &Value) -> String {
 }
 
 /// Make, change or check the form's work plane through `cam.work_plane`. A refusal (not a flat
-/// face, an edge along the tool axis, out of the machine's reach) is kept in `plane_note` and
-/// the plane stays as it was.
+/// face, an edge along the tool axis) is kept in `plane_note` and the plane stays as it was; a
+/// plane the machine can't turn to is taken, with why shown in red.
 pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: PlaneChange) {
     let Ok(st) = app.session.world_state() else { return };
     let (mut face, mut edge, mut flip) = (form.plane_face.clone(), form.plane_x_edge.clone(), form.plane_flip);
@@ -3029,6 +3177,7 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
             form.plane_x_edge = edge;
             form.plane_flip = flip;
             form.plane_info = Some(plane_info(&answer));
+            form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
             form.plane_note = None;
             form.take_plane(&app.session.doc, 1, Some((o, x, z)));
             if change != PlaneChange::Check {
@@ -3234,7 +3383,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = Press::Plane(PlaneChange::Flip);
         }
         if let Some(info) = &form.plane_info {
-            ui_kit::status_line(ui, info, ui_kit::StatusTone::Dim);
+            let tone = if form.plane_out_of_reach { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Dim };
+            ui_kit::status_line(ui, info, tone);
         }
         if let Some(note) = &form.plane_note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
@@ -3650,11 +3800,18 @@ fn offset_name(offset: WorkOffset) -> String {
     }
 }
 
+/// Whether a probe of this type can correct a tool's offset instead of the work offset: a bore
+/// or a boss only (`ProbeUpdate::check`).
+fn updates_tool(probe: ProbeKind) -> bool {
+    matches!(probe, ProbeKind::Bore | ProbeKind::Boss)
+}
+
 /// The probe's rows: what it measures, from the model or the stock box, the work offset it
 /// updates (the setup's own, shown, not chosen), the overtravel and the feed.
 fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
     let kinds = [
         tr!("ui.cam_op_probe_surface_z"),
+        tr!("ui.cam_op_probe_corner_external"),
         tr!("ui.cam_op_probe_rect_boss"),
         tr!("ui.cam_op_probe_web_x"),
         tr!("ui.cam_op_probe_web_y"),
@@ -3667,6 +3824,7 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
         tr!("ui.cam_op_probe_pocket_x"),
         tr!("ui.cam_op_probe_pocket_y"),
         tr!("ui.cam_op_probe_rect_pocket"),
+        tr!("ui.cam_op_probe_corner_internal"),
     ];
     tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds)
@@ -3676,7 +3834,34 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     }
     tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
     let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
-    tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    // A bore or a boss can correct the tool that cut it instead (Post thread, 2026-12-08).
+    let tool_offset = PROBE_KINDS.get(form.probe_kind).is_some_and(|k| updates_tool(*k));
+    if tool_offset {
+        let updates = [tr!("ui.cam_op_probe_update_work"), tr!("ui.cam_op_probe_update_tool")];
+        tip(ui, tr!("ui.cam_op_tip_probe_update"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update"), "cam_op_probe_update", &mut form.probe_update, &updates)
+        });
+    }
+    if tool_offset && form.probe_update == 1 {
+        let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
+        let names: Vec<String> = cutters.iter().map(|t| format!("T{} {}", t.number, t.description)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if cutters.is_empty() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+        } else {
+            // The first cutting tool until one is chosen, so what is shown is what is saved.
+            let mut at = cutters.iter().position(|t| t.id == form.probe_update_tool).unwrap_or(0);
+            tip(ui, tr!("ui.cam_op_tip_probe_update_tool"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names)
+            });
+            if let Some(t) = cutters.get(at) {
+                form.probe_update_tool = t.id.clone();
+            }
+        }
+        tip(ui, tr!("ui.cam_op_tip_probe_null_band"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_null_band"), &mut form.probe_null_band));
+    } else {
+        tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+    }
     let unit = length_input::unit(&app.session.doc).to_string();
     tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
     tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
