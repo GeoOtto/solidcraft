@@ -20,6 +20,8 @@ pub(crate) struct Decoded {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Rows the stored data stopped short of (a cut-short fax), left white.
+    pub short_rows: u32,
 }
 
 fn name_of<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a [u8]> {
@@ -127,7 +129,15 @@ pub(crate) fn decode(doc: &Document, stream: &Stream) -> Result<Decoded> {
     let last = filters.last().map(Vec::as_slice);
     match last {
         Some(b"DCTDecode") if filters.len() == 1 => {
-            return Ok(Decoded { format: "jpg", bytes: stream.content.clone(), width, height });
+            // Passed through as stored: a JPEG the PDF turns (Decode [1 0]) or stores as CMYK would
+            // come out a negative, so it is refused rather than shown wrong.
+            if inverted(d) {
+                return Err(IoError::Invalid("the picture is a JPEG drawn inverted, which is not read yet".to_owned()));
+            }
+            if components(doc, d).is_none() {
+                return Err(IoError::Invalid("the picture is a JPEG in colours other than gray or RGB (CMYK), which is not read yet".to_owned()));
+            }
+            return Ok(Decoded { format: "jpg", bytes: stream.content.clone(), width, height, short_rows: 0 });
         }
         Some(b"CCITTFaxDecode") if filters.len() == 1 => {
             return fax(doc, stream, width, height);
@@ -155,10 +165,7 @@ pub(crate) fn decode(doc: &Document, stream: &Stream) -> Result<Decoded> {
         return Err(IoError::Invalid("the picture's samples are short of its size".to_owned()));
     }
     // A Decode of [1 0] turns the gray the other way; an image mask paints its 0 bits black.
-    let inverted = match d.get(b"Decode") {
-        Ok(Object::Array(a)) => a.first().and_then(|o| o.as_float().ok()).is_some_and(|v| v > 0.5),
-        _ => false,
-    };
+    let inverted = inverted(d);
     let pixels = if bits == 1 {
         let mut out = Vec::with_capacity(width as usize * height as usize);
         for row in samples.chunks(row_bytes).take(height as usize) {
@@ -176,14 +183,26 @@ pub(crate) fn decode(doc: &Document, stream: &Stream) -> Result<Decoded> {
         }
         out
     };
-    Ok(Decoded { format: "png", bytes: png(width, height, n == 1, pixels)?, width, height })
+    Ok(Decoded { format: "png", bytes: png(width, height, n == 1, pixels)?, width, height, short_rows: 0 })
 }
 
-/// A CCITT fax picture (most black-and-white scans) to PNG.
+/// A Decode array that turns the samples the other way (`[1 0]`).
+fn inverted(d: &Dictionary) -> bool {
+    matches!(d.get(b"Decode"), Ok(Object::Array(a)) if a.first().and_then(|o| o.as_float().ok()).is_some_and(|v| v > 0.5))
+}
+
+/// A CCITT Group 4 fax picture (most black-and-white scans) to PNG. Group 3, and the
+/// EncodedByteAlign and EndOfLine variants, are refused by name: they are not tried here.
 fn fax(doc: &Document, stream: &Stream, width: u32, height: u32) -> Result<Decoded> {
     let params = dict_at(doc, &stream.dict, b"DecodeParms");
     let get = |key: &[u8]| params.and_then(|p| int_of(doc, p, key));
-    let k = get(b"K").unwrap_or(0);
+    let flag = |key: &[u8]| params.is_some_and(|p| matches!(p.get(key), Ok(Object::Boolean(true))));
+    if get(b"K").unwrap_or(0) >= 0 {
+        return Err(IoError::Invalid("the fax picture is Group 3, which is not read yet".to_owned()));
+    }
+    if flag(b"EncodedByteAlign") || flag(b"EndOfLine") {
+        return Err(IoError::Invalid("the fax picture is byte-aligned or has end-of-line codes, which is not read yet".to_owned()));
+    }
     let columns = get(b"Columns").unwrap_or(1728);
     let (Ok(columns), Ok(rows)) = (u16::try_from(columns), u16::try_from(height)) else {
         return Err(IoError::Invalid("the fax picture is too big to read".to_owned()));
@@ -199,22 +218,16 @@ fn fax(doc: &Document, stream: &Stream, width: u32, height: u32) -> Result<Decod
             lines += 1;
         }
     };
-    let decoded = if k < 0 {
-        fax::decoder::decode_g4(stream.content.iter().copied(), columns, Some(rows), &mut take)
-    } else if k == 0 {
-        fax::decoder::decode_g3(stream.content.iter().copied(), &mut take)
-    } else {
-        return Err(IoError::Invalid("the fax picture is two-dimensional Group 3, which is not read yet".to_owned()));
-    };
-    if decoded.is_none() && lines == 0 {
+    let _ = fax::decoder::decode_g4(stream.content.iter().copied(), columns, Some(rows), &mut take);
+    if lines == 0 {
         return Err(IoError::Invalid("the fax picture would not decode".to_owned()));
     }
-    // Short of its rows (a broken or cut-short scan): the rest is left white.
+    // Short of its rows (a broken or cut-short scan): the rest is left white and counted.
+    let short_rows = height - lines;
     pixels.resize(width as usize * height as usize, 255);
     // A decoder's black is black whatever BlackIs1 says of the samples; only a Decode of [1 0] turns it.
-    let inverted = matches!(stream.dict.get(b"Decode"), Ok(Object::Array(a)) if a.first().and_then(|o| o.as_float().ok()).is_some_and(|v| v > 0.5));
-    if inverted {
+    if inverted(&stream.dict) {
         pixels.iter_mut().for_each(|v| *v = 255 - *v);
     }
-    Ok(Decoded { format: "png", bytes: png(width, height, true, pixels)?, width, height })
+    Ok(Decoded { format: "png", bytes: png(width, height, true, pixels)?, width, height, short_rows })
 }

@@ -103,7 +103,12 @@ fn save_picture(bytes: &[u8], page: u32, print: &str, out: &str) -> Result<Value
         row["file"] = json!(file.display().to_string());
         written.push(row);
     }
-    Ok(json!({"print": print, "page": page, "pictures": written}))
+    let warnings: Vec<String> = pictures
+        .iter()
+        .filter(|p| p.short_rows > 0)
+        .map(|p| format!("picture {} stops {} rows short of its {}: its bottom is missing, not blank", p.picture, p.short_rows, p.height_px))
+        .collect();
+    Ok(json!({"print": print, "page": page, "pictures": written, "warnings": warnings}))
 }
 
 /// The part number and revision a print's file name gives: `<part>_Rev_<rev>.pdf` (the shop's

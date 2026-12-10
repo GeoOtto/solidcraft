@@ -264,6 +264,63 @@ fn a_black_and_white_fax_scan_is_decoded() {
     let pic = one_picture(&bytes);
     let want: Vec<u8> = rows.iter().flatten().map(|b| if *b { 0 } else { 255 }).collect();
     assert_eq!(gray_pixels(&pic.bytes), (16, 3, want));
+    assert_eq!(pic.short_rows, 0);
+}
+
+/// 64 rows of a 64-wide checker band, fax-coded.
+fn fax_rows() -> (Vec<u8>, Vec<Vec<bool>>) {
+    let rows: Vec<Vec<bool>> = (0..64).map(|y| (0..64).map(|x| (x / 4 + y / 4) % 2 == 0).collect()).collect();
+    let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+    for row in &rows {
+        enc.encode_line(row.iter().map(|b| if *b { fax::Color::Black } else { fax::Color::White }), 64).expect("encodes");
+    }
+    (enc.finish().expect("ends").finish(), rows)
+}
+
+fn fax_pdf(data: &[u8], k: i32, byte_align: bool) -> Vec<u8> {
+    scan_pdf(data, None, |x| {
+        x.filter(pdf_writer::Filter::CcittFaxDecode);
+        let mut parms = x.decode_parms();
+        parms.k(k).columns(64).rows(64);
+        if byte_align {
+            parms.encoded_byte_align(true);
+        }
+        drop(parms);
+        x.width(64).height(64).bits_per_component(1).color_space_name(Name(b"DeviceGray"));
+    })
+}
+
+#[test]
+fn a_fax_scan_cut_short_says_how_many_rows_are_missing() {
+    let (data, rows) = fax_rows();
+    let pic = one_picture(&fax_pdf(&data[..data.len() / 2], -1, false));
+    assert!(pic.short_rows > 0 && pic.short_rows < 64, "{}", pic.short_rows);
+    let (_, _, got) = gray_pixels(&pic.bytes);
+    let kept = 64 - pic.short_rows as usize;
+    let want: Vec<u8> = rows[..kept].iter().flatten().map(|b| if *b { 0 } else { 255 }).collect();
+    assert_eq!(&got[..kept * 64], want.as_slice(), "the rows decoded are the picture's own");
+    assert!(got[kept * 64..].iter().all(|v| *v == 255));
+}
+
+#[test]
+fn fax_kinds_not_tried_here_are_refused_by_name() {
+    let (data, _) = fax_rows();
+    let e = page_pictures(&fax_pdf(&data, 0, false), 1).expect_err("Group 3");
+    assert!(e.to_string().contains("Group 3"), "{e}");
+    let e = page_pictures(&fax_pdf(&data, -1, true), 1).expect_err("byte-aligned");
+    assert!(e.to_string().contains("byte-aligned"), "{e}");
+    // A JPEG turned negative or stored as CMYK is refused, not shown wrong.
+    let jpeg = [0xFFu8, 0xD8, 0xFF, 0xD9];
+    let inverted = scan_pdf(&jpeg, None, |x| {
+        x.filter(pdf_writer::Filter::DctDecode);
+        x.width(8).height(8).bits_per_component(8).color_space_name(Name(b"DeviceGray")).decode([1.0, 0.0]);
+    });
+    assert!(page_pictures(&inverted, 1).expect_err("inverted").to_string().contains("inverted"));
+    let cmyk = scan_pdf(&jpeg, None, |x| {
+        x.filter(pdf_writer::Filter::DctDecode);
+        x.width(8).height(8).bits_per_component(8).color_space_name(Name(b"DeviceCMYK"));
+    });
+    assert!(page_pictures(&cmyk, 1).expect_err("CMYK").to_string().contains("CMYK"));
 }
 
 #[test]
