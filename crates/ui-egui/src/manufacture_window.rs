@@ -1001,6 +1001,18 @@ fn program_view(
             if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
                 asked = Some(a);
             }
+            // What the background check found in it, counted under the operation.
+            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            if problems > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
+                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
+                    if r.interact(egui::Sense::click()).clicked() {
+                        w.pick = Some(Pick::Operation(oid.clone()));
+                    }
+                });
+            }
             // A toolpath's findings show as a badge under its operation.
             if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
@@ -1036,12 +1048,17 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
-    // The simulation plays the picked setup, the picked operation's setup, or the only setup.
+    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
+    // setup and nothing picked, on that one.
     let target = target_setup(w, &setups);
-    if let Some(setup) = &target {
-        crate::manufacture_actions::show(app, ui, setup);
+    // With several setups and none picked the buttons still show, greyed with the reason, and a
+    // running Simulate or Post keeps its line and Stop.
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        crate::manufacture_actions::show(app, ui, target.as_deref());
     }
-    crate::manufacture_playback_view::panel(app, ui, target.as_deref());
+    // The simulation plays the same setup. Simulate opens it, so the playback has no button of
+    // its own (George, 2026-12-08).
+    crate::manufacture_playback_view::panel(app, ui, target.as_deref(), false);
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
