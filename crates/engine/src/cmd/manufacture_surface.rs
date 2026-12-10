@@ -28,7 +28,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -40,7 +40,7 @@ use super::manufacture_toolpath::{Frame, RefKind, locate};
 const MAX_SAMPLE: f64 = 50.0;
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
-const PLUNGE_FROM: f64 = 2.54;
+pub(crate) const PLUNGE_FROM: f64 = 2.54;
 
 /// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
 /// plate sat for minutes, one level after another on one core): one level per core on the
@@ -643,6 +643,105 @@ impl<'a> StockLeft<'a> {
         let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
         Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down), square, top: std::sync::OnceLock::new() })
     }
+
+    /// No material within `r` of `(x, y)` is higher than this (the conservative stock grown by a
+    /// cell), or `None` when there is none; an error when this view can't say (a tilted one).
+    pub(crate) fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, String> {
+        self.view.top_near(x, y, r).map_err(|e| e.to_string())
+    }
+}
+
+/// Where a finishing toolpath's plunges must start feeding from, over the tool's disc at a point.
+pub(crate) enum StockTops<'a> {
+    /// The conservative in-process stock before the operation (Verify Vera: the only stock to
+    /// decide from).
+    Left(&'a StockLeft<'a>),
+    /// It could not be read: the setup's raw stock top, everywhere.
+    Raw(f64),
+    /// Nothing could be read: every plunge feeds from where it starts.
+    Unknown,
+}
+
+impl StockTops<'_> {
+    /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None`
+    /// when it can't be told.
+    fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+        match self {
+            StockTops::Left(s) => s.top_near(x, y, r).ok(),
+            StockTops::Raw(top) => Some(Some(*top)),
+            StockTops::Unknown => None,
+        }
+    }
+}
+
+/// The most points a sideways rapid is read at for stock under it.
+const MAX_RAPID_SAMPLES: usize = 2000;
+
+/// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part
+/// alone: each comes down at a rapid to [`PLUNGE_FROM`] over its first point, which can be deep
+/// inside stock no roughing has taken yet (Sid, 2026-12-10: 195 rapids into the stock on
+/// 102936, up to 16 mm deep, the finishing running before the 3D Adaptive). A rapid into stock
+/// is a crash on the machine, so here each rapid down stops `clearance` above the stock within
+/// `radius` of it and the rest is fed at `plunge_feed`; a rapid sideways or slanted with the
+/// tip below the stock anywhere along it is fed whole. Nothing moves anywhere else:
+/// the same points, only some of the way at the feed. Answers how many rapids changed.
+pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, plunge_feed: f64) -> usize {
+    let mut out = Vec::with_capacity(moves.len());
+    let mut changed = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in moves.drain(..) {
+        let from = at;
+        at = Some(m.to);
+        let Some(p) = from.filter(|_| matches!(m.kind, MoveKind::Rapid)) else {
+            out.push(m);
+            continue;
+        };
+        let to = m.to;
+        let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
+        if flat <= 1e-9 {
+            // Straight up never meets stock the tool did not just come through.
+            if to[2] >= p[2] {
+                out.push(m);
+                continue;
+            }
+            // Down: a rapid to `clearance` over the stock there, then the feed.
+            let floor = match tops.near(to[0], to[1], radius) {
+                Some(Some(top)) => top + clearance,
+                Some(None) => f64::NEG_INFINITY,
+                None => f64::INFINITY,
+            };
+            if to[2] >= floor {
+                out.push(m);
+                continue;
+            }
+            changed += 1;
+            if floor < p[2] {
+                out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+            }
+            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+            continue;
+        }
+        // Sideways or slanted: fed whole where the tip is below the stock anywhere along it (the
+        // links above the setup's stock stay rapids).
+        let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+        let low = (0..=n).any(|k| {
+            let t = k as f64 / n as f64;
+            let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
+            match tops.near(q[0], q[1], radius) {
+                Some(Some(top)) => q[2] < top,
+                Some(None) => false,
+                None => true,
+            }
+        });
+        if low {
+            changed += 1;
+            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+        } else {
+            out.push(m);
+        }
+    }
+    *moves = out;
+    changed
 }
 
 impl Remaining for StockLeft<'_> {

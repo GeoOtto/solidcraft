@@ -767,6 +767,20 @@ impl StockView<'_> {
     /// [`SimError::Option`] when the view's Z is not along the stock's (up or down, as in its own
     /// setup or flipped): a tilted view reads [`StockView::section_at`] instead.
     pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
+        self.top_near(x, y, 0.0)
+    }
+
+    /// As [`StockView::top_at`], over every point within `r` of `(x, y)` (a tool's disc): no
+    /// material within that distance is higher. A square of side `2r` is read, more than the
+    /// disc, never less.
+    ///
+    /// # Errors
+    /// As [`StockView::top_at`], and [`SimError::Option`] for an `r` that is not a finite number
+    /// zero or above.
+    pub fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, SimError> {
+        if !(r.is_finite() && r >= 0.0) {
+            return Err(SimError::Option { name: "radius", why: "it must be a finite number, zero or above".into() });
+        }
         let zs = self.to_stock.vector(Vec3::Z);
         let up = if (zs - Vec3::Z).len() < 1e-9 {
             true
@@ -779,6 +793,7 @@ impl StockView<'_> {
         let s = self.stock;
         let cell = s.cell();
         let (g, gz) = self.growth();
+        let g = g + r;
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {

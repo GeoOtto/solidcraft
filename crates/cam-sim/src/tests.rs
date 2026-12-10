@@ -1449,6 +1449,14 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     let t = v.top_at(50.0, 20.0).unwrap().unwrap();
     assert!((15.0..=15.5 + 1e-9).contains(&t), "{t}");
     assert_eq!(v.top_at(50.0, -3.0).unwrap(), None);
+    // Over a tool's disc: a small one in the slot's middle still sees its floor, one reaching
+    // past the slot's sides sees the block's top; a bad radius is refused.
+    let t = v.top_near(50.0, 20.0, 1.0).unwrap().unwrap();
+    assert!((15.0..=15.5 + 1e-9).contains(&t), "{t}");
+    let t = v.top_near(50.0, 20.0, 6.0).unwrap().unwrap();
+    assert!((20.0..=20.5 + 1e-9).contains(&t), "{t}");
+    assert!(v.top_near(50.0, -3.0, 4.0).unwrap().is_some());
+    assert!(v.top_near(50.0, 20.0, f64::NAN).is_err() && v.top_near(50.0, 20.0, -1.0).is_err());
     // Flipped (seen from below, z = −z): the block's bottom at 0 is the top, at 0.
     let flip = Rigid3::frame(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();
     let t = stock.view(&flip).top_at(50.0, -5.0).unwrap().unwrap();
