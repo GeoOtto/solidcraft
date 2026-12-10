@@ -14,7 +14,7 @@ pub mod posted;
 pub mod replay;
 pub mod scene;
 
-pub use chain::MachineChain;
+pub use chain::{MachineChain, PlacedBody, bodies_at};
 pub use fit::{OffsetWindow, PastTravel, PostedFit, WINDOWS_ASSUME, fit};
 pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
