@@ -473,3 +473,108 @@ fn hostile_programs_never_panic() {
         let _ = (r.motions.len(), r.findings.len());
     }
 }
+
+#[test]
+fn a_program_turned_by_a_probed_angle_reads_unturned_and_says_how_far_it_may_turn() {
+    use solidcraft_cam_model::AngleUse;
+    let paths = [super::angle_probe("Probe angle", 2.0, AngleUse::Rotate), super::face("Face A")];
+    let (text, _) = super::run_warned(&vf2(), &super::setup(54), &super::probe_tools(), &paths, crate::PostOptions::default(), None).unwrap();
+    let r = read(&vf2(), &text, &paths);
+    let lines: Vec<&str> = text.lines().collect();
+    let line_of = |l: &str| lines.iter().position(|x| x.starts_with(l)).map_or(0, |i| i + 1);
+    // The angle cycle, the guard and the turn are each said; nothing is unread.
+    let got: Vec<(usize, String)> = r
+        .findings
+        .iter()
+        .map(|f| match f {
+            NcFinding::NotFollowed { line, what } => (*line, what.clone()),
+            NcFinding::Unread { line, text, why } => panic!("line {line} unread: {text}: {why}"),
+        })
+        .collect();
+    assert_eq!(got.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [line_of("G65 P9843"), line_of("IF[ABS[#520]"), line_of("G68")], "{got:?}\n{text}");
+    assert!(got[0].1.contains("P9843"), "{got:?}");
+    assert!(got[1].1.contains("read as passing"), "{got:?}");
+    assert_eq!(
+        got[2].1,
+        "G68 turns the moves after it by the angle probed at the machine, up to 0.5 degrees (the check before it) until G69: they are read unturned"
+    );
+    let cyc = r.motions.iter().find(|m| m.kind == NcMotionKind::Probe { program: 9843 });
+    assert!(cyc.is_some(), "{:?}", r.motions);
+    // The face reads back to its own moves, unturned.
+    round_trip(&r, &paths[1]);
+}
+
+#[test]
+fn a_typed_g68_with_a_number_or_a_move_in_it_is_unread_and_its_moves_left_out() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run(&vf2(), std::slice::from_ref(&tp));
+    for turn in ["N50 G68 X0. Y0. R1.5", "G68 X0. Y0. Z1. R1.5"] {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
+        lines.insert(at, turn);
+        lines.insert(at + 2, "G69");
+        lines.insert(at + 3, "G01 X2. F30.");
+        let r = read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp));
+        assert!(
+            matches!(&r.findings[..], [NcFinding::Unread { line, why, .. }] if *line == at + 1 && why.contains("not checked")),
+            "{turn}: {:?}",
+            r.findings
+        );
+        // The move under the turn has X and Y unknown; the move after G69 names X again.
+        let under = r.motions.iter().find(|m| m.line == at + 2).unwrap();
+        assert!(under.unknown.contains(&'X') && under.unknown.contains(&'Y'), "{turn}: {under:?}");
+        let after = r.motions.iter().find(|m| m.line == at + 4).unwrap();
+        assert!(!after.unknown.contains(&'X') && after.unknown.contains(&'Y'), "{turn}: {after:?}");
+    }
+}
+
+#[test]
+fn a_g68_by_a_variable_is_followed_only_after_a_check_on_that_same_variable() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run(&vf2(), std::slice::from_ref(&tp));
+    let with = |extra: &[&str]| {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
+        for (i, l) in extra.iter().enumerate() {
+            lines.insert(at + i, l);
+        }
+        (at, read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp)))
+    };
+    // No check at all.
+    let (at, r) = with(&["G68 X0. Y0. R#521"]);
+    assert!(matches!(&r.findings[..], [NcFinding::Unread { line, .. }] if *line == at + 1), "{:?}", r.findings);
+    // A check on a different variable gives no limit to this one.
+    let (at, r) = with(&["IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
+    assert!(matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::Unread { line, .. }] if *line == at + 2), "{:?}", r.findings);
+    // A check that no longer holds: the variable is set again after it.
+    let (at, r) = with(&["IF[ABS[#520]GT1.]#3000=2(ANGLE OUT OF TOLERANCE)", "N40 #520=45.", "G68 X0. Y0. R#520"]);
+    assert!(matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::Unread { line, .. }] if *line == at + 3), "{:?}", r.findings);
+    // The check on the turn's own variable.
+    let (_, r) = with(&["IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
+    assert!(
+        matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::NotFollowed { what, .. }] if what.contains("up to 0.5 degrees")),
+        "{:?}",
+        r.findings
+    );
+}
+
+#[test]
+fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run(&vf2(), std::slice::from_ref(&tp));
+    let mut lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
+    lines.insert(at, "N60 IF[#100GT1.]#3000=3(STOP)");
+    lines.insert(at + 1, "IF[#1GT0]GOTO10");
+    lines.insert(at + 2, "IF[[#1+#2]GT0]#5=1");
+    let r = read(&vf2(), &lines.join("\n"), std::slice::from_ref(&tp));
+    assert!(
+        matches!(&r.findings[..], [
+            NcFinding::NotFollowed { line: a, what },
+            NcFinding::Unread { line: b, .. },
+            NcFinding::Unread { line: c, .. },
+        ] if *a == at + 1 && what.contains("IF") && *b == at + 2 && *c == at + 3),
+        "{:?}",
+        r.findings
+    );
+}
