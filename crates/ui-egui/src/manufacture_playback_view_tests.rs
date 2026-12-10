@@ -79,3 +79,21 @@ fn the_step_controls_stop_the_playback_and_play_starts_over_at_the_end() {
     press(&mut st, T::First, 10.0, step);
     assert!(st.at == 0.0 && !st.playing);
 }
+
+#[test]
+fn a_machine_shape_is_drawn_as_closed_faces_where_its_body_is_placed() {
+    let shift = |p: [f64; 3]| Vec3::new(p[0] + 10.0, p[1], p[2]);
+    // A box is its six faces, moved with its body.
+    let b = shape_quads(&Primitive::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, &shift);
+    assert_eq!(b.len(), 6);
+    assert!(b.iter().flatten().all(|p| (10.0..=11.0).contains(&p.x) && (0.0..=2.0).contains(&p.y) && (0.0..=3.0).contains(&p.z)));
+    // A cylinder and a cone: a side and two caps a slice round, every point at its radius.
+    let c = shape_quads(&Primitive::Cylinder { base: [0.0; 3], axis: [0.0, 0.0, 2.0], radius: 5.0, height: 4.0 }, &shift);
+    assert_eq!(c.len(), 3 * BODY_SIDES);
+    assert!(c.iter().flatten().all(|p| ((p.x - 10.0).hypot(p.y) - 5.0).abs() < 1e-9 || (p.x - 10.0).hypot(p.y) < 1e-9));
+    assert!(c.iter().flatten().all(|p| (0.0..=4.0).contains(&p.z)));
+    let f = shape_quads(&Primitive::Frustum { base: [0.0; 3], axis: [0.0, 0.0, 1.0], r0: 2.0, r1: 1.0, height: 3.0 }, &shift);
+    assert!(f.iter().flatten().filter(|p| (p.z - 3.0).abs() < 1e-9).all(|p| (p.x - 10.0).hypot(p.y) <= 1.0 + 1e-9));
+    // A shape with no direction draws nothing rather than a smear.
+    assert!(shape_quads(&Primitive::Cylinder { base: [0.0; 3], axis: [0.0; 3], radius: 5.0, height: 4.0 }, &shift).is_empty());
+}
