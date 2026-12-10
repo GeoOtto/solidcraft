@@ -478,23 +478,23 @@ fn no_toolpath_holds_an_arc_a_post_would_round_to_a_full_circle() {
 /// The cutting moves at height `z`, split into the closed loops cut one after another (a loop
 /// ends where it started), each sampled every `step` mm.
 fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
+    // A closed loop ends where it started; a stay-down link before it leads up to that start.
     let mut out: Vec<Vec<Vec2>> = Vec::new();
     let mut run: Vec<Move> = Vec::new();
-    let mut start: Option<[f64; 3]> = None;
     let mut at = [f64::NAN; 3];
     for m in moves {
         let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
         if on {
             if run.is_empty() {
-                start = Some(at);
                 run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0 });
             }
             run.push(m.clone());
-            if let Some(s0) = start
-                && v(m.to[0], m.to[1]).dist(v(s0[0], s0[1])) < 1e-6
-                && run.len() > 2
-            {
-                out.push(cut_points_at(&run, z, step));
+            let end = v(m.to[0], m.to[1]);
+            let back = (0..run.len().saturating_sub(3)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6);
+            if let Some(k) = back {
+                let mut lp = run.split_off(k);
+                lp[0].kind = MoveKind::Rapid;
+                out.push(cut_points_at(&lp, z, step));
                 run.clear();
             }
         } else {
