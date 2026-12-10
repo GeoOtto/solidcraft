@@ -1411,6 +1411,25 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
     }
 }
 
+/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
+/// left-out comment, while the warning keeps the id for the caller to name.
+#[test]
+fn the_program_calls_each_operation_by_its_name() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut s = setup(54);
+    let mut face = operation("op-8", Compensation::Computer);
+    face.name = "Face1".into();
+    let mut empty = operation("op-12", Compensation::Computer);
+    empty.name = "Bore1".into();
+    s.operations = vec![face, empty];
+    let paths = [path("op-8", "em", 5000.0, moves()), path("op-8", "em", 5000.0, moves()), path("op-12", "em", 5000.0, vec![])];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(FACE1)") && text.contains("(BORE1 LEFT OUT: BORE1 HAS NO MOVES)"), "{text}");
+    assert!(!text.to_lowercase().contains("op-"), "{text}");
+    assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
+}
+
 /// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
 /// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
 #[test]
