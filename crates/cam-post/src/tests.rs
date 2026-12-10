@@ -267,14 +267,14 @@ fn a_contour_posts_a_whole_three_axis_program() {
     let expected = "%
 O01001 (TEST [PART])
 (HAAS VF-2SS)
-(T1 D=0.5 CR=0. - 1/2 FLAT EM)
+(T1 D=0.5 CR=0. - ZMIN=-0.1 - 1/2 FLAT EM)
 G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+(CONTOUR)
 T1 M06
 (1/2 FLAT EM)
-(CONTOUR)
 G00 G90 G54 X0. Y0. S5000 M03
 G43 H1 Z1. M08
 Z0.1
@@ -351,9 +351,9 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
     assert_block(
         &text,
         &[
+            "(DRILL)",
             "T2 M06",
             "(#7 DRILL)",
-            "(DRILL)",
             "G00 G90 G54 X0. Y0. S2000 M03",
             "G43 H2 Z0.1 M08",
             // The next tool is staged after the length offset, as the shop's programs do.
@@ -363,6 +363,7 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
             "G80",
             "M09",
             "G00 G53 Z0.",
+            "(TAP)",
             "T3 M06",
         ],
     );
@@ -382,6 +383,8 @@ fn three_plus_two_turns_the_table_then_invokes_dwo_and_posts_turned_coordinates(
         &text,
         &[
             "(SIDE HOLE)",
+            "T2 M06",
+            "(#7 DRILL)",
             "G00 G90 G54 B-90. C0.",
             "G254",
             "X0.5 Y0. S3000 M03",
@@ -422,6 +425,8 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
         &text,
         &[
             "(SWARF)",
+            "T1 M06",
+            "(1/2 FLAT EM)",
             "G00 G90 G54 B0. C0.",
             "X0. Y0. S8000 M03",
             "G234 H1",
@@ -452,7 +457,7 @@ fn smoothing_and_block_numbers_follow_the_options() {
         ..PostOptions::default()
     };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
-    assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "N40 T1 M06"]);
+    assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "(FACE)", "N40 T1 M06"]);
     assert_block(&text, &["N50 G00 G90 G154 P3 X0. Y0. S5000 M03", "N60 G187 P2", "N70 G43 H1 Z0.1 M08"]);
     assert_block(&text, &["(FINISH)", "N90 G187 P3", "N100 X2."]);
 }
@@ -539,6 +544,8 @@ fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
         &text,
         &[
             "(ENGRAVE PART NUMBER)",
+            "T1 M06",
+            "(1/2 FLAT EM)",
             "G00 G90 G54 X2. Y2. S10000 M03",
             "G43 H1 Z0.1 M08",
             "G47 P0 (MMT 2-18387 rev A) X2. Y2. I45. J0.125 R0.1 Z-0.005 F15. E10.",
@@ -654,15 +661,15 @@ fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups
         &text,
         &[
             "G00 G53 Z0.",
+            "(PROBE TOP)",
             "T24 M06",
             "(OMP40-2 6MM PROBE)",
-            "(PROBE TOP)",
             "G00 G90 G55 X1. Y1.",
             "G43 H24 Z1.",
             "G55",
             "G65 P9832",
             "G65 P9810 X1. Y1. Z0.4 F40.",
-            "G65 P9811 Z0. Q0.4 S2",
+            "G65 P9811 Z0. Q0.4 S2.",
             // Up again still protected: the probe is on until P9833.
             "G65 P9810 X1. Y1. Z1. F40.",
             "G65 P9833",
@@ -731,12 +738,12 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
         &[
             "G65 P9832",
             "G65 P9810 X-0.5 Y-0.5 Z-0.25 F40.",
-            "G65 P9816 X0. Y0. Q0.4 S1",
+            "G65 P9816 X0. Y0. Q0.4 S1.",
             "G65 P9810 X-0.5 Y-0.5 Z1. F40.",
             // Between spots: a protected move, not G00 (the shop's VF-2SS programs, ProShop #18).
             "G65 P9810 X0.5 Y0.5 Z1. F40.",
             "G65 P9810 X0.5 Y0.5 Z-0.25 F40.",
-            "G65 P9815 X1. Y1. Q0.4 S1",
+            "G65 P9815 X1. Y1. Q0.4 S1.",
             "G65 P9810 X0.5 Y0.5 Z1. F40.",
             "G65 P9833",
         ],
@@ -855,7 +862,7 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
     assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
     assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
-    assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1") < g68[1], "{text}");
+    assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1.") < g68[1], "{text}");
     // After the setup's last operation the angle is cleared, so no later program turns by it.
     assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
     // A bore near the zero moves less than half a thousandth: no warning.
@@ -1030,7 +1037,7 @@ fn metric_probing_writes_millimetres_and_a_shifted_plane_shifts_the_target() {
     assert_block(&text, &["G21"]);
     assert_block(
         &text,
-        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1"],
+        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1."],
     );
     assert_block(&text, &["G65 P9810 X12.7 Y0. Z12.7 F1016.", "G65 P9833"]);
 }
@@ -1103,6 +1110,58 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.0001, 0.0, 0.005, 0.1, false)).contains("0.001 in"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 400.0, 0.005, 0.1, false)).contains("-360 to 360"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.0, 0.1, false)).contains("depth"));
+}
+
+#[test]
+fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged_while_probing() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The shop's posted programs (trial part 2-10865, VF-2SS): the tool list gives each tool's
+    // lowest tip Z, a drill's tip angle, and the operation's name comes before M01 and M06; the
+    // probe calls up the next tool after its G43, like every other tool.
+    let mut t = probe_tools();
+    t[1].tip_angle = Some(135f64.to_radians());
+    let probe = probe_path(
+        "Probe web",
+        vec![
+            rapid(p(0.0, -0.5, 2.0)),
+            guarded(p(0.0, -0.5, 1.8)),
+            probe_at(p(0.0, -0.5, 1.8), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.25 * IN, z: 1.4 * IN }),
+            rapid(p(0.0, -0.5, 2.0)),
+        ],
+    );
+    // A hole 0.25 deep from Z1.4 bottoms at Z1.15; a half-circle lead of radius 0.1 in the XZ
+    // plane about Z1.6 dips to Z1.5 although both its ends are at Z1.6.
+    let drill = path(
+        "Drill",
+        "drill",
+        4000.0,
+        vec![rapid(p(0.75, -0.5, 2.0)), cycle(p(0.75, -0.5, 1.4), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 1.8, 14.0)],
+    );
+    let lead = path(
+        "Face",
+        "em",
+        3000.0,
+        vec![
+            rapid(p(1.1, 0.0, 2.0)),
+            line(p(1.1, 0.0, 1.6), 20.0),
+            arc(p(0.9, 0.0, 1.6), p(1.0, 0.0, 1.6), [0.0, 1.0, 0.0], true, 20.0),
+            line(p(0.0, 0.0, 1.6), 20.0),
+        ],
+    );
+    let options = PostOptions { optional_stop: true, ..PostOptions::default() };
+    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead, drill], options, None).unwrap_or_default();
+    assert_block(
+        &text,
+        &[
+            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
+            "(T1 D=0.5 CR=0. - ZMIN=1.5 - 1/2 FLAT EM)",
+            "(T2 D=0.201 CR=0. TIP=135DEG - ZMIN=1.15 - #7 DRILL)",
+        ],
+    );
+    assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
+    assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
+    assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
 }
 
 #[test]
@@ -1288,21 +1347,21 @@ fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
     assert_eq!(summary, [(1001, "Plate", None), (1002, "Plate - T9 BY HAND", Some(9)), (1003, "Plate", None)]);
     let [first, hand, last] = [&programs[0].text, &programs[1].text, &programs[2].text];
     // The changer program never stages the hand-loaded tool.
-    assert_block(first, &["T1 M06", "(1/2 FLAT EM)", "(ROUGH)"]);
+    assert_block(first, &["(ROUGH)", "T1 M06", "(1/2 FLAT EM)"]);
     assert_block(first, &["G43 H1 Z1. M08", "T2"]);
-    assert_block(first, &["T2 M06", "(#7 DRILL)", "(SPOT)"]);
+    assert_block(first, &["(SPOT)", "T2 M06", "(#7 DRILL)"]);
     assert!(!first.contains("T9") && !first.contains("T3"), "{first}");
     let expected = "%
 O01002 (PLATE - T9 BY HAND)
 (HAAS VF-2SS)
-(T9 D=4. CR=0. - 4IN FACE MILL)
+(T9 D=4. CR=0. - ZMIN=1. - 4IN FACE MILL)
 G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+(FACE)
 (PUT T2 AWAY, LOAD T9 BY HAND)
 (T9 IN THE SPINDLE - 4IN FACE MILL)
-(FACE)
 G00 G90 G54 X0. Y0. S1000 M03
 G43 H9 Z1. M08
 G01 X1. F10.
@@ -1321,14 +1380,14 @@ M30
         &[
             "O01003 (PLATE)",
             "(HAAS VF-2SS)",
-            "(T3 D=0.25 CR=0. - 1/4-20 TAP)",
+            "(T3 D=0.25 CR=0. - ZMIN=1. - 1/4-20 TAP)",
             "G20",
             "G00 G17 G40 G49 G80 G90 G94 G98",
             "(OP10 - TOP)",
             "G00 G53 Z0.",
+            "(TAP)",
             "T3 M06",
             "(1/4-20 TAP)",
-            "(TAP)",
         ],
     );
     // One program is not enough for this job.
@@ -1448,9 +1507,10 @@ fn optional_stop_comes_before_every_tool_change_but_the_first() {
     let options = PostOptions { optional_stop: true, ..PostOptions::default() };
     let on = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
     assert_eq!(on.matches("M01").count(), 2, "{on}");
-    assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "T1 M06"]);
-    assert_block(&on, &["M09", "G00 G53 Z0.", "M01", "T2 M06"]);
-    assert_block(&on, &["M01", "T3 M06"]);
+    // The operation's name comes before the stop, so the operator reads what is next.
+    assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "(ROUGH)", "T1 M06"]);
+    assert_block(&on, &["M09", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
+    assert_block(&on, &["(TAP)", "M01", "T3 M06"]);
     // With it off, nothing else changes.
     assert_eq!(on.replace("M01\n", ""), off);
 }
@@ -1729,7 +1789,7 @@ fn an_optional_stop_before_a_tool_change_is_written_once() {
     let paths = [cut("Face", "em"), manual_nc("Check", ManualAction::OptionalStop), cut("Spot", "drill"), cut("Tap", "tap")];
     let text = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
     // The operator may have jogged during the stop: Z home again before the tool change.
-    assert_block(&text, &["M05", "G00 G53 Z0.", "M01", "G00 G53 Z0.", "T2 M06"]);
+    assert_block(&text, &["M05", "G00 G53 Z0.", "M01", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
     // One M01 for the entry before T2, and the option's own before T3.
     assert_eq!(text.matches("M01").count(), 2, "{text}");
 }
@@ -1738,7 +1798,7 @@ fn an_optional_stop_before_a_tool_change_is_written_once() {
 fn a_stop_first_in_the_program_comes_before_the_first_tool() {
     use solidcraft_cam_model::ManualAction;
     let text = run(&vf2(), &[manual_nc("Load", ManualAction::Stop { text: "load part".into() }), cut("Face", "em")]);
-    assert_block(&text, &["(OP10 - TOP)", "M05", "G00 G53 Z0.", "(LOAD PART)", "M00", "G00 G53 Z0.", "T1 M06"]);
+    assert_block(&text, &["(OP10 - TOP)", "M05", "G00 G53 Z0.", "(LOAD PART)", "M00", "G00 G53 Z0.", "(FACE)", "T1 M06"]);
 }
 
 #[test]
