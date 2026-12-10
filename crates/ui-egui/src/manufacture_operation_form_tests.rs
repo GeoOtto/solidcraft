@@ -1726,11 +1726,13 @@ fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
     app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
     assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no file yet: built-ins");
 
-    let mut d = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
-    d.clearance_above = 15.0;
-    d.retract_above = 3.0;
-    d.ramp_angle = 2.0;
-    d.engrave_feed = 500.0;
+    let mut d = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        clearance_above: 15.0,
+        retract_above: 3.0,
+        ramp_angle: 2.0,
+        engrave_feed: 500.0,
+        ..Default::default()
+    };
     let folder_text = app.preferences.cam_tool_library.clone();
     run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null}));
     crate::manufacture_window::forget_shop_defaults();
