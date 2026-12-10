@@ -279,6 +279,26 @@ pub fn write(d: &ShopDefaults) -> Result<String, String> {
     serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())
 }
 
+/// [`write`], keeping every value the file `current` holds that this build does not know: a
+/// later build may have added values to the same format, and a save from this one must not drop
+/// them for the whole shop (Verify Vera, #459). A `current` that is not a JSON object keeps
+/// nothing.
+pub fn write_keeping(d: &ShopDefaults, current: Option<&[u8]>) -> Result<String, String> {
+    let text = write(d)?;
+    let kept = current.and_then(|b| serde_json::from_slice::<Value>(b).ok()).and_then(|v| match v {
+        Value::Object(m) => Some(m),
+        _ => None,
+    });
+    let Some(kept) = kept else { return Ok(text) };
+    let Value::Object(mut map) = serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())? else {
+        return Err("the defaults are not an object".into());
+    };
+    for (k, v) in kept {
+        map.entry(k).or_insert(v);
+    }
+    serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 #[path = "shop_defaults_tests.rs"]
 mod tests;

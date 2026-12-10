@@ -76,3 +76,19 @@ fn files_that_are_not_shop_defaults_are_refused_and_a_newer_one_is_said() {
     assert!(newer.newer);
     assert_eq!(newer.defaults.lead_radius, 2.0);
 }
+
+/// A save keeps the values a later build added to the file, and writes its own over the ones it
+/// knows (Verify Vera, #459).
+#[test]
+fn a_save_keeps_values_a_later_build_added() {
+    let later = br#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 30.0, "added_later": {"x": 1}, "another": 2}"#;
+    let d = ShopDefaults { clearance_above: 25.4, ..ShopDefaults::default() };
+    let text = write_keeping(&d, Some(later)).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["added_later"], serde_json::json!({"x": 1}));
+    assert_eq!(v["another"], 2);
+    assert_eq!(v["clearance_above"], 25.4, "the value this build knows is the one saved");
+    assert_eq!(read(text.as_bytes()).unwrap().defaults, d);
+    assert_eq!(write_keeping(&d, Some(b"not json")).unwrap(), write(&d).unwrap());
+    assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
+}
