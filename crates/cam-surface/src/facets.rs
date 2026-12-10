@@ -99,6 +99,50 @@ fn inside_xy(p: &[P3; 3], x: f64, y: f64) -> bool {
     (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
 }
 
+/// The nearest the segment from `a` to `b` comes to triangle `p`, in XY (0 when they meet). A
+/// point is a segment with both ends the same.
+fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let side = |o: [f64; 2], u: [f64; 2], q: [f64; 2]| (u[0] - o[0]) * (q[1] - o[1]) - (u[1] - o[1]) * (q[0] - o[0]);
+    let v = [[p[0][0], p[0][1]], [p[1][0], p[1][1]], [p[2][0], p[2][1]]];
+    let inside = |q: [f64; 2]| {
+        let (d0, d1, d2) = (side(v[0], v[1], q), side(v[1], v[2], q), side(v[2], v[0], q));
+        (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
+    };
+    if inside(a) || inside(b) {
+        return 0.0;
+    }
+    let to_seg = |q: [f64; 2], s0: [f64; 2], s1: [f64; 2]| {
+        let (ux, uy) = (s1[0] - s0[0], s1[1] - s0[1]);
+        let l = ux * ux + uy * uy;
+        let t = if l > 0.0 { (((q[0] - s0[0]) * ux + (q[1] - s0[1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
+        (q[0] - s0[0] - t * ux).hypot(q[1] - s0[1] - t * uy)
+    };
+    let mut best = f64::INFINITY;
+    for k in 0..3 {
+        let (c, d) = (v[k], v[(k + 1) % 3]);
+        // Crossing (or touching) an edge: they meet.
+        let (s1, s2, s3, s4) = (side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b));
+        if ((s1 <= 0.0 && s2 >= 0.0) || (s1 >= 0.0 && s2 <= 0.0)) && ((s3 <= 0.0 && s4 >= 0.0) || (s3 >= 0.0 && s4 <= 0.0)) {
+            return 0.0;
+        }
+        best = best.min(to_seg(a, c, d)).min(to_seg(b, c, d)).min(to_seg(c, a, b));
+    }
+    best
+}
+
+/// Whether no placement of `pc` with its tip on the segment from `a` to `b` (XY) can stand on
+/// triangle `t` higher than `z`: the triangle is out of the piece's reach, or its highest point
+/// less the profile's height at the nearest it comes is no higher. Never true when a
+/// [`tri_drop`] there could be.
+fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
+    // A hair nearer than measured, so rounding never leaves out a triangle that touches.
+    let near = (reach_xy(&t.p, a, b) - 1e-7 * (1.0 + pc.radius)).max(0.0);
+    match pc.height(near) {
+        None => true,
+        Some(h) => t.zmax - h <= z,
+    }
+}
+
 /// The tip height a tool piece at `(x, y)` needs to clear the triangle `p` with upward unit
 /// normal `n`, and the triangle's point that sets it; `None` when the piece is not over it.
 fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)> {
@@ -365,7 +409,7 @@ impl Facets {
                 let go_on = self.scan([x - r, y - r], [x + r, y + r], &|top| top - pc.lift <= floor.get(), &mut |t| {
                     // A triangle of a group the stack does not name meets the tool as group 0.
                     let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
-                    if its != group || t.zmax - pc.lift <= floor.get() {
+                    if its != group || t.zmax - pc.lift <= floor.get() || out_of_reach(&pc, t, [x, y], [x, y], floor.get()) {
                         return true;
                     }
                     if let Some((z, at)) = tri_drop(&pc, &t.p, t.n, x, y)
@@ -440,7 +484,7 @@ impl Facets {
                 let r = pc.radius;
                 let clear = self.scan([min[0] - r, min[1] - r], [max[0] + r, max[1] + r], &|top| top - pc.lift <= low + TOUCH, &mut |t| {
                     let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
-                    if its != group || t.zmax - pc.lift <= low + TOUCH {
+                    if its != group || t.zmax - pc.lift <= low + TOUCH || out_of_reach(&pc, t, [a[0], a[1]], [b[0], b[1]], low + TOUCH) {
                         return true;
                     }
                     if over(tri_drop(&pc, &t.p, t.n, a[0], a[1])) {
@@ -532,5 +576,62 @@ impl crate::search::Surface for Mixed {
             (Some(a), Some(b)) => Some(a.union(&b)),
             (a, b) => a.or(b),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A triangle the reach test leaves out is one no placement along the move stands on higher:
+    /// random triangles, pieces (ball, bull, flat, cone) and moves, the drop sampled along each.
+    #[test]
+    fn a_triangle_left_out_as_out_of_reach_never_holds_the_tool_up() {
+        let mut seed = 0x5eed_2026_1210_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let (mut left_out, mut kept) = (0, 0);
+        for case in 0..4000 {
+            let pc = match case % 4 {
+                0 => Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                1 => Piece { lift: 0.0, flat: 2.0, corner: 1.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                2 => Piece { lift: 0.5, flat: 3.0, corner: 0.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                _ => Piece { lift: 0.0, flat: 0.2, corner: 0.0, slope: 1.0, radius: 3.0, part: Part::Flutes },
+            };
+            let mut v = || [12.0 * next() - 6.0, 12.0 * next() - 6.0, 4.0 * next() - 2.0];
+            let p = [v(), v(), v()];
+            let Some(n) = normal(&p) else { continue };
+            let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1])];
+            let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])];
+            let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
+            let t = Tri { p, n, lo, hi, zmax, group: 0 };
+            let a = [12.0 * next() - 6.0, 12.0 * next() - 6.0];
+            let b = if case % 3 == 0 { a } else { [12.0 * next() - 6.0, 12.0 * next() - 6.0] };
+            let z = 4.0 * next() - 2.0;
+            if !out_of_reach(&pc, &t, a, b, z) {
+                kept += 1;
+                continue;
+            }
+            left_out += 1;
+            for k in 0..=64 {
+                let s = k as f64 / 64.0;
+                let (x, y) = (a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]));
+                if let Some((d, _)) = tri_drop(&pc, &t.p, t.n, x, y) {
+                    assert!(d <= z + 1e-9, "case {case}: left out, but the tool stands at {d} > {z} at ({x}, {y})");
+                }
+            }
+        }
+        assert!(left_out > 500 && kept > 500, "{left_out} left out, {kept} kept");
+    }
+
+    #[test]
+    fn a_move_across_a_triangle_or_onto_it_reaches_it() {
+        let p = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+        assert_eq!(reach_xy(&p, [1.0, 1.0], [1.0, 1.0]), 0.0);
+        assert_eq!(reach_xy(&p, [-1.0, 1.0], [5.0, 1.0]), 0.0);
+        assert!((reach_xy(&p, [-2.0, 1.0], [-2.0, 3.0]) - 2.0).abs() < 1e-12);
+        assert!((reach_xy(&p, [3.0, 3.0], [3.0, 3.0]) - 2.0_f64.sqrt()).abs() < 1e-12);
     }
 }
