@@ -75,6 +75,8 @@ pub struct ManufactureWindow {
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
+    /// The open operation form's toolpath, made while it is open.
+    pub(crate) live: crate::manufacture_live::Live,
     /// Toolpaths made again after an edit to the design ("Live toolpath updates"; on unless
     /// switched off).
     pub live_on: bool,
@@ -126,6 +128,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         generating: None,
         stopped: 0,
+        live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         live_generating: false,
@@ -644,6 +647,18 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     let program = program(app);
+    // The open operation form's toolpath, made while it is open.
+    let draft = match (&w.form, w.live_on) {
+        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        _ => None,
+    };
+    match draft {
+        Some(draft) => {
+            let now = ctx.input(|i| i.time);
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
+        }
+        None => w.live.clear(),
+    }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
         |id: &str| program["setups"].as_array().into_iter().flatten().any(|s| s["id"] == id) || operations(&program).any(|(_, o)| o["id"] == id);
@@ -737,6 +752,11 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
+                // How far the form's toolpath has got, or why it could not be made.
+                if let Some((line, bad)) = w.live.status() {
+                    let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                    ui_kit::text(ui, &line, kind);
+                }
                 w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
             }
             Some(Form::SaveTemplate(mut f)) => {
