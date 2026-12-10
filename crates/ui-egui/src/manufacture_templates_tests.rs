@@ -97,7 +97,7 @@ fn save_as_template_writes_the_setups_choices() {
     let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
     let mut w = h.app.manufacture.take().unwrap();
     let mut run: Option<(&'static str, Value)> = None;
-    crate::manufacture_window::row_action(&h.app, &program, &mut w, RowAction::SaveTemplate(setup.clone()), &mut run);
+    crate::manufacture_window::row_action(&mut h.app, &program, &mut w, RowAction::SaveTemplate(setup.clone()), &mut run);
     let Some(Form::SaveTemplate(mut f)) = w.form.clone() else { panic!("Save as Template opens its form") };
     assert_eq!(f.name, h.app.session.doc.manufacture.setups[0].name, "it starts with the setup's name");
     f.name = "VF-2SS C".into();

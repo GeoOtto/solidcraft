@@ -17,7 +17,7 @@ use solidcraft_cam_sheet::features::{
 };
 
 use super::CommandSpec;
-use super::print_match::{MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -53,6 +53,10 @@ struct Row {
     #[serde(default)]
     status: String,
     #[serde(default)]
+    value_mm: Option<f64>,
+    #[serde(default)]
+    limits_mm: Option<[f64; 2]>,
+    #[serde(default)]
     limits_from: Option<String>,
     #[serde(default)]
     candidates: Vec<Cand>,
@@ -76,6 +80,40 @@ fn only_tags(lines: &[String]) -> bool {
     };
     let words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
     !words.is_empty() && words.iter().all(|w| *w == "+" || tag(w))
+}
+
+/// A note that is not a balloon: a revision table's letters ("A+ B+") or a date, a view's label
+/// ("SECTION A-A") or the letter of a section arrow named in one, or a stacked tolerance's
+/// leftover piece ("-.000").
+fn sheet_text(lines: &[String], view_letters: &[String]) -> bool {
+    let text = lines.join(" ");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some(first) = words.first() else { return true };
+    let upper = first.to_ascii_uppercase();
+    let rev_letters = words.iter().all(|w| w.len() <= 3 && w.ends_with('+') && w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()));
+    let date = words.iter().any(|w| {
+        let parts: Vec<&str> = w.split(['/', '-']).collect();
+        parts.len() == 3 && parts.iter().all(|p| (1..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+    });
+    let view = matches!(upper.as_str(), "SECTION" | "DETAIL" | "VIEW") && words.len() <= 3;
+    let letter = words.len() == 1 && first.len() == 1 && view_letters.iter().any(|l| l.eq_ignore_ascii_case(first));
+    let fragment = words.len() == 1 && first.starts_with(['+', '-']) && first[1..].parse::<f64>().is_ok();
+    rev_letters || (date && words.len() <= 2) || view || letter || fragment
+}
+
+/// The letters a view label names: "A" for "SECTION A-A".
+fn view_letters(callouts: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in callouts {
+        let text = c["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+        let mut words = text.split_whitespace();
+        if let (Some(first), Some(name)) = (words.next(), words.next())
+            && matches!(first.to_ascii_uppercase().as_str(), "SECTION" | "DETAIL" | "VIEW")
+        {
+            out.extend(name.split('-').filter(|l| l.len() == 1).map(str::to_owned));
+        }
+    }
+    out
 }
 
 /// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
@@ -113,11 +151,15 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         list.warnings.push(format!("model: {l}"));
     }
 
+    if rows.len() != params.callouts.len() {
+        list.warnings.push(format!("the match gave {} rows for {} callouts: the list may be short", rows.len(), params.callouts.len()));
+    }
+    let letters = view_letters(&params.callouts);
     let mut number = 0u32;
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
-        if c.place != "drawing" || c.kind == "tolerance_note" || (c.kind == "note" && only_tags(&c.lines)) {
+        if c.place != "drawing" || c.kind == "tolerance_note" || (c.kind == "note" && (only_tags(&c.lines) || sheet_text(&c.lines, &letters))) {
             continue;
         }
         let kind = match c.kind.as_str() {
@@ -126,8 +168,17 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             "hole" => FeatureKind::Diameter,
             "radius" => FeatureKind::Radius,
             "angle" => FeatureKind::Angle,
-            "chamfer" => FeatureKind::Linear,
+            "chamfer" => FeatureKind::Chamfer,
             "dimension" if c.diameter_sign => FeatureKind::Diameter,
+            // A diameter sign drawn as lines leaves no text: the round size it is nearest tells.
+            // Not when a hole position fits too: then nothing says it is a diameter.
+            "dimension"
+                if matches!(row.status.as_str(), "matched" | "several" | "outside")
+                    && !row.notes.iter().any(|n| n.starts_with(ALSO_POSITION))
+                    && row.candidates.first().is_some_and(|k| matches!(k.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink")) =>
+            {
+                FeatureKind::Diameter
+            }
             "dimension" => FeatureKind::Linear,
             "note" => FeatureKind::Note,
             _ => FeatureKind::Other,
@@ -148,12 +199,15 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             _ => (None, None),
         };
         number += 1;
-        let text = c.lines.join(" ");
+        let text = spec_text(&c.lines);
         let chosen = row.candidates.first();
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
+        // A size won and a hole position fits too, or the other way: a person says which the print means.
+        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION) || n.starts_with(ALSO_ROUND));
         let (status, in_tolerance) = match row.status.as_str() {
+            "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
             "several" => (FeatureStatus::NeedsReview, chosen.map(|c| c.within)),
             "outside" => (FeatureStatus::NeedsReview, Some(false)),
@@ -165,6 +219,13 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             (Some([[x0, y0], [x1, y1]]), Some(pg)) if pg.width_mm > 0.0 && pg.height_mm > 0.0 => {
                 Some([tidy(x0 / pg.width_mm), tidy(1.0 - y1 / pg.height_mm), tidy(x1 / pg.width_mm), tidy(1.0 - y0 / pg.height_mm)])
             }
+            _ => None,
+        };
+        // The title block's limits as deviations in the print's unit (degrees for an angle).
+        let default_applied = row.limits_from.as_deref() == Some("title_block");
+        let per = if angle { 1.0 } else { scale };
+        let default_limits = match (default_applied, row.value_mm, row.limits_mm) {
+            (true, Some(v), Some([lo, hi])) => Some([tidy((lo - v) / per), tidy((hi - v) / per)]),
             _ => None,
         };
         for n in &row.notes {
@@ -183,7 +244,12 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             places: c.places.map(u32::from),
             upper: upper.map(|v| tidy(v * to_print)),
             lower: lower.map(|v| tidy(v * to_print)),
-            default_applied: row.limits_from.as_deref() == Some("title_block"),
+            default_applied,
+            default_upper: default_limits.map(|[_, u]| u),
+            default_lower: default_limits.map(|[l, _]| l),
+            angle: if kind == FeatureKind::Chamfer { c.degrees } else { None },
+            angle_upper: None,
+            angle_lower: None,
             gdt: None,
             thread: c.thread.clone(),
             drawing_spec: text,
@@ -207,4 +273,10 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// The callout's lines as one line of print text, spaces tidied inside brackets.
+fn spec_text(lines: &[String]) -> String {
+    let words = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    words.replace("[ ", "[").replace(" ]", "]").replace("( ", "(").replace(" )", ")")
 }

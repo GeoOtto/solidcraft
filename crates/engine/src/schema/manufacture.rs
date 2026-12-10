@@ -188,6 +188,19 @@ pub struct SetupCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: not known.
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
+}
+
+/// A setup's work offset place on the machine, typed.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OffsetPlaceParams {
+    /// The register's machine X, Y and Z of the work zero, mm; `null` clears the place.
+    pub at: Option<[f64; 3]>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -231,6 +244,11 @@ pub struct SetupUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: kept (a zero move carries it).
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
 }
 
 /// Name one setup.
@@ -250,7 +268,9 @@ pub struct OperationCreateParams {
     /// The operation's name; the strategy's name and a number when left out.
     #[serde(default)]
     pub name: Option<String>,
-    /// The id of a tool in the program's tool list (`cam.tools.add`).
+    /// The id of a tool in the program's tool list (`cam.tools.add`). Left out (or empty) for a
+    /// Manual NC entry, which has no tool; every other operation needs one.
+    #[serde(default)]
     pub tool: String,
     /// Which of the tool's presets gives the speeds and feeds (index); the first when left out.
     #[serde(default)]
@@ -305,6 +325,11 @@ pub struct OperationUpdateParams {
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// For an operation rebuilt from an imported job: lines of what did not carry over that the
+    /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
+    /// their red findings go. Only lines it holds can be taken off; none can be added.
+    #[serde(default)]
+    pub clear_import_gaps: Vec<String>,
 }
 
 /// Name one operation.

@@ -155,7 +155,8 @@ impl Playback {
         if !before.complete || cancel() {
             return Ok(None);
         }
-        let start = start_stock(played.setup, &before.setups, bodies, &process)?;
+        let earlier_end = |id: &str| before.after_setup(id);
+        let start = start_stock(played.setup, &earlier_end, bodies, &process)?;
         let frame = start.frame;
         let mut all: Vec<Span> = Vec::new();
         let mut ends: Vec<f64> = Vec::new();

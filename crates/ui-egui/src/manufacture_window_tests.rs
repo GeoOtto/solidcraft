@@ -151,7 +151,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();
     let mut run = None;
-    row_action(&h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
     assert!(matches!(&w.form, Some(Form::Setup(f)) if f.editing.as_deref() == Some(s.as_str())));
     h.app.manufacture = Some(w);
     // Leaving the tab and closing the panel lets it go.
@@ -486,4 +486,93 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     assert_eq!(h.app.manufacture.as_ref().unwrap().folded, std::slice::from_ref(&setup));
     h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
     assert!(shown(&mut h), "unfolded, they are back");
+}
+
+/// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
+#[test]
+fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it() {
+    let doc = inch_doc();
+    let f = SetupForm {
+        offset: "G54".into(),
+        place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        machine: Some(String::new()),
+        ..Default::default()
+    };
+    let mm = |p: Value| -> Vec<f64> { p["offset_place"]["at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let near = |a: Vec<f64>| a.len() == 3 && a.iter().zip([-381.0, -203.2, -444.5]).all(|(x, y)| (x - y).abs() < 1e-9);
+    // A new setup with the row blank says nothing about it.
+    assert!(setup_params(&doc, &f).unwrap().get("offset_place").is_none());
+    let typed = SetupForm { offset_place: "-15, -8, -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &typed).unwrap())), "typed");
+    let spaced = SetupForm { offset_place: "-15 -8 -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &spaced).unwrap())), "spaced");
+    let with_units = SetupForm { offset_place: "-381mm, -8, -444.5 mm".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &with_units).unwrap())), "with_units");
+    for spaced_units in ["-15 in -8 in -17.5 in", "-381 mm -203.2mm -444.5 mm", "-15in -8 -17.5 in"] {
+        let f = SetupForm { offset_place: spaced_units.into(), ..f.clone() };
+        assert!(near(mm(setup_params(&doc, &f).unwrap())), "{spaced_units}");
+    }
+    for bad in ["1, 2", "1, 2, 3, 4", "a, b, c", "a b c", "1 in 2 in"] {
+        assert!(setup_params(&doc, &SetupForm { offset_place: bad.into(), ..f.clone() }).is_err(), "{bad}");
+    }
+
+    // Editing: the row shows the saved place; unchanged sends nothing, blanked sends null.
+    let saved = json!({"at": [-381.0, -203.2, -444.5], "from": {"kind": "typed"}});
+    let shown = offset_place_text(&doc, &saved);
+    assert_eq!(shown, "-15, -8, -17.5");
+    let edit = SetupForm { editing: Some("s1".into()), offset_place: shown.clone(), offset_place_was: shown, ..f.clone() };
+    assert!(setup_params(&doc, &edit).unwrap().get("offset_place").is_none());
+    let cleared = SetupForm { offset_place: String::new(), ..edit };
+    assert_eq!(setup_params(&doc, &cleared).unwrap()["offset_place"], json!({"at": null}));
+    assert_eq!(offset_place_text(&doc, &Value::Null), "");
+}
+
+/// A new setup starts from the shop's file (plan "Lean forms and shop defaults", PR 3): stock
+/// round-to, dovetail tenon height, and the parallels height filled in when parallels are ticked.
+/// The built-ins seed the same form as before, and an edited setup keeps its own stock.
+#[test]
+fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-setup-shop-defaults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    let prog = program(&mut h.app);
+    let plain = new_setup_form(&h.app, &prog, 0);
+    let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
+    assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
+
+    h.app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    assert!(shop_defaults(&mut h.app).is_none(), "no file yet");
+    let d = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        stock_round_to: 0.125 * 25.4,
+        tenon_height: 0.1 * 25.4,
+        parallels_height: 1.5 * 25.4,
+        ..Default::default()
+    };
+    let folder_text = h.app.preferences.cam_tool_library.clone();
+    h.app.run("cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null})).unwrap();
+    assert!(shop_defaults(&mut h.app).is_none(), "read once a minute: the forms keep the last read");
+    forget_shop_defaults();
+    let shop = shop_defaults(&mut h.app);
+    assert_eq!(shop.as_ref(), Some(&d));
+    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
+    assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
+    f.machine = Some(String::new());
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert!((p["stock_around"]["round_to"].as_f64().unwrap() - 3.175).abs() < 1e-9, "{p}");
+
+    assert_eq!(f.workholding.parallels_height, "1.5 in", "filled in when parallels are ticked");
+    assert!(built_in.workholding.parallels_height.is_empty());
+
+    // An edited setup keeps its own stock; only the parallels height is offered.
+    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let prog = program(&mut h.app);
+    let s = prog["setups"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
+    let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
+    assert!(edit.stock.round_to.is_empty());
+    assert_eq!(edit.workholding.parallels_height, "1.5 in");
+    let _ = std::fs::remove_dir_all(&folder);
 }
