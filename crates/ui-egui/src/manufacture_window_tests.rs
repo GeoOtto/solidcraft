@@ -487,3 +487,42 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
     assert!(shown(&mut h), "unfolded, they are back");
 }
+
+/// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
+#[test]
+fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it() {
+    let doc = inch_doc();
+    let f = SetupForm {
+        offset: "G54".into(),
+        place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        machine: Some(String::new()),
+        ..Default::default()
+    };
+    let mm = |p: Value| -> Vec<f64> { p["offset_place"]["at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let near = |a: Vec<f64>| a.len() == 3 && a.iter().zip([-381.0, -203.2, -444.5]).all(|(x, y)| (x - y).abs() < 1e-9);
+    // A new setup with the row blank says nothing about it.
+    assert!(setup_params(&doc, &f).unwrap().get("offset_place").is_none());
+    let typed = SetupForm { offset_place: "-15, -8, -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &typed).unwrap())), "typed");
+    let spaced = SetupForm { offset_place: "-15 -8 -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &spaced).unwrap())), "spaced");
+    let with_units = SetupForm { offset_place: "-381mm, -8, -444.5 mm".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &with_units).unwrap())), "with_units");
+    for spaced_units in ["-15 in -8 in -17.5 in", "-381 mm -203.2mm -444.5 mm", "-15in -8 -17.5 in"] {
+        let f = SetupForm { offset_place: spaced_units.into(), ..f.clone() };
+        assert!(near(mm(setup_params(&doc, &f).unwrap())), "{spaced_units}");
+    }
+    for bad in ["1, 2", "1, 2, 3, 4", "a, b, c", "a b c", "1 in 2 in"] {
+        assert!(setup_params(&doc, &SetupForm { offset_place: bad.into(), ..f.clone() }).is_err(), "{bad}");
+    }
+
+    // Editing: the row shows the saved place; unchanged sends nothing, blanked sends null.
+    let saved = json!({"at": [-381.0, -203.2, -444.5], "from": {"kind": "typed"}});
+    let shown = offset_place_text(&doc, &saved);
+    assert_eq!(shown, "-15, -8, -17.5");
+    let edit = SetupForm { editing: Some("s1".into()), offset_place: shown.clone(), offset_place_was: shown, ..f.clone() };
+    assert!(setup_params(&doc, &edit).unwrap().get("offset_place").is_none());
+    let cleared = SetupForm { offset_place: String::new(), ..edit };
+    assert_eq!(setup_params(&doc, &cleared).unwrap()["offset_place"], json!({"at": null}));
+    assert_eq!(offset_place_text(&doc, &Value::Null), "");
+}

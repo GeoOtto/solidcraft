@@ -28,6 +28,12 @@ pub struct SetupForm {
     pub name: String,
     pub op_number: String,
     pub offset: String,
+    /// Where the work offset sits on the machine, "X Y Z" in the shop's unit; blank when not
+    /// known (the travel check then gives the window it must sit in).
+    pub offset_place: String,
+    /// `offset_place` as the form opened, so an unchanged row sends nothing (the shown text is
+    /// rounded, the saved value is not).
+    pub offset_place_was: String,
     /// The part bodies, which way the part sits, and where zero is.
     pub place: crate::manufacture_setup::Placement,
     pub stock: crate::manufacture_stock::StockFields,
@@ -349,6 +355,8 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
+        offset_place: String::new(),
+        offset_place_was: String::new(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         preview: None,
         place,
@@ -385,6 +393,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
+        offset_place: offset_place_text(&app.session.doc, &s["offset_place"]),
+        offset_place_was: offset_place_text(&app.session.doc, &s["offset_place"]),
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
@@ -434,7 +444,56 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
         p.insert("fixture_bodies".into(), bodies);
     }
     f.material.params(&mut p);
+    if f.offset_place.trim() != f.offset_place_was.trim() {
+        p.insert("offset_place".into(), json!({ "at": offset_place_at(doc, &f.offset_place)? }));
+    }
     Ok(Value::Object(p))
+}
+
+/// A setup's `offset_place` as the form shows it: "X, Y, Z" in the design's unit (the unit
+/// left off), blank when not known.
+pub(crate) fn offset_place_text(doc: &solidcraft_engine::doc::Document, place: &Value) -> String {
+    let Some(at) = place["at"].as_array().filter(|a| a.len() == 3) else { return String::new() };
+    let number = |v: &Value| {
+        let shown = length_input::shown(doc, v.as_f64().unwrap_or(0.0));
+        shown.split_once(' ').map(|(n, _)| n.to_string()).unwrap_or(shown)
+    };
+    at.iter().map(number).collect::<Vec<_>>().join(", ")
+}
+
+/// The machine X Y Z (mm) typed in the offset place row, `null` when it is blank: three lengths
+/// split by commas (or by spaces when there is no comma), each in the design's unit unless it
+/// names its own.
+pub(crate) fn offset_place_at(doc: &solidcraft_engine::doc::Document, text: &str) -> Result<Value, String> {
+    let parts: Vec<String> = if text.contains([',', ';']) {
+        text.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+    } else {
+        // Spaces only: a unit word ("-15 in -8 in -12 in") belongs to the number before it (Bench
+        // Ben, #445).
+        let mut parts: Vec<String> = Vec::new();
+        for t in text.split_whitespace() {
+            let unit_word = t.starts_with(|c: char| c.is_alphabetic() || c == '"');
+            match parts.last_mut() {
+                Some(last) if unit_word => {
+                    last.push(' ');
+                    last.push_str(t);
+                }
+                _ => parts.push(t.to_string()),
+            }
+        }
+        parts
+    };
+    if parts.is_empty() {
+        return Ok(Value::Null);
+    }
+    if parts.len() != 3 {
+        return Err(tr!("ui.cam.offset_place_bad").to_string());
+    }
+    let mut at = Vec::with_capacity(3);
+    for t in &parts {
+        at.push(length_input::eval(doc, t, solidcraft_engine::doc::expr::Kind::Length).map_err(|_| tr!("ui.cam.offset_place_bad").to_string())?);
+    }
+    Ok(json!(at))
 }
 
 /// Once per frame: open the tree when the MANUFACTURE tab is entered, and drop a pick the program
@@ -468,6 +527,21 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         w.pick = None;
     }
     app.manufacture = Some(w);
+}
+
+/// The setup Simulate, Post and the part checks act on: the picked setup, or the setup of the
+/// picked operation; with one setup and nothing picked, that one; else none. `setups` is the
+/// program's `setups` list.
+pub(crate) fn target_setup(w: &ManufactureWindow, setups: &[Value]) -> Option<String> {
+    match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(op)) => setups
+            .iter()
+            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
+            .map(|s| text(&s["id"]).to_string()),
+        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
+        None => None,
+    }
 }
 
 /// The ribbon tab the workspace's commands are on.
@@ -869,17 +943,7 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
-    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
-    // setup and nothing picked, on that one.
-    let target = match &w.pick {
-        Some(Pick::Setup(id)) => Some(id.clone()),
-        Some(Pick::Operation(op)) => setups
-            .iter()
-            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
-            .map(|s| text(&s["id"]).to_string()),
-        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
-        None => None,
-    };
+    let target = target_setup(w, &setups);
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);
     }
@@ -1131,6 +1195,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
+    ui_kit::text_row(
+        ui,
+        tr!("ui.cam.offset_place"),
+        &mut f.offset_place,
+        &tr!("ui.cam.offset_place_hint", unit = length_input::unit(&app.session.doc)),
+    );
     if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()

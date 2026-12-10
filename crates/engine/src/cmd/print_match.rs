@@ -48,6 +48,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
          angles, positions}, left_out",
     )];
 
+/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// reads a few millionths of a millimetre either side once converted.
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
@@ -75,7 +78,7 @@ const ACROSS: f64 = 1e-6;
 const SAME_MM: f64 = 1e-6;
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 
 /// A size of the model.
 #[derive(Clone)]
@@ -99,7 +102,7 @@ fn cosine(a: [f64; 3], b: [f64; 3]) -> f64 {
     affine::distance_along([0.0; 3], b, a)
 }
 
-fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "print.match";
     let params: PrintMatchParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.callouts.len() > MAX_CALLOUTS {
@@ -530,7 +533,7 @@ fn major_mm(thread: &str) -> Option<f64> {
 }
 
 /// The unit one callout is in: the print's, unless its own words name the other ("Ø5.0 MM").
-fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
+pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
     let words: Vec<String> = c
         .lines
         .iter()
@@ -660,7 +663,7 @@ fn match_one(
     for s in sizes {
         let Some(rank) = kinds.iter().position(|k| *k == s.what) else { continue };
         let off = s.size - value;
-        let within = s.size >= limits[0] - 1e-9 && s.size <= limits[1] + 1e-9;
+        let within = s.size >= limits[0] - LIMIT_SLACK_MM && s.size <= limits[1] + LIMIT_SLACK_MM;
         if !within && off.abs() > NEAR_WIDTHS * width {
             continue;
         }
