@@ -48,11 +48,13 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
          angles, positions}, left_out",
     )];
 
-/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
-/// reads a few millionths of a millimetre either side once converted.
 /// How a matched size's note starts when a hole position fits too (print.features keys on it).
 pub(crate) const ALSO_POSITION: &str = "also a hole position";
+/// How a matched hole position's note starts when a round size fits too (print.features keys on it).
+pub(crate) const ALSO_ROUND: &str = "also a round size";
 
+/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// reads a few millionths of a millimetre either side once converted.
 const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
@@ -735,6 +737,21 @@ fn match_one(
     } else {
         None
     };
+    // A plain length with no diameter sign: a nearer hole position beats a round size's kind
+    // ("4.8" from a face to an M3 hole, whose drill is 4.917).
+    let round = |f: &Candidate| matches!(f.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink");
+    let chosen = match chosen {
+        Some(i)
+            if i > 0
+                && c.kind == "dimension"
+                && !c.diameter_sign
+                && round(&found[i].1)
+                && found.first().is_some_and(|(_, f)| f.within && POSITIONS.contains(&f.what.as_str()) && f.off.abs() < found[i].1.off.abs()) =>
+        {
+            Some(0)
+        }
+        other => other,
+    };
     row.status = match (within.len(), chosen) {
         (0, _) if found.is_empty() => "unmatched",
         (0, _) => "outside",
@@ -761,6 +778,13 @@ fn match_one(
         && let Some(other) = found.iter().skip(1).find(|(_, c)| c.within && POSITIONS.contains(&c.what.as_str()))
     {
         row.notes.push(format!("{ALSO_POSITION} ({}) within the limits", other.1.what));
+    }
+    // A hole position won, but a round size is also within the limits: the same, the other way.
+    if row.status == "matched"
+        && found.first().is_some_and(|(_, f)| POSITIONS.contains(&f.what.as_str()))
+        && let Some(other) = found.iter().skip(1).find(|(_, f)| f.within && round(f))
+    {
+        row.notes.push(format!("{ALSO_ROUND} ({}) within the limits", other.1.what));
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
     row

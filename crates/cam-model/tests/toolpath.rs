@@ -21,10 +21,12 @@ fn findings_round_trip_with_their_kind_beside_the_point() {
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [5.0, 8.0, -9.0], kind: FindingKind::HolderLimited { lift: 3.5 } },
     ]);
     let json = serde_json::to_string(&t).unwrap();
     assert!(json.contains(r#""at":[1.0,2.0,-3.0],"kind":"corner_engagement","angle":1.5"#), "{json}");
     assert!(json.contains(r#"{"at":[5.0,5.0,-3.0],"kind":"unreached"}"#), "{json}");
+    assert!(json.contains(r#"{"at":[5.0,8.0,-9.0],"kind":"holder_limited","lift":3.5}"#), "{json}");
     assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
 }
 

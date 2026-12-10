@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use solidcraft_cam_library as library;
-use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 use solidcraft_doc::manufacture as mfg;
+use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 
 use super::CommandSpec;
 use super::design_link::{resolve, same_file, stored};
@@ -314,7 +314,8 @@ fn rewrite<R>(cmd: &str, dir: &Path, name: &str, mut change: impl FnMut(&mut Vec
             std::fs::create_dir_all(parent).map_err(|e| bad(cmd, format!("can't make the backups folder: {e}")))?;
         }
         solidcraft_io::safe_write::create_atomic(&backup, &before).map_err(|e| bad(cmd, format!("can't keep a backup of the library: {e}")))?;
-        solidcraft_io::safe_write::write_atomic(&path, text.as_bytes(), false).map_err(|e| bad(cmd, format!("can't write the library {name:?}: {e}")))?;
+        solidcraft_io::safe_write::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| bad(cmd, format!("can't write the library {name:?}: {e}")))?;
         return Ok((answer, shown));
     }
     Err(bad(cmd, format!("the library {name:?} kept changing while it was being written; try again")))
@@ -337,7 +338,11 @@ fn send_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if !sides.conflict.is_empty() {
             return Err(bad(
                 CMD,
-                format!("{} changed both here and in the library {:?}: take the master's first, then change the job again", sides.conflict.join(", "), src.library),
+                format!(
+                    "{} changed both here and in the library {:?}: take the master's first, then change the job again",
+                    sides.conflict.join(", "),
+                    src.library
+                ),
             ));
         }
         if sides.job.is_empty() {
@@ -422,7 +427,9 @@ fn copy_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             }
             r.tools
                 .iter()
-                .map(|id| s.doc.manufacture.tools.iter().find(|t| t.id == *id).cloned().ok_or_else(|| bad(CMD, format!("no tool {id:?} in the program"))))
+                .map(|id| {
+                    s.doc.manufacture.tools.iter().find(|t| t.id == *id).cloned().ok_or_else(|| bad(CMD, format!("no tool {id:?} in the program")))
+                })
                 .collect::<Result<_>>()?
         }
     };

@@ -31,8 +31,8 @@
     "prefs.manufacture.heavy_bite_help": "What a new 2D adaptive does where a cut would take more than its load: slow the feed there, or change the path so the bite stays even.",
     "prefs.manufacture.heavy_bite_slow": "Slow the feed",
     "prefs.manufacture.heights": "Heights and entry",
-    "prefs.manufacture.lead_radius": "Lead-in radius",
-    "prefs.manufacture.lead_radius_help": "The radius of the arc a new operation leads into and out of the wall with.",
+    "prefs.manufacture.lead_share": "Lead radius",
+    "prefs.manufacture.lead_share_help": "A new operation's lead-in and lead-out arc radius, as a share of its tool's diameter.",
     "prefs.manufacture.libraries": "Libraries",
     "prefs.manufacture.newer": "A newer version of the app saved these defaults, so they can't be saved from here.",
     "prefs.manufacture.no_folder": "Choose the tool library folder above to set the shop's defaults. Until then new operations start with the built-in values.",
@@ -66,6 +66,8 @@
     "prefs.structure.manufacture": "Manufacture"
   },
   "de": {
+    "prefs.manufacture.lead_share": "Anfahrradius",
+    "prefs.manufacture.lead_share_help": "Der Radius der An- und Abfahrbögen einer neuen Bearbeitung, als Anteil am Werkzeugdurchmesser.",
     "prefs.manufacture.parallels_height": "Höhe der Parallelunterlagen",
     "prefs.manufacture.parallels_height_help": "Die Höhe, die eingetragen wird, wenn Parallelunterlagen an einem Schraubstock angehakt werden. 0: bleibt leer zum Eintippen.",
     "prefs.manufacture.stock": "Rohteil und Spannmittel",
@@ -76,6 +78,8 @@
     "prefs.structure.manufacture": "Fertigung"
   },
   "ja": {
+    "prefs.manufacture.lead_share": "リード半径",
+    "prefs.manufacture.lead_share_help": "新しい加工のリードイン・リードアウト円弧の半径（工具径に対する割合）。",
     "prefs.manufacture.parallels_height": "パラレルの高さ",
     "prefs.manufacture.parallels_height_help": "バイスでパラレルにチェックを入れたときに入る高さ。0: 空欄のまま入力。",
     "prefs.manufacture.stock": "素材と治具",
@@ -86,6 +90,8 @@
     "prefs.structure.manufacture": "製造"
   },
   "zh": {
+    "prefs.manufacture.lead_share": "进退刀半径",
+    "prefs.manufacture.lead_share_help": "新工序进刀和退刀圆弧的半径，以刀具直径的百分比表示。",
     "prefs.manufacture.parallels_height": "平行垫铁高度",
     "prefs.manufacture.parallels_height_help": "在虎钳上勾选平行垫铁时填入的高度。0：留空待输入。",
     "prefs.manufacture.stock": "毛坯与夹具",
@@ -96,6 +102,8 @@
     "prefs.structure.manufacture": "制造"
   },
   "ko": {
+    "prefs.manufacture.lead_share": "리드 반경",
+    "prefs.manufacture.lead_share_help": "새 작업의 진입·이탈 원호 반경(공구 지름에 대한 비율).",
     "prefs.manufacture.parallels_height": "패러렐 높이",
     "prefs.manufacture.parallels_height_help": "바이스에서 패러렐을 선택하면 채워지는 높이. 0: 비워 두고 입력.",
     "prefs.manufacture.stock": "소재와 고정구",
@@ -106,6 +114,8 @@
     "prefs.structure.manufacture": "제조"
   },
   "vi": {
+    "prefs.manufacture.lead_share": "Bán kính vào/ra dao",
+    "prefs.manufacture.lead_share_help": "Bán kính cung vào và ra dao của một nguyên công mới, tính theo phần trăm đường kính dao.",
     "prefs.manufacture.parallels_height": "Chiều cao căn song song",
     "prefs.manufacture.parallels_height_help": "Chiều cao được điền khi chọn căn song song trên ê tô. 0: để trống để nhập.",
     "prefs.manufacture.stock": "Phôi và đồ gá",
@@ -116,6 +126,8 @@
     "prefs.structure.manufacture": "Gia công"
   },
   "ar": {
+    "prefs.manufacture.lead_share": "نصف قطر الدخول والخروج",
+    "prefs.manufacture.lead_share_help": "نصف قطر قوس الدخول والخروج لعملية جديدة، كنسبة من قطر الأداة.",
     "prefs.manufacture.parallels_height": "ارتفاع المتوازيات",
     "prefs.manufacture.parallels_height_help": "الارتفاع الذي يُملأ عند تحديد المتوازيات على الملزمة. 0: يُترك فارغًا للكتابة.",
     "prefs.manufacture.stock": "الخام وأدوات التثبيت",
@@ -126,6 +138,8 @@
     "prefs.structure.manufacture": "التصنيع"
   },
   "he": {
+    "prefs.manufacture.lead_share": "רדיוס כניסה ויציאה",
+    "prefs.manufacture.lead_share_help": "רדיוס קשת הכניסה והיציאה של פעולה חדשה, כחלק מקוטר הכלי.",
     "prefs.manufacture.parallels_height": "גובה המקבילים",
     "prefs.manufacture.parallels_height_help": "הגובה שממולא כשמסמנים מקבילים במלחציים. 0: נשאר ריק להקלדה.",
     "prefs.manufacture.stock": "חומר גלם והחזקה",

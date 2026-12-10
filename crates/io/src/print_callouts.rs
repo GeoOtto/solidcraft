@@ -101,6 +101,9 @@ pub struct Callout {
     pub qualifiers: Vec<String>,
     /// The title block's default tolerances, for a [`CalloutKind::ToleranceNote`].
     pub defaults: Vec<DefaultTolerance>,
+    /// Read off a picture of the print (a scan), not its text: never a dimension until a person
+    /// accepts it.
+    pub scan: bool,
 }
 
 /// Where on the sheet a callout sits.
@@ -661,6 +664,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         degrees: None,
         qualifiers: Vec::new(),
         defaults: Vec::new(),
+        scan: false,
     };
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;

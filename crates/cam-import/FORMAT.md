@@ -1,0 +1,148 @@
+# `solidcraft-cam-job/1`: the imported job folder
+
+This is for exporter authors: the shop's SurfCAM and Fusion exporters live outside this repository, and this file is what they write to. The reader is `cam_import::read` in this crate. Any difference between this file and the code is a bug in this file. The engine's `cam.job.import` brings a folder into a design. Plans: `cam-plan/Plan - Imported jobs and locked toolpaths (2026-12-07).md`, `Plan - Rebuilt SurfCAM operations (2026-12-09).md` and `Plan - Fusion migration (2026-12-10).md`.
+
+The reader treats every folder as hostile.
+- A problem with the whole job refuses the job. That includes:
+  - a bad `format` or `units`, a setup that can't be read, or a limit passed;
+  - `source` over 2000 chars;
+  - any `bodies` or `programs` entry that can't be read or breaks its limits;
+  - a setup's `part_bodies`, `fixture_bodies`, fixture `body` or stock `body` naming a body that is not in the job's `bodies`;
+  - a `preceding_setup` stock that doesn't name an earlier setup.
+- After the job reads, the design is checked against it: a listed body the *design* doesn't have, or a machine it doesn't have, becomes a note, not a refusal.
+- A problem with one operation leaves that operation out, names why in the report, and the rest of the job still imports.
+- A `rebuild` block that can't be read leaves its operation locked only.
+- Nothing the job says is trusted as checked. Every imported toolpath is red until Millmold's own part check passes.
+
+## The folder
+
+```
+job.json            the job (this file's format)
+moves/<op>.json     one moves file per operation that has moves (any relative path; job.json names it)
+model.step          the part's model, optional (any relative path; job.json names it)
+```
+
+Paths are relative to the folder, with `/` separators. A path is refused when it is empty or over 1024 bytes, starts with `/`, holds a `\` or any `:` (so no drive letter), starts with `./`, or has a `..` part. Caps:
+- `job.json`: 16 MiB.
+- Each moves file: 64 MiB. The cap applies to Millmold's stored copy of the moves too.
+- All moves files together: 512 MiB. This counts each file read **and** Millmold's stored copy, so keep the raw moves to roughly half of it.
+
+**Unknown keys** are refused, so a misspelled key is caught, never silently dropped. In an operation or its `work_plane`, that operation is left out, named with the key. In a setup, its stock, a body, a program or a fixture, the whole job is refused. Only the top level of `job.json` ignores unknown keys. Spell keys exactly as written here.
+
+## `job.json`
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `format` | string | yes | Exactly `"solidcraft-cam-job/1"`. |
+| `units` | `"inch"` or `"mm"` | yes | Every length, point and feed in `job.json`, `rebuild` blocks and moves files, except `tools` (see below). Feeds are per minute in these units. There is no default. |
+| `source` | string, ≤ 2000 chars | no | Free text naming the exporter and the source file. Shown, never parsed. |
+| `model` | string (path) | no | The part's model file, for example `"model.step"`. |
+| `setups` | list, ≤ 200 | yes | See *Setups*. |
+| `tools` | list, ≤ 5000 | yes | Each tool exactly as a `solidcraft-tool-library/1` file holds it, in **millimetres and radians** whatever `units` says. That is the same converter as the K: tool library export (proshop-project #13). Each tool has a unique `id`. Give the **document's own tool**: its stick-out, holder and lengths. A library match is only a link, and a difference becomes a finding. A tool that fails the library checks is left out, with every operation that uses it. |
+| `operations` | list, ≤ 500 | yes | In program order. See *Operations*. |
+| `bodies` | list, ≤ 5000 | no | The model's bodies, `{ "name", "role", "source" }`. `name` is unique, at most 200 chars, as the model file names the body. `role` is `"part"`, `"stock"`, `"fixture"` or `"other"`. `source` is free text, shown only. A setup's `part_bodies`, `fixture_bodies` and `body` stock may name only these. |
+| `programs` | list, ≤ 500 | no | The source's NC programs, `{ "name", "number", "comment", "operations": [op ids] }`. `number` is optional, 1-99999 (0 is not a program). These are shown and kept for the sheet only: Millmold's own O-number rule decides the posted programs. An id that wasn't imported becomes a note. |
+
+## Setups
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `id` | string | yes | Unique in the job. Operations name it. |
+| `name` | string, ≤ 200 chars | yes | As the programmer named it, for example `"OP50"`. |
+| `origin` | [x, y, z] | yes | The WCS zero, in model coordinates. |
+| `x_axis`, `z_axis` | [x, y, z] | yes | Directions in model coordinates, at right angles. They need not be unit length. |
+| `work_offset` | string | yes | `"G54"` to `"G59"`, `"G154 P1"` to `"G154 P99"` (`"G54.1 P1"` is accepted too). |
+| `stock` | object | no | See *Stock*. Left out: Millmold sizes a box around the part and says so. |
+| `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
+| `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
+| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. |
+| `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |
+
+### Stock
+
+These are all in the setup's WCS, in the job's units. One of:
+
+- `{ "min": [..], "max": [..] }`: a box (the older form, still read).
+- `{ "kind": "box", "min", "max" }`: a box.
+- `{ "kind": "relative_box", "min", "max", "rule": "<text>" }`: the box the source computed, with its rule (for example "0.1 in on sides, 0.05 in on top") kept as a note. It is never worked out again.
+- `{ "kind": "cylinder", "center": [..], "radius", "z_min", "z_max" }`.
+- `{ "kind": "body", "body": "<name from bodies>" }`. If the design lacks the body, the setup gets a box around the part and a note. A body whose role isn't `stock` or `part` gets a note.
+- `{ "kind": "preceding_setup", "setup": "<id of an EARLIER setup>" }`: Millmold uses that setup's in-process stock, never a box.
+
+## Operations
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `id` | string | yes | Unique in the job. |
+| `name` | string, ≤ 200 chars | yes | |
+| `setup` | string | yes | A setup `id`. |
+| `tool` | string | yes | A tool `id` from `tools`. |
+| `spindle_rpm` | number | yes | Above 0. |
+| `cutting_feed`, `plunge_feed` | number | yes | Per minute, in the job's units. 0 or more, under 1,000,000 mm/min after conversion (about 39,370 in/min). |
+| `coolant` | string | yes | `"off"`, `"flood"`, `"mist"`, `"through_tool"`, `"air"` or `"air_through_tool"`. |
+| `compensation` | string | yes | `"computer"`, `"control"`, `"wear"` or `"inverse_wear"`. Under control, wear or inverse wear, the moves are a nominal path. |
+| `comp_side` | `"outside"` / `"inside"` / null | when comp is in the control | Set exactly when `compensation` is control, wear or inverse wear (`"on"` is refused there). Null or left out under computer. A wrong pairing leaves the operation out. |
+| `spindle` | `"cw"` or `"ccw"` | yes | No default. |
+| `point` | `"tip"` or `"centre"` | yes | Whether the moves place the tool's bottom centre (`tip`) or the centre of its corner radius (`centre`). Fusion posts the tip. No default. |
+| `work_plane` | `{ "origin", "x_axis", "z_axis" }` | no | A 3+2 work plane in the setup's WCS. The op's moves are then in this plane's frame. |
+| `multi_axis` | bool | no | Simultaneous moves, each with its own `axis`. Not allowed together with `work_plane`. |
+| `moves` | string (path) | yes, unless out of date | The moves file. See *Moves*. |
+| `toolpath` | `"current"` or `"out_of_date"` | no (current) | Out of date: leave `moves` out and give a `rebuild` block. Millmold makes the rebuilt op only, red "nothing to compare". The exporter must check validity, and never posts or regenerates a stale op. |
+| `suppressed` | bool | no | Kept. A suppressed op never posts. |
+| `optional`, `protected` | bool | no | Shown as notes. |
+| `source` | string, ≤ 2000 chars | no | The exporter's words for the op. Shown, never parsed. |
+| `settings` | object | no | The source's settings as shown values (stock to leave goes here as text). Shown read-only; they never decide anything. |
+| `rebuild` | object | no | See *Rebuild block*. |
+
+## Moves
+
+A moves file is a JSON list. The first move is a rapid. Each move is:
+
+```json
+{ "kind": { "kind": "rapid" },  "to": [x, y, z], "axis": [0, 0, 1], "feed": 0 }
+{ "kind": { "kind": "linear" }, "to": [x, y, z], "axis": [0, 0, 1], "feed": 40 }
+{ "kind": { "kind": "arc", "center": [x, y, z], "normal": [0, 0, 1], "ccw": true }, "to": [x, y, z], "axis": [0, 0, 1], "feed": 40 }
+{ "kind": { "kind": "cycle", "cycle": { "cycle": "peck", "peck": 0.1 }, "depth": 0.5, "retract": 0.1 }, "to": [x, y, z], "axis": [0, 0, 1], "feed": 8 }
+```
+
+- **Frame**: the setup's WCS, or the op's `work_plane` when it has one (3+2 moves un-rotated into that plane). Lengths are in the job's units.
+- **Feed**: per minute, ignored on rapids. On a linear, arc or cycle move it must be above 0 and under 1,000,000 mm/min after conversion.
+- **Axis**: the tool axis, within 1e-6 of unit length. It must be exactly (0, 0, 1) unless `multi_axis`.
+- **Point**: with `point: "centre"`, every move is lowered to the tip by the corner radius along the axis (a ball end mill: by max(corner radius, diameter / 2)).
+- **Arc**: in the plane normal to `normal` (one of the six main directions, G17/18/19, unless `multi_axis`), `ccw` seen from +normal. The start and end radii from `center` agree within 0.001 mm, and the radius is over 0.001 mm.
+- **Cycle**: one hole. `to` is the hole's top on its axis, `depth` is how far the tip goes below `to` (positive), and `retract` is the R plane in the frame (at or above `to`). `cycle` is one of:
+  - `{"cycle":"drill","dwell_s":0}`
+  - `{"cycle":"peck","peck":..}`
+  - `{"cycle":"chip_break","peck":..}`
+  - `{"cycle":"tap","rigid":true}`
+  - `{"cycle":"bore","dwell_s":0}`
+- A cycle is refused in a `multi_axis` operation, and when `point` is `"centre"` on a tool with a corner radius (give cycles at the tip). `peck` is above 0, and `dwell_s` is not negative.
+- Any other kind (probe, engrave, manual) leaves the operation out, by name. At most 2,000,000 moves per operation.
+
+## Rebuild block
+
+This is the source operation in Millmold's own terms, mapped by the exporter. Only `kind` is required. A missing field takes Millmold's default, and the op names that.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `kind` | `"face"`, `"contour2d"`, `"pocket2d"` or `"drill"` | More kinds are added one small PR at a time, in the plan's order (chamfer, bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
+| `source_type` | string | The source's operation type name. Shown only. |
+| `top`, `bottom`, `clearance`, `retract`, `feed_height` | number | Heights along the op's tool axis, in its frame (the same frame as its moves), in the job's units. `bottom` ≤ `top`. `feed_height` is not negative. An out-of-date op **needs** `top` and `bottom`. |
+| `stepdown`, `stepover` | number | Above 0. |
+| `wall_stock`, `floor_stock` | number | May be negative. |
+| `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
+| `side` | `"outside"`, `"inside"` or `"on"` | Contour side. If it's missing, Millmold reads it from the moves. With no moves and no side, the op is left out, never guessed. |
+| `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
+| `gaps` | [string], ≤ 200 | The exporter's own lines on what it could not map, in shop words. No empty lines, each ≤ 2000 chars. |
+| `source_settings` | object | The source's setting names and values. Shown only. At most 200 entries and 32,000 chars as JSON. |
+| `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`). |
+| `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
+| `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`. Model coordinates. |
+
+The block, `picks`, and each curve, face and hole refuse unknown keys, so a misspelled key is caught rather than ignored. A block that fails any of these rules leaves its operation locked only. An out-of-date operation has no locked moves to fall back on, so it is left out entirely.
+
+## Checks an exporter can run on its own
+
+- Every number is finite and no length passes 100,000 mm. Feeds stay under 1,000,000 mm/min after conversion.
+- Names are non-empty and at most 200 characters. Ids are unique per list.
+- An inch job that holds a known 1.000 in dimension reads as 25.4 mm everywhere: picks, heights, stock, moves. Tools are already in mm.
