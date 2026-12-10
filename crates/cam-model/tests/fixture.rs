@@ -391,6 +391,20 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
 }
 
 #[test]
+fn a_frame_turned_keeps_its_z_and_turns_its_x_a_quarter_at_a_time() {
+    let f = Frame { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let at = [10.0, 20.0, -5.0];
+    assert_eq!(f.turned(at, QuarterTurn::R0), Frame { origin: at, ..f });
+    assert_eq!(f.turned(at, QuarterTurn::R90).x_axis, [0.0, 1.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R180).x_axis, [-1.0, 0.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R270).x_axis, [0.0, -1.0, 0.0]);
+    // About a Z along the design's -Y (a setup on its side): X to -Z... Z x X = (0,-1,0) x (1,0,0) = (0,0,1).
+    let side = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, -1.0, 0.0] };
+    let t = side.turned([0.0; 3], QuarterTurn::R90);
+    assert_eq!((t.x_axis, t.z_axis), ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]));
+}
+
+#[test]
 fn a_tenons_far_face_is_its_root_widened_by_both_flanks() {
     let t = solidcraft_cam_model::Tenon { width: 10.0, height: 2.0, angle: std::f64::consts::FRAC_PI_4, along: solidcraft_cam_model::StockAxis::X };
     assert!((t.far_width() - 14.0).abs() < 1e-9);

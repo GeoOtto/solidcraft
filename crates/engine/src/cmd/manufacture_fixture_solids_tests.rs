@@ -455,3 +455,29 @@ fn no_body_is_given_of_a_vise_standing_on_another_ones_stock() {
     assert!(why.contains("same stock as vise") && why.contains("place on the table"), "{why}");
     assert!(fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise", "Fixed").is_ok());
 }
+
+#[test]
+fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() {
+    use serde_json::json;
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let one = FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None };
+    let params = json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [one]});
+    // The vise's mount (its model's origin, under the jaws) is at (30, 0, -80); its bodies span
+    // 120 mm along X, so the next starts 120 + 25.4 further along.
+    let at = table_place(&s, &params, "vise", Some(dir.path())).unwrap();
+    assert!(near(Vec3::new(at.origin[0], at.origin[1], at.origin[2]), [30.0 + 120.0 + TABLE_GAP, 0.0, -80.0]), "{at:?}");
+    assert_eq!((at.x_axis, at.z_axis), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    // Its model can't be read: a fixed step.
+    let at = table_place(&s, &params, "vise", None).unwrap();
+    assert!((at.origin[0] - (30.0 + TABLE_STEP_UNMEASURED)).abs() < 1e-9, "{at:?}");
+    // Placed there, it stands idle beside the first and nothing is held twice.
+    let mut two = params.clone();
+    two["workholding"].as_array_mut().unwrap().push(json!({"id": "vise-2", "def": vise(&hash), "config": plain(), "at": at}));
+    let setup = super::super::manufacture::setup_preview(&s, &two).unwrap();
+    let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
+    assert!(table_place(&s, &params, "kurt", None).unwrap_err().contains("kurt"));
+}

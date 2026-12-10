@@ -198,6 +198,7 @@ mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
+mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
