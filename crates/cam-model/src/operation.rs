@@ -378,6 +378,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
+        /// steel): where one closed contour has one below it, the tool goes down to it over one
+        /// lap instead of stepping down; one way round. Saved files read off.
+        #[serde(default)]
+        spiral: bool,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:

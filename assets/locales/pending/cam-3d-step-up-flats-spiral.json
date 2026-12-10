@@ -2,57 +2,73 @@
   "en": {
     "ui.cam_op_fine_stepdown": "Fine stepdown",
     "ui.cam_op_flats": "Find flats",
+    "ui.cam_op_spiral": "Spiral down steep walls",
     "ui.cam_op_step_up": "Step up between levels",
     "ui.cam_op_tip_flats": "Adds a level just above every flat face that faces up, so each flat is cleared down to its stock to leave instead of keeping the step to the next level.",
+    "ui.cam_op_tip_spiral": "Steep walls are cut as one spiral, going down to the next contour over one lap instead of stepping down, with no marks where each contour started. Goes one way round (climb). Good for steel.",
     "ui.cam_op_tip_step_up": "After the levels, each space between two levels is cut again from the bottom up, in steps no bigger than the fine stepdown, only where a sloped wall left steps. Straight walls get nothing."
   },
   "ar": {
     "ui.cam_op_fine_stepdown": "خطوة النزول الدقيقة",
     "ui.cam_op_flats": "اكتشاف الأسطح المستوية",
+    "ui.cam_op_spiral": "حلزوني نزولاً على الجدران الشديدة الانحدار",
     "ui.cam_op_step_up": "الصعود بين المستويات",
     "ui.cam_op_tip_flats": "يضيف مستوى فوق كل سطح مستوٍ متجه للأعلى مباشرة، فيُنظَّف كل سطح مستوٍ حتى المادة المتروكة عليه بدلاً من بقاء الدرجة حتى المستوى التالي.",
+    "ui.cam_op_tip_spiral": "تُقطع الجدران الشديدة الانحدار كحلزون واحد، ينزل إلى الكنتور التالي خلال لفة واحدة بدلاً من النزول خطوة، دون علامات حيث بدأ كل كنتور. يدور في اتجاه واحد (تسلقي). مناسب للفولاذ.",
     "ui.cam_op_tip_step_up": "بعد المستويات، يُقطع كل فراغ بين مستويين مرة أخرى من الأسفل إلى الأعلى بخطوات لا تزيد عن خطوة النزول الدقيقة، فقط حيث ترك جدار مائل درجات. الجدران المستقيمة لا تُقطع."
   },
   "de": {
     "ui.cam_op_fine_stepdown": "Feine Zustellung",
     "ui.cam_op_flats": "Ebene Flächen erkennen",
+    "ui.cam_op_spiral": "Steile Wände spiralförmig",
     "ui.cam_op_step_up": "Zwischen Ebenen nach oben arbeiten",
     "ui.cam_op_tip_flats": "Fügt knapp über jeder nach oben zeigenden ebenen Fläche eine Ebene hinzu, sodass jede ebene Fläche bis auf ihr Aufmaß geräumt wird, statt die Stufe bis zur nächsten Ebene zu behalten.",
+    "ui.cam_op_tip_spiral": "Steile Wände werden als eine Spirale geschnitten, die über eine Runde zur nächsten Kontur absinkt, statt zuzustellen, ohne Marken am Start jeder Kontur. Läuft in eine Richtung (Gleichlauf). Gut für Stahl.",
     "ui.cam_op_tip_step_up": "Nach den Ebenen wird jeder Raum zwischen zwei Ebenen von unten nach oben erneut bearbeitet, in Schritten nicht größer als die feine Zustellung, nur wo eine schräge Wand Stufen hinterlassen hat. Senkrechte Wände bleiben unberührt."
   },
   "he": {
     "ui.cam_op_fine_stepdown": "ירידה עדינה",
     "ui.cam_op_flats": "זיהוי משטחים שטוחים",
+    "ui.cam_op_spiral": "ספירלה במורד דפנות תלולות",
     "ui.cam_op_step_up": "עלייה בין שכבות",
     "ui.cam_op_tip_flats": "מוסיף שכבה ממש מעל כל משטח שטוח הפונה למעלה, כך שכל משטח שטוח מנוקה עד תוספת העיבוד שלו במקום להשאיר את המדרגה עד השכבה הבאה.",
+    "ui.cam_op_tip_spiral": "דפנות תלולות נחתכות כספירלה אחת, היורדת לקו המתאר הבא לאורך סיבוב אחד במקום לרדת בצעד, בלי סימנים במקום שבו התחיל כל קו מתאר. כיוון אחד (כרסום במגמה). מתאים לפלדה.",
     "ui.cam_op_tip_step_up": "אחרי השכבות, כל מרווח בין שתי שכבות נחתך שוב מלמטה למעלה, בצעדים שאינם גדולים מהירידה העדינה, רק היכן שדופן משופעת השאירה מדרגות. דפנות ישרות אינן נחתכות."
   },
   "ja": {
     "ui.cam_op_fine_stepdown": "細かい切込み",
     "ui.cam_op_flats": "平坦面を検出",
+    "ui.cam_op_spiral": "急な壁をスパイラルで下降",
     "ui.cam_op_step_up": "段の間をステップアップ",
     "ui.cam_op_tip_flats": "上向きの平坦面それぞれのすぐ上に段を追加し、次の段までの段差を残さず各平坦面を仕上げ代まで削ります。",
+    "ui.cam_op_tip_spiral": "急な壁を一つのスパイラルで削り、段ごとに下がる代わりに一周かけて次の等高線へ下がるので、各等高線の始点に跡が残りません。一方向（ダウンカット）で回ります。鋼材向き。",
     "ui.cam_op_tip_step_up": "段の加工後、二つの段の間を下から上へ、細かい切込み以下のステップで再び削ります。傾斜した壁が段差を残した所だけで、垂直な壁は削りません。"
   },
   "ko": {
     "ui.cam_op_fine_stepdown": "미세 절입",
     "ui.cam_op_flats": "평면 찾기",
+    "ui.cam_op_spiral": "가파른 벽 나선 하강",
     "ui.cam_op_step_up": "레벨 사이 스텝업",
     "ui.cam_op_tip_flats": "위를 향한 모든 평면 바로 위에 레벨을 추가하여, 다음 레벨까지의 단차를 남기지 않고 각 평면을 가공 여유까지 깎습니다.",
+    "ui.cam_op_tip_spiral": "가파른 벽을 하나의 나선으로 깎아, 한 단씩 내려가는 대신 한 바퀴에 걸쳐 다음 등고선으로 내려가므로 각 등고선 시작점에 자국이 남지 않습니다. 한 방향(하향 절삭)으로 돕니다. 강재에 적합.",
     "ui.cam_op_tip_step_up": "레벨 가공 후 두 레벨 사이의 공간을 아래에서 위로 미세 절입 이하의 간격으로 다시 깎습니다. 경사진 벽이 단차를 남긴 곳만 깎고, 수직 벽은 깎지 않습니다."
   },
   "vi": {
     "ui.cam_op_fine_stepdown": "Bước xuống mịn",
     "ui.cam_op_flats": "Tìm mặt phẳng",
+    "ui.cam_op_spiral": "Xoắn ốc xuống thành dốc",
     "ui.cam_op_step_up": "Bước lên giữa các mức",
     "ui.cam_op_tip_flats": "Thêm một mức ngay trên mỗi mặt phẳng hướng lên, để mỗi mặt phẳng được cắt sạch tới lượng dư của nó thay vì giữ bậc tới mức kế tiếp.",
+    "ui.cam_op_tip_spiral": "Thành dốc được cắt thành một đường xoắn ốc, xuống đường đồng mức kế tiếp trong một vòng thay vì bước xuống, không để vết ở chỗ mỗi đường bắt đầu. Đi một chiều (cắt thuận). Tốt cho thép.",
     "ui.cam_op_tip_step_up": "Sau các mức, mỗi khoảng giữa hai mức được cắt lại từ dưới lên, theo bước không lớn hơn bước xuống mịn, chỉ ở nơi thành nghiêng để lại bậc. Thành thẳng đứng không bị cắt."
   },
   "zh": {
     "ui.cam_op_fine_stepdown": "精细下切",
     "ui.cam_op_flats": "检测平面",
+    "ui.cam_op_spiral": "陡壁螺旋下降",
     "ui.cam_op_step_up": "层间向上补切",
     "ui.cam_op_tip_flats": "在每个朝上的平面正上方加一层，使每个平面都清到其余量，而不是保留到下一层的台阶。",
+    "ui.cam_op_tip_spiral": "陡壁按一条螺旋线切削，在一圈内降到下一条等高线，而不是逐层下降，各等高线起点不留刀痕。单向（顺铣）。适合钢件。",
     "ui.cam_op_tip_step_up": "各层加工后，两层之间的空间从下往上再切一次，每步不大于精细下切量，只在斜壁留下台阶的地方切。直壁不切。"
   }
 }

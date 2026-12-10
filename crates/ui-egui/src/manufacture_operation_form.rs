@@ -470,6 +470,8 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
+    /// Steep and Shallow: spiral down the steep walls.
+    pub spiral: bool,
     pub parallel_angle: String,
     pub slope: String,
     /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
@@ -748,6 +750,7 @@ impl OperationForm {
             step_up: true,
             fine_stepdown: len(0.508),
             flats: true,
+            spiral: false,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
             boundary: 0,
@@ -960,8 +963,9 @@ impl OperationForm {
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, .. } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, spiral, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.spiral = *spiral;
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
@@ -1378,6 +1382,7 @@ impl OperationForm {
                     shallow_angle: None,
                     edge_band: 0.15,
                     cap_openings: self.cap(doc)?,
+                    spiral: self.spiral,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -3655,6 +3660,9 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
         tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
         if form.cap_holes {
             tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
+        }
+        if form.strategy == StrategyChoice::SteepShallow {
+            tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral));
         }
     } else {
         tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_step_up"), &mut form.step_up));

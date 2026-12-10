@@ -1872,6 +1872,7 @@ mod tests {
             shallow_angle: None,
             edge_band: 0.0,
             cap_openings: None,
+            spiral: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -1899,6 +1900,7 @@ mod tests {
                 shallow_angle,
                 edge_band: 0.0,
                 cap_openings: None,
+                spiral: false,
             },
             other => other,
         };
@@ -1921,6 +1923,7 @@ mod tests {
                 shallow_angle: None,
                 edge_band: band,
                 cap_openings: None,
+                spiral: false,
             },
             other => other,
         };

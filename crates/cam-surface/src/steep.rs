@@ -84,6 +84,11 @@ pub struct SteepShallow {
     /// A band along the steep edges finished first with passes that follow them ([`crate::band`],
     /// George's "Blend"); `None`: parallel passes only.
     pub edge_band: Option<EdgeBand>,
+    /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
+    /// steel): where a closed contour has one closed contour below it, the tool goes down to it
+    /// over one lap instead of stepping down, and the last of the run is cut flat once. Always
+    /// one way round (climb, or conventional when asked).
+    pub spiral: bool,
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
@@ -925,7 +930,8 @@ fn steep_passes(
         let towards = match s.direction {
             CutDirection::Climb => true,
             CutDirection::Conventional => false,
-            CutDirection::Both => forward,
+            // A spiral goes one way round: it climbs.
+            CutDirection::Both => s.spiral || forward,
         };
         forward = !forward;
         let left: Vec<Vec<[f64; 3]>> = proved
@@ -941,8 +947,179 @@ fn steep_passes(
             .collect();
         groups.push(left);
     }
+    let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, room, resolve, stop)? } else { groups };
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
     Ok(())
+}
+
+/// A closed contour's points without the repeated last one, or `None` for an open piece.
+fn ring(piece: &[[f64; 3]]) -> Option<&[[f64; 3]]> {
+    let (first, last) = (piece.first()?, piece.last()?);
+    (piece.len() > 3 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-9).then(|| &piece[..piece.len() - 1])
+}
+
+/// The points of a closed `ring` by their share of its length from its first point: (share,
+/// point), from 0, with the length.
+fn shares(ring: &[[f64; 3]]) -> (Vec<f64>, f64) {
+    let mut at = vec![0.0];
+    let mut total = 0.0;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        total += (b[0] - a[0]).hypot(b[1] - a[1]);
+        at.push(total);
+    }
+    at.pop();
+    if total > 0.0 {
+        at.iter_mut().for_each(|t| *t /= total);
+    }
+    (at, total)
+}
+
+/// The point a share `t` (0..=1) of the way round the closed `ring` from its first point.
+fn along(ring: &[[f64; 3]], at: &[f64], t: f64) -> [f64; 3] {
+    let n = ring.len();
+    let i = match at.binary_search_by(|v| v.total_cmp(&t)) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    }
+    .min(n - 1);
+    let (a, b) = (ring[i], ring[(i + 1) % n]);
+    let (t0, t1) = (at[i], if i + 1 < n { at[i + 1] } else { 1.0 });
+    let u = if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+    [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])]
+}
+
+/// How far, on the average, the points of `a` stand from the nearest point of `b`, seen from above.
+fn apart(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return f64::INFINITY;
+    }
+    a.iter().map(|p| b.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)).sum::<f64>() / a.len() as f64
+}
+
+/// One lap from the closed contour `a` down to `b` (turned to start nearest `a`'s start): at
+/// every point of either, by its share of the way round, the point that share of the way
+/// between them, height and all. Ends on `b`'s start.
+fn lap(a: &[[f64; 3]], b: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let (ta, _) = shares(a);
+    let (tb, _) = shares(b);
+    let mut ts: Vec<f64> = ta.iter().chain(&tb).copied().collect();
+    ts.push(1.0);
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+    ts.into_iter()
+        .map(|t| {
+            let (p, q) = (along(a, &ta, t), along(b, &tb, t));
+            [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2])]
+        })
+        .collect()
+}
+
+/// `ring` turned to start at its point nearest `p`, seen from above.
+fn turned(ring: &[[f64; 3]], p: [f64; 3]) -> Vec<[f64; 3]> {
+    let k = ring
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (i, (q[0] - p[0]).hypot(q[1] - p[1])))
+        .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc })
+        .0;
+    ring[k..].iter().chain(&ring[..k]).copied().collect()
+}
+
+/// The steep contours `groups` (one group a height, top down) with the closed ones spiralled
+/// (see [`SteepShallow::spiral`]): a closed contour with exactly one closed contour below it
+/// within a wall's step (`dz` over the slope's tangent, on the average), and no other contour
+/// claiming that one, goes down to it over one lap, if every move of the lap is proved; the
+/// run ends with its last contour cut flat once. Each run goes in the group of the height it
+/// starts at; open pieces stay as they were.
+#[allow(clippy::too_many_arguments)]
+fn spiralled(
+    part: &dyn Surface,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    groups: Vec<Vec<Vec<[f64; 3]>>>,
+    dz: f64,
+    s: &SteepShallow,
+    room: f64,
+    resolve: f64,
+    stop: Stop,
+) -> Result<Vec<Vec<Vec<[f64; 3]>>>, SurfaceError> {
+    let near = dz / s.slope.tan().max(1e-6) + 2.0 * s.tolerance;
+    let flag = stop.flag();
+    let mut out: Vec<Vec<Vec<[f64; 3]>>> = vec![Vec::new(); groups.len()];
+    // The runs going on: (group they started in, their points so far, the contour they are on,
+    // turned to where the run reached it).
+    let mut going: Vec<(usize, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();
+    for (k, group) in groups.into_iter().enumerate() {
+        stop.check()?;
+        let (rings, open): (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 3]>>) = group.into_iter().partition(|p| ring(p).is_some());
+        if let Some(g) = out.get_mut(k) {
+            g.extend(open);
+        }
+        let rings: Vec<Vec<[f64; 3]>> = rings.iter().filter_map(|p| ring(p).map(<[[f64; 3]]>::to_vec)).collect();
+        // Which contour here each run above goes down to: one within reach, claimed by no other.
+        let reach: Vec<Vec<usize>> = going.iter().map(|(_, _, a)| (0..rings.len()).filter(|&j| apart(a, &rings[j]) <= near).collect()).collect();
+        let claims = |j: usize| reach.iter().filter(|r| r.contains(&j)).count();
+        let mut taken = vec![false; rings.len()];
+        let mut next: Vec<(usize, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();
+        for ((start, mut pts, a), r) in going.into_iter().zip(&reach) {
+            let mut joined = false;
+            if let [j] = r[..]
+                && claims(j) == 1
+                && let (Some(b), Some(&first)) = (rings.get(j), a.first())
+            {
+                let b = turned(b, first);
+                let path = lap(&a, &b);
+                // Every move of the lap proved (as the contours' own stretches are).
+                let ok = solidcraft_cam_par::try_map(path.len().saturating_sub(1), |i| {
+                    let stop = Stop::quiet(flag);
+                    let (Some(&pa), Some(&pb)) = (path.get(i), path.get(i + 1)) else { return Ok(false) };
+                    Ok(crate::region::holds(region, [pa[0], pa[1]], [pb[0], pb[1]], 1e-9)
+                        && (part.check_move(stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
+                            || part.check_move(stack, pa, pb, resolve, stop)? == MoveCheck::Clear))
+                })?
+                .into_iter()
+                .all(|ok| ok);
+                if ok {
+                    if pts.is_empty() {
+                        pts.extend(path);
+                    } else {
+                        pts.extend(path.into_iter().skip(1));
+                    }
+                    taken[j] = true;
+                    next.push((start, pts, b));
+                    joined = true;
+                }
+            }
+            if !joined {
+                // The run ends: its contour cut flat once, round to where it began.
+                end_run(&mut out, start, pts, &a);
+            }
+        }
+        for (j, b) in rings.into_iter().enumerate() {
+            if !taken[j] {
+                next.push((k, Vec::new(), b));
+            }
+        }
+        going = next;
+    }
+    for (start, pts, a) in going {
+        end_run(&mut out, start, pts, &a);
+    }
+    Ok(out)
+}
+
+/// A run of laps ended on the closed contour `a`: once round it flat, then put in its group.
+fn end_run(out: &mut [Vec<Vec<[f64; 3]>>], start: usize, mut pts: Vec<[f64; 3]>, a: &[[f64; 3]]) {
+    let Some(&first) = a.first() else { return };
+    if pts.is_empty() {
+        pts.push(first);
+    }
+    pts.extend(a.iter().skip(1).copied());
+    pts.push(first);
+    if let Some(g) = out.get_mut(start) {
+        g.push(pts);
+    }
 }
 
 /// Where the flutes alone (widened as the pushed points were) could stand further towards the
@@ -1612,6 +1789,7 @@ mod window_tests {
             plunge_feed: 300.0,
             smoothing: None,
             edge_band: None,
+            spiral: false,
         };
         // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
         let passes: Vec<Vec<[f64; 3]>> = (0..60)

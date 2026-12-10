@@ -323,7 +323,7 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
+        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, .. } => {
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -355,6 +355,7 @@ fn make_3d(
                 // fillets, chamfers and walls, finished first by passes that follow them.
                 edge_band: (*edge_band > 0.0)
                     .then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                spiral: *spiral,
             };
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             let mut findings = got.findings;
