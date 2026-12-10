@@ -31,6 +31,8 @@ const MAX_NODES: usize = 1_500_000;
 const THIN_TOL: f64 = 0.002;
 /// Uncut floor below this area (mm²) is rounding at coincident boundaries, not floor.
 const LEFTOVER_AREA: f64 = 1e-4;
+/// The shortest side a level loop keeps (mm).
+const MIN_SIDE: f64 = 1e-3;
 /// The most passes made in one piece.
 const MAX_PASSES: usize = 2_000;
 
@@ -56,9 +58,18 @@ pub(crate) fn passes<K: Regions>(kernel: &K, piece: &Region2, r: f64, s: f64, st
         if n > MAX_PASSES {
             return Ok(None);
         }
-        let Some(made) = make(kernel, piece, &field, n, stop)? else { return Ok(None) };
-        if cover_left(kernel, piece, &made, r, stop)? <= LEFTOVER_AREA {
-            return Ok(Some(made));
+        // A kernel refusal on the blended loops leaves the piece to the rings.
+        let made = match make(kernel, piece, &field, n, stop) {
+            Ok(Some(made)) => made,
+            Ok(None) => { eprintln!("BLENDDBG make none n={n}"); return Ok(None) }
+            Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG make kernel {e}"); return Ok(None) }
+            Err(e) => return Err(e),
+        };
+        match cover_left(kernel, piece, &made, r, stop) {
+            Ok(left) if left <= LEFTOVER_AREA => return Ok(Some(made)),
+            Ok(left) => eprintln!("BLENDDBG cover left {left} n={n}"),
+            Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG cover kernel {e}"); return Ok(None) }
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
@@ -302,6 +313,11 @@ fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathEr
             let Some(&to) = next.get(&at) else { break false };
             at = to;
         };
+        // Crossings on a grid node meet twice: keep one.
+        pts.dedup_by(|b, a| a.dist(*b) < MIN_SIDE);
+        while pts.len() > 1 && pts[0].dist(pts[pts.len() - 1]) < MIN_SIDE {
+            pts.pop();
+        }
         if !closed || pts.len() < 3 {
             continue;
         }
