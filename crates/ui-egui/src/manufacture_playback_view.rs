@@ -6,6 +6,8 @@
 //! a second, so the tool moves smoothly and the stock follows.
 //!
 //! A picture, not a check: Simulate's report is the check. Nothing here measures or decides.
+//! What Simulate found is handed in as marks ([`set_marks`]): each is drawn on the operations bar
+//! at its move's moment and listed under the controls, and a click goes there.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +36,30 @@ const TOOL_SIDES: usize = 24;
 
 /// What the playback is of: the session, its design's revision and the setup.
 type Key = (u64, u64, String);
+
+/// The most marks listed under the controls; the rest are only on the bar.
+const MARKS_LISTED: usize = 20;
+
+/// One thing Simulate found, at a move of an operation: drawn on the operations bar at that
+/// move's moment and listed under the controls. `red` for a gouge or a collision, else a warning.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlayMark {
+    /// The operation's id.
+    pub operation: String,
+    /// The move's index in the operation's toolpath.
+    pub move_index: usize,
+    pub red: bool,
+    /// What was found, in shop words.
+    pub text: String,
+}
+
+/// The marks for a setup, and the design they were found on (session and revision when they
+/// were handed in): an edit after that makes them out of date and they are dropped.
+struct Marks {
+    setup: String,
+    revision: (u64, u64),
+    list: Vec<PlayMark>,
+}
 
 struct Building {
     key: Key,
@@ -74,6 +100,8 @@ struct State {
     cutting: Option<Cutting>,
     /// When the last stock was asked for.
     asked: f64,
+    /// What Simulate found; none until it has looked. Kept when the playback closes.
+    marks: Option<Marks>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -106,7 +134,33 @@ fn close(st: &mut State) {
     if let Some(c) = st.cutting.take() {
         c.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, ..State::default() };
+    *st = State { speed: st.speed, marks: st.marks.take(), ..State::default() };
+}
+
+/// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
+/// Simulate looked and found nothing. The marks hold until the design changes or new ones come.
+pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
+    let revision = (app.session.uid, app.session.doc_revision());
+    if let Ok(mut st) = state(ctx).lock() {
+        st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks });
+    }
+    ctx.request_repaint();
+}
+
+/// Opens the playback of `setup`, as its own button does (for a Simulate button elsewhere).
+pub(crate) fn open_for(app: &SolveApp, ctx: &egui::Context, setup: &str) {
+    if let Ok(mut st) = state(ctx).lock() {
+        open(app, ctx, &mut st, setup);
+    }
+}
+
+/// The marks that hold for the playback of `setup` on the design at `revision`; marks found on
+/// another revision are dropped.
+fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option<&'a [PlayMark]> {
+    if st.marks.as_ref().is_some_and(|m| m.revision != revision) {
+        st.marks = None;
+    }
+    st.marks.as_ref().filter(|m| m.setup == setup).map(|m| m.list.as_slice())
 }
 
 /// Opens the playback of `setup` and starts reading it.
@@ -302,8 +356,9 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     }
     if let Some(why) = st.failed.clone() {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
-    } else if let Some((_, player)) = st.player.clone() {
-        controls(ui, &mut st, &player);
+    } else if let Some((key, player)) = st.player.clone() {
+        let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
+        controls(ui, &mut st, &player, marks.as_deref());
     } else {
         // Until it plays, the time since Simulate was pressed counts up, so a long first read
         // (toolpaths still generating, the stock being cut) is seen to be working (Bill's run on
@@ -320,7 +375,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     }
 }
 
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -343,7 +398,8 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
         // A drag takes the playback over: it waits where it is let go.
         st.playing = false;
     }
-    if let Some(start) = strip(ui, above, player, st.at) {
+    let found: Vec<Option<f64>> = marks.unwrap_or_default().iter().map(|m| player.time_of(&m.operation, m.move_index)).collect();
+    if let Some(start) = strip(ui, above, player, st.at, marks.unwrap_or_default(), &found) {
         st.at = start;
         st.playing = false;
     }
@@ -353,8 +409,37 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
-    // The playback looks for nothing itself: Simulate's check runs beside it and says what it
-    // finds under the buttons.
+    // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
+    match marks {
+        None => {
+            ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
+        }
+        Some([]) => {
+            ui_kit::text(ui, tr!("ui.cam.playback_found_none"), ui_kit::Text::Note("cam_playback_found_none"));
+        }
+        Some(marks) => {
+            let count = marks.len().to_string();
+            ui_kit::text(ui, &tr!("ui.cam.playback_found", count = &count), ui_kit::Text::Report("cam_playback_found", marks.iter().any(|m| m.red)));
+            for (k, (mark, at)) in marks.iter().zip(&found).take(MARKS_LISTED).enumerate() {
+                let key = format!("cam_playback_mark_{k}");
+                let Some(at) = *at else {
+                    ui_kit::text(ui, &tr!("ui.cam.playback_mark_missing", text = &mark.text), ui_kit::Text::Report(&key, mark.red));
+                    continue;
+                };
+                let line = format!("{} · {}", clock(at), mark.text);
+                let row = ui_kit::text(ui, &line, ui_kit::Text::Report(&key, mark.red));
+                let row = ui.interact(row.rect, egui::Id::unique(&key), egui::Sense::click()).on_hover_text(tr!("help.cam.playback_mark"));
+                if row.clicked() {
+                    st.at = at.clamp(0.0, duration);
+                    st.playing = false;
+                }
+            }
+            if marks.len() > MARKS_LISTED {
+                let more = (marks.len() - MARKS_LISTED).to_string();
+                ui_kit::text(ui, &tr!("ui.cam.playback_marks_more", count = &more), ui_kit::Text::Note("cam_playback_marks_more"));
+            }
+        }
+    }
     if !player.skipped().is_empty() {
         let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
         ui_kit::text(ui, &tr!("ui.cam.playback_skipped", names = &names), ui_kit::Text::Report("cam_playback_skipped", true));
@@ -390,24 +475,35 @@ fn press(st: &mut State, control: ui_kit::HistoryTransport, duration: f64, step:
 /// played operation's start and end, and each skipped one's place. Times that are no number or
 /// outside the setup are brought in.
 pub(crate) fn lanes(duration: f64, played: &[(f64, f64)], skipped: &[f64]) -> (Vec<(f32, f32)>, Vec<f32>) {
-    let part = |t: f64| {
-        let f = if duration.is_finite() && duration > 0.0 && t.is_finite() { (t / duration).clamp(0.0, 1.0) } else { 0.0 };
-        f as f32
-    };
+    let part = |t: f64| part_of(duration, t);
     (played.iter().map(|&(a, b)| (part(a), part(b).max(part(a)))).collect(), skipped.iter().map(|&t| part(t)).collect())
 }
 
-/// The bar under the slider: one block for each played operation (the one being played in the
-/// accent color, the others in a lighter blue, every other one a shade apart) and a warning mark where an operation is skipped.
-/// Hovering a block names its operation; a click on it answers that operation's start.
-fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) -> Option<f64> {
+/// Where a time lies along a setup `duration` seconds long, from 0 to 1; a time that is no
+/// number lies at the start, one outside the setup at its nearer end.
+fn part_of(duration: f64, t: f64) -> f32 {
+    let f = if duration.is_finite() && duration > 0.0 && t.is_finite() { (t / duration).clamp(0.0, 1.0) } else { 0.0 };
+    f as f32
+}
+
+/// Where Simulate's marks lie along the setup, from 0 to 1, for the marks found in the playback
+/// (`None` stays `None`: that move is not played, so it has no place on the bar).
+pub(crate) fn mark_places(duration: f64, found: &[Option<f64>]) -> Vec<Option<f32>> {
+    found.iter().map(|t| t.map(|t| part_of(duration, t))).collect()
+}
+
+/// The bar under the slider: one block for each played operation (every other one lighter, the
+/// one being played in the accent color), a warning mark where an operation is skipped, and
+/// Simulate's marks (red or warning) at the moments `found` for them. Hovering names what is
+/// under the pointer; a click answers the time to go to: a mark's, else the operation's start.
+fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64, marks: &[PlayMark], found: &[Option<f64>]) -> Option<f64> {
     let t = Tokens::get();
     let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::click());
     crate::scenario::publish_target("cam:playback-operations", bar);
     let ops = player.operations();
     let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
     let places: Vec<f64> = player.skipped().iter().map(|k| k.at).collect();
-    let (blocks, marks) = lanes(player.duration(), &played, &places);
+    let (blocks, skips) = lanes(player.duration(), &played, &places);
     let x = |f: f32| bar.left() + f * bar.width();
     let now = player.operation(at).map(|o| o.id.as_str());
     let painter = ui.painter();
@@ -427,11 +523,24 @@ fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) -> Opti
             picked = Some(op.start);
         }
     }
-    for (&f, skip) in marks.iter().zip(player.skipped()) {
+    for (&f, skip) in skips.iter().zip(player.skipped()) {
         let mark = egui::Rect::from_min_max(egui::pos2(x(f) - 1.5, bar.top()), egui::pos2(x(f) + 1.5, bar.bottom()));
         painter.rect_filled(mark, 0.0, t.warning);
         if hover.hover_pos().is_some_and(|p| (p.x - x(f)).abs() <= 4.0) {
             named = Some(tr!("ui.cam.playback_skipped", names = &format!("'{}'", skip.name)).to_string());
+        }
+    }
+    // Simulate's marks go over the blocks and win a click: they are what the bar is read for.
+    let near = |p: egui::Pos2, f: f32| (p.x - x(f)).abs() <= 4.0;
+    for ((&place, mark), &time) in mark_places(player.duration(), found).iter().zip(marks).zip(found) {
+        let (Some(f), Some(time)) = (place, time) else { continue };
+        let tick = egui::Rect::from_min_max(egui::pos2(x(f) - 1.0, bar.top() - 2.0), egui::pos2(x(f) + 1.0, bar.bottom()));
+        painter.rect_filled(tick, 0.0, if mark.red { t.error } else { t.warning });
+        if hover.hover_pos().is_some_and(|p| near(p, f)) {
+            named = Some(format!("{} · {}", clock(time), mark.text));
+        }
+        if hover.clicked() && hover.interact_pointer_pos().is_some_and(|p| near(p, f)) {
+            picked = Some(time);
         }
     }
     if let Some(named) = named {
