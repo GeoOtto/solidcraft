@@ -2706,3 +2706,47 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
     assert_eq!(into.events, into_full.events);
 }
+
+#[test]
+fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_the_full_search_finds() {
+    // Vera on #397. A 6 mm flat tilted 20° in Y-Z (3+2) down the block's x = 50 wall at the stock
+    // to leave, then 0.02 into it; and a 30° V-bit dragged along the corner of a floor and a
+    // wall (its widest, 6 mm, just clear of the wall), then 0.1 into the floor (past the
+    // tolerance and the resolution, so the full search finds it too). Gouges only must find
+    // what the full search finds.
+    let (s, c) = 20f64.to_radians().sin_cos();
+    let tilted = |x: f64| {
+        let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, s, c], feed };
+        path(vec![
+            m(MoveKind::Rapid, [x, -10.0, 40.0], 0.0),
+            m(MoveKind::Rapid, [x, -5.0, 5.0], 0.0),
+            m(MoveKind::Linear, [x, 35.0, 5.0], 1000.0),
+            m(MoveKind::Rapid, [x, 35.0, 40.0], 0.0),
+        ])
+    };
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let measured = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+    let part = part_block();
+    for (x, gouges) in [(53.5, false), (53.48, true)] {
+        let quick = check_part(&tilted(x), &mill, Some(&part), None, &gouges_only).unwrap();
+        let full = check_part(&tilted(x), &mill, Some(&part), None, &measured).unwrap();
+        assert_eq!(quick.events, full.events, "tilted at x {x}");
+        assert_eq!(!quick.events.is_empty(), gouges, "tilted at x {x}");
+    }
+    // Floor z 0..10 and a wall at x 40..50 rising to 30.
+    let corner = Union(vec![
+        Box::new(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 10.0) }),
+        Box::new(BoxSolid { min: Vec3::new(40.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 30.0) }),
+    ]);
+    let v_bit = Tool { tip_angle: Some(30f64.to_radians()), ..tool(ToolKind::SpotDrill, 6.0, 0.0, 12.0, 30.0, 6.0) };
+    let flush = PartCheckOptions::default();
+    let flush_only = PartCheckOptions { clearance_limit: flush.tolerance, ..flush.clone() };
+    let drag = |z: f64| path(vec![rapid([36.9, -10.0, 40.0]), rapid([36.9, -5.0, z]), line([36.9, 35.0, z]), rapid([36.9, 35.0, 40.0])]);
+    for (z, gouges) in [(10.0, false), (9.9, true)] {
+        let quick = check_part(&drag(z), &v_bit, Some(&corner), None, &flush_only).unwrap();
+        let full = check_part(&drag(z), &v_bit, Some(&corner), None, &flush).unwrap();
+        assert_eq!(quick.events, full.events, "V-bit tip at z {z}");
+        assert_eq!(!quick.events.is_empty(), gouges, "V-bit tip at z {z}");
+    }
+}
