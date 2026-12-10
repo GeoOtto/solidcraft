@@ -95,6 +95,42 @@ fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_tr
 }
 
 #[test]
+fn pocket_and_adaptive_rest_read_off_from_older_files_and_round_trip() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":2,"stepover":4,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pocket2d","faces":["f1"],{PASSES}}}"#)).unwrap();
+    assert!(matches!(p, Strategy::Pocket2d { rest: false, .. }), "{p:?}");
+    let a: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"adaptive2d","faces":["f1"],{PASSES},"optimal_load":1.0,"rest":true}}"#)).unwrap();
+    assert!(matches!(a, Strategy::Adaptive2d { rest: true, .. }), "{a:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+}
+
+#[test]
+fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"contour2d","edges":["e1"],"side":"outside","passes":{"top":0.0,"bottom":-5.0,"stepdown":5.0,"stepover":1.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,"clearance_height":15.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":0.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
+fn contour_tabs_read_none_from_older_files_and_round_trip() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let json = r#"{"strategy":"contour2d","edges":["e1"],"passes":{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0},"side":"outside"}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { tabs: None, .. }), "{s:?}");
+    // A tab with only its size reads 4 evenly spaced, ramped.
+    let t: Tabs = serde_json::from_str(r#"{"width":6.35,"height":1.0}"#).unwrap();
+    assert_eq!(t, Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true });
+    let picked = Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, width: 3.0, height: 0.5, ramp: false };
+    let back: Tabs = serde_json::from_value(serde_json::to_value(&picked).unwrap()).unwrap();
+    assert_eq!(back, picked);
+}
+
+#[test]
 fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
     use solidcraft_cam_model::Passes;
     let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
@@ -146,6 +182,18 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
     assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}
+
+#[test]
+fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":5,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"contour2d","edges":["e1"],"side":"outside",{PASSES}}}"#)).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
+    assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let picked =
+        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }
 
 #[test]

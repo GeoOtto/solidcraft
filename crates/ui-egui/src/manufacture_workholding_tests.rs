@@ -231,3 +231,25 @@ fn a_second_of_one_vise_stands_on_the_table_by_its_own_name_and_typed_place() {
     let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
     assert_eq!(sent[1].at, None);
 }
+
+/// Parallels ticked with no height take the shop's height (Preferences > Manufacture); a typed
+/// one stays through off and on, and with no shop height the row is left to type.
+#[test]
+fn ticking_parallels_fills_in_the_shops_height() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    u.parallels = false;
+    u.parallel_height.clear();
+    tick_parallels(&mut u, "1.5");
+    assert!(u.parallels);
+    assert_eq!(u.parallel_height, "1.5");
+    u.parallel_height = "2".into();
+    tick_parallels(&mut u, "1.5");
+    tick_parallels(&mut u, "1.5");
+    assert_eq!(u.parallel_height, "2");
+    let mut none = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    none.parallels = false;
+    none.parallel_height.clear();
+    tick_parallels(&mut none, "");
+    assert!(none.parallels && none.parallel_height.is_empty());
+}
