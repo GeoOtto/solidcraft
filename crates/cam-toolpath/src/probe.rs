@@ -22,6 +22,11 @@
 //!   inside its edges.
 //! - **A web or boss** starts on its centre line, `R` above the highest top measured; the cycle
 //!   goes out, drops to the measuring height and comes in (manual pp. 7-5, 7-9).
+//! - **An angle** (one wall square to X or Y) starts like a side surface, level with the middle
+//!   of the wall; its two touches are as far apart as the wall allows with the ball 1 mm inside
+//!   each end. A wall too short for two touches more than a ball apart is left out
+//!   ([`ProbeLeftOut::TooNarrow`]). The post leaves the cycle out until the manual's P9843 page
+//!   is cited.
 //! - **A pocket or bore** starts at its centre at the measuring height. One narrower than the
 //!   ball plus twice the overtravel is left out ([`ProbeLeftOut::TooNarrow`]).
 //!
@@ -358,29 +363,40 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, r, rc)?);
         }
         ProbeKind::AngleX | ProbeKind::AngleY => {
-            // No post emits the angle cycles until the manual's P9843 page is cited.
-            let names = targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-            let at = targets.first().map_or([0.0; 3], |t| representative(&t.feature));
-            steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::NotSupported });
+            let want = if settings.probe == ProbeKind::AngleX { ProbeAxis::X } else { ProbeAxis::Y };
+            let [t] = targets else {
+                return Err(wrong("pick the one wall whose angle is measured"));
+            };
+            let ProbeFeature::Side { axis, outward, at, along, bottom, top } = t.feature else {
+                return Err(wrong("an angle is measured on a flat wall square to its axis"));
+            };
+            if axis != want {
+                return Err(wrong("the picked wall is not square to the angle cycle's axis"));
+            }
+            let equator = equator_under(top);
+            let mid = (along.0 + along.1) / 2.0;
+            let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
+            let nominal = point(at, equator);
+            // Each touch keeps the ball 1 mm inside the wall's ends (angle plan, Toolpath).
+            let spacing = (along.1 - along.0) - 2.0 * (r + WALL_MARGIN);
+            if spacing <= 2.0 * r {
+                steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::TooNarrow });
+            } else if bottom > equator - WALL_MARGIN {
+                steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::WallTooShort });
+            } else {
+                // A wall square to its axis: the manual's default A (p. 9-38), 90 probing X and
+                // 0 probing Y.
+                let nominal_deg = if axis == ProbeAxis::X { 90.0 } else { 0.0 };
+                steps.push(Step::Cycle(Planned {
+                    start: point(at + outward * (r + rc), equator - r),
+                    cycle: ProbeCycle::Angle { axis, target: at, spacing, nominal_deg, angle: settings.angle },
+                    at: nominal,
+                    names: t.name.clone(),
+                }));
+            }
         }
     }
     Ok(steps)
-}
-
-/// A point to name a feature by in a finding.
-fn representative(f: &ProbeFeature) -> Vec3 {
-    match f {
-        ProbeFeature::Top { z, outline } => outline.first().and_then(bounds).map_or([0.0, 0.0, *z], |(lo, hi)| {
-            let m = (lo + hi) * 0.5;
-            [m.x, m.y, *z]
-        }),
-        ProbeFeature::Side { axis, at, along, bottom, top, .. } => {
-            let mid = (along.0 + along.1) / 2.0;
-            let z = (bottom + top) / 2.0;
-            if *axis == ProbeAxis::X { [*at, mid, z] } else { [mid, *at, z] }
-        }
-        ProbeFeature::Cylinder { center, top, .. } => [center.x, center.y, *top],
-    }
 }
 
 /// The highest point of a feature, mm.
@@ -492,14 +508,7 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
 /// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the move
 /// overlaps the obstacle's prism, and the heights the part sweeps meet the prism's. Undecided
 /// counts as a hit.
-fn hits<K: Regions>(
-    kernel: &K,
-    a: Vec3,
-    b: Vec3,
-    bands: &[ToolBand],
-    obstacles: &[Obstacle],
-    kinds: &[ObstacleKind],
-) -> Result<bool, ToolpathError> {
+fn hits<K: Regions>(kernel: &K, a: Vec3, b: Vec3, bands: &[ToolBand], obstacles: &[Obstacle], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
     let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
     let seg = Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
     for band in bands {
@@ -530,7 +539,14 @@ fn same(a: Vec3, b: Vec3) -> bool {
 }
 
 /// Whether the expanded cycle meets anything but its own touches.
-fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64, obstacles: &[Obstacle]) -> Result<bool, ToolpathError> {
+fn cycle_hits<K: Regions>(
+    kernel: &K,
+    start: Vec3,
+    moves: &[Move],
+    bands: &[ToolBand],
+    q: f64,
+    obstacles: &[Obstacle],
+) -> Result<bool, ToolpathError> {
     let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
     let mut retrace: Option<Vec3> = None;

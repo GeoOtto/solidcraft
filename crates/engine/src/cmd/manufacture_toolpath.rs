@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
@@ -270,7 +271,7 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The loops' regions, the bodies they came from and the height of the first edge.
 type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
 
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
@@ -647,10 +648,12 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
             if holes.is_empty() {
                 return Err("pick the holes".into());
             }
+            // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
+            // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.holes.push(hole(frame, b, i, reference)?.0);
-                used.push(b.name.clone());
+                let (h, diameter, body) = drill_hole(st, bodies, frame, reference, false)?;
+                g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                used.push(body);
             }
         }
         Strategy::Probe(p) => {
@@ -721,6 +724,8 @@ pub struct ShownFinding {
 
 struct Entry {
     session: u64,
+    /// Which toolpath this is: a number no other entry made in this process has.
+    made: u64,
     operation: String,
     setup: String,
     /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
@@ -747,6 +752,9 @@ const MAX_KEPT: usize = 256;
 
 static STORE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
+/// The next [`Entry::made`].
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -757,7 +765,9 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
-    let tool = mfg.tool(&op.tool);
+    // The tool's library link (and its copy of the master) cuts nothing: linking, sending to the
+    // library or relinking leaves the toolpath current; taking the master's settings does not.
+    let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
     let mut op = op.clone();
@@ -766,7 +776,19 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // An imported toolpath also depends on its stored moves being there (their content is named by
+    // the operation's checksum).
+    if let Some(l) = solidcraft_doc::manufacture_locked::locked_of(&op.kind) {
+        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
+    }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // A rebuilt operation's kept compare names its original and the original's tool, so its
+    // findings change with them.
+    if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
+        let original = setup.operations.iter().find(|o| o.id == id);
+        serde_json::to_string(&original).ok()?.hash(&mut h);
+        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -804,6 +826,31 @@ fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
 pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
     let st = s.world_state().ok()?;
     cached(s, &st, op_id).map(|(t, _)| t)
+}
+
+/// What a setup's toolpaths are now, as one number, for work that follows them (Simulate run in
+/// the background): it changes whenever any of the setup's operations gets a different current
+/// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
+/// any of them has no current toolpath (not generated yet, or out of date). One that nothing could
+/// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
+/// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
+/// frame.
+///
+/// Toolpaths only: a check that reads anything else (the machine, the tool holders, the stock
+/// body, fixture library files, the setup's zero) must add those to its own key.
+pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut h = DefaultHasher::new();
+    setup.hash(&mut h);
+    for op in su.operations.iter().filter(|o| !o.suppressed) {
+        let made =
+            kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).find_map(|e| current(s, st.as_deref(), e).then_some(e.made))?;
+        op.id.hash(&mut h);
+        made.hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.
@@ -844,7 +891,44 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
+
+/// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
+/// its kept compare with the original found when that compare is of this toolpath, original, tool
+/// and stock, else "not yet compared". The setup and operation are in the toolpath's key, so they
+/// are kept with it.
+fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, original_tool: Option<&Tool>, toolpath: &mut Toolpath) {
+    let Some(i) = &op.imported else { return };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
+    let now = tool.zip(original_tool).and_then(|(t, ot)| super::manufacture_import_compare::key(setup, op, t, ot, toolpath));
+    match (&i.compared, now) {
+        (Some(c), Some(k)) if c.key == k => toolpath.findings.extend(super::manufacture_import_compare::findings(c)),
+        _ => toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared }),
+    }
+}
+
+/// `toolpath` with a [`FindingKind::ImportOriginalActive`] added when its operation was rebuilt from
+/// an imported job and it and the original imported toolpath kept beside it are both on (both
+/// would cut). Asked every time a toolpath is handed out, because suppressing the original changes
+/// no key of this operation.
+fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some((setup, op)) = mfg.find_operation(op_id).and_then(|(si, oi)| mfg.setups.get(si).and_then(|su| Some((su, su.operations.get(oi)?))))
+    else {
+        return toolpath;
+    };
+    let original = op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    match original {
+        Some(o) if !op.suppressed && !o.suppressed => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
+            Arc::new(held)
+        }
+        _ => toolpath,
+    }
 }
 
 /// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
@@ -912,10 +996,11 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`). A Manual NC entry
     // takes no edits (`doc::manufacture` refuses them): it has no tool, so it skips them here.
-    let toolpath = match (tool, &frame) {
+    let mut toolpath = match (tool, &frame) {
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
+    import_findings(setup, op, tool, super::manufacture_import_compare::original_tool(mfg, setup, op), &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -941,6 +1026,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         }
         kept.push(Entry {
             session: s.uid,
+            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             operation: op_id.to_string(),
             setup: setup_id,
             key,
@@ -969,17 +1055,23 @@ fn strategy_toolpath(
     tool: Option<&Tool>,
     frame: &Frame,
 ) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
+    // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
+    // planned on the kernel's threads at once. Told once; later calls do nothing.
+    solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
     let op_id = op.id.as_str();
     // Only a Manual NC entry comes without its tool (`made_toolpath`).
     let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
+    // An imported toolpath is read from the design, never made: its findings are red warnings
+    // (not checked, model changed, moves missing, holder unproved) that post with it.
+    if let Some(tool) = tool
+        && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
+    {
+        return Ok((Arc::new(t), Vec::new(), None));
+    }
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    // Its moves are stored in the design, never made; reading them comes with the job import.
-    if matches!(strategy, Strategy::Locked(_)) {
-        return Err("imported toolpaths can't be shown in this version yet".into());
-    }
     // The strategy's toolpath: kept when only the hand edits changed, else made again.
     let kept_raw = {
         let kept = store();
@@ -997,6 +1089,8 @@ fn strategy_toolpath(
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
                 Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
+                // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
+                Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
                 Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {
@@ -1273,6 +1367,15 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
     Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
+}
+
+/// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate
+/// pieces: `solidcraft_cam_toolpath::adaptive::use_spreader`). Each job writes its own answer, so
+/// the toolpath is the same on any number of cores.
+fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    let items: Vec<usize> = (0..n).collect();
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    solidcraft_kernel::map_on_threads(&items, threads, |&i| job(i));
 }
 
 #[cfg(test)]

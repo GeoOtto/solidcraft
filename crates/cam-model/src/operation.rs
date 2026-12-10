@@ -31,6 +31,76 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// Set when the operation was rebuilt from another CAM program's job (plan
+    /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
+    /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
+    /// made here. Every rebuilt operation's toolpath carries red findings until it is compared with
+    /// the source's; it still posts (George's go-through rule, 2026-12-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportedFrom>,
+}
+
+/// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision
+/// reads the source program's name or words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportedFrom {
+    /// The exporter's words for the source operation ("SurfCAM 2014: 2D Pocket, op 3").
+    pub source: String,
+    /// The id of the suppressed operation in the same setup holding the source's own moves as a
+    /// [`Strategy::Locked`] toolpath, kept to compare with and deleted by the programmer once
+    /// happy. `None`: no original was kept, or it was deleted. Both unsuppressed is a finding (both
+    /// would cut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    /// What did not carry over, one line each in shop words ("2 of 5 picked edges are not on this
+    /// model", "SurfCAM's cusp height has no Millmold setting; step-over used"). Each is a red
+    /// finding on the toolpath.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+    /// The last comparison of this operation's cut with its original's, when one was made. It
+    /// counts only while its `key` is the key of the operation's toolpath, original, tool and
+    /// stock as they are now; otherwise the operation is "not yet compared" again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<ImportCompare>,
+}
+
+impl ImportedFrom {
+    /// At most this many gap lines are kept.
+    pub const MAX_GAPS: usize = 200;
+    /// Longest `source` or gap line, in characters.
+    pub const MAX_TEXT_CHARS: usize = 2000;
+    /// How far a rebuilt cut may differ from its original's before it is red, mm (0.002 in,
+    /// George's plan default).
+    pub const COMPARE_TOLERANCE: f64 = 0.0508;
+}
+
+/// How a rebuilt operation's cut differs from its original's: both run through the same stock on
+/// a dexel grid of `cell` mm, and the material left compared column by column, both ways. The
+/// heights are exact along the tool axis; across, a difference smaller than `cell` may not show,
+/// so a `cell` coarser than [`ImportedFrom::COMPARE_TOLERANCE`] is said (Verify Vera, #338).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportCompare {
+    /// SHA-256 hex of what was compared: the rebuilt toolpath's moves, the original's moves hash,
+    /// both tools and the stock.
+    pub key: String,
+    /// The grid, mm.
+    pub cell: f64,
+    /// Most the rebuilt operation cuts deeper or wider than the original, mm (0 when nowhere),
+    /// and where, in the operation's frame.
+    pub deeper: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deeper_at: Option<crate::Vec3>,
+    /// `deeper` came from how far across the original reaches as deep, so the real difference is
+    /// at least that (Verify Vera, #350).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deeper_at_least: bool,
+    /// Most it leaves above what the original left, mm (0 when nowhere), and where.
+    pub leaves: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_at: Option<crate::Vec3>,
+    /// The same for `leaves`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_at_least: bool,
 }
 
 /// Where an operation's speeds and feeds came from.
@@ -66,14 +136,41 @@ pub enum Strategy {
     Face {
         passes: Passes,
     },
+    /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
+    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
+    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
+    /// on the edge at every depth, as before.
+    /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
+    /// button to select the position"): a point in design coordinates, mm, so it stays put when
+    /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
+    /// operation after projecting the pick along the tool axis. `None` (older files and the
+    /// default): the strategy picks a corner where a lead fits. Decided 2026-12-07 (integrator).
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
         side: Side,
+        #[serde(default = "one")]
+        stepovers: u32,
+        #[serde(default)]
+        finish_passes: u32,
+        #[serde(default)]
+        finish_stepover: f64,
+        /// Holding tabs left standing on each closed loop, `None` for none. Decided 2026-12-06
+        /// (George: every tab setting is the programmer's choice per job; integrator).
+        #[serde(default)]
+        tabs: Option<Tabs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Vec3>,
     },
     Pocket2d {
         faces: Vec<String>,
         passes: Passes,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
@@ -88,6 +185,11 @@ pub enum Strategy {
         from_outside: bool,
         #[serde(default)]
         heavy_bite: HeavyBite,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     Slot {
         edges: Vec<String>,
@@ -235,6 +337,44 @@ pub enum Strategy {
         depth: f64,
         passes: Passes,
     },
+    /// The two flanks of a dovetail tenon, cut with a [`crate::ToolKind::DovetailMill`] in the
+    /// pre-op that makes the tenon (OP 40, tenon up). Decided 2026-12-09 (Verify Vera, plan
+    /// "Dovetail pre-op OP 40"); the rules a toolpath follows:
+    ///
+    /// - `tenon` is the op's own copy, in this setup's frame (tenon pointing up, +Z), running along
+    ///   `tenon.along`; `at` is the middle of its root (where it meets the stock, `width` wide) on
+    ///   the step floor, in WCS coordinates, so the far face is `tenon.height` above it. The button
+    ///   puts `at` under the WCS on the stock's middle line. It is never read from another
+    ///   setup's stock; a tenon that differs from the held setup's is a finding, never a refusal.
+    /// - Angles: `tenon.angle` is from vertical (the tool axis), the same convention as the
+    ///   tool's `taper_angle` (half angle from the axis), so a 45° tenon wants a 45° cutter. More
+    ///   than 0.1° apart is a finding; the cut follows the cutter.
+    /// - The tip, at the tool's `diameter`, runs on the step floor plus `axial_stock`, its centre
+    ///   `width / 2 + diameter / 2 + radial_stock` from the tenon's middle line (a corner radius
+    ///   leaves its fillet at the root). The whole height is cut at one depth.
+    /// - `radial_passes` come in from outside, `stepover` apart (read when more than one); each
+    ///   flank is its own run, cut in `direction` (climb or conventional; both-ways is refused).
+    /// - Entry and exit run along the tenon from beyond the stock's ends, with no plunge and no
+    ///   lift while the tool is under the overhang; links between runs go the same way.
+    /// - From `passes` only `clearance_height` and `retract_height` are read (as Scribe).
+    /// - A tool that is not a dovetail mill gives an empty toolpath with a finding; reach shorter
+    ///   than the tenon or a neck that would touch the far edge are findings (that flank left
+    ///   out), never a refusal. Computer compensation only.
+    DovetailFlanks {
+        tenon: crate::Tenon,
+        at: Vec3,
+        #[serde(default)]
+        radial_stock: f64,
+        #[serde(default)]
+        axial_stock: f64,
+        #[serde(default = "one_pass")]
+        radial_passes: u32,
+        #[serde(default)]
+        stepover: f64,
+        #[serde(default)]
+        direction: CutDirection,
+        passes: Passes,
+    },
     /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
     /// Decided 2026-12-07 (integrator, Verify Vera; plan "Imported jobs and locked toolpaths").
     Locked(LockedToolpath),
@@ -366,12 +506,13 @@ pub enum MultiAxisStrategy {
 /// - The moves are never regenerated. Generate returns the stored moves with findings.
 /// - The moves are the tool **tip** (bottom centre), millimetres, in the operation's frame, like
 ///   every toolpath. An importer converts a source that gives the ball's centre, and units, once.
-/// - The operation holds at Post ([`crate::FindingKind::LockedNotChecked`]) until the part check
-///   (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`.
+/// - The operation carries the warning [`crate::FindingKind::LockedNotChecked`] until the part
+///   check (gouge, fixtures, conservative stock) has passed for exactly the key in `checked`. It
+///   posts with the warning (George, 2026-12-08: the programmer takes the responsibility).
 /// - The moves live outside the design's main JSON, as a stored item named by `moves`, checked
 ///   against `moves_hash`, `move_count` and `bounds` when read; any mismatch refuses the load.
 /// - Every edit (`Operation::edits`) that changes the moves makes a new item and a new hash, so
-///   it re-holds; nothing touches another operation's item.
+///   it is unchecked again; nothing touches another operation's item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LockedToolpath {
     /// Key of the stored move list in the design's CAM store.
@@ -604,6 +745,45 @@ impl HeightRefs {
         })
     }
 }
+
+/// Holding tabs on a 2D contour: short stretches of each closed loop where the passes below
+/// `height` above the operation's bottom step up and over, so the part stays joined to the stock.
+/// Open chains get no tabs (a strategy names that with a note).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub placement: TabPlacement,
+    /// The tab's width along the path (mm), measured at the tool's edge: the uncut tab is
+    /// exactly this wide. Above 0.
+    pub width: f64,
+    /// How tall the tab stands above the operation's bottom (mm). Above 0.
+    pub height: f64,
+    /// Ramp up and over each tab at 45° (at feed, up and back down) instead of a straight lift
+    /// and drop; a straight drop needs a centre-cutting tool.
+    #[serde(default = "yes")]
+    pub ramp: bool,
+}
+
+/// Where the tabs go on each closed loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// `count` tabs spaced evenly along each closed loop (1 to `MAX_TABS`).
+    Even { count: u32 },
+    /// One tab at the point of each loop nearest each picked point (design coordinates, mm: a
+    /// picked spot stays on the part when the WCS or a 3+2 plane moves; the caller maps them
+    /// into the operation's frame).
+    At { points: Vec<[f64; 3]> },
+}
+
+impl Default for TabPlacement {
+    fn default() -> Self {
+        TabPlacement::Even { count: 4 }
+    }
+}
+
+/// Most tabs on one loop.
+pub const MAX_TABS: u32 = 100;
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path

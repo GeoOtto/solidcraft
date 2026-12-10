@@ -172,6 +172,21 @@ fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option
     st.marks.as_ref().filter(|m| m.setup == setup).map(|m| m.list.as_slice())
 }
 
+/// Where the playback is, in words, for tests: closed, reading, playing, failed.
+#[cfg(test)]
+pub(crate) fn phase(ctx: &egui::Context) -> String {
+    state(ctx).lock().map_or_else(
+        |_| "lock".into(),
+        |st| match (st.on, st.building.is_some(), st.player.is_some(), &st.failed) {
+            (false, ..) => "closed".into(),
+            (_, _, _, Some(why)) => format!("failed: {why}"),
+            (_, _, true, _) => "playing".into(),
+            (_, true, ..) => "reading".into(),
+            _ => "getting ready with nothing running".into(),
+        },
+    )
+}
+
 /// Opens the playback of `setup` and starts reading it.
 fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     close(st);
@@ -222,10 +237,17 @@ fn poll(st: &mut State) {
             Poll::Done(a) => Some(a),
             Poll::Failed => Some(Err(tr!("ui.cam.stock_crashed").to_string())),
         };
-        if let (Some(answer), Some(b)) = (answer, st.building.take()) {
+        // Taken only once there is an answer: a tuple would take the reader on the first frame
+        // while it still works, and the playback would wait on "Getting ready" for good (Bill's
+        // test on 102936, 2026-12-10).
+        if let Some(answer) = answer
+            && let Some(b) = st.building.take()
+        {
             match answer {
                 Ok(p) => ready(st, b.key, p),
-                Err(e) if e == STOPPED => {}
+                // Stopped by Close or a newer open: nothing to say. Never otherwise: a reader that
+                // answers "stopped" unasked must not leave "Getting ready" up for good.
+                Err(e) if e == STOPPED && b.stop.load(Ordering::Relaxed) => {}
                 Err(e) => st.failed = Some(e),
             }
         }
@@ -236,7 +258,8 @@ fn poll(st: &mut State) {
             Poll::Done(a) => Some(a.ok()),
             Poll::Failed => Some(None),
         };
-        if let (Some(answer), Some(c)) = (answer, st.cutting.take())
+        if let Some(answer) = answer
+            && let Some(c) = st.cutting.take()
             && let Some(stock) = answer
         {
             st.stock = Some((c.at, Arc::new(stock)));

@@ -217,7 +217,7 @@ fn set(s: &mut Session, p: &Value, a: SurfaceAnalysis) -> Result<Value> {
 }
 
 /// Turn analysis `a` on (`clear: true` in `p`: turn the analysis on now off), and say which is on.
-fn turn_on(s: &mut Session, p: &Value, a: SurfaceAnalysis) -> Option<contract::Analysis> {
+pub(super) fn turn_on(s: &mut Session, p: &Value, a: SurfaceAnalysis) -> Option<contract::Analysis> {
     if bool_(p, "clear").unwrap_or(false) {
         s.analysis = None;
     } else {

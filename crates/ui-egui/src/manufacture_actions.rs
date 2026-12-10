@@ -746,6 +746,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     ui.horizontal(|ui| {
         let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
             .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
+        crate::scenario::publish_target("cam:simulate", simulate_button.rect);
         if let Some(why) = &pick_first {
             simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
         }

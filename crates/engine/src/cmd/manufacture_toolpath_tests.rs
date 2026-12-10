@@ -263,6 +263,36 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     assert!(not_generated(&mut s, &face).contains("not in the program"));
 }
 
+#[test]
+fn a_setups_toolpaths_key_is_set_once_all_are_made_and_changes_with_any_of_them() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "nothing made yet");
+    run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), None, "the pocket is not made yet");
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let made = setup_toolpaths_key(&s, &setup).expect("all made");
+    // Asked again with nothing changed, and a generate that reuses them: the same.
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert_eq!(setup_toolpaths_key(&s, &setup), Some(made));
+    // An edit puts it out of date until made again, then it is a new key.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}}),
+    );
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let again = setup_toolpaths_key(&s, &setup).expect("made again");
+    assert_ne!(again, made);
+    // Suppressing one leaves the other's: a new key at once.
+    run(&mut s, "cam.operation.update", json!({"operation": face, "suppressed": true}));
+    assert!(setup_toolpaths_key(&s, &setup).is_some_and(|k| k != again));
+    assert_eq!(setup_toolpaths_key(&s, "no such setup"), None);
+}
+
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
     Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
@@ -667,6 +697,77 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
     Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
 }
 
+/// Sam (2026-12-10): a thread mill on a picked hole said there was no geometry to cut. The hole
+/// (by its wall or its top edge) reaches the strategy as a thread hole with its diameter, and
+/// Generate threads it.
+#[test]
+fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
+    let (mut s, setup) = plate();
+    let wall = hole_face(&s);
+    let rim = edge_where(&s, |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    for pick in [&wall, &rim] {
+        let st = s.world_state().unwrap();
+        let su = &s.doc.manufacture.setups[0];
+        let frame = Frame::of_wcs(&su.wcs).unwrap();
+        let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
+        let (g, used) = geometry(&st, su, &frame, &strategy).unwrap();
+        assert!(g.holes.is_empty() && used == ["Part"]);
+        let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
+        assert!(
+            (t.at.x - 45.0).hypot(t.at.y - 20.0) < 1e-9
+                && (t.top - 20.0).abs() < 1e-9
+                && (t.depth - 10.0).abs() < 1e-9
+                && (t.diameter - 6.0).abs() < 1e-9,
+            "{t:?}"
+        );
+    }
+    // Through Generate with a 4 mm single-tooth thread mill: helical moves inside the hole.
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("thread_mill");
+    mill["diameter"] = json!(4.0);
+    mill["shaft_diameter"] = json!(4.0);
+    mill["thread_pitch"] = json!(1.0);
+    mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
+    // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
+    // oversize).
+    let threaded = |s: &mut Session, major: Option<f64>| {
+        let mut kind = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [wall], "internal": true, "pitch": 1.0});
+        if let Some(m) = major {
+            kind["major_diameter"] = json!(m);
+        }
+        let op = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 300.0, "plunge_feed": 100.0}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        (moves_of(s, &op), findings)
+    };
+    let (moves, findings) = threaded(&mut s, Some(7.0));
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
+    let (_, findings) = threaded(&mut s, None);
+    let assumed: Vec<f64> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("tap drill") => {
+                assert!((f.at[0] - 45.0).abs() < 1e-9 && (f.at[1] - 20.0).abs() < 1e-9, "{f:?}");
+                lengths.first().copied()
+            }
+            _ => None,
+        })
+        .collect();
+    let depth = solidcraft_cam_toolpath::thread::INTERNAL_DEPTH_PER_PITCH;
+    assert!(matches!(assumed.as_slice(), [m] if (m - (6.0 + 2.0 * depth)).abs() < 1e-9), "{findings:?}");
+}
+
 /// George (2026-12-07): a drill that chamfers holes takes a hole's round top edge as well as its
 /// wall, and over a modelled countersink sizes the chamfer at the top face.
 #[test]
@@ -737,4 +838,70 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
     assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
+}
+
+/// A toolpath's import findings: gap lines, "not compared", and whether the original is also on.
+fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
+    let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    t.findings
+        .into_iter()
+        .map(|f| f.kind)
+        .filter(|k| matches!(k, FindingKind::ImportGap { .. } | FindingKind::ImportNotCompared | FindingKind::ImportOriginalActive { .. }))
+        .collect()
+}
+
+#[test]
+fn a_rebuilt_operation_is_red_until_compared_and_while_its_original_is_also_on() {
+    let (mut s, setup) = plate();
+    let rebuilt = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let original = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let original_name = {
+        let (si, oi) = s.doc.manufacture.find_operation(&original).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].name.clone()
+    };
+    let (si, oi) = s.doc.manufacture.find_operation(&rebuilt).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].imported = Some(solidcraft_doc::manufacture::model::ImportedFrom {
+        source: "test exporter: Face".into(),
+        original: Some(original.clone()),
+        gaps: vec!["the source's cusp height has no Millmold setting".into()],
+        compared: None,
+    });
+    let gap = FindingKind::ImportGap { text: "the source's cusp height has no Millmold setting".into() };
+    let both_on = FindingKind::ImportOriginalActive { original: original_name };
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap.clone(), FindingKind::ImportNotCompared, both_on]);
+    // Every one shows red and still posts.
+    let all = setup_toolpaths(&mut s, &setup).unwrap();
+    assert!(all[0].1.findings.iter().filter(|f| matches!(f.kind, FindingKind::ImportNotCompared)).all(|f| f.kind.holds_post()));
+    assert!(!all[0].1.moves.is_empty());
+    // The original suppressed: only the rebuilt op cuts, so that finding goes; the rest stay.
+    let (si, oi) = s.doc.manufacture.find_operation(&original).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].suppressed = true;
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap.clone(), FindingKind::ImportNotCompared]);
+    // The original deleted: nothing to compare with any more is not an error.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations.retain(|o| o.id != original);
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap, FindingKind::ImportNotCompared]);
+    // An operation made here has none.
+    let made_here = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(import_kinds(&mut s, &made_here).is_empty());
+}
+
+#[test]
+fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
+    let (mut s, setup) = plate();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].imported = Some(solidcraft_doc::manufacture::model::ImportedFrom {
+        source: "test exporter: Face".into(),
+        original: None,
+        gaps: vec!["first gap".into(), "second gap".into()],
+        compared: None,
+    });
+    let gap = |text: &str| FindingKind::ImportGap { text: text.into() };
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), gap("second gap"), FindingKind::ImportNotCompared]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["second gap"]}));
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), FindingKind::ImportNotCompared]);
+    // Only a line it holds; never on an operation made here.
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["no such gap"]})).contains("no import gap"));
+    let other = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": other, "clear_import_gaps": ["first gap"]})).contains("not rebuilt"));
 }

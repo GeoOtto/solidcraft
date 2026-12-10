@@ -32,6 +32,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         overall_length: 70.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: pitch,
@@ -45,6 +46,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -119,8 +121,36 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
     out
 }
 
+/// The toolpath and its findings, less the note that a defaulted major was assumed (most specs
+/// here leave the major out; [`a_hole_with_no_major_given_names_the_major_it_assumed`] checks it).
 fn run(holes: &[ThreadHole], s: &ThreadSpec, tool: &Tool) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
-    thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath")
+    let (moves, mut findings) = thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath");
+    findings.retain(|f| !assumed_major(f));
+    (moves, findings)
+}
+
+fn assumed_major(f: &solidcraft_cam_model::Finding) -> bool {
+    matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("tap drill"))
+}
+
+#[test]
+fn a_hole_with_no_major_given_names_the_major_it_assumed() {
+    // M12x1.5 drilled 10.4 with no major: the major is 10.4 + 2 x 0.5413 x 1.5, named once on
+    // each hole at its top (Verify Vera on #437: a hole modelled at 12 would be cut oversize).
+    let holes = [hole(10.4, 12.0), ThreadHole { at: Vec2::new(50.0, 10.0), ..hole(10.4, 12.0) }];
+    let s = spec(true, 1.5);
+    let (_, findings) = thread_mill(&holes, &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap();
+    let notes: Vec<_> = findings.iter().filter(|f| assumed_major(f)).collect();
+    assert_eq!(notes.len(), 2, "{findings:?}");
+    for (f, h) in notes.iter().zip(&holes) {
+        let FindingKind::Note { lengths, .. } = &f.kind else { unreachable!() };
+        assert!((lengths[0] - (10.4 + 2.0 * 0.5413 * 1.5)).abs() < 1e-9 && f.at == [h.at.x, h.at.y, 0.0], "{f:?}");
+    }
+    // A major given, or an outside thread (the boss is its major): nothing said.
+    let given = ThreadSpec { major_diameter: Some(12.0), ..s };
+    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1.is_empty());
+    let boss = thread_mill(&[hole(12.0, 12.0)], &spec(false, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1;
+    assert!(!boss.iter().any(assumed_major), "{boss:?}");
 }
 
 #[test]

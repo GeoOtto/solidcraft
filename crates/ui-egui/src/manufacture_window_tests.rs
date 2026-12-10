@@ -381,7 +381,16 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(at(200.0), Some((1, 0)), "below the tree: after the last row");
     assert_eq!(drop_slot(&rows, 65.0).map(|(_, _, y)| y), Some(60.0), "the line is drawn where it lands");
     assert_eq!(drop_slot(&[], 5.0), None);
-    let mut w = ManufactureWindow { document: String::new(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None };
+    let mut w = ManufactureWindow {
+        document: String::new(),
+        pick: None,
+        form: None,
+        error: None,
+        feed_colours: false,
+        also: Vec::new(),
+        drag: None,
+        folded: Vec::new(),
+    };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
     pick_operation(&mut w, "c", PickHow::Toggle, &order);
@@ -443,4 +452,134 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     // Back on the design tabs the ring is the modelling one.
     h.app.ui.tab = "MODEL".into();
     assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
+}
+
+/// The arrow before a setup in the tree folds its operations away and back (George, 2026-12-09:
+/// "i should be able to fold the setup in the panel").
+#[test]
+fn a_setups_arrow_folds_its_operations_away_and_back() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    let op = h
+        .app
+        .run("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}}))
+        .unwrap()["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let shown = |h: &mut Harness| {
+        h.frames(2);
+        solidcraft_ui_registry::handle_at(&format!("cam:{op}")).is_some()
+    };
+    assert!(shown(&mut h), "an open setup shows its operations");
+    h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
+    assert!(!shown(&mut h), "folded, they are hidden");
+    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, std::slice::from_ref(&setup));
+    h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
+    assert!(shown(&mut h), "unfolded, they are back");
+}
+
+/// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
+#[test]
+fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it() {
+    let doc = inch_doc();
+    let f = SetupForm {
+        offset: "G54".into(),
+        place: crate::manufacture_setup::Placement { part: vec!["Part".into()], ..Default::default() },
+        machine: Some(String::new()),
+        ..Default::default()
+    };
+    let mm = |p: Value| -> Vec<f64> { p["offset_place"]["at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let near = |a: Vec<f64>| a.len() == 3 && a.iter().zip([-381.0, -203.2, -444.5]).all(|(x, y)| (x - y).abs() < 1e-9);
+    // A new setup with the row blank says nothing about it.
+    assert!(setup_params(&doc, &f).unwrap().get("offset_place").is_none());
+    let typed = SetupForm { offset_place: "-15, -8, -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &typed).unwrap())), "typed");
+    let spaced = SetupForm { offset_place: "-15 -8 -17.5".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &spaced).unwrap())), "spaced");
+    let with_units = SetupForm { offset_place: "-381mm, -8, -444.5 mm".into(), ..f.clone() };
+    assert!(near(mm(setup_params(&doc, &with_units).unwrap())), "with_units");
+    for spaced_units in ["-15 in -8 in -17.5 in", "-381 mm -203.2mm -444.5 mm", "-15in -8 -17.5 in"] {
+        let f = SetupForm { offset_place: spaced_units.into(), ..f.clone() };
+        assert!(near(mm(setup_params(&doc, &f).unwrap())), "{spaced_units}");
+    }
+    for bad in ["1, 2", "1, 2, 3, 4", "a, b, c", "a b c", "1 in 2 in"] {
+        assert!(setup_params(&doc, &SetupForm { offset_place: bad.into(), ..f.clone() }).is_err(), "{bad}");
+    }
+
+    // Editing: the row shows the saved place; unchanged sends nothing, blanked sends null.
+    let saved = json!({"at": [-381.0, -203.2, -444.5], "from": {"kind": "typed"}});
+    let shown = offset_place_text(&doc, &saved);
+    assert_eq!(shown, "-15, -8, -17.5");
+    let edit = SetupForm { editing: Some("s1".into()), offset_place: shown.clone(), offset_place_was: shown, ..f.clone() };
+    assert!(setup_params(&doc, &edit).unwrap().get("offset_place").is_none());
+    let cleared = SetupForm { offset_place: String::new(), ..edit };
+    assert_eq!(setup_params(&doc, &cleared).unwrap()["offset_place"], json!({"at": null}));
+    assert_eq!(offset_place_text(&doc, &Value::Null), "");
+}
+
+/// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
+/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
+/// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
+/// cam-preview-sim-fix2, where the toolpaths come from live generation.
+#[test]
+fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    for bottom in [20.5, 20.0] {
+        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        h.app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap();
+    }
+    let params = json!({ "setup": setup });
+    let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
+    assert!(made.is_ok(), "{made:?}");
+    crate::manufacture_toolpath_view::note_generate(&h.ctx, &params, &made);
+    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..1200 {
+            h.frames(1);
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+    };
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait(&mut h, "the check done", &|h| {
+        let c = &h.app.manufacture_actions.check;
+        c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
+    });
+    assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }
