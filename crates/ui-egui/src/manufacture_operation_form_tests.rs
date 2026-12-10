@@ -267,7 +267,8 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "engrave",
             "adaptive3d",
             "parallel3d",
-            "steep_shallow3d"
+            "steep_shallow3d",
+            "contour3d"
         ]
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
