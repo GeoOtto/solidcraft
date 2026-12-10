@@ -81,11 +81,26 @@ pub struct NotChecked {
     pub why: String,
 }
 
+/// Where a joint's value comes from at a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointFrom {
+    /// A machine position whatever the offsets: a rotary, or a linear axis last set by `G53`, a
+    /// `G28` home or a tool change (Z home).
+    Machine,
+    /// A linear axis last set by a word in this work offset: the offset plus the word (plus the
+    /// tool length on Z).
+    Offset(WorkOffset),
+    /// A linear axis last set under `G254` or `G234`, where the offset turns with the table.
+    Turned,
+}
+
 /// The program as joint values.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Replay {
     /// In program order; the first is where every joint first is known.
     pub samples: Vec<JointSample>,
+    /// For each sample, where each joint's value comes from (the same order as its joints).
+    pub from: Vec<Vec<JointFrom>>,
     /// The lines not checked, merged where one reason runs on, with the reader's own findings
     /// (blocks it could not read or follow) among them.
     pub not_checked: Vec<NotChecked>,
@@ -198,6 +213,7 @@ struct State {
     broken: bool,
     /// The lines of the reader's findings, in order: a sample past one starts a run.
     findings: Vec<usize>,
+    from: Vec<JointFrom>,
 }
 
 /// How the move arriving at a sample runs.
@@ -231,7 +247,7 @@ pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, 
     }
     let mut findings: Vec<usize> = program.findings.iter().map(NcFinding::line).collect();
     findings.sort_unstable();
-    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings };
+    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings, from: vec![JointFrom::Machine; ax.count] };
     let mut stopped = false;
     for m in &program.motions {
         if !stopped && cancel() {
@@ -358,6 +374,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         // A Haas changes tools at Z home, X and Y where they are.
         if let Some(i) = ax.letter_joint('Z') {
             st.joints[i] = Some(0.0);
+            st.from[i] = JointFrom::Machine;
         }
         forget(st);
         return push(r, ax, st, m.line, Arrive::Rapid);
@@ -381,6 +398,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
                 }
                 None => st.joints[i] = Some(0.0),
             }
+            st.from[i] = JointFrom::Machine;
         }
         return push(r, ax, st, m.line, arrive);
     }
@@ -389,6 +407,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             if let Some(v) = m.target.get(l) {
                 let i = ax.letter_joint(l).ok_or_else(|| format!("G53 moves axis {l}, which the machine does not have"))?;
                 st.joints[i] = Some(v);
+                st.from[i] = JointFrom::Machine;
             }
         }
         forget(st);
@@ -397,6 +416,15 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
     let offset = match m.mode {
         NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => offset,
         NcMode::Machine => return Ok(()),
+    };
+    // The linear joints this block's words set (under G234 the tip sets every one), marked as the
+    // joints take their new values.
+    let mark = |st: &mut State| {
+        for (i, l, _) in &ax.linear {
+            if matches!(m.mode, NcMode::Tcpc { .. }) || m.target.get(*l).is_some() {
+                st.from[*i] = if let NcMode::Work { .. } = m.mode { JointFrom::Offset(offset) } else { JointFrom::Turned };
+            }
+        }
     };
     let o = offset_of(options, offset)?;
     let l = length_of(options, m.h)?;
@@ -425,6 +453,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         };
         let turn_by = a0.iter().zip(&a1).map(|(x, y)| (y - x).abs()).fold(0.0, f64::max);
         let n = samples(&path, turn_by, options)?;
+        mark(st);
         for k in 1..=n {
             let t = k as f64 / n as f64;
             let w = path.at(t);
@@ -438,6 +467,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         return Ok(());
     }
     st.joints = end;
+    mark(st);
     forget(st);
     push(r, ax, st, m.line, arrive)?;
     if dwo_feed_turn {
@@ -560,10 +590,12 @@ fn push(r: &mut Replay, ax: &Axes, st: &mut State, line: usize, arrive: Arrive) 
             for d in ways {
                 let at: Vec<f64> = from.iter().zip(&joints).map(|(a, b)| a + (b - a).signum() * d.min((b - a).abs())).collect();
                 r.samples.push(JointSample { joints: at, line, rapid, straight: true, starts_run: false });
+                r.from.push(st.from.clone());
             }
         }
     }
     r.samples.push(JointSample { joints, line, rapid, straight, starts_run });
+    r.from.push(st.from.clone());
     Ok(())
 }
 
@@ -606,6 +638,7 @@ mod tests {
             spindle_gauge: [0.0; 3],
             pivot_measured: false,
             post_defaults: solidcraft_cam_model::PostOptions::default(),
+            home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
         }
@@ -660,7 +693,7 @@ mod tests {
     /// back, the origin taken off.
     fn tip_in_part(j: &[f64], o: Vec3, l: f64) -> Vec3 {
         let ax = axes(&umc()).unwrap();
-        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0, broken: false, findings: Vec::new() };
+        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0, broken: false, findings: Vec::new(), from: Vec::new() };
         words_now(&ax, &st, NcMode::Tcpc { offset: G54 }, o, l).unwrap()
     }
 

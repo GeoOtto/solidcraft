@@ -32,7 +32,7 @@ mod writer;
 mod tests;
 
 pub use kinematics::RotaryKinematics;
-pub use solidcraft_cam_model::{ControlSmoothing, PostOptions, Units};
+pub use solidcraft_cam_model::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 
 use solidcraft_cam_model::{Machine, Setup, Tool, Toolpath};
 
