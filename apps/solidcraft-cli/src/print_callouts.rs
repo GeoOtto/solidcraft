@@ -34,7 +34,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("print-callouts: {path}: {e}"))?;
     let mut text = read_print_text(&bytes).map_err(|e| format!("print-callouts: {path}: {e}"))?;
     // Spans read off a scan's pictures stand in for the text those pages lack.
-    let mut scanned: Vec<(u32, Vec<PagePicture>)> = Vec::new();
+    let mut scanned: Vec<Scanned> = Vec::new();
     if let Some(file) = crate::flag(args, "--scan-spans") {
         let raw = std::fs::read_to_string(file).map_err(|e| format!("print-callouts: {file}: {e}"))?;
         let spans = parse_scan_spans(&raw).map_err(|e| format!("print-callouts: {file}: {e}"))?;
@@ -51,7 +51,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let pictures = page_pictures(&bytes, number).map_err(|e| format!("print-callouts: {path}: {e}"))?;
             let page: PrintPage = scan_page(number, &pictures, &spans.spans).map_err(|e| format!("print-callouts: {file}: {e}"))?;
             *slot = page;
-            scanned.push((number, pictures));
+            // Where each span sits on the sheet and the picture it names, for its row's crop.
+            let named = spans
+                .spans
+                .iter()
+                .filter(|sp| sp.page == number)
+                .filter_map(|sp| {
+                    let m = pictures.iter().find(|p| p.picture == sp.picture)?.to_sheet_mm;
+                    let [[x0, y0], [x1, y1]] = sp.box_px;
+                    let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                    Some((sp.picture, [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]))
+                })
+                .collect();
+            scanned.push(Scanned { page: number, pictures, named });
         }
     }
     if let Some(out) = crate::flag(args, "--picture-out") {
@@ -76,7 +88,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 "images": p.images,
                 "skipped": p.skipped,
                 "scan": p.spans.is_empty() && p.images > 0,
-                "read_from_scan": scanned.iter().any(|(n, _)| *n == p.number),
+                "read_from_scan": scanned.iter().any(|sc| sc.page == p.number),
             });
             if with_spans {
                 page["spans"] = json!(p.spans);
@@ -86,7 +98,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect();
     let mut callouts = print_callouts(&text.pages);
     for c in callouts.iter_mut() {
-        c.scan = scanned.iter().any(|(n, _)| *n == c.page);
+        c.scan = scanned.iter().any(|sc| sc.page == c.page);
     }
     let mut report = json!({
         "print": path,
@@ -156,7 +168,7 @@ fn save_features(
     bytes: &[u8],
     report: &Value,
     out: &str,
-    scanned: &[(u32, Vec<PagePicture>)],
+    scanned: &[Scanned],
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let file = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned());
@@ -204,7 +216,7 @@ const CROP_MARGIN_MM: f64 = 3.0;
 /// `scan-p<page>-F<row>.png` (named from numbers only) and named in the row's `picture`, so the
 /// person accepting it compares the number with the print, not with the reading of it. A scan row
 /// that gets no crop says why in the list's warnings: with no picture it cannot be accepted.
-fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &str) -> Result<Vec<String>, String> {
+fn crop_scan_rows(list: &mut Value, scanned: &[Scanned], out: &str) -> Result<Vec<String>, String> {
     let folder = std::path::Path::new(out).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let mut written = Vec::new();
     let mut warnings = Vec::new();
@@ -219,9 +231,9 @@ fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &s
             .zip(f["print"]["box"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).filter(|a| a.len() == 4));
         let found = match place {
             None => Err("the row has no place on the print".to_owned()),
-            Some((page, area)) => match scanned.iter().find(|(n, _)| u64::from(*n) == page) {
+            Some((page, area)) => match scanned.iter().find(|sc| u64::from(sc.page) == page) {
                 None => Err(format!("page {page}'s pictures were not read")),
-                Some((_, pictures)) => crop_rect(pictures, [area[0], area[1], area[2], area[3]]).map(|(k, rect)| (page, &pictures[k], rect)),
+                Some(sc) => crop_rect(&sc.pictures, [area[0], area[1], area[2], area[3]], &sc.named).map(|(k, rect)| (page, &sc.pictures[k], rect)),
             },
         };
         let (page, pic, rect) = match found {
@@ -269,14 +281,23 @@ fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &s
     Ok(written)
 }
 
+/// A page read from a scan's spans: its pictures, and each span's picture and middle on the sheet
+/// (mm from the lower-left).
+struct Scanned {
+    page: u32,
+    pictures: Vec<PagePicture>,
+    named: Vec<(u32, [f64; 2])>,
+}
+
 /// Slack when asking whether a picture holds a row's box, millimetres on the sheet.
 const HOLDS_SLACK_MM: f64 = 0.5;
 
-/// Which of a page's pictures a scan row was read off, and the pixels to crop from it: the
-/// smallest picture whose place on the sheet holds the row's box (a detail pasted over a scan is
-/// the one on top), and the box grown by [`CROP_MARGIN_MM`] in that picture's pixels
-/// `[x0, y0, x1, y1]`. `area` is the row's box as page fractions from the top-left.
-fn crop_rect(pictures: &[PagePicture], area: [f64; 4]) -> Result<(usize, [f64; 4]), String> {
+/// Which of a page's pictures a scan row was read off, and the pixels to crop from it: the one
+/// its spans name (`named`: each span's picture and middle on the sheet), else the smallest
+/// picture whose place on the sheet holds the row's box (a detail pasted over a scan is the one
+/// on top); and the box grown by [`CROP_MARGIN_MM`] in that picture's pixels `[x0, y0, x1, y1]`.
+/// `area` is the row's box as page fractions from the top-left.
+fn crop_rect(pictures: &[PagePicture], area: [f64; 4], named: &[(u32, [f64; 2])]) -> Result<(usize, [f64; 4]), String> {
     let first = pictures.first().ok_or("the page has no picture")?;
     let (w, h) = (first.width_mm, first.height_mm);
     // The row's box in sheet mm from the lower-left.
@@ -294,7 +315,16 @@ fn crop_rect(pictures: &[PagePicture], area: [f64; 4]) -> Result<(usize, [f64; 4
             best = Some((k, size));
         }
     }
-    let (k, _) = best.ok_or("no picture on its page holds its box")?;
+    // The pictures the row's own spans name, when they agree on one.
+    let inside =
+        |p: [f64; 2]| p[0] >= bx0 - HOLDS_SLACK_MM && p[0] <= bx1 + HOLDS_SLACK_MM && p[1] >= by0 - HOLDS_SLACK_MM && p[1] <= by1 + HOLDS_SLACK_MM;
+    let mut names = named.iter().filter(|(_, at)| inside(*at)).map(|(n, _)| *n);
+    let own = names.next().filter(|n| names.all(|m| m == *n)).and_then(|n| pictures.iter().position(|p| p.picture == n));
+    let k = match (own, best) {
+        (Some(k), _) => k,
+        (None, Some((k, _))) => k,
+        (None, None) => return Err("no picture on its page holds its box".to_owned()),
+    };
     let m = pictures[k].to_sheet_mm;
     let det = m[0] * m[3] - m[1] * m[2];
     if !(det.abs() > 1e-12) {
@@ -339,20 +369,26 @@ mod tests {
     fn a_scan_row_is_cropped_from_the_picture_it_was_read_off() {
         let pictures = [picture(1, 400, 200, 0.5, [0.0, 100.0]), picture(2, 100, 50, 0.4, [120.0, 80.0])];
         // Detail: x 120..160 mm, y 60..80 mm up = 0.2..0.4 down as a page fraction.
-        let (k, rect) = crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35]).unwrap();
+        let (k, rect) = crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35], &[]).unwrap();
         assert_eq!(k, 1);
         // 130..150 mm grown by 3 mm, in the detail's 0.4 mm pixels from x 120 mm.
         assert!((rect[0] - 17.5).abs() < 1e-9 && (rect[2] - 82.5).abs() < 1e-9, "{rect:?}");
         assert!((rect[1] - 5.0).abs() < 1e-9 && (rect[3] - 45.0).abs() < 1e-9, "{rect:?}");
-        let (k, rect) = crop_rect(&pictures, [0.1, 0.6, 0.2, 0.7]).unwrap();
+        let (k, rect) = crop_rect(&pictures, [0.1, 0.6, 0.2, 0.7], &[]).unwrap();
         assert_eq!(k, 0);
         assert!((rect[0] - 34.0).abs() < 1e-9 && (rect[1] - 114.0).abs() < 1e-9, "{rect:?}");
         let small = [picture(1, 100, 50, 0.4, [120.0, 80.0])];
-        assert!(crop_rect(&small, [0.1, 0.6, 0.2, 0.7]).unwrap_err().contains("no picture"));
-        assert!(crop_rect(&[], [0.1, 0.6, 0.2, 0.7]).is_err());
+        assert!(crop_rect(&small, [0.1, 0.6, 0.2, 0.7], &[]).unwrap_err().contains("no picture"));
+        assert!(crop_rect(&[], [0.1, 0.6, 0.2, 0.7], &[]).is_err());
         let mut flat = picture(1, 400, 200, 0.5, [0.0, 100.0]);
         flat.to_sheet_mm = [0.5, 0.0, 0.5, 0.0, 0.0, 0.0];
-        assert!(crop_rect(&[flat], [0.1, 0.6, 0.2, 0.7]).is_err());
+        assert!(crop_rect(&[flat], [0.1, 0.6, 0.2, 0.7], &[]).is_err());
+        // A span read off the big scan where the detail also sits: the picture it names wins.
+        let (k, _) = crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35], &[(1, [140.0, 70.0])]).unwrap();
+        assert_eq!(k, 0);
+        // Spans that disagree, or name a picture the page lacks, fall back to the smallest.
+        assert_eq!(crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35], &[(1, [140.0, 70.0]), (2, [135.0, 70.0])]).unwrap().0, 1);
+        assert_eq!(crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35], &[(9, [140.0, 70.0])]).unwrap().0, 1);
     }
 
     #[test]

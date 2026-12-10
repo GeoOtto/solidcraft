@@ -19,6 +19,7 @@ fn span(text: &str, x: f64, y: f64, size: f64, angle: f64) -> TextSpan {
             [end[0] + 0.8 * size * nx, end[1] + 0.8 * size * ny],
             [x + 0.8 * size * nx, y + 0.8 * size * ny],
         ],
+        group: None,
     }
 }
 

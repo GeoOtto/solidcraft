@@ -101,6 +101,11 @@ pub struct TextSpan {
     pub length: f64,
     /// The span's box: baseline start below, baseline end below, end above, start above.
     pub corners: [[f64; 2]; 4],
+    /// The callout a scan's reader put this span in, when it said: spans with one number are
+    /// read as one callout and never joined with others. `None` on a text layer, where callouts
+    /// are found by nearness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
 }
 
 /// Read the text of every page of a PDF.
@@ -794,6 +799,7 @@ pub(crate) fn baseline_span(text: &str, start: [f64; 2], end: [f64; 2], dir: [f6
         size,
         length: length([end[0] - start[0], end[1] - start[1]]),
         corners: [corner(start, below), corner(end, below), corner(end, above), corner(start, above)],
+        group: None,
     })
 }
 

@@ -22,6 +22,13 @@ commands. So:
    box_px [[x0,y0],[x1,y1]], turned: 0|90, size_px}`. Each span is one run of text as printed. The
    assistant does not interpret it: no kinds, values or tolerances. The rule for the assistant is "write
    what is printed, symbols as Unicode (Ø ± ° ⌴ ⌵ ↧), one span per printed line piece".
+   Added after trial 8 (RCO scan, 2026-12-10): `turned` is 0/90/180/270 counter-clockwise *as the
+   picture is viewed*, so on a picture stored on its side upright text is 270. Each span also carries
+   `callout`, a number the assistant gives each callout it sees: spans with one number are read as one
+   callout and never joined with others. Handwritten notes beside printed sizes joined them by nearness
+   (Ø.5000 lost, a slot width read as a diameter, a depth buried in another row), so the assistant
+   numbers every callout, each handwritten note its own. That is grouping, not interpreting: the
+   values still come from the one parser. A span's named `picture` also picks its row's crop.
 3. **One parser.** `--scan-spans <file.json>` turns the spans into the text layer's `TextSpan`s in
    millimetres and runs the same `callouts()`, so grouping, stacked tolerances, title-block places,
    default tolerances, sheet lists and junk filters are the code the three CAD prints proved. Nothing is
