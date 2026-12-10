@@ -358,6 +358,8 @@ fn surface_groups_read_with_their_role_and_default_to_none() {
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
     assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
+}
+
 fn library_tool() -> solidcraft_cam_model::Tool {
     serde_json::from_value(serde_json::json!({
         "id": "lib-em-500", "number": 7, "length_offset": 7, "diameter_offset": 7, "kind": "flat_end_mill",
