@@ -255,6 +255,19 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
     s.operations.truncate(1);
     s.clear_settled_findings();
     assert!(s.findings.is_empty());
+    // A formula warning stays while its operation does, and goes with it.
+    let kept = solidcraft_cam_model::SetupFinding::FormulaNotUsed {
+        operation: s.operations[0].id.clone(),
+        field: "passes.stepdown".into(),
+        why: "x".into(),
+    };
+    s.findings = vec![
+        kept.clone(),
+        solidcraft_cam_model::SetupFinding::FormulaNotUsed { operation: "gone".into(), field: "passes.stepdown".into(), why: "x".into() },
+    ];
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![kept]);
+    s.findings.clear();
     // An axis read back from a picked face, a hair off, is not a turn.
     let mut nearly = before.clone();
     nearly.wcs.x_axis = [1.0, 1e-11, 0.0];

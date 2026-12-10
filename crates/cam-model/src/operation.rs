@@ -38,6 +38,12 @@ pub struct Operation {
     /// the source's; it still posts (George's go-through rule, 2026-12-08).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ImportedFrom>,
+    /// Formulas typed into length boxes, kept so the engine can work them out again when the
+    /// tool changes ([`crate::formula`]). The numbers above stay the ones everything reads.
+    /// Empty (older files, and boxes holding plain numbers): nothing is worked out again.
+    /// Decided 2026-12-09 (integrator, Verify Vera).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<crate::formula::Formula>,
 }
 
 /// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision

@@ -931,6 +931,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
+    // Formulas kept beside the numbers (`cam_model::formula`): the engine drops stale ones with a
+    // finding before this check, so one left here was sent on purpose and is refused by name.
+    solidcraft_cam_model::check_formulas(op)?;
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
         | OperationKind::Positional { strategy: Strategy::Locked(l), .. }

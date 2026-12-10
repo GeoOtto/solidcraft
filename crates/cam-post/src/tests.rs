@@ -1397,6 +1397,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
     }
 }
 

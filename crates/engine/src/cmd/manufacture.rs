@@ -983,6 +983,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     if let Some(tool) = tool {

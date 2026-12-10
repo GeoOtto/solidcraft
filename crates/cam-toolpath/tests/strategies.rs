@@ -1470,6 +1470,7 @@ fn op(strategy: Strategy) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
     }
 }
 

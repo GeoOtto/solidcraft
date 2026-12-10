@@ -172,6 +172,7 @@ impl Setup {
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
             crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
+            crate::SetupFinding::FormulaNotUsed { operation, .. } => ops.contains(operation),
             _ => true,
         });
     }
