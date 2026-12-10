@@ -168,7 +168,7 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
 #[test]
 fn a_post_whose_part_was_not_checked_is_written_with_why_in_red() {
     crate::i18n::install();
-    let why = "Face 1 is not fully checked: no part body to check against";
+    let why = "Face 1 is not checked against the part: no part body to check against";
     let o = posted(
         "s",
         &json!({"held": false, "program": "a.nc", "sheet": "a.sheet.json", "part_hits": [], "warnings": ["w"], "unchecked": [why], "alerts": [why]}),
@@ -194,7 +194,7 @@ fn a_stopped_post_says_nothing_was_written() {
 #[test]
 fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
     crate::i18n::install();
-    let why = "Face 1 is not fully checked: no part body to check against";
+    let why = "Face 1 is not checked against the part: no part body to check against";
     // An older answer without red lines: the reason is a note, in the warning tone.
     let o = simulated("s", &json!({"cycle_time": 60.0, "checked": true, "issues": [], "warnings": [], "unchecked": [why]}));
     assert_ne!(o.tone, Tone::Done);

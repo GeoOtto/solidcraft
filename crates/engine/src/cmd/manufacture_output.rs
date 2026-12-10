@@ -185,7 +185,14 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     let mut unchecked = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
+    // Not checked at all and checked only in part stay apart: under the go-through rule these
+    // lines are all that stands between the programmer and a gouge, so neither may soften.
     for (op, why) in check.unchecked {
+        if seen.insert((op.clone(), why.clone())) {
+            unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+        }
+    }
+    for (op, why) in check.partly {
         if seen.insert((op.clone(), why.clone())) {
             unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }

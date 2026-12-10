@@ -638,6 +638,55 @@ fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
     assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
 }
 
+/// A setup with a library fixture: its operations were checked against the part, so Simulate
+/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
+/// #439); with no part body at all it still says "not checked against the part".
+#[test]
+fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+    use solidcraft_doc::manufacture::model::{
+        FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, QuarterTurn,
+    };
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let def = FixtureDef {
+        id: "vise".into(),
+        name: "vise".into(),
+        kind: FixtureKind::Vise,
+        source: "test".into(),
+        model: ModelRef { path: "vise.step".into(), sha256: "00".repeat(32) },
+        parts: vec![FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::Base }],
+        slide: None,
+        jaw_sets: vec![],
+        seat: None,
+        mounts: vec![Frame::IDENTITY],
+        stations: vec![],
+        min_grip: None,
+        dovetail: None,
+        configs: vec![],
+        datums: vec![],
+    };
+    let config = FixtureConfig {
+        name: "as is".into(),
+        jaw_set: None,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+    };
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
+    assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(lines.iter().any(|w| w.contains("is not checked against the part: no part body")), "{r}");
+}
+
 #[test]
 fn a_part_check_that_cannot_run_is_said_and_the_program_is_written() {
     let (mut s, setup, _) = session_with_setup("OP20");
@@ -650,11 +699,11 @@ fn a_part_check_that_cannot_run_is_said_and_the_program_is_written() {
     let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     assert_eq!(posted["held"], json!(false), "{posted}");
     assert!(posted["part_hits"].as_array().unwrap().is_empty(), "{posted}");
-    assert!(posted["alerts"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not fully checked: ")), "{posted}");
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not checked against the part: ")), "{posted}");
     assert!(path.is_file(), "written all the same");
     // Simulate lists the same, in its own `unchecked`.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not fully checked: ")), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not checked against the part: ")), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -828,7 +877,7 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
     let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
     assert!(check.cancelled, "{check:?}");
-    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("stopped partway")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("stopped partway")), "{check:?}");
     // Post: stopped, nothing written.
     asks.set(0);
     let w = Watch { cancel: &cancel, progress: &|_| {} };
