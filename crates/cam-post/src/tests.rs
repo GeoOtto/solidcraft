@@ -2124,6 +2124,29 @@ fn a_stop_between_two_operations_of_one_tool_ends_the_first_and_starts_the_secon
     assert_eq!(text.matches("M06").count(), 1, "{text}");
 }
 
+/// Verify Vera on #484: after a stop, the next operation on the same tool starts the spindle
+/// again, so the tool change after it still stops the spindle before Z goes home.
+#[test]
+fn after_a_stop_and_a_cut_on_the_same_tool_the_next_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }), cut("Contour", "em"), cut("Spot", "drill")];
+    let text = run(&vf2(), &paths);
+    let after_stop: Vec<&str> = text.lines().skip_while(|l| *l != "M00").collect();
+    let joined = after_stop.join("\n");
+    assert_block(&joined, &["G01 X1. F10.", "M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+}
+
+/// Verify Vera on #484: typed lines may start the spindle, so the tool change after them writes M05.
+#[test]
+fn after_typed_lines_the_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec!["S500 M03".into()] };
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Spot", "drill")]);
+    let after: Vec<&str> = text.lines().skip_while(|l| *l != "S500 M03").collect();
+    let joined = after.join("\n");
+    assert_block(&joined, &["M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+}
+
 #[test]
 fn a_comment_between_two_operations_changes_nothing() {
     use solidcraft_cam_model::ManualAction;

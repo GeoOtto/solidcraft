@@ -1263,6 +1263,8 @@ impl<'a> Haas<'a> {
                 }
                 self.tool = None;
                 self.stopped = false;
+                // Typed lines may start the spindle: the next tool change writes M05.
+                self.spindle_off = false;
             }
         }
         // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
@@ -1385,6 +1387,7 @@ impl<'a> Haas<'a> {
                 xy.extend(self.xy_words(p));
                 xy.extend(spindle);
                 self.w.block(&xy);
+                self.spindle_off = false;
                 self.smoothing = None;
                 self.op_smoothing(tp, finishing);
                 self.w.block(&["G234".to_string(), h]);
@@ -1419,6 +1422,7 @@ impl<'a> Haas<'a> {
                 xy.extend(self.xy_words(p));
                 xy.extend(spindle);
                 self.w.block(&xy);
+                self.spindle_off = false;
                 self.smoothing = None;
                 self.op_smoothing(tp, finishing);
                 let mut z = vec!["G43".to_string(), h];
