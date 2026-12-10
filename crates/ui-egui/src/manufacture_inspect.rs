@@ -136,11 +136,15 @@ fn refresh(app: &mut SolveApp, card: &mut Card) {
     if card.read == now {
         return;
     }
+    // One read at a time: while one runs, a change waits for it, then the next read starts on
+    // the model as it is then. Reads never stack up on a big part edited quickly.
+    if card.job.is_some() {
+        return;
+    }
     card.read = now;
     let params = card.setup.as_ref().map_or_else(|| json!({}), |s| json!({ "setup": s }));
     card.lit = None;
-    // On a copy of the design beside the window; a read still running for an older model is
-    // dropped (its answer goes nowhere).
+    // On a copy of the design beside the window.
     #[cfg(not(target_arch = "wasm32"))]
     {
         let copy = app.session.scratch();
@@ -236,8 +240,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The card; `false` once it is closed.
 fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
-    refresh(app, card);
+    // The answer in first, so a change made while it ran starts its read this frame.
     poll(card, false);
+    refresh(app, card);
     let measuring = card.job.is_some();
     if measuring {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
