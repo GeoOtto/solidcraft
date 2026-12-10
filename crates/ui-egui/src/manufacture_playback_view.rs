@@ -158,6 +158,21 @@ fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option
     st.marks.as_ref().filter(|m| m.setup == setup).map(|m| m.list.as_slice())
 }
 
+/// Where the playback is, in words, for tests: closed, reading, playing, failed.
+#[cfg(test)]
+pub(crate) fn phase(ctx: &egui::Context) -> String {
+    state(ctx).lock().map_or_else(
+        |_| "lock".into(),
+        |st| match (st.on, st.building.is_some(), st.player.is_some(), &st.failed) {
+            (false, ..) => "closed".into(),
+            (_, _, _, Some(why)) => format!("failed: {why}"),
+            (_, _, true, _) => "playing".into(),
+            (_, true, ..) => "reading".into(),
+            _ => "getting ready with nothing running".into(),
+        },
+    )
+}
+
 /// Opens the playback of `setup` and starts reading it.
 fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     close(st);
