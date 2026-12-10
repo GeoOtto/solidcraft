@@ -694,7 +694,7 @@ fn bore_and_trace_leave_out_a_pick_they_cannot_read_and_cut_the_rest() {
     let (g, used, left) = read(json!({"strategy": "bore", "holes": [hole, floor], "passes": passes(20.0, 10.0)}));
     assert_eq!(g.bores.len(), 1);
     assert_eq!(used, ["Part"]);
-    assert_eq!(picks_left(&left), [floor.clone()]);
+    assert_eq!(picks_left(&left), std::slice::from_ref(&floor));
     let (g, _, left) = read(json!({"strategy": "trace", "curves": [front, up], "passes": passes(0.0, -1.0)}));
     assert_eq!(g.paths.len(), 1);
     assert_eq!(picks_left(&left), [up]);

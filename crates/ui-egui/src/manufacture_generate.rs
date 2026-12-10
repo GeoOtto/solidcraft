@@ -387,7 +387,7 @@ mod tests {
         // Generate never refuses (George, 2026-12-08): the operation is answered with an empty
         // toolpath whose finding says why.
         let answer = answer.expect("answered");
-        assert_eq!(answer["generated"][0]["findings"][0]["kind"], json!("not_generated"), "{answer}");
+        assert_eq!(answer["generated"][0]["findings"][0]["kind"], json!("not_made"), "{answer}");
         assert!(stopped.is_empty());
         // Taken up: nothing left being generated, so no progress line or Stop.
         assert!(job.is_none());
