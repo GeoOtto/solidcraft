@@ -1107,11 +1107,33 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.tool.as_str(), back.geometry.clone()), (StrategyChoice::Probe, "probe6", form.geometry.clone()));
-    back.probe_kind = 7; // bore
+    back.probe_kind = 8; // bore
     back.overtravel = "0.3".into();
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "bore");
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
+    assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
+
+    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
+    back.probe_update = 1;
+    assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
+    back.probe_update_tool = "em10".into();
+    back.probe_null_band = "0.001".into();
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
+    assert_eq!(params["kind"]["update"]["tool"], "em10");
+    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
+    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    back.probe_kind = 1;
+    let (_, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["probe"], "corner_external");
+    assert!(params["kind"].get("update").is_none());
+    back.probe_kind = 14;
+    assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
     // Leaving probing drops the probe: the tool row then takes the first cutter.
     let probe_tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "probe6").cloned().unwrap();
@@ -1167,7 +1189,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "spot".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "SP .5 Drill", "the description's code before the bracket");
+    assert_eq!(form.name, "SP .5 Drill", "from the tool itself, never its description");
     form.tool = "m16".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
     form.name_by_default(&app.session.doc, &p);
@@ -1182,12 +1204,50 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.name_by_default(&app.session.doc, &p);
     assert_eq!(form.name, "SPOT ALL HOLES");
 
-    // An operation being edited keeps its saved name.
+    // An operation being edited follows its tool and type too while its name is the form's
+    // (George, 2026-12-08), without counting itself as taken.
     let op = p["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string();
     let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "EM .5 R.03 Face", "opened as saved");
     edit.tool = "ball".into();
     edit.name_by_default(&app.session.doc, &p);
-    assert_eq!(edit.name, "EM .5 R.03 Face");
+    assert_eq!(edit.name, "BM .25 Face");
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    run(&mut app, "cam.operation.update", params);
+    p = program(&mut app);
+
+    // A name typed over is kept through an edit.
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.name = "TOP FACE".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    run(&mut app, "cam.operation.update", params);
+    p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    edit.tool = "bull".into();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "TOP FACE");
+
+    // The tool list names the tool once, from the tool: number, kind and size.
+    let ball: solidcraft_engine::doc::manufacture::model::Tool =
+        serde_json::from_value(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "ball").cloned().unwrap()).unwrap();
+    assert_eq!(super::tool_label(&app.session.doc, &ball), format!("T{} BM .25", ball.number));
+
+    // In a millimetre design an inch tool keeps its inch size, and a name an older form made
+    // with the size in mm is the form's and is made again.
+    run(&mut app, "document.units", json!({"units": "mm"}));
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("b16th", "ball_end_mill", "BM.0625 (2FL)", 1.5875, 0.79375)]}));
+    p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    form.tool = "b16th".into();
+    form.name = "BM 1.5875 3D Adaptive".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let made = run(&mut app, "cam.operation.create", params);
+    p = program(&mut app);
+    let old = made["operation"].as_str().unwrap().to_string();
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &old).unwrap();
+    edit.name_by_default(&app.session.doc, &p);
+    assert_eq!(edit.name, "BM .0625 3D Adaptive");
 }
 
 #[test]
@@ -1531,4 +1591,108 @@ fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     measure(&mut app, &mut form);
     assert_eq!(form.bottom, "0 in", "the part's bottom at Z0 of this job");
     assert_eq!(form.top, crate::length_input::shown(&app.session.doc, 21.0), "the stock's top");
+}
+
+/// Generate while the form is open (George, 2026-12-09): the form gives its unsaved operation,
+/// nothing written; an edited operation keeps its id, so OK reuses what was made.
+#[test]
+fn the_form_gives_its_unsaved_operation_for_a_live_toolpath() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let before = app.session.doc_revision();
+    let (s, op) = form.draft(&app.session.doc, &p).expect("a new face reads");
+    assert_eq!(app.session.doc_revision(), before, "drafting writes nothing");
+    assert_eq!((s.as_str(), op.id.as_str(), op.tool.as_str()), (setup.as_str(), "draft", form.tool.as_str()));
+    form.cutting_feed = "nonsense".into();
+    assert!(form.draft(&app.session.doc, &p).is_none(), "a value that doesn't read gives no draft");
+    form.cutting_feed = "500".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let id = run(&mut app, "cam.operation.create", params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &id).unwrap();
+    edit.cutting_feed = "250".into();
+    let (_, op) = edit.draft(&app.session.doc, &p).unwrap();
+    assert_eq!(op.id, id);
+    assert!((op.cutting_feed - 250.0).abs() < 1e-9, "{}", op.cutting_feed);
+}
+
+/// Every 3D finishing stepover shows the cusp height it leaves, and typing a height sets the
+/// stepover that leaves it (George, 2026-12-09). A flat end leaves none.
+#[test]
+fn a_cusp_height_follows_the_stepover_and_typing_one_sets_it() {
+    use crate::length_input;
+    use solidcraft_engine::doc::expr::Kind;
+    let (app, _) = job();
+    let doc = &app.session.doc;
+    let ctx = egui::Context::default();
+    let mm = |text: &str| length_input::eval(doc, text, Kind::Length).unwrap_or(f64::NAN);
+    let ball = Some(3.175);
+    let frame = |rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cusp_row(doc, ui, rho, spacing, cusp, typed, Cusp::Floors));
+        out.textures_delta.clear();
+    };
+    let (mut spacing, mut cusp, mut typed) = (length_input::shown(doc, 1.0), String::new(), false);
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::height(3.175, 1.0).unwrap_or_default();
+    assert!((mm(&cusp) - want).abs() < 1e-6, "{cusp} for a 1 mm stepover");
+
+    cusp = length_input::shown(doc, 0.01);
+    typed = true;
+    frame(ball, &mut spacing, &mut cusp, &mut typed);
+    let want = solidcraft_cam_library::cusp::spacing(3.175, 0.01).unwrap_or_default();
+    assert!((mm(&spacing) - want).abs() < 1e-6, "{spacing} for a 0.01 mm cusp");
+    assert!(typed, "the typed height keeps leading");
+
+    frame(None, &mut spacing, &mut cusp, &mut typed);
+    assert!(!typed, "a flat end has no cusp to lead with");
+    assert!((mm(&spacing) - want).abs() < 1e-6, "a flat end leaves the stepover as it was");
+}
+
+/// A typed value may use the operation's tool's sizes (George, 2026-12-09: "I use the parameter
+/// flute length a lot when programming"). Bare numbers beside them are in the design's unit.
+#[test]
+fn a_typed_value_can_use_the_tools_flute_length_and_diameter() {
+    use solidcraft_engine::doc::expr::Kind;
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let doc = &app.session.doc;
+    let tool = doc.manufacture.tool("em10");
+    let read = |text: &str| eval_with_tool(doc, tool, text, Kind::Length).unwrap_or(f64::NAN);
+    assert!((read("-flute") + 22.0).abs() < 1e-9, "flute is the 22 mm flute length");
+    assert!((read("-flute + .02") - (-22.0 + 0.02 * 25.4)).abs() < 1e-9, ".02 beside a tool word is inches");
+    assert!((read("dia * 0.4") - 4.0).abs() < 1e-9, "40% of the 10 mm diameter");
+    assert!((read("-tool_fluteLength") + 22.0).abs() < 1e-9);
+    assert!((read("0.5") - 12.7).abs() < 1e-9, "a plain number reads as before");
+    assert!(eval_with_tool(doc, None, "-flute", Kind::Length).is_err(), "no tool, no flute");
+}
+
+/// "Pick on the model" under a height: one click sets it, exact, and the toolpaths are hidden
+/// while the form waits for the click (George, 2026-12-09).
+#[test]
+fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let mm = |doc: &solidcraft_engine::doc::Document, text: &str| {
+        crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap_or(f64::NAN)
+    };
+
+    form.pick_into = PickInto::Height(HeightPick::Top);
+    app.session.selection = vec![top(&app)];
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.pick_into, PickInto::Geometry, "one click, then back to the geometry");
+    assert!(form.geometry.is_empty(), "a height click picks no geometry");
+
+    form.pick_into = PickInto::Height(HeightPick::Bottom);
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let doc = &app.session.doc;
+    assert!((mm(doc, &form.top) - mm(doc, &form.bottom) - 20.0).abs() < 1e-6, "{} to {}: the 20 mm block", form.top, form.bottom);
+
+    let ctx = egui::Context::default();
+    assert!(crate::manufacture_toolpath_view::drawn(&ctx));
+    crate::manufacture_toolpath_view::hide_while_picking(&ctx);
+    assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
+    assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
 }

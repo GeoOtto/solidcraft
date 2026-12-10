@@ -53,6 +53,29 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
 }
 
+/// Whether the toolpaths are drawn (and take clicks) this frame: shown, and no form waiting
+/// for a click on the model.
+pub(crate) fn drawn(ctx: &egui::Context) -> bool {
+    shown(ctx) && !picking_on_model(ctx)
+}
+
+fn picking_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.picking")
+}
+
+/// Hide every toolpath while an operation form waits for a click on the model (a height, George
+/// 2026-12-09), so the paths neither hide the part nor take the click. Called each frame the
+/// pick waits; the toolpaths come back on their own the frame after it stops, and the
+/// Manufacture window's own show/hide choice is left as it was.
+pub(crate) fn hide_while_picking(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(picking_id(), frame));
+}
+
+fn picking_on_model(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
+}
+
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
 /// box, on that design's window (off when the window is closed or on another design).
 pub(crate) fn feed_colours(app: &SolveApp) -> bool {
@@ -168,7 +191,7 @@ fn faded(c: Color32) -> Color32 {
 
 /// Draws the current toolpaths of the open design.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if !shown(painter.ctx()) {
+    if !drawn(painter.ctx()) {
         return;
     }
     let toolpaths = shown_toolpaths(&app.session);
@@ -333,8 +356,11 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 /// the line was clicked (pick the operation then: its warnings are listed under the tree).
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
-        let r =
-            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+        let r = crate::ui_kit::text(
+            ui,
+            &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)),
+            crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")),
+        );
         return r.interact(egui::Sense::click()).clicked();
     }
     let found = findings_count(app, operation);
