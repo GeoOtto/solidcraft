@@ -56,6 +56,8 @@ const MAX_FACES: usize = 100_000;
 const MAX_LEVELS: usize = 400;
 /// Two directions are one when their cosine is this close to one either way.
 const PARALLEL: f64 = 1.0 - 1e-9;
+/// The kinds of size that say where a hole is.
+const POSITIONS: [&str; 3] = ["hole_to_face", "hole_spacing", "bolt_circle"];
 /// The most holes whose positions are measured.
 const MAX_POSITION_HOLES: usize = 300;
 /// The most hole position sizes kept.
@@ -359,8 +361,27 @@ fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 
             }
         }
     }
-    let mut made = found.len();
-    sizes.extend(found.into_values());
+    // Keys round to POSITION_KEY_MM: two sizes of one kind either side of a rounding boundary are one.
+    let mut merged: Vec<Size> = Vec::new();
+    for size in found.into_values() {
+        match merged.last_mut() {
+            Some(m) if m.what == size.what && (size.size - m.size).abs() <= POSITION_KEY_MM => {
+                for p in size.at {
+                    if m.at.len() < 16 && !m.at.iter().any(|q| length(minus(p, *q)) <= SAME_MM) {
+                        m.at.push(p);
+                    }
+                }
+                for f in size.faces {
+                    if m.faces.len() < 8 && !m.faces.contains(&f) {
+                        m.faces.push(f);
+                    }
+                }
+            }
+            _ => merged.push(size),
+        }
+    }
+    let mut made = merged.len();
+    sizes.extend(merged);
     // Bolt circles: two or more holes the same distance from one round face's axis.
     let mut lines: Vec<&([f64; 3], [f64; 3], FaceRef)> = Vec::new();
     for a in axes {
@@ -369,16 +390,26 @@ fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 
         }
     }
     for (origin, axis, face) in lines {
-        let mut circles: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
-        for h in holes.iter().filter(|h| cosine(h.axis, *axis).abs() >= PARALLEL) {
-            let r = off_line(h.at, *origin, *axis);
-            if r > SAME_MM {
-                circles.entry((r / POSITION_KEY_MM).round() as i64).or_default().push(h.at);
+        // Radii low to high, grouped while each is within SAME_MM of the one before.
+        let mut radii: Vec<(f64, [f64; 3])> = holes
+            .iter()
+            .filter(|h| cosine(h.axis, *axis).abs() >= PARALLEL)
+            .map(|h| (off_line(h.at, *origin, *axis), h.at))
+            .filter(|(r, _)| *r > SAME_MM)
+            .collect();
+        radii.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut circles: Vec<(f64, Vec<[f64; 3]>)> = Vec::new();
+        let mut last = f64::NEG_INFINITY;
+        for (r, at) in radii {
+            match circles.last_mut() {
+                Some(c) if r - last <= SAME_MM => c.1.push(at),
+                _ => circles.push((r, vec![at])),
             }
+            last = r;
         }
-        for (key, at) in circles {
+        for (r, at) in circles {
             if at.len() >= 2 && sizes.len() < MAX_POSITION_SIZES {
-                let size = 2.0 * key as f64 * POSITION_KEY_MM;
+                let size = 2.0 * r;
                 sizes.push(Size {
                     what: "bolt_circle",
                     size,
@@ -621,6 +652,12 @@ fn match_one(
         && within.first().is_some_and(|c| matches!(c.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink"))
     {
         row.notes.push("matched a round size; the print's diameter sign may be drawn as lines".to_owned());
+    }
+    // A size won, but a hole position is also within the limits: say so, the person checking picks.
+    if row.status == "matched"
+        && let Some(other) = found.iter().find(|(r, c)| c.within && Some(*r) != best_rank && POSITIONS.contains(&c.what.as_str()))
+    {
+        row.notes.push(format!("also a hole position ({}) within the limits", other.1.what));
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
     row
