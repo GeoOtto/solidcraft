@@ -28,17 +28,21 @@ fn mill(diameter: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -56,6 +60,9 @@ fn passes() -> Passes {
         ramp_angle: None,
         lead_radius: 0.0,
         helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
     }
 }
 
@@ -201,7 +208,7 @@ fn round_a_boss_the_tool_goes_down_clear_of_the_stock_and_says_it_assumes_it_cut
             assert!((b.feed - FEEDS.plunge).abs() < 1e-9, "{b:?}");
         }
     }
-    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Other));
+    assert!(matches!(findings.as_slice(), [f] if matches!(f.kind, FindingKind::Note { .. })));
 }
 
 #[test]

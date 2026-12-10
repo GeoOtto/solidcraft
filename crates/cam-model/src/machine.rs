@@ -60,6 +60,10 @@ pub struct Machine {
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
     #[serde(default)]
     pub proshop_resources: Vec<String>,
+    /// The file name (without `.json`) of this machine's tool library in the shop's shared tool
+    /// library folder, for example `_VF2ss` or `500`. `None`: no library is checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_library: Option<String>,
 }
 
 /// What a file holds; read into [`Machine`] by assigning old string bodies to the axes that named
@@ -88,6 +92,8 @@ struct MachineWire {
     #[serde(default)]
     proshop_resources: Vec<String>,
     #[serde(default)]
+    tool_library: Option<String>,
+    #[serde(default)]
     post_defaults: crate::PostOptions,
     #[serde(default)]
     home_centre: Option<Vec3>,
@@ -112,6 +118,7 @@ impl From<MachineWire> for Machine {
             spindle_gauge: w.spindle_gauge,
             pivot_measured: w.pivot_measured,
             proshop_resources: w.proshop_resources,
+            tool_library: w.tool_library,
             post_defaults: w.post_defaults,
             home_centre: w.home_centre,
         };
