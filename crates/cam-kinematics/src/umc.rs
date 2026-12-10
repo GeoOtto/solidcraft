@@ -59,7 +59,8 @@ fn linear(address: char, direction: Vec3, travel_mm: f64) -> Axis {
 
 /// A Haas UMC with the given travels (inches), its MRZP Settings 255-257 (inches), and rapid
 /// and cutting feeds (inches per minute).
-fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, rapid_ipm: f64, max_feed_ipm: f64) -> Machine {
+#[allow(clippy::too_many_arguments)]
+fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, platter_mm: f64, rapid_ipm: f64, max_feed_ipm: f64) -> Machine {
     let [x, y, z] = travel_in.map(|t| t * INCH);
     let pivot = mrzp_in.map(|v| v * INCH);
     let machine = Machine {
@@ -96,7 +97,8 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, ra
         tool_change_position: None,
         tcpc: true,
         dynamic_work_offset: true,
-        models: Vec::new(),
+        // Nominal bodies for the machine check (see `bodies`): the head, the platter and cradle.
+        models: crate::bodies::haas_head().into_iter().chain(crate::bodies::umc_table(pivot, platter_mm, travel_in[2])).collect(),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
@@ -112,7 +114,7 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, ra
 /// pivot from the shop's machine's Settings 255-257 (see the module notes).
 #[must_use]
 pub fn umc_750() -> Machine {
-    umc("haas-umc-750", "Haas UMC-750", [30.0, 20.0, 20.0], [-35.0, 120.0], [-12.8579, -10.0501, -18.6935], 900.0, 650.0)
+    umc("haas-umc-750", "Haas UMC-750", [30.0, 20.0, 20.0], [-35.0, 120.0], [-12.8579, -10.0501, -18.6935], 500.0, 900.0, 650.0)
 }
 
 /// The Haas UMC-500 (2020): 24 x 16 x 16 in travel, B -30 (the shop's machine) to +120 (Haas's
@@ -122,7 +124,7 @@ pub fn umc_750() -> Machine {
 /// machine's Settings 255-257 (see the module notes).
 #[must_use]
 pub fn umc_500() -> Machine {
-    umc("haas-umc-500", "Haas UMC-500", [24.0, 16.0, 16.0], [-30.0, 120.0], [-10.3516, -8.0030, -17.0252], 900.0, 650.0)
+    umc("haas-umc-500", "Haas UMC-500", [24.0, 16.0, 16.0], [-30.0, 120.0], [-10.3516, -8.0030, -17.0252], 400.0, 900.0, 650.0)
 }
 
 /// True while `machine` has a rotary axis (head or table) whose pivot is nominal, not its measured

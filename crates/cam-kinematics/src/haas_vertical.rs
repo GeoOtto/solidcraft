@@ -51,7 +51,10 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
         tool_change_position: None,
         tcpc: false,
         dynamic_work_offset: false,
-        models: Vec::new(),
+        // Nominal head bodies for the machine check (see `bodies`). No table body: Haas's
+        // spindle-nose-to-table figures are not on file yet, and the vise or fixture on it is
+        // checked as the job's own body.
+        models: crate::bodies::haas_head(),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         // Nothing to measure: no rotary pivot.
