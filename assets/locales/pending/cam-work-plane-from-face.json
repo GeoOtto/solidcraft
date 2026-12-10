@@ -1,0 +1,90 @@
+{
+  "en": {
+    "cmd.cam.work_plane.from_face": "Work Plane from Face",
+    "ui.cam_op_tool_axis": "Tool axis",
+    "ui.cam_op_tool_axis_down": "Straight down (no tilt)",
+    "ui.cam_op_tool_axis_tilted": "Tilted to a face (3+2)",
+    "ui.cam_op_tool_axis_angles": "Tilted (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "Tilt to Selected Face",
+    "ui.cam_op_no_tilt": "No Tilt",
+    "ui.cam_op_tilt_need_face": "Select one flat face of the part: the tool tilts square to it.",
+    "ui.cam_op_tilt_flat": "That face already faces straight up: no tilt is needed."
+  },
+  "ar": {
+    "cmd.cam.work_plane.from_face": "مستوى العمل من وجه",
+    "ui.cam_op_tool_axis": "محور الأداة",
+    "ui.cam_op_tool_axis_down": "عمودي للأسفل (بلا إمالة)",
+    "ui.cam_op_tool_axis_tilted": "مائل نحو وجه (3+2)",
+    "ui.cam_op_tool_axis_angles": "مائل (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "إمالة نحو الوجه المحدد",
+    "ui.cam_op_no_tilt": "بلا إمالة",
+    "ui.cam_op_tilt_need_face": "حدد وجهًا مستويًا واحدًا من القطعة: تميل الأداة عموديًا عليه.",
+    "ui.cam_op_tilt_flat": "هذا الوجه متجه للأعلى بالفعل: لا حاجة للإمالة."
+  },
+  "de": {
+    "cmd.cam.work_plane.from_face": "Arbeitsebene aus Fläche",
+    "ui.cam_op_tool_axis": "Werkzeugachse",
+    "ui.cam_op_tool_axis_down": "Senkrecht nach unten (nicht geneigt)",
+    "ui.cam_op_tool_axis_tilted": "Zu einer Fläche geneigt (3+2)",
+    "ui.cam_op_tool_axis_angles": "Geneigt (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "Zur gewählten Fläche neigen",
+    "ui.cam_op_no_tilt": "Nicht neigen",
+    "ui.cam_op_tilt_need_face": "Eine ebene Fläche des Teils wählen: das Werkzeug steht senkrecht dazu.",
+    "ui.cam_op_tilt_flat": "Diese Fläche zeigt schon nach oben: keine Neigung nötig."
+  },
+  "he": {
+    "cmd.cam.work_plane.from_face": "מישור עבודה מפאה",
+    "ui.cam_op_tool_axis": "ציר הכלי",
+    "ui.cam_op_tool_axis_down": "ישר למטה (ללא הטיה)",
+    "ui.cam_op_tool_axis_tilted": "מוטה אל פאה (3+2)",
+    "ui.cam_op_tool_axis_angles": "מוטה (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "הטיה אל הפאה הנבחרת",
+    "ui.cam_op_no_tilt": "ללא הטיה",
+    "ui.cam_op_tilt_need_face": "בחרו פאה שטוחה אחת של החלק: הכלי ייטה בניצב אליה.",
+    "ui.cam_op_tilt_flat": "הפאה הזו כבר פונה ישר למעלה: אין צורך בהטיה."
+  },
+  "ja": {
+    "cmd.cam.work_plane.from_face": "面から作業平面",
+    "ui.cam_op_tool_axis": "工具軸",
+    "ui.cam_op_tool_axis_down": "真下（傾けない）",
+    "ui.cam_op_tool_axis_tilted": "面に合わせて傾斜（3+2）",
+    "ui.cam_op_tool_axis_angles": "傾斜（3+2）: {angles}",
+    "ui.cam_op_tilt_to_face": "選択した面に傾ける",
+    "ui.cam_op_no_tilt": "傾けない",
+    "ui.cam_op_tilt_need_face": "部品の平らな面を1つ選択してください。工具はその面に垂直になります。",
+    "ui.cam_op_tilt_flat": "その面はすでに真上を向いています。傾ける必要はありません。"
+  },
+  "ko": {
+    "cmd.cam.work_plane.from_face": "면에서 작업 평면",
+    "ui.cam_op_tool_axis": "공구 축",
+    "ui.cam_op_tool_axis_down": "수직 아래 (기울이지 않음)",
+    "ui.cam_op_tool_axis_tilted": "면에 맞춰 기울임 (3+2)",
+    "ui.cam_op_tool_axis_angles": "기울임 (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "선택한 면으로 기울이기",
+    "ui.cam_op_no_tilt": "기울이지 않음",
+    "ui.cam_op_tilt_need_face": "부품의 평평한 면 하나를 선택하세요. 공구가 그 면에 수직이 됩니다.",
+    "ui.cam_op_tilt_flat": "그 면은 이미 위를 향하고 있어 기울일 필요가 없습니다."
+  },
+  "vi": {
+    "cmd.cam.work_plane.from_face": "Mặt phẳng gia công từ mặt",
+    "ui.cam_op_tool_axis": "Trục dao",
+    "ui.cam_op_tool_axis_down": "Thẳng xuống (không nghiêng)",
+    "ui.cam_op_tool_axis_tilted": "Nghiêng theo một mặt (3+2)",
+    "ui.cam_op_tool_axis_angles": "Nghiêng (3+2): {angles}",
+    "ui.cam_op_tilt_to_face": "Nghiêng theo mặt đã chọn",
+    "ui.cam_op_no_tilt": "Không nghiêng",
+    "ui.cam_op_tilt_need_face": "Chọn một mặt phẳng của chi tiết: dao sẽ vuông góc với mặt đó.",
+    "ui.cam_op_tilt_flat": "Mặt đó đã hướng thẳng lên: không cần nghiêng."
+  },
+  "zh": {
+    "cmd.cam.work_plane.from_face": "由面定义工作平面",
+    "ui.cam_op_tool_axis": "刀具轴",
+    "ui.cam_op_tool_axis_down": "竖直向下（不倾斜）",
+    "ui.cam_op_tool_axis_tilted": "倾斜到某个面（3+2）",
+    "ui.cam_op_tool_axis_angles": "倾斜（3+2）：{angles}",
+    "ui.cam_op_tilt_to_face": "倾斜到所选面",
+    "ui.cam_op_no_tilt": "不倾斜",
+    "ui.cam_op_tilt_need_face": "请选择零件上的一个平面：刀具将垂直于该面。",
+    "ui.cam_op_tilt_flat": "该面已经朝正上方：无需倾斜。"
+  }
+}

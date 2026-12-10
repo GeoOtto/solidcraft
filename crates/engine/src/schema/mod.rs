@@ -137,6 +137,7 @@ pub mod manufacture_templates;
 pub mod manufacture_toolpath;
 pub mod manufacture_toolpath_edit;
 pub mod manufacture_tools;
+pub mod manufacture_work_plane;
 pub mod mass_properties;
 pub mod material_properties;
 pub mod materials;

@@ -156,8 +156,12 @@ pub struct OperationForm {
     /// The operation's kind when it has no form here (a 3D or multi-axis strategy): kept as it
     /// is, and only the name, tool, speeds and feeds are edited.
     pub kept_kind: Option<OperationKind>,
-    /// A 3+2 operation's work plane, kept around the strategy the form edits.
+    /// A 3+2 operation's work plane, kept around the strategy the form edits; set from a picked
+    /// face by Tilt to Selected Face (`cam.work_plane.from_face`).
     pub work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    /// The machine's rotary angles for `work_plane` in words ("B 90°, C 0°"), once the form has
+    /// asked; `None` for a tilt read from a saved operation.
+    pub tilt_words: Option<String>,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -264,6 +268,7 @@ impl OperationForm {
             editing: None,
             kept_kind: None,
             work_plane: None,
+            tilt_words: None,
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -826,6 +831,13 @@ pub(crate) fn show(
     match press {
         Press::None => {}
         Press::UseSelection => use_selection(app, form),
+        Press::TiltToFace => tilt_to_face(app, form),
+        Press::NoTilt => {
+            form.work_plane = None;
+            form.tilt_words = None;
+            form.note = None;
+            measure(app, form);
+        }
         Press::Clear => form.geometry.clear(),
         Press::Show => {
             if let Ok(st) = app.session.world_state() {
@@ -855,6 +867,51 @@ pub(crate) fn show(
     open
 }
 
+/// Tilt the operation square to the one flat face selected (3+2): its work plane from
+/// `cam.work_plane.from_face`, with the angles the setup's machine turns to. A face that already
+/// faces up leaves the operation untilted; one the machine can't reach is said, and nothing changes.
+pub(crate) fn tilt_to_face(app: &mut SolveApp, form: &mut OperationForm) {
+    let Ok(st) = app.session.world_state() else { return };
+    let picked = refs_from_selection(&st, &app.session.selection, Geometry::Floors);
+    let [face] = picked.refs.as_slice() else {
+        form.note = Some(tr!("ui.cam_op_tilt_need_face").to_string());
+        return;
+    };
+    let answer = match app.run("cam.work_plane.from_face", json!({"setup": form.setup, "face": face})) {
+        Ok(a) => a,
+        Err(e) => {
+            form.note = Some(e);
+            return;
+        }
+    };
+    if answer["reachable"] == json!(false) {
+        form.note = Some(answer["why"].as_str().unwrap_or_default().to_string());
+        return;
+    }
+    let vec3 = |key: &str| -> Option<[f64; 3]> {
+        let a = answer[key].as_array()?;
+        Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+    };
+    form.note = None;
+    if answer["flat"] == json!(true) {
+        form.work_plane = None;
+        form.tilt_words = None;
+        form.note = Some(tr!("ui.cam_op_tilt_flat").to_string());
+    } else if let (Some(origin), Some(x), Some(z)) = (vec3("origin"), vec3("x_axis"), vec3("z_axis")) {
+        form.work_plane = Some((origin, x, z));
+        let words: Vec<String> = answer["rotaries"]
+            .as_array()
+            .map(|r| {
+                r.iter()
+                    .filter_map(|a| Some(format!("{} {}°", a["address"].as_str()?, trim_number((a["degrees"].as_f64()? * 1000.0).round() / 1000.0))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        form.tilt_words = (!words.is_empty()).then(|| words.join(", "));
+    }
+    measure(app, form);
+}
+
 /// Take the shared selection into the form's geometry, then its heights from the geometry.
 pub(crate) fn use_selection(app: &mut SolveApp, form: &mut OperationForm) {
     let Ok(st) = app.session.world_state() else { return };
@@ -882,7 +939,12 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     if !wants || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
-    if let Ok(answer) = app.run("cam.geometry.measure", json!({"setup": form.setup, "refs": form.geometry})) {
+    let mut params = json!({"setup": form.setup, "refs": form.geometry});
+    // A 3+2 operation's heights are along its own tool axis.
+    if let Some((origin, x_axis, z_axis)) = form.work_plane {
+        params["work_plane"] = json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis});
+    }
+    if let Ok(answer) = app.run("cam.geometry.measure", params) {
         form.take_heights(&app.session.doc, &answer);
     }
 }
@@ -890,6 +952,8 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
 enum Press {
     None,
     UseSelection,
+    TiltToFace,
+    NoTilt,
     Clear,
     Show,
     Tool(String),
@@ -951,6 +1015,25 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     if form.kept_kind.is_some() {
         return press;
+    }
+
+    // Tool axis: straight down, or tilted square to a face (3+2).
+    let axis = match (&form.work_plane, &form.tilt_words) {
+        (None, _) => tr!("ui.cam_op_tool_axis_down").to_string(),
+        (Some(_), Some(words)) => tr!("ui.cam_op_tool_axis_angles", angles = words).to_string(),
+        (Some(_), None) => tr!("ui.cam_op_tool_axis_tilted").to_string(),
+    };
+    ui_kit::value_row(ui, tr!("ui.cam_op_tool_axis"), &axis);
+    if ui_kit::action_row(ui, "cam_op_tilt_to_face", tr!("ui.cam_op_tilt_to_face")) {
+        press = Press::TiltToFace;
+    }
+    if form.work_plane.is_some() && ui_kit::action_row(ui, "cam_op_no_tilt", tr!("ui.cam_op_no_tilt")) {
+        press = Press::NoTilt;
+    }
+    if form.strategy.geometry() == Geometry::None
+        && let Some(note) = &form.note
+    {
+        ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
     }
 
     // Geometry.

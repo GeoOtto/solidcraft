@@ -366,3 +366,47 @@ fn editing_keeps_what_the_form_does_not_show() {
     let fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     assert_eq!(fresh.command(&app.session.doc).unwrap().1["kind"]["passes"]["helix_diameter"], Value::Null);
 }
+
+#[test]
+fn tilt_to_selected_face_takes_its_plane_and_says_the_umcs_angles() {
+    let (mut app, setup) = job();
+    run(&mut app, "cam.machine.add", json!({"machine": "haas-umc-750"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "machine": "haas-umc-750"}));
+    let p = program(&mut app);
+    let face = |app: &SolveApp, n: [f64; 3]| {
+        faces(app)
+            .into_iter()
+            .find(|(_, f)| matches!(f, Some(FaceSurface::Plane { normal, .. }) if {
+                let v = normal.vec();
+                (v.x - n[0]).abs() < 1e-9 && (v.y - n[1]).abs() < 1e-9 && (v.z - n[2]).abs() < 1e-9
+            }))
+            .map(|(s, _)| s)
+            .unwrap()
+    };
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    // Nothing selected: said, nothing changes.
+    app.session.selection.clear();
+    tilt_to_face(&mut app, &mut form);
+    assert!(form.work_plane.is_none() && form.note.as_deref() == Some(&*tr!("ui.cam_op_tilt_need_face")));
+    // The +X side: the tool comes in along +X, B a quarter turn, and the operation is 3+2.
+    app.session.selection = vec![face(&app, [1.0, 0.0, 0.0])];
+    tilt_to_face(&mut app, &mut form);
+    let (_, z_axis_x, z) = form.work_plane.unwrap();
+    assert!(z == [1.0, 0.0, 0.0] && z_axis_x == [0.0, 1.0, 0.0], "{:?}", form.work_plane);
+    let words = form.tilt_words.clone().unwrap();
+    assert!(words.starts_with("B 90°") || words.starts_with("B -90°"), "{words}");
+    form.geometry = vec!["Part::x".into()];
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["kind"], "positional");
+    assert_eq!(params["kind"]["z_axis"], json!([1.0, 0.0, 0.0]));
+    // The bottom: past B's travel. Said in the machine's words; the tilt stays as it was.
+    app.session.selection = vec![face(&app, [0.0, 0.0, -1.0])];
+    tilt_to_face(&mut app, &mut form);
+    assert!(form.note.as_deref().unwrap_or("").contains("within its travel"), "{:?}", form.note);
+    assert!(form.work_plane.is_some());
+    // The top: already square to the spindle, so no tilt.
+    app.session.selection = vec![face(&app, [0.0, 0.0, 1.0])];
+    tilt_to_face(&mut app, &mut form);
+    assert!(form.work_plane.is_none() && form.tilt_words.is_none());
+    assert_eq!(form.note.as_deref(), Some(&*tr!("ui.cam_op_tilt_flat")));
+}
