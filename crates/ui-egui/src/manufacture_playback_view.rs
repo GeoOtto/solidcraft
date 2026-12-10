@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_playback::{Player, ToolOutline, begin_playback};
+use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, ToolOutline, begin_playback};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
+use solidcraft_engine::doc::manufacture::model::Primitive;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Vec3Ops;
@@ -97,6 +98,13 @@ struct State {
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
     marks: Option<Marks>,
+    /// Whether the machine is left out of the drawing (the box under the controls). Kept when
+    /// the playback closes.
+    hide_machine: bool,
+    /// The machine as last placed: the playback's time it is for and the bodies. When a pose
+    /// is refused, this stays (the last good place) and [`State::machine_refused`] says why.
+    machine: Option<(f64, Arc<MachineAt>)>,
+    machine_refused: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -129,7 +137,7 @@ fn close(st: &mut State) {
     if let Some(c) = st.cutting.take() {
         c.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, marks: st.marks.take(), ..State::default() };
+    *st = State { speed: st.speed, marks: st.marks.take(), hide_machine: st.hide_machine, ..State::default() };
 }
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
@@ -210,6 +218,8 @@ fn ready(st: &mut State, key: Key, player: Player) {
     st.at = 0.0;
     st.playing = true;
     st.moved = None;
+    st.machine = None;
+    st.machine_refused = None;
     st.player = Some((key, Arc::new(player)));
 }
 
@@ -309,9 +319,53 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     } else {
         st.moved = None;
     }
+    place_machine(st);
     ask_stock(ctx, st, now);
     if st.cutting.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Places the setup's machine at the playback's time (cheap: once a frame). A pose the machine
+/// cannot take keeps the last good place and says why (Verify Vera, #474), so a refused pose
+/// is never drawn as if it were placed.
+fn place_machine(st: &mut State) {
+    let Some((_, player)) = st.player.clone() else { return };
+    if st.machine.as_ref().is_some_and(|(at, _)| *at == st.at) {
+        return;
+    }
+    let previous = st.machine.as_ref().map(|(_, m)| m.joints.clone());
+    match player.machine(st.at, previous.as_deref()) {
+        None => {
+            st.machine = None;
+            st.machine_refused = None;
+        }
+        Some(Ok(m)) => {
+            st.machine = Some((st.at, Arc::new(m)));
+            st.machine_refused = None;
+        }
+        Some(Err(why)) => st.machine_refused = Some(why),
+    }
+}
+
+/// The lines under the controls about the machine: the box that hides it, that its work offset
+/// is made up when the setup does not say where it sits, and why it is held still.
+fn machine_lines(app: &SolveApp, ui: &mut egui::Ui, st: &mut State, setup: &str) {
+    if st.machine.is_none() && st.machine_refused.is_none() {
+        return;
+    }
+    let mut show = !st.hide_machine;
+    let shown = ui_kit::checkbox(ui, tr!("ui.cam.playback_show_machine"), &mut show).on_hover_text(tr!("help.cam.playback_show_machine"));
+    crate::scenario::publish_target("cam:playback-show-machine", shown.rect);
+    st.hide_machine = !show;
+    if st.hide_machine {
+        return;
+    }
+    if app.session.doc.manufacture.setup(setup).is_some_and(|s| s.offset_place.is_none()) {
+        ui_kit::text(ui, tr!("ui.cam.playback_machine_made_up"), ui_kit::Text::Note("cam_playback_machine_made_up"));
+    }
+    if let Some(why) = &st.machine_refused {
+        ui_kit::text(ui, &tr!("ui.cam.playback_machine_held", why = why), ui_kit::Text::Report("cam_playback_machine_held", true));
     }
 }
 
@@ -343,6 +397,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
     } else if let Some((key, player)) = st.player.clone() {
         let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
         controls(ui, &mut st, &player, marks.as_deref());
+        machine_lines(app, ui, &mut st, &key.2);
     } else {
         ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
     }
@@ -591,20 +646,113 @@ fn paint_tool(painter: &egui::Painter, proj: &Proj, tip: Vec3, axis: Vec3, outli
     }
 }
 
+/// Sides of a round machine body drawn round its axis.
+const BODY_SIDES: usize = 32;
+
+/// The faces of one of the machine's shapes, placed in the design, as quads (a cap is a fan of
+/// quads to its centre).
+fn shape_quads(shape: &Primitive, place: &dyn Fn([f64; 3]) -> Vec3) -> Vec<[Vec3; 4]> {
+    match *shape {
+        Primitive::Box { min, max } => {
+            let c = |i: usize| {
+                place([if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }])
+            };
+            [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].iter().map(|f| f.map(c)).collect()
+        }
+        Primitive::Cylinder { base, axis, radius, height } => round_quads(base, axis, radius, radius, height, place),
+        Primitive::Frustum { base, axis, r0, r1, height } => round_quads(base, axis, r0, r1, height, place),
+    }
+}
+
+fn round_quads(base: [f64; 3], axis: [f64; 3], r0: f64, r1: f64, height: f64, place: &dyn Fn([f64; 3]) -> Vec3) -> Vec<[Vec3; 4]> {
+    let (b, a) = (Vec3::new(base[0], base[1], base[2]), Vec3::new(axis[0], axis[1], axis[2]));
+    if a.len() < 1e-12 || !height.is_finite() {
+        return Vec::new();
+    }
+    let a = a * (1.0 / a.len());
+    let (u, w) = across(a);
+    let at = |h: f64, r: f64, k: usize| {
+        let t = std::f64::consts::TAU * k as f64 / BODY_SIDES as f64;
+        let p = b + a * h + (u * t.cos() + w * t.sin()) * r;
+        place([p.x, p.y, p.z])
+    };
+    let (bottom, top) = (
+        place([b.x, b.y, b.z]),
+        place({
+            let p = b + a * height;
+            [p.x, p.y, p.z]
+        }),
+    );
+    let mut out = Vec::with_capacity(BODY_SIDES * 3);
+    for k in 0..BODY_SIDES {
+        out.push([at(0.0, r0, k), at(0.0, r0, k + 1), at(height, r1, k + 1), at(height, r1, k)]);
+        out.push([bottom, at(0.0, r0, k + 1), at(0.0, r0, k), bottom]);
+        out.push([top, at(height, r1, k), at(height, r1, k + 1), top]);
+    }
+    out
+}
+
+/// Draws the machine's bodies see-through, shaded by how squarely each face meets the eye, the
+/// far faces first, so the part, the stock and the tool still read through it.
+fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
+    let t = Tokens::get();
+    let (_, eye) = proj.ray(proj.rect.center());
+    let mut faces: Vec<(f64, [Vec3; 4], f32)> = Vec::new();
+    for body in &machine.bodies {
+        let r = body.pose.rotation;
+        let o = body.pose.origin;
+        let place = |p: [f64; 3]| {
+            Vec3::new(
+                r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2] + o[0],
+                r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2] + o[1],
+                r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2] + o[2],
+            )
+        };
+        for shape in &body.shapes {
+            for quad in shape_quads(shape, &place) {
+                let mid = (quad[0] + quad[1] + quad[2] + quad[3]) * 0.25;
+                let n = (quad[1] - quad[0]).cross(quad[3] - quad[0]);
+                let n = if n.len() > 0.0 { n } else { (quad[2] - quad[1]).cross(quad[0] - quad[1]) };
+                let l = n.len();
+                let facing = if l > 0.0 { (n.dot(eye) / l).abs() as f32 } else { 0.0 };
+                faces.push((mid.dot(eye), quad, facing));
+            }
+        }
+    }
+    faces.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut mesh = egui::Mesh::default();
+    for (_, quad, facing) in faces {
+        let pts: Vec<egui::Pos2> = quad.iter().filter_map(|p| proj.to_screen(*p)).collect();
+        let [a, b, c, d] = pts[..] else { continue };
+        let base = mesh.vertices.len() as u32;
+        for p in [a, b, c, d] {
+            mesh.colored_vertex(p, shade(t.text_dim, 0.5 + 0.5 * facing, 70));
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Draws the played stock and the tool where it is now.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
         return;
     }
     let shared = state(painter.ctx());
-    let (stock, player, at) = {
+    let (stock, player, at, machine) = {
         let Ok(st) = shared.lock() else { return };
         if !st.on {
             return;
         }
         let Some((_, player)) = st.player.clone() else { return };
-        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at)
+        let machine = if st.hide_machine { None } else { st.machine.as_ref().map(|(_, m)| m.clone()) };
+        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine)
     };
+    // The machine first, behind the rest: the part, the stock and the tool read through it.
+    if let Some(machine) = machine {
+        paint_machine(painter, proj, &machine);
+    }
     if let Some(stock) = stock {
         crate::manufacture_stock_view::paint_stock(painter, proj, &stock);
     }
