@@ -125,6 +125,7 @@ mod finish_field;
 #[cfg(test)]
 mod font_literals_tests;
 pub mod fonts;
+pub mod fork_options;
 pub mod forms_prototype;
 pub use solidcraft_ui_kit::frame;
 pub mod frame_rate;
@@ -165,6 +166,7 @@ pub mod issue_report;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_symbols;
+pub(crate) mod key_tips;
 pub(crate) mod keyboard_profiles;
 pub mod keymap;
 #[cfg(test)]
@@ -185,10 +187,20 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_actions;
 mod manufacture_engrave_view;
+pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_saw_cut_view;
+pub mod manufacture_setup;
+pub mod manufacture_stock;
+mod manufacture_stock_view;
+pub mod manufacture_templates;
+mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
+pub mod manufacture_tools;
 pub mod manufacture_window;
+pub mod manufacture_workholding;
 mod material_card_review;
 mod material_editor;
 
@@ -974,6 +986,10 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    /// The Manufacture window's last Simulate or Post answer.
+    pub(crate) manufacture_actions: manufacture_actions::State,
+    /// The CAM Tools window, when open.
+    pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
     material_card_review: Option<material_card_review::ReviewWindow>,
@@ -1458,6 +1474,8 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_actions: Default::default(),
+            manufacture_tools: None,
             bom: None,
             material_card_review: None,
             menu: context_menu::MenuState::default(),
@@ -3651,7 +3669,13 @@ impl SolveApp {
             design_report::open(self);
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.tools.import") {
+        if id == "ui.key_tips" {
+            key_tips::toggle();
+            return;
+        }
+        if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
+            || manufacture_window::operation_type(id).is_some()
+        {
             manufacture_window::start(self, id);
             return;
         }
@@ -5463,6 +5487,7 @@ impl SolveApp {
             // The Endplate Connector sketch's keys, while the pointer is over it.
             end_plate_canvas::claim_keys(self, ctx);
             if !self.embedded {
+                key_tips::input(self, ctx);
                 toolbar::shortcuts(self, ctx);
             }
         } else if !fresh_input {
@@ -5918,6 +5943,8 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_tools::show_window(self, ui.ctx());
+        key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());

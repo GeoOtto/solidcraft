@@ -310,8 +310,8 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
             let bar = app_bar::AppBar {
                 items: Some(&preview_layout),
                 quick_ids: &quick_ids,
-                mark: &|painter, at| solidcraft_look::glyphs::brand_mark(painter, at),
-                name: "SolidCraft",
+                mark: &|painter, at| crate::fork_options::brand_mark(painter, at),
+                name: crate::fork_options::APP_NAME,
                 leading: crate::parts_library::available(app).then_some(vec2(app_bar::ITEM_HEIGHT, app_bar::ITEM_HEIGHT)),
                 home: app_bar::BarButton { id: "home", icon: "home", tip: tr!(app, "ui.start_page"), enabled: idle, narrow: false, wide_only: false },
                 file: tr!(app, "ui.file"),
@@ -3563,6 +3563,7 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
             // design selection behind it.
             Key::Delete | Key::Backspace if app.prefs_window.shell.open => {}
             Key::Backspace if crate::tools::undo_spline_point(app) => {}
+            Key::Delete | Key::Backspace if crate::manufacture_toolpath_pick::delete(app, ctx) => {}
             Key::Delete | Key::Backspace => {
                 if !crate::timeline_left::delete_selected_folders(app) {
                     crate::viewport::delete_selection(app);

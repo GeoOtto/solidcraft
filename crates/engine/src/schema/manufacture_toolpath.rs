@@ -79,6 +79,9 @@ pub struct Generated {
     pub operation: String,
     /// Taken from the session's toolpaths unchanged (nothing it depends on changed).
     pub reused: bool,
+    /// Hand edits turned on for the operation (`cam.toolpath.edit.*`), applied to the toolpath
+    /// after the strategy made it. Zero: the toolpath is the strategy's own.
+    pub edits: usize,
     pub stats: ToolpathStats,
     /// What the strategy reported about the toolpath (places over a limit it was given, or left
     /// uncut), each at a point in the toolpath's frame like its moves. Empty when there is
@@ -148,4 +151,35 @@ pub struct MeasureResult {
     /// and when measured in a work plane.
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+}
+
+/// Set the saved heights of operations with height references to what the references give now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ResolveHeightsParams {
+    /// Only this setup's operations.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Only this operation.
+    #[serde(default)]
+    pub operation: Option<String>,
+}
+
+/// The result of `cam.operation.resolve_heights`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HeightsResolved {
+    /// The operations whose saved heights changed.
+    pub changed: Vec<String>,
+    /// The operations a height of which could not be resolved: their last heights are kept.
+    pub unresolved: Vec<UnresolvedHeightItem>,
+}
+
+/// A height that could not be resolved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnresolvedHeightItem {
+    pub operation: String,
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: String,
+    /// Why, in plain words.
+    pub why: String,
 }

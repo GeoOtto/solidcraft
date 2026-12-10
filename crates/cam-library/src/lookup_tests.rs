@@ -88,12 +88,17 @@ fn every_dimension_the_checks_use_is_compared() {
         (Field::NeckDiameter, Box::new(|t| t.neck_diameter = Some(t.diameter * 0.9))),
         (Field::TaperAngle, Box::new(|t| t.taper_angle = Some(0.05))),
         (Field::ThreadPitch, Box::new(|t| t.thread_pitch = Some(1.5))),
+        (Field::TipDiameter, Box::new(|t| t.tip_diameter = Some(0.5))),
     ];
     for (field, change) in cases {
         let mut t = base.clone();
         change(&mut t);
         assert_eq!(shape_differences(&t, &base), vec![field]);
     }
+    // A sharp point of 0 is the same as none.
+    let mut t = base.clone();
+    t.tip_diameter = Some(0.0);
+    assert_eq!(shape_differences(&t, &base), Vec::<Field>::new());
     // A taper of 0 is the same as none.
     let mut t = base.clone();
     t.taper_angle = Some(0.0);
@@ -128,4 +133,10 @@ fn a_t_number_the_library_holds_twice_is_ambiguous() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn field_names_are_the_library_files_names() {
+    assert_eq!(Field::ShankDiameter.name(), "shaft_diameter");
+    assert_eq!(Field::Holder.name(), "holder");
 }

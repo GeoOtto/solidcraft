@@ -15,6 +15,28 @@ pub struct Setup {
     /// Id of the machine in the document's machine list.
     pub machine: Option<String>,
     pub wcs: Wcs,
+    /// The picks `wcs.origin` was made from (faces, edges, axes and corners on the part, the stock
+    /// or a fixture), kept so they can be solved again and compared. `None`: zero was set another
+    /// way. Every reader reads `wcs.origin`, never this, and nothing moves a zero from it by
+    /// itself: when the picks solve somewhere else, or one no longer resolves, the setup's zero
+    /// counts as not checked until a person re-pins it or removes the picks. A command that sets
+    /// or moves zero another way clears this in the same step (or is refused), so a stored
+    /// origin and picks that disagree are never saved together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_from: Option<Vec<crate::ZeroPick>>,
+    /// The id of the setup that makes this one's stock: the dovetail pre-op (OP 40) that cuts the
+    /// tenon this setup is held by. This setup's own `stock` (the box and its tenon) stays the one
+    /// every reader reads; the link only says where it comes from, so a pre-op that no longer
+    /// matches, or is gone, is said on both setups ([`crate::pre_op_findings`]). Cleared when that
+    /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
+    /// Where this setup's work offset (`wcs.offset`) sits on the machine: the values its register
+    /// holds. `None` (the default): not known, so a check of the posted program against the
+    /// machine's travel can only say the window each offset must be set in. Readers read
+    /// [`OffsetPlace::at`]; nothing asks a person for it, and nothing guesses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_place: Option<OffsetPlace>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -31,6 +53,128 @@ pub struct Setup {
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
+    /// The work material: the id of a material in the shop's materials file (`cam-library`'s
+    /// `materials`), which starting feeds and speeds are worked out for. `None`: not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The material as the job states it (ProShop's Part Stock Material and Grade), kept as
+    /// written for the setup sheet even when no material in the file matches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_text: Option<String>,
+    /// What a person should know about how the setup was made, for causes nothing can see again
+    /// later (a template's fixture the library did not have). Findings that placing the fixtures
+    /// works out each time (a shallow grip) are not kept here. Cleared when the cause goes away
+    /// ([`Setup::clear_settled_findings`]); the setup sheet and the simulation summary show them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::SetupFinding>,
+}
+
+impl Setup {
+    /// Keeps the operations where they were on the part after zero moved from `old` to this
+    /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
+    /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
+    /// operation stores in the WCS moves by the same amount, and so does each fixture placed on the
+    /// table.
+    ///
+    /// Never refuses for the operations (George, 2026-12-09: "i should be able to change
+    /// anything"): a turn of the axes leaves every operation's stored numbers as they are, and a
+    /// move leaves alone an operation holding something this cannot carry over (toolpath edits,
+    /// an imported or multi-axis toolpath). Each operation left so is named in one
+    /// [`crate::SetupFinding::OperationsNotFollowed`] warning; heights measured from the part or
+    /// stock are measured again by the engine either way. The work offset's place on the machine
+    /// ([`Setup::offset_place`]) moves with zero, and a turn clears it. The only errors are a
+    /// zero that is not a usable point and a moved offset place past its limit, and nothing
+    /// changes then.
+    pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
+        if !same_axes(old, &self.wcs) {
+            let ids: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+            self.note_not_followed(ids, "the setup was turned: their heights and places are still the old ones".into());
+            // The part sits another way on the table: the old register values no longer place
+            // this zero.
+            self.offset_place = None;
+            return Ok(());
+        }
+        let d = zero_move(old, &self.wcs)?;
+        if d.iter().all(|v| *v == 0.0) {
+            return Ok(());
+        }
+        // The part stays where it is on the table, so the register moves with zero.
+        let place = match &self.offset_place {
+            Some(p) => Some(p.moved(d)?),
+            None => None,
+        };
+        self.offset_place = place;
+        let mut left = Vec::new();
+        let mut why = None;
+        for op in &mut self.operations {
+            let mut moved = op.clone();
+            match shift_operation(&mut moved, d, "check it") {
+                Ok(()) => *op = moved,
+                Err(e) => {
+                    left.push(op.id.clone());
+                    why.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(why) = why {
+            self.note_not_followed(left, why);
+        }
+        for u in &mut self.workholding {
+            if let Some(at) = &mut u.at {
+                at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds `operations` (ids) to this setup's [`crate::SetupFinding::OperationsNotFollowed`]
+    /// warning, making it when there is none; `why` is the latest reason.
+    fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
+        if operations.is_empty() {
+            return;
+        }
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations: had, why: old } = f {
+                for id in operations {
+                    if !had.contains(&id) {
+                        had.push(id);
+                    }
+                }
+                *old = why;
+                return;
+            }
+        }
+        self.findings.push(crate::SetupFinding::OperationsNotFollowed { operations, why });
+    }
+
+    /// Takes operation `id` off the [`crate::SetupFinding::OperationsNotFollowed`] warning (it was
+    /// saved again, so the programmer has looked at it), dropping the warning once it names none.
+    pub fn operation_checked(&mut self, id: &str) {
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| o != id);
+            }
+        }
+        self.findings.retain(|f| !matches!(f, crate::SetupFinding::OperationsNotFollowed { operations, .. } if operations.is_empty()));
+    }
+
+    /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
+    /// holds a fixture with that id (it was added to the library and the setup placed again).
+    /// Kinds this build does not know are kept.
+    pub fn clear_settled_findings(&mut self) {
+        let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| ops.contains(o));
+            }
+        }
+        let workholding = &self.workholding;
+        self.findings.retain(|f| match f {
+            crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
+            _ => true,
+        });
+    }
 }
 
 /// A work coordinate system: an origin and orientation in the design, and its offset register.
@@ -62,8 +206,28 @@ pub enum Stock {
     Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
     /// A body of the design (a casting, or the previous setup's result).
     Body { body: String },
-    /// What the named earlier setup left behind, from simulation.
-    FromSetup { setup: String },
+    /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
+    /// between the two setups.
+    FromSetup {
+        setup: String,
+        /// Cuts made off the machine (a saw cut by hand) after the earlier setup and before this
+        /// one, in order. Older designs have none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<SawCut>,
+    },
+}
+
+/// A cut made by hand off the machine: everything on the `normal` side of the plane through
+/// `point` is taken away (the offcut); the rest is the stock the next setup gets. Design
+/// coordinates, mm; `normal` need not be unit but must not be zero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SawCut {
+    pub point: Vec3,
+    pub normal: Vec3,
+    /// What the machinist is told, printed with the step on the setup sheet ("band saw, leave
+    /// 0.050"). Empty: nothing extra.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How the setup form sized a setup's stock from its part bodies, so the form reopens as it was
@@ -93,6 +257,133 @@ pub enum StockRule {
     },
 }
 
+impl StockRule {
+    /// The stock this rule makes around `bounds` (`[min, max]` of the part bodies in the WCS,
+    /// mm): centred on them in X and Y, its top `top` above theirs, any rounding added evenly on
+    /// the sides and below. A cylinder's radius is half the bounds' XY diagonal plus `side`.
+    /// `inner` is a tube's inner radius (a cylinder without one; a box ignores it), `tenon` a
+    /// dovetail blank's tenon (a box only). Plain maths on values; bad input is refused with
+    /// the reason, never a panic.
+    pub fn stock_around(&self, bounds: ([f64; 3], [f64; 3]), inner: Option<f64>, tenon: Option<crate::Tenon>) -> Result<Stock, String> {
+        let (min, max) = bounds;
+        if min.iter().chain(&max).any(|v| !v.is_finite()) || (0..3).any(|i| min[i] > max[i]) {
+            return Err("the part's bounds are not a box: each min must be finite and at most its max".into());
+        }
+        let (side, top, bottom, round_to) = match *self {
+            StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to } => {
+                (side, top, bottom, round_to)
+            }
+        };
+        if [side, top, bottom].iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("side, top and bottom must be finite and at least 0".into());
+        }
+        if round_to.is_some_and(|r| !r.is_finite() || r <= 0.0) {
+            return Err("round_to must be a finite number above 0".into());
+        }
+        let (cx, cy) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0);
+        let z_max = max[2] + top;
+        let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
+        match self {
+            StockRule::RelativeBox { .. } => {
+                let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
+                let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
+                Ok(Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_min], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon })
+            }
+            StockRule::RelativeCylinder { .. } => {
+                if tenon.is_some() {
+                    return Err("a tenon is only for a box".into());
+                }
+                let (hx, hy) = ((max[0] - min[0]) / 2.0, (max[1] - min[1]) / 2.0);
+                let reach = (hx * hx + hy * hy).sqrt();
+                let radius = round_up(2.0 * (reach + side), round_to) / 2.0;
+                let center = [cx, cy, 0.0];
+                match inner {
+                    Some(inner_radius) if inner_radius.is_finite() && inner_radius > 0.0 && inner_radius < radius => {
+                        Ok(Stock::Tube { center, outer_radius: radius, inner_radius, z_min, z_max })
+                    }
+                    Some(_) => Err("a tube's inner radius must be above 0 and less than its outer radius".into()),
+                    None if radius > 0.0 => Ok(Stock::Cylinder { center, radius, z_min, z_max }),
+                    None => Err("the part's bounds make a cylinder with no radius".into()),
+                }
+            }
+        }
+    }
+}
+
+/// `size` rounded up to a whole number of `step` (unchanged without one). A size already a whole
+/// number of steps, within a micron, stays as it is.
+fn round_up(size: f64, step: Option<f64>) -> f64 {
+    match step {
+        Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
+        _ => size,
+    }
+}
+
+/// The largest machine coordinate an [`OffsetPlace`] may hold, mm (10 m: past every machine
+/// table in the shop, small enough that a wrong unit or a stray digit is refused).
+pub const OFFSET_PLACE_MAX: f64 = 10_000.0;
+
+/// Where a setup's work offset sits on the machine (Iggy, 2026-12-10, for the machine
+/// simulation's full travel check).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OffsetPlace {
+    /// The register's values: the machine X, Y and Z of the WCS origin, mm, with every rotary at
+    /// zero (where the shop probes it) and Z at the spindle gauge line (`Machine.spindle_gauge`,
+    /// which tool lengths are measured from). Only the origin: the WCS axes on the machine are
+    /// what the post already takes them to be.
+    pub at: Vec3,
+    /// Where the values came from.
+    pub from: OffsetFrom,
+}
+
+/// Where an [`OffsetPlace`] came from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OffsetFrom {
+    /// Typed by a person (read off the control, or a value the shop keeps for that vise). It wins
+    /// over any fixture: nothing works it out again.
+    Typed,
+    /// Worked out from a fixture of this setup standing on the table: `use_id` is the fixture
+    /// use ([`crate::FixtureUse::use_id`]) and `mount` the machine coordinates of that use's frame
+    /// origin (same rotaries and gauge line as `at`). Whoever places the fixture works `at` out
+    /// again when the fixture or zero moves; readers still read only `at`.
+    Fixture { use_id: String, mount: Vec3 },
+}
+
+impl OffsetPlace {
+    /// Why this place can't be used (a value not finite, or past [`OFFSET_PLACE_MAX`]; a
+    /// fixture with no use id), else `None`.
+    pub fn problem(&self) -> Option<String> {
+        let usable = |v: &Vec3| v.iter().all(|c| c.is_finite() && c.abs() <= OFFSET_PLACE_MAX);
+        if !usable(&self.at) {
+            return Some(format!("the work offset's machine place must be finite and within {OFFSET_PLACE_MAX} mm"));
+        }
+        match &self.from {
+            OffsetFrom::Typed => None,
+            OffsetFrom::Fixture { use_id, mount } => {
+                if use_id.trim().is_empty() {
+                    Some("the work offset's fixture has no id".into())
+                } else if !usable(mount) {
+                    Some(format!("the fixture's machine place must be finite and within {OFFSET_PLACE_MAX} mm"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The place after zero moved by `d` on the part (in the WCS axes, which are the machine's):
+    /// the register moves by the same amount, a fixture's mount stays. Refused when the result
+    /// can't be used.
+    pub fn moved(&self, d: Vec3) -> Result<OffsetPlace, String> {
+        let p = OffsetPlace { at: [self.at[0] + d[0], self.at[1] + d[1], self.at[2] + d[2]], from: self.from.clone() };
+        match p.problem() {
+            Some(why) => Err(why),
+            None => Ok(p),
+        }
+    }
+}
+
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -119,5 +410,129 @@ impl WorkOffset {
 impl Default for WorkOffset {
     fn default() -> Self {
         WorkOffset::G54
+    }
+}
+
+/// Where zero `to` is, in `from`'s axes (the two share their axes): every coordinate stored in
+/// `from` drops by it to mean the same place in `to`.
+fn zero_move(from: &Wcs, to: &Wcs) -> Result<Vec3, String> {
+    let moved = [to.origin[0] - from.origin[0], to.origin[1] - from.origin[1], to.origin[2] - from.origin[2]];
+    let y = [
+        from.z_axis[1] * from.x_axis[2] - from.z_axis[2] * from.x_axis[1],
+        from.z_axis[2] * from.x_axis[0] - from.z_axis[0] * from.x_axis[2],
+        from.z_axis[0] * from.x_axis[1] - from.z_axis[1] * from.x_axis[0],
+    ];
+    let along = |a: Vec3| a[0] * moved[0] + a[1] * moved[1] + a[2] * moved[2];
+    let d = [along(from.x_axis), along(y), along(from.z_axis)];
+    if d.iter().all(|v| v.is_finite()) { Ok(d) } else { Err("the new zero is not a usable point".into()) }
+}
+
+/// Whether two work coordinate systems have the same axes (to 1e-9: an axis read back from a
+/// picked face may differ in the last digits).
+fn same_axes(a: &Wcs, b: &Wcs) -> bool {
+    let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
+    same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis)
+}
+
+/// Moves every height and point `op` stores by `d` (WCS), so it stays where it was on the part;
+/// `otherwise` ends the refusal for what can't be carried (toolpath edits, multi-axis).
+fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Result<(), String> {
+    if !op.edits.is_empty() {
+        return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
+    }
+    match &mut op.kind {
+        // Imported moves are stored, not made: they can't be moved without a new item and hash.
+        crate::OperationKind::ThreeAxis(crate::Strategy::Locked(_)) => {
+            return Err(format!("operation {:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
+        }
+        crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
+        // A tilted plane's own heights are measured from its origin: only the origin moves.
+        crate::OperationKind::Positional { origin, .. } => {
+            *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
+        }
+        crate::OperationKind::MultiAxis(_) => {
+            return Err(format!("operation {:?} is multi-axis, which can't follow a new zero yet: {otherwise}", op.name));
+        }
+    }
+    Ok(())
+}
+
+/// `op`, stored in setup WCS `from`, as it must be stored in `to` to cut the same place on the
+/// part (an operation moved to another setup, Bench Ben on #220). Refused, naming the operation,
+/// when the setups are turned differently or the operation can't be carried; nothing changes then.
+pub fn carry_operation(op: &mut crate::Operation, from: &Wcs, to: &Wcs) -> Result<(), String> {
+    let otherwise = "make the operation in that setup";
+    if !same_axes(from, to) {
+        return Err(format!("operation {:?}: that setup is turned another way: {otherwise}", op.name));
+    }
+    let d = zero_move(from, to)?;
+    if d.iter().all(|v| *v == 0.0) {
+        return Ok(());
+    }
+    let mut moved = op.clone();
+    shift_operation(&mut moved, d, otherwise)?;
+    *op = moved;
+    Ok(())
+}
+
+/// Moves what `strategy` stores in WCS coordinates by `-d` (see [`Setup::follow_moved_zero`]).
+/// Every strategy is named, so a new one must say what it stores.
+fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
+    use crate::Strategy as S;
+    let passes = |p: &mut crate::Passes| {
+        p.top -= d[2];
+        p.bottom -= d[2];
+        p.clearance_height -= d[2];
+        p.retract_height -= d[2];
+        // A height measured from the WCS itself is a WCS height and moves with the others; every
+        // other reference is a level on the part or stock, which the engine measures again.
+        if let Some(refs) = &mut p.height_refs {
+            for r in [&mut refs.top, &mut refs.bottom, &mut refs.clearance, &mut refs.retract] {
+                if r.from == crate::HeightFrom::Absolute {
+                    r.offset -= d[2];
+                }
+            }
+        }
+    };
+    match strategy {
+        S::Face { passes: p }
+        | S::Contour2d { passes: p, .. }
+        | S::Pocket2d { passes: p, .. }
+        | S::Adaptive2d { passes: p, .. }
+        | S::Slot { passes: p, .. }
+        | S::Bore { passes: p, .. }
+        | S::Trace { passes: p, .. }
+        | S::Adaptive3d { passes: p, .. } => passes(p),
+        S::ThreadMill { top, bottom, .. } => {
+            for z in [top, bottom].into_iter().flatten() {
+                *z -= d[2];
+            }
+        }
+        // The tenon's place is a WCS point; its clearance and retract are distances (as Scribe).
+        S::DovetailFlanks { at, .. } => {
+            for (a, d) in at.iter_mut().zip(d) {
+                *a -= d;
+            }
+        }
+        // Its retract is measured from `top`, so it follows by itself.
+        S::Engrave(e) => {
+            e.start = [e.start[0] - d[0], e.start[1] - d[1]];
+            e.top -= d[2];
+        }
+        // Heights and places come from the picked geometry each time the toolpath is made.
+        // A scribe's heights are distances above the top of the stock and part, not WCS heights.
+        // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
+        S::Chamfer2d { .. }
+        | S::Drill { .. }
+        | S::Parallel3d { .. }
+        | S::Scallop3d { .. }
+        | S::Pencil3d { .. }
+        | S::Contour3d { .. }
+        | S::Scribe { .. }
+        | S::Probe(_) => {}
+        // A Manual NC entry has no place or height.
+        S::ManualNc(_) => {}
+        // Refused by `shift_operation` before it gets here (its moves are a stored item).
+        S::Locked(_) => {}
     }
 }

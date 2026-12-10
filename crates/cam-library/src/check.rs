@@ -202,9 +202,22 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     {
         c.warning("neck_diameter", "is larger than the cutting diameter");
     }
+    if let Some(tip) = tool.tip_diameter
+        && c.length("tip_diameter", tip)
+        && diameter_ok
+        && tip >= tool.diameter
+    {
+        c.error("tip_diameter", format!("{tip} mm is not less than the diameter, {} mm", tool.diameter));
+    }
     match tool.taper_angle {
         Some(angle) if !(angle.is_finite() && (0.0..FRAC_PI_2).contains(&angle)) => {
-            c.error("taper_angle", format!("{angle} rad is not from 0 up to a quarter turn"))
+            c.error("taper_angle", format!("{} is not from 0 up to 90 degrees", degrees(angle)))
+        }
+        // A pointed tool's angle is its point (tip_angle, the included angle), never a side
+        // taper: a chamfer mill's 90 degrees put here reads as a tapered tool, which every
+        // strategy refuses.
+        Some(angle) if angle != 0.0 && needs_tip_angle(tool.kind) => {
+            c.error("taper_angle", format!("{} on a pointed tool; its point angle goes in tip_angle (the included angle)", degrees(angle)))
         }
         None if tool.kind == ToolKind::TaperedMill => c.warning("taper_angle", "is missing on a tapered mill"),
         _ => {}
@@ -214,7 +227,7 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     }
     if let Some(angle) = tool.tip_angle {
         if !(angle.is_finite() && angle > 0.0 && angle <= PI) {
-            c.error("tip_angle", format!("{angle} rad is not between 0 and pi"));
+            c.error("tip_angle", format!("{} is not between 0 and 180 degrees", degrees(angle)));
         }
     } else if needs_tip_angle(tool.kind) {
         c.warning("tip_angle", "is missing; this kind of tool has a point");
@@ -245,6 +258,22 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     }
     if tool.flutes == 0 && !matches!(tool.kind, ToolKind::Probe | ToolKind::Other) {
         c.warning("flutes", "is 0");
+    }
+
+    // The shaft above the neck.
+    if tool.shaft.len() > MAX_HOLDER_SEGMENTS {
+        c.error("shaft", format!("has {} segments, the limit is {MAX_HOLDER_SEGMENTS}", tool.shaft.len()));
+    } else {
+        for (i, s) in tool.shaft.iter().enumerate() {
+            c.length(&format!("shaft[{i}].height"), s.height);
+            c.length(&format!("shaft[{i}].lower_diameter"), s.lower_diameter);
+            c.length(&format!("shaft[{i}].upper_diameter"), s.upper_diameter);
+        }
+        // The sections sit above the shoulder; reaching past the stick-out puts them in the holder.
+        let top = tool.shoulder_length + tool.shaft.iter().map(|s| s.height).sum::<f64>();
+        if !tool.shaft.is_empty() && longer(top, tool.body_length) {
+            c.warning("shaft", format!("runs to {top:.3} mm, past the stick-out ({:.3} mm), into the holder", tool.body_length));
+        }
     }
 
     // The holder.
@@ -303,6 +332,12 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
 }
 
 /// Tools with a point, whose tip angle matters to a toolpath.
+/// An angle stored in radians, as a person reads it in a problem message.
+fn degrees(angle: f64) -> String {
+    let d = angle.to_degrees();
+    if d.is_finite() { format!("{} degrees", (d * 1000.0).round() / 1000.0) } else { format!("{angle} rad") }
+}
+
 fn needs_tip_angle(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }

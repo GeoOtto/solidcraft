@@ -34,8 +34,10 @@ pub mod kinematics;
 pub mod machine;
 pub mod motion;
 pub mod obstacle;
+pub mod playback;
 pub mod process;
 pub mod sim;
+pub mod solid;
 pub mod stock;
 pub mod time;
 
@@ -44,12 +46,17 @@ mod tests;
 
 pub use cutter::{Cutter, Piece, ToolPart};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
-pub use motion::{Pose, poses};
+pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
+pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
-    InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupRun, SetupStock, StockModel, StockView, conservative_erosion,
+    InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupNotRun, SetupRun, SetupStock, StockModel, StockView,
+    conservative_erosion, snapshot_growth,
 };
-pub use sim::{EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, simulate};
+pub use sim::{
+    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores, simulate,
+};
+pub use solid::ClosedMesh;
 pub use stock::{DexelStock, StockMesh};
 pub use time::{CycleTime, cycle_time};
 

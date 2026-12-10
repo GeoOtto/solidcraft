@@ -147,6 +147,28 @@ fn an_operation_moves_to_another_setup() {
     let p = program(&mut s);
     assert!(p["setups"][0]["operations"].as_array().unwrap().is_empty());
     assert_eq!(p["setups"][1]["operations"][0]["id"], json!(op));
+    // Several at once, from both setups, land together in the program's order: one undo step.
+    let ops: Vec<String> = (0..3)
+        .map(|_| {
+            run(&mut s, "cam.operation.create", json!({"setup": one, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string()
+        })
+        .collect();
+    let ids = |s: &mut Session, k: usize| -> Vec<String> {
+        program(s)["setups"][k]["operations"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_string()).collect()
+    };
+    run(&mut s, "cam.operation.move", json!({"operation": ops[2], "also": [op, ops[0]], "setup": one, "before": ops[1]}));
+    assert_eq!(ids(&mut s, 0), [ops[0].clone(), ops[2].clone(), op.clone(), ops[1].clone()]);
+    assert!(ids(&mut s, 1).is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(ids(&mut s, 0), ops);
+    assert_eq!(ids(&mut s, 1), std::slice::from_ref(&op));
+    for (params, says) in [
+        (json!({"operation": ops[0], "also": [ops[1]], "before": ops[1]}), "before itself"),
+        (json!({"operation": ops[0], "also": ["nope"]}), "nope"),
+    ] {
+        let e = s.execute("cam.operation.move", &params).unwrap_err().to_string();
+        assert!(e.contains(says), "{params}: {e}");
+    }
 }
 
 #[test]
@@ -185,7 +207,23 @@ fn a_setup_used_as_stock_is_kept() {
     assert!(s.execute("cam.setup.update", &json!({"setup": two, "stock": {"kind": "from_setup", "setup": two}})).is_err());
     run(&mut s, "cam.setup.delete", json!({"setup": two}));
     run(&mut s, "cam.setup.delete", json!({"setup": one}));
-    assert!(s.doc.manufacture.is_empty());
+    // The machine the setups ran on stays in the program.
+    assert!(s.doc.manufacture.setups.is_empty());
+}
+
+#[test]
+fn deleting_a_dovetail_pre_op_clears_the_link_to_it() {
+    let mut s = session_with_part();
+    let pre = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let held = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    for x in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
+        if x.id == held {
+            x.made_by = Some(pre.clone());
+        }
+    }
+    run(&mut s, "cam.setup.delete", json!({"setup": pre}));
+    let left = s.doc.manufacture.setup(&held).unwrap();
+    assert_eq!(left.made_by, None);
 }
 
 #[test]
@@ -308,4 +346,515 @@ fn a_tool_library_file_is_imported_and_a_bad_one_changes_nothing() {
     assert!(s.execute("cam.tools.import", &json!({"path": dir.join("missing.json").to_string_lossy()})).is_err());
     assert_eq!(s.doc.manufacture, before);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn stock_of(s: &mut Session, setup: usize) -> Value {
+    program(s)["setups"][setup]["stock"].clone()
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(f64::NAN)
+}
+
+#[test]
+fn round_stock_sits_around_the_part_and_rounds_up() {
+    // The part is 0..40 x 0..30 x 0..20: its XY diagonal is 50, so the circle round it has radius
+    // 25 about (20, 15).
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "cylinder");
+    assert!((num(&st["radius"]) - 26.0).abs() < 1e-9, "{st}");
+    assert!(close([num(&st["center"][0]), num(&st["center"][1]), num(&st["z_min"])], [20.0, 15.0, 0.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    assert_eq!(program(&mut s)["setups"][0]["stock_rule"], json!({"kind": "relative_cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}));
+    // A tube rounded up to 5 mm: OD 52 -> 55, length 21 -> 25 (the extra below the part), ID 10.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "tube", "side": 1.0, "top": 1.0, "inner_diameter": 10.0, "round_to": 5.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [27.5, 5.0, -4.0]), "{st}");
+    assert!((num(&st["z_max"]) - 21.0).abs() < 1e-9);
+    // A box rounded up to 5 mm: 44 x 34 x 21.5 -> 45 x 35 x 25, centred, top kept.
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5, "round_to": 5.0}}));
+    let (min, max) = stock_box(&mut s, 2);
+    assert!(close(min, [-2.5, -2.5, -4.0]) && close(max, [42.5, 32.5, 21.0]), "{min:?} {max:?}");
+}
+
+#[test]
+fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "top": 2.0}}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [-5.0, -5.0, -8.0]) && close(max, [45.0, 35.0, 22.0]), "{min:?} {max:?}");
+    assert!(program(&mut s)["setups"][0].get("stock_rule").is_none());
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 25.0, "inner_diameter": 20.0, "top": 1.0}}));
+    let st = stock_of(&mut s, 1);
+    assert_eq!(st["kind"], "tube");
+    assert!(close([num(&st["outer_radius"]), num(&st["inner_radius"]), num(&st["z_min"])], [30.0, 10.0, -4.0]), "{st}");
+    // Fixed sizes are not sized again.
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
+}
+
+#[test]
+fn stock_from_a_solid_and_updating_a_relative_stock() {
+    let mut s = session_with_part();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
+    assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
+    // A relative box follows the part only on "update stock".
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]), "the stock stays until it is updated: {max:?}");
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    let (min, max) = stock_box(&mut s, 1);
+    assert!(close(min, [-1.0, -1.0, 0.0]) && close(max, [61.0, 51.0, 30.0]), "{min:?} {max:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let (_, max) = stock_box(&mut s, 1);
+    assert!(close(max, [41.0, 31.0, 20.0]));
+}
+
+#[test]
+fn bad_stock_sizes_are_refused_and_change_nothing() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].clone();
+    let before = s.doc.manufacture.clone();
+    let refused = [
+        json!({"stock_around": {"shape": "tube", "side": 1.0}}),
+        json!({"stock_around": {"shape": "box", "inner_diameter": 5.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": 200.0}}),
+        json!({"stock_around": {"shape": "tube", "inner_diameter": -2.0}}),
+        json!({"stock_around": {"side": -1.0}}),
+        json!({"stock_around": {"top": 1e300}}),
+        json!({"stock_around": {"round_to": 0.0}}),
+        json!({"stock_around": {"round_to": -5.0}}),
+        json!({"stock_around": {"shape": "sphere"}}),
+        json!({"stock_fixed": {}}),
+        json!({"stock_fixed": {"size": [10.0, 0.0, 10.0]}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "size": [10.0, 10.0, 10.0]}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0}}),
+        json!({"stock_fixed": {"shape": "cylinder", "diameter": 20.0, "length": 10.0, "inner_diameter": 5.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 20.0, "length": 10.0, "inner_diameter": 30.0}}),
+        json!({"stock_fixed": {"size": [10.0, 10.0, 10.0], "top": 1e300}}),
+        json!({"stock": {"kind": "tube", "center": [0, 0, 0], "outer_radius": 5.0, "inner_radius": 5.0, "z_min": 0.0, "z_max": 1.0}}),
+        json!({"stock": {"kind": "body", "body": "Nope"}}),
+        json!({"stock_around": {}, "stock_fixed": {"size": [10.0, 10.0, 10.0]}}),
+    ];
+    for extra in refused {
+        let mut create = extra.clone();
+        assert!(s.execute("cam.setup.create", &create).is_err(), "create {extra} was accepted");
+        create["setup"] = setup.clone();
+        assert!(s.execute("cam.setup.update", &create).is_err(), "update {extra} was accepted");
+        assert_eq!(s.doc.manufacture, before, "{extra} changed the program");
+    }
+    assert!(s.execute("cam.setup.refit_stock", &json!({"setup": "setup-999"})).is_err());
+}
+
+#[test]
+fn a_dovetail_blank_is_a_box_with_a_tenon_kept_when_updated() {
+    let mut s = session_with_part();
+    let tenon = json!({"width": 10.0, "height": 5.0, "angle": 0.2, "along": "x"});
+    let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "tenon": tenon}}))["setup"].clone();
+    let st = stock_of(&mut s, 0);
+    assert_eq!(st["kind"], "box");
+    assert_eq!(st["tenon"], tenon);
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    assert_eq!(stock_of(&mut s, 0)["tenon"], tenon);
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "tenon": tenon}}));
+    assert_eq!(stock_of(&mut s, 1)["tenon"], tenon);
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"stock_around": {"shape": "cylinder", "tenon": tenon}}),
+        json!({"stock_fixed": {"shape": "tube", "diameter": 60.0, "length": 20.0, "inner_diameter": 10.0, "tenon": tenon}}),
+        json!({"stock_around": {"tenon": {"width": 100.0, "height": 5.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 50.0, "angle": 0.2, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": -0.1, "along": "x"}}}),
+        json!({"stock_around": {"tenon": {"width": 10.0, "height": 5.0, "angle": 0.2, "along": "z"}}}),
+        json!({"stock_around": {"tenon": "dovetail"}}),
+    ] {
+        assert!(s.execute("cam.setup.create", &bad).is_err(), "{bad} was accepted");
+    }
+    assert_eq!(s.doc.manufacture, before);
+}
+
+#[test]
+fn each_operation_type_has_its_own_command_that_fills_in_its_strategy() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // The strategy tag and the 3-axis kind may be left out.
+    let op = run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": {"passes": passes()}}))["operation"].clone();
+    let p = program(&mut s);
+    let made = &p["setups"][0]["operations"][0];
+    assert_eq!(made["id"], op);
+    assert_eq!((made["kind"]["kind"].as_str(), made["kind"]["strategy"].as_str()), (Some("three_axis"), Some("face")));
+    assert_eq!(made["name"], "Face 1");
+    // The same tag is fine; another strategy, a multi-axis kind or no kind is refused and changes nothing.
+    run(&mut s, "cam.operation.face", json!({"setup": setup, "tool": "em10", "kind": face()}));
+    let before = s.doc.manufacture.clone();
+    for bad in [
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "pocket2d", "passes": passes()}}),
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "multi_axis", "strategy": "swarf"}}),
+        json!({"setup": setup, "tool": "em10"}),
+        json!({"setup": setup, "tool": "em10", "kind": "face"}),
+    ] {
+        assert!(s.execute("cam.operation.face", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc.manufacture, before);
+    // Every type is a command of its own, so each can have a button and a shortcut.
+    for (id, _, _) in super::OPERATION_TYPES {
+        assert!(crate::command_specs().iter().any(|c| c.id == id), "{id}");
+    }
+}
+
+fn origin(s: &mut Session, setup: usize) -> [f64; 3] {
+    let p = program(s);
+    let a = p["setups"][setup]["wcs"]["origin"].as_array().unwrap().clone();
+    [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+}
+
+/// George's setup order ends with the origin (2026-12-06): it can sit on a point of the stock
+/// box, of the part's box, on a picked corner or round edge, or the design origin, and moving it
+/// never moves the stock in the design.
+#[test]
+fn a_setup_origin_goes_where_it_is_asked_and_the_stock_stays_put() {
+    let mut s = session_with_part();
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(origin(&mut s, 0), [0.0; 3]));
+
+    // Top of stock, front-left corner.
+    let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": corner}}));
+    assert!(close(origin(&mut s, 1), [min[0], min[1], max[2]]), "{:?}", origin(&mut s, 1));
+    let (min1, max1) = stock_box(&mut s, 1);
+    assert!(close(min1, [0.0, 0.0, min[2] - max[2]]) && close(max1, [max[0] - min[0], max[1] - min[1], 0.0]), "{min1:?} {max1:?}");
+
+    // A second setup from the first one's stock: what OP1 left is not its stock box (a face
+    // pass took the top off), so zero can't go on that box yet; the part's box works.
+    let first = program(&mut s)["setups"][0]["id"].clone();
+    let e = s.execute("cam.setup.create", &json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": corner}})).unwrap_err();
+    assert!(e.to_string().contains("earlier setup"), "{e}");
+    let part_corner = json!({"at": "model", "x": "min", "y": "min", "z": "max"});
+    run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": part_corner}}));
+    assert!(close(origin(&mut s, 2), [min[0] + 2.0, min[1] + 2.0, max[2] - 1.0]), "{:?}", origin(&mut s, 2));
+
+    // Flipped over (Z down): the part box's "top" in the WCS is the part's bottom in the design.
+    let part_min = [min[0] + 2.0, min[1] + 2.0, min[2] + 0.5];
+    let part_max = [max[0] - 2.0, max[1] - 2.0, max[2] - 1.0];
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "model", "x": "mid", "y": "mid", "z": "max"}});
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": flipped}));
+    let centre = [(part_min[0] + part_max[0]) / 2.0, (part_min[1] + part_max[1]) / 2.0, part_min[2]];
+    assert!(close(origin(&mut s, 3), centre), "{:?} {centre:?}", origin(&mut s, 3));
+
+    // A picked corner of the part.
+    let (name, at) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::vertex_names(b);
+        let i = (0..names.len()).find(|i| b.body.vertex_point(*i).is_some_and(|p| close([p.x, p.y, p.z], part_max))).unwrap();
+        (names[i].clone(), part_max)
+    };
+    let geometry = format!("Part::{name}");
+    run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}}));
+    assert!(close(origin(&mut s, 4), at), "{:?}", origin(&mut s, 4));
+
+    // A picked flat face square to the tool axis puts zero on its height and leaves X and Y; a
+    // side face is refused.
+    let (top, side) = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let normal = |i: usize| match solidcraft_kernel::face_surface(&b.body, i) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) => [normal.vec().x, normal.vec().y, normal.vec().z],
+            _ => [0.0; 3],
+        };
+        let top = (0..names.len()).find(|i| close(normal(*i), [0.0, 0.0, 1.0])).unwrap();
+        let side = (0..names.len()).find(|i| close(normal(*i), [1.0, 0.0, 0.0])).unwrap();
+        (format!("Part::{}", names[top]), format!("Part::{}", names[side]))
+    };
+    let id = program(&mut s)["setups"][4]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": top}}}));
+    assert!(close(origin(&mut s, 4), [0.0, 0.0, part_max[2]]), "{:?}", origin(&mut s, 4));
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "point", "geometry": side}}})).unwrap_err();
+    assert!(e.to_string().contains("square to the tool axis"), "{e}");
+
+    // Edited back to the design origin.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "design"}}}));
+    assert!(close(origin(&mut s, 4), [0.0; 3]));
+}
+
+#[test]
+fn a_setup_origin_that_cannot_be_found_is_refused_with_its_reason() {
+    let mut s = session_with_part();
+    for (wcs, says) in [
+        (json!({"origin": [0, 0, 0], "origin_at": {"at": "design"}}), "one of"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part"}}), "<body>::"),
+        (json!({"origin_at": {"at": "point", "geometry": "Nope::x"}}), "no body"),
+        (json!({"origin_at": {"at": "point", "geometry": "Part::not a name"}}), "no vertex, edge or face"),
+        // Read by the schema: refused, in its words.
+        (json!({"origin_at": {"at": "stock", "x": "min"}}), ""),
+        (json!({"origin_at": {"at": "stock", "x": "left", "y": "min", "z": "max"}}), ""),
+    ] {
+        let e = s.execute("cam.setup.create", &json!({"wcs": wcs})).unwrap_err().to_string();
+        assert!(e.contains(says), "{wcs}: {e}");
+    }
+}
+
+/// Turning a setup over (Z down) keeps its stock where it is in the design; a round stock can't be
+/// laid on its side.
+#[test]
+fn a_setup_turned_over_keeps_its_stock_in_place() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.5}}));
+    let (min, max) = stock_box(&mut s, 0);
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    // WCS Y is Z x X = design -Y, WCS Z design -Z.
+    let (min1, max1) = stock_box(&mut s, 0);
+    assert!(close(min1, [min[0], -max[1], -max[2]]) && close(max1, [max[0], -min[1], -min[2]]), "{min1:?} {max1:?}");
+
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"shape": "cylinder", "side": 1.0, "top": 1.0, "bottom": 0.0}}));
+    let id = program(&mut s)["setups"][1]["id"].clone();
+    let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": [1, 0, 0], "x_axis": [0, 1, 0]}})).unwrap_err();
+    assert!(e.to_string().contains("on its side"), "{e}");
+}
+
+/// A dovetail blank's tenon is on its bottom: the setup can turn it about Z (the tenon keeps its
+/// direction in the design), never over or onto a side.
+#[test]
+fn a_dovetail_blank_turns_about_z_but_never_over() {
+    let mut s = session_with_part();
+    let tenon = json!({"width": 12.0, "height": 2.032, "angle": 0.7853981633974483, "along": "x"});
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 5.0, "tenon": tenon}}));
+    let id = program(&mut s)["setups"][0]["id"].clone();
+    for (z, x) in [([0, 0, -1], [1, 0, 0]), ([1, 0, 0], [0, 1, 0]), ([0, -1, 0], [1, 0, 0])] {
+        let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"z_axis": z, "x_axis": x}})).unwrap_err();
+        assert!(e.to_string().contains("tenon must stay at the bottom"), "{z:?}: {e}");
+    }
+    // A quarter turn about Z: design X is now WCS -Y, so the tenon runs along Y.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [0, 1, 0]}}));
+    assert_eq!(program(&mut s)["setups"][0]["stock"]["tenon"]["along"], "y");
+}
+
+#[test]
+fn a_setups_material_is_set_cleared_and_checked() {
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"material": "al-6061", "material_text": "6061-T6"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut s);
+    assert_eq!((p["setups"][0]["material"].clone(), p["setups"][0]["material_text"].clone()), (json!("al-6061"), json!("6061-T6")));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "material": ""}));
+    let p = program(&mut s);
+    assert_eq!(p["setups"][0]["material"], Value::Null);
+    assert_eq!(p["setups"][0]["material_text"], json!("6061-T6"));
+    let long = "x".repeat(solidcraft_doc::manufacture::MAX_NAME_CHARS + 1);
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material": "  "})).is_err());
+    assert!(s.execute("cam.setup.update", &json!({"setup": id, "material_text": long})).is_err());
+    assert!(s.execute("cam.setup.create", &json!({"material": "\t"})).is_err());
+    assert_eq!(program(&mut s)["setups"].as_array().map(Vec::len), Some(1));
+}
+
+/// Bench Ben's case on #56: 1 in stock, zero on top, a pocket 0 to -0.200. Moving zero to the
+/// stock bottom keeps the pocket 0.200 below the top (one undo puts it back), and turning the
+/// setup while it has operations goes through with a warning.
+#[test]
+fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_goes_through_with_a_warning() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_fixed": {"size": [40.0, 30.0, 25.4], "top": 0.0}, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pocket = json!({"top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": pocket}}),
+    );
+    let heights = |s: &mut Session| {
+        let p = program(s)["setups"][0]["operations"][0]["kind"]["passes"].clone();
+        ["top", "bottom", "clearance_height", "retract_height"].map(|k| p[k].as_f64().unwrap_or(f64::NAN))
+    };
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "min"}}}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [25.4, 20.32, 40.4]) && (h[3] - 30.4).abs() < 1e-9, "{h:?}");
+    run(&mut s, "edit.undo", json!({}));
+    let h = heights(&mut s);
+    assert!(close([h[0], h[1], h[2]], [0.0, -5.08, 15.0]), "one undo puts zero and the heights back: {h:?}");
+    // A turn goes through (George, 2026-12-09): the operation keeps its numbers, and a warning
+    // names it until it is saved again, even with nothing changed.
+    let op = program(&mut s)["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    assert!(close([heights(&mut s)[0], heights(&mut s)[1], heights(&mut s)[2]], [0.0, -5.08, 15.0]));
+    let findings = program(&mut s)["setups"][0]["findings"].clone();
+    assert_eq!(findings[0]["kind"], json!("operations_not_followed"), "{findings}");
+    assert_eq!(findings[0]["operations"], json!([op]), "{findings}");
+    run(&mut s, "cam.operation.update", json!({"operation": op}));
+    assert_eq!(program(&mut s)["setups"][0]["findings"], Value::Null);
+    assert!(s.execute("cam.operation.update", &json!({"operation": op})).is_err(), "nothing to change once looked at");
+}
+
+/// An operation dragged to a setup with another zero keeps cutting the same place on the part
+/// (Bench Ben on #220): a face 0 to -1 under a top-of-stock zero, moved to a setup zeroed on the
+/// stock bottom, runs 20 mm up, not into the table; a setup turned another way refuses it.
+#[test]
+fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_part() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let at = |z: &str| json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": z}});
+    let top = run(&mut s, "cam.setup.create", json!({"wcs": at("max")}))["setup"].as_str().unwrap().to_string();
+    let bottom = run(&mut s, "cam.setup.create", json!({"wcs": at("min")}))["setup"].as_str().unwrap().to_string();
+    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}});
+    let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
+    let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
+    assert!(e.contains("make the operation in that setup"), "{e}");
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
+    let p = program(&mut s);
+    let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(near(&passes["top"], 20.0) && near(&passes["bottom"], 19.0), "{passes}");
+    assert!(near(&passes["clearance_height"], 35.0) && near(&passes["retract_height"], 25.0), "{passes}");
+}
+
+/// The name of the flat face of `body` whose outward normal is `normal`.
+fn flat_face(s: &mut Session, body: &str, normal: [f64; 3]) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body(body).unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let i = (0..names.len())
+        .find(|i| match solidcraft_kernel::face_surface(&b.body, *i) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal: n, .. }) => close([n.vec().x, n.vec().y, n.vec().z], normal),
+            _ => false,
+        })
+        .unwrap();
+    names[i].clone()
+}
+
+/// George (2026-12-07): "select the origin as 3 planes or 2 axis or whatever combo". Zero goes
+/// where picks on the part and the stock pin it, the setup keeps the picks, and a set that does
+/// not pin a point is refused in words.
+#[test]
+fn a_setup_zero_is_pinned_by_picks_on_the_part_and_the_stock() {
+    let mut s = session_with_part();
+    let part = |s: &mut Session, n: [f64; 3]| json!({"on": "part", "body": "Part", "geometry": {"kind": "face", "name": flat_face(s, "Part", n)}});
+    let (right, back, top) = (part(&mut s, [1.0, 0.0, 0.0]), part(&mut s, [0.0, 1.0, 0.0]), part(&mut s, [0.0, 0.0, 1.0]));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    let picks = json!([right, back, top]);
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    // The part is 40 x 30 x 20 from the design origin up.
+    assert!(close(origin(&mut s, 0), [40.0, 30.0, 20.0]), "{:?}", origin(&mut s, 0));
+    assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
+    // The stock stayed where it was in the design: 2 mm past the part's sides, 1 mm over its top.
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [-42.0, -32.0, -20.5]) && close(max, [2.0, 2.0, 1.0]), "{min:?} {max:?}");
+    assert_eq!(crate::cmd::manufacture_zero::check_setup(&s, &s.doc.manufacture.setups[0]), crate::cmd::manufacture_zero::ZeroCheck::Holds);
+
+    // Mixed with the stock: the stock's top, its left side, and the part's back face.
+    let picks = json!([
+        {"on": "stock", "geometry": {"kind": "face", "name": "+z"}},
+        {"on": "stock", "geometry": {"kind": "face", "name": "-x"}},
+        back,
+    ]);
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    assert!(close(origin(&mut s, 1), [-2.0, 30.0, 21.0]), "{:?}", origin(&mut s, 1));
+    // The middle of the stock across X, an edge of it and nothing else: X from the middle, Y and
+    // Z from the edge.
+    let picks = json!([
+        {"on": "stock", "geometry": {"kind": "mid_faces", "a": "-x", "b": "+x"}},
+        {"on": "stock", "geometry": {"kind": "edge", "name": "-y+z"}},
+    ]);
+    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    assert!(close(origin(&mut s, 2), [20.0, -2.0, 21.0]), "{:?}", origin(&mut s, 2));
+
+    // Too few, two that disagree, a curved or unknown name, a body that is not the part's, and
+    // too many: each refused in words, nothing made.
+    let before = program(&mut s);
+    for (picks, says) in [
+        (json!([top, back]), "slide along X"),
+        (json!([top]), "slide along X and Y"),
+        (json!([]), "slide anywhere"),
+        (json!([top, {"on": "stock", "geometry": {"kind": "face", "name": "+z"}}, back, right]), "1.0000 mm apart"),
+        (json!([{"on": "part", "body": "Part", "geometry": {"kind": "face", "name": "no such face"}}]), "zero pick 1: no face"),
+        (json!([{"on": "part", "body": "Nope", "geometry": {"kind": "face", "name": "x"}}]), "not a part body"),
+        (json!([{"on": "design_fixture", "body": "Part", "geometry": {"kind": "face", "name": "x"}}]), "not a fixture body"),
+        (json!([{"on": "stock", "geometry": {"kind": "face", "name": "+w"}}]), "the stock has no"),
+        (json!([{"on": "stock", "geometry": {"kind": "axis", "name": "a"}}]), "no axis"),
+        (json!([{"on": "fixture", "fixture": "vise", "body": "b", "geometry": {"kind": "face", "name": "f"}}]), "no longer in this setup"),
+        (json!([{"on": "datum", "fixture": "vise", "datum": "bed"}]), "no longer in this setup"),
+        (json!([{"on": "something_new"}]), "newer version"),
+        (json!([{"on": "part"}]), "origin_at.picks"),
+        (json!([top, top, top, top, top, top, top, top, top]), "at most 8"),
+    ] {
+        let e = s.execute("cam.setup.create", &json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}})).unwrap_err();
+        assert!(e.to_string().contains(says), "{picks}: {e}");
+    }
+    assert_eq!(program(&mut s), before);
+}
+
+/// Verify Vera, on the plan: a stored zero and picks that disagree are never saved together, and
+/// a zero never moves by itself.
+#[test]
+fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports() {
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    let mut s = session_with_part();
+    let part = |s: &mut Session, n: [f64; 3]| json!({"on": "part", "body": "Part", "geometry": {"kind": "face", "name": flat_face(s, "Part", n)}});
+    let picks = json!([part(&mut s, [1.0, 0.0, 0.0]), part(&mut s, [0.0, 1.0, 0.0]), part(&mut s, [0.0, 0.0, 1.0])]);
+    let id = run(&mut s, "cam.setup.create", json!({"wcs": {"origin_at": {"at": "picks", "picks": picks}}}))["setup"].clone();
+    // A rename or a new work offset leaves zero and its picks alone.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "name": "Vise 2", "wcs": {"offset": 55}}));
+    assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
+    assert!(close(origin(&mut s, 0), [40.0, 30.0, 20.0]));
+    // Picked again with other faces: the new picks replace the old.
+    let left = json!([part(&mut s, [-1.0, 0.0, 0.0]), picks[1], picks[2]]);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": left}}}));
+    assert!(close(origin(&mut s, 0), [0.0, 30.0, 20.0]), "{:?}", origin(&mut s, 0));
+    assert_eq!(program(&mut s)["setups"][0]["zero_from"], left);
+    // The stock was carried with the move: still a box around the part in the design.
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [0.0, -30.0, -20.0]) && close(max, [40.0, 0.0, 0.0]), "{min:?} {max:?}");
+    // Zero typed, put on the stock box, or turned: each drops the picks.
+    for wcs in [
+        json!({"origin": [1, 2, 3]}),
+        json!({"origin_at": {"at": "design"}}),
+        json!({"origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}}),
+    ] {
+        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+        assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
+        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": wcs}));
+        assert!(program(&mut s)["setups"][0].get("zero_from").is_none(), "{wcs}");
+    }
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    assert!(program(&mut s)["setups"][0].get("zero_from").is_none(), "a turned setup");
+
+    // The part's body goes away: the stored zero stays where it was, and the check says the
+    // picks no longer resolve.
+    run(
+        &mut s,
+        "cam.setup.update",
+        json!({"setup": id, "wcs": {"z_axis": [0, 0, 1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": picks}}}),
+    );
+    let stored = origin(&mut s, 0);
+    assert_eq!(check_setup(&s, &s.doc.manufacture.setups[0]), ZeroCheck::Holds);
+    let mut gone = s.doc.manufacture.setups[0].clone();
+    gone.part_bodies.clear();
+    assert!(matches!(check_setup(&s, &gone), ZeroCheck::Unresolved(why) if why.contains("not a part body")));
+    let mut shifted = s.doc.manufacture.setups[0].clone();
+    shifted.wcs.origin[0] += 0.25;
+    assert!(matches!(check_setup(&s, &shifted), ZeroCheck::Moved { by } if (by - 0.25).abs() < 1e-9));
+    assert!(close(origin(&mut s, 0), stored));
 }
