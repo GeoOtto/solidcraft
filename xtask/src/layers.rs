@@ -67,11 +67,15 @@ pub const TABLE: &[(&str, Class)] = &[
     ("design-preview", Class::Standalone),
     // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
     ("cam-model", Class::Standalone),
+    // machining (CAM): independent pieces of a long calculation spread over the cores, same answer as one core (no dependencies)
+    ("cam-par", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
     ("cam-kinematics", Class::Layer(1)),
     ("sketch", Class::Layer(1)),
     // CAM tool library files: read, check and write cam-model libraries, compare a re-import by tool id
     ("cam-library", Class::Layer(1)),
+    // CAM: reads a neutral imported-job folder (setups, tools, locked toolpaths) a shop's exporter wrote, on cam-model and cam-library
+    ("cam-import", Class::Layer(1)),
     // one crate a feature area: SolidCraft's own code on plain values and the shared maths, reaching the
     // kernel only through the adapter's router (above it in the same layer, INTRA_LAYER_ORDER)
     ("feature-sheet-metal", Class::Layer(1)),
@@ -110,6 +114,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cam-calc", Class::Layer(1)),
     // CAM: toolpath smoothing (lines and arcs fitted to runs of feed moves, each proved by the strategy's guard), on cam-model alone
     ("cam-smooth", Class::Layer(1)),
+    // CAM: scribing (imported curves followed on the part's exact surface at a set depth), on cam-surface through kernel-api
+    ("cam-scribe", Class::Layer(1)),
     // the older wrapper over solidcore, which the adapter still calls for the families not yet on solidcore-ops
     ("smlib", Class::Layer(1)),
     // STEP (ISO 10303) exchange structure and geometry, no modelling backend
@@ -195,6 +201,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)
     &["cam-sim", "cam-edit"],
+    // an imported job's tools are checked by the tool library's own rules
+    &["cam-library", "cam-import"],
     &["kernel-services", "geom"],
     &["gpu", "ui-egui"],
     &["gpu", "mcp"],
@@ -217,6 +225,9 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-sim", "cam-part"],
     // cam-surface reads bodies' records through kernel-api; its tests build them with the adapter (a dev-dependency)
     &["kernel", "cam-surface"],
+    // cam-scribe lowers the tool with cam-surface; its tests evaluate curves with the adapter (a dev-dependency)
+    &["cam-surface", "cam-scribe"],
+    &["kernel", "cam-scribe"],
     // cam-calc reads threads through kernel-api; its tests read them from the adapter (a dev-dependency)
     &["kernel", "cam-calc"],
     &["kernel", "feature-sheet-metal"],

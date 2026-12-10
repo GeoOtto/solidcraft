@@ -16,7 +16,7 @@ fn tool() -> Value {
 }
 
 /// A face operation on a 40 x 30 box, generated: its id.
-fn generated(h: &mut Harness) -> String {
+pub(crate) fn generated(h: &mut Harness) -> String {
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.run("cam.tools.add", json!({"tools": [tool()]})).unwrap();
     let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
@@ -131,9 +131,23 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
+    // A Manual NC entry's typed lines: the moving kind tells the operator to single-block them.
+    // These read the words themselves, so the catalogs must be installed.
+    crate::i18n::install();
+    let typed = finding_text(&FindingKind::ManualPassThrough { lines: 3, moves: true });
+    assert!(typed.contains('3') && typed.contains("single block"), "{typed}");
+    assert!(!finding_text(&FindingKind::ManualPassThrough { lines: 2, moves: false }).contains("single block"));
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
-        tr!("ui.cam.finding.edit_left_uncut", length = "12.50").to_string()
+        tr!("ui.cam.finding.edit_left_uncut", edit = "e1", length = "12.50").to_string()
+    );
+    assert_eq!(
+        finding_text(&FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 }),
+        tr!("ui.cam.finding.fixture_blocked", fixture = "vise", length = "12.50").to_string()
+    );
+    assert_eq!(
+        finding_text(&FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() }),
+        tr!("ui.cam.finding.fixture_unchecked", fixture = "clamp", reason = "its model is missing").to_string()
     );
 }
 
@@ -141,7 +155,7 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new(), moves: Vec::new() };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),

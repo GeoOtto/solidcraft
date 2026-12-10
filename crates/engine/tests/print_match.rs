@@ -1,0 +1,165 @@
+//! Callouts read from a print matched to the model's exact sizes (`print.match`): holes with
+//! their counts, distances between flat faces, rounds, and the limits each callout carries.
+
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+/// A 60 x 40 x 20 mm block with two 10 mm holes through it, a 6 mm blind hole 8 deep in its
+/// front, and its upright edges rounded 3 mm.
+fn drilled_block() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    for x in [15.0, 45.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut"}));
+    s
+}
+
+fn row(reply: &Value, number: u64) -> &Value {
+    reply["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).unwrap_or_else(|| panic!("no row {number}: {reply}"))
+}
+
+#[test]
+fn a_prints_callouts_find_the_sizes_they_call_out() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        // "2X .394 THRU": the diameter sign drawn as lines, as some prints do.
+        {"number": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "thru": true},
+        // "Ø.236 x .315 DEEP".
+        {"number": 2, "kind": "hole", "value": 0.236, "places": 3, "diameter_sign": true, "depth": 0.315},
+        // "2.362" with the title block's three-place ±.005.
+        {"number": 3, "kind": "dimension", "value": 2.362, "places": 3},
+        // "1.575 +.001/-.000": 40.005 mm is outside.
+        {"number": 4, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0]},
+        // A size the part does not have.
+        {"number": 5, "kind": "dimension", "value": 5.0, "places": 2},
+        {"number": 6, "kind": "note", "lines": ["BREAK ALL EDGES"]},
+        {"number": 7, "kind": "tolerance_note", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+        {"number": 8, "kind": "chamfer", "value": 0.03},
+        // "M6x1 TAP THRU": no tapped hole near 6 mm, so the 6 mm blind hole is near it but not through.
+        {"number": 9, "kind": "thread", "thread": "M10x1.5", "thru": true, "count": 2},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    assert_eq!(reply["units"], "in");
+    assert_eq!(reply["units_from"], "default");
+    assert_eq!(reply["measured"]["holes"], 3, "{reply}");
+
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 10.0).abs() < 1e-9);
+    assert_eq!(r["candidates"][0]["count"], 2);
+    assert_eq!(r["limits_from"], "title_block");
+    assert_eq!(r["candidates"][0]["at"].as_array().unwrap().len(), 2);
+
+    let r = row(&reply, 2);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    assert!(r.get("notes").is_none(), "the depth agrees: {r}");
+
+    let r = row(&reply, 3);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "distance");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 60.0).abs() < 1e-9);
+    assert_eq!(r["candidates"][0]["faces"].as_array().unwrap().len(), 2);
+
+    // Its own limits: 1.5752 to 1.5753 in is 40.010 to 40.013 mm; the part's 40 is outside, and
+    // listed as the nearest.
+    let r = row(&reply, 4);
+    assert_eq!(r["limits_from"], "callout");
+    assert_eq!(r["status"], "outside", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 40.0).abs() < 1e-9, "{r}");
+
+    assert_eq!(row(&reply, 5)["status"], "unmatched");
+    assert_eq!(row(&reply, 6)["status"], "not_a_size");
+    assert_eq!(row(&reply, 7)["status"], "not_a_size");
+    assert_eq!(row(&reply, 8)["status"], "not_matched_yet");
+
+    let r = row(&reply, 9);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn brackets_in_the_other_unit_tell_the_print_unit() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        {"number": 1, "kind": "dimension", "value": 60.0, "places": 1, "bracketed": 2.362},
+        {"number": 2, "kind": "dimension", "value": 40.0, "places": 1, "bracketed": 1.575},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    assert_eq!(reply["units"], "mm");
+    assert_eq!(reply["units_from"], "bracketed");
+    assert_eq!(row(&reply, 1)["status"], "matched");
+    let given = run(&mut s, "print.match", json!({"callouts": callouts, "units": "in"}));
+    assert_eq!(given["units_from"], "given");
+    assert_eq!(row(&given, 1)["status"], "unmatched");
+    assert!(s.execute("print.match", &json!({"callouts": [], "units": "ft"})).is_err());
+    assert!(s.execute("print.match", &json!({"callouts": [], "bodies": ["Nope"]})).is_err());
+}
+
+#[test]
+fn limit_dimensions_match_and_title_block_text_is_left_alone() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        // ".396/.392": the 10 mm (.3937 in) holes are between.
+        {"number": 1, "kind": "dimension", "limits": [0.392, 0.396], "value": 0.396, "places": 3},
+        // A weight in the title block that happens to look like a size of the part.
+        {"number": 2, "kind": "note", "value": 2.362, "places": 3, "place": "title_block"},
+        {"number": 3, "kind": "dimension", "value": 2.362, "places": 3, "place": "border"},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    let r = row(&reply, 1);
+    assert_eq!(r["limits_from"], "callout", "{r}");
+    assert_eq!(r["status"], "matched", "{r}");
+    assert!((r["limits_mm"][0].as_f64().unwrap() - 0.392 * 25.4).abs() < 1e-9);
+    for n in [2, 3] {
+        let r = row(&reply, n);
+        assert_eq!(r["status"], "not_a_size", "{r}");
+        assert!(r["candidates"].as_array().is_none_or(Vec::is_empty), "{r}");
+    }
+}
+
+#[test]
+fn hole_positions_ordinates_and_bolt_circles_are_measured() {
+    let mut s = drilled_block();
+    // A 8 mm bore through the middle: the two 10 mm holes sit on a 30 mm circle round it.
+    run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 20, "base": [30, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let callouts = json!([
+        // An ordinate: the first hole 15 mm (.591 in) from the left face.
+        {"number": 1, "kind": "dimension", "value": 0.591, "places": 3},
+        // The two holes 30 mm (1.181 in) apart.
+        {"number": 2, "kind": "dimension", "value": 1.181, "places": 3},
+        // "Ø1.181 B.C."
+        {"number": 3, "kind": "dimension", "value": 1.181, "places": 3, "diameter_sign": true},
+        // The ordinates' zero.
+        {"number": 4, "kind": "dimension", "value": 0.0, "places": 3},
+        // Nothing on the part is 0.5 in from anything.
+        {"number": 5, "kind": "dimension", "value": 0.5, "places": 3},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    assert!(reply["measured"]["positions"].as_u64().unwrap() > 0, "{reply}");
+
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_to_face", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 15.0).abs() < 1e-6);
+
+    let r = row(&reply, 2);
+    assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
+
+    let r = row(&reply, 3);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "bolt_circle", "{r}");
+    assert_eq!(r["candidates"][0]["count"], 2, "{r}");
+
+    let r = row(&reply, 4);
+    assert_eq!(r["status"], "not_a_size", "{r}");
+
+    assert_ne!(row(&reply, 5)["status"], "matched");
+}

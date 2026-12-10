@@ -212,17 +212,21 @@ fn tool(kind: ToolKind, diameter: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
