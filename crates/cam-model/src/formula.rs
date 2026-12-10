@@ -271,6 +271,30 @@ pub fn drop_stale_formulas(op: &mut Operation) -> Vec<String> {
     dropped
 }
 
+/// Cleans an operation's formulas as read from a design file, which may be hand-edited, hostile
+/// or from a newer build: drops each formula that [`Formula::check`] refuses (an unknown or
+/// stale box, bad text), a second one for the same box, and any past [`MAX_FORMULAS`]. The
+/// numbers stay. Returns each dropped box's name (cut short) and why, for the caller to name.
+pub fn tidy_loaded_formulas(op: &mut Operation) -> Vec<(String, String)> {
+    let mut kept: Vec<Formula> = Vec::new();
+    let mut dropped = Vec::new();
+    for f in std::mem::take(&mut op.formulas) {
+        let why = if kept.len() >= MAX_FORMULAS {
+            Some(format!("more than {MAX_FORMULAS} formulas"))
+        } else if kept.iter().any(|k| k.field == f.field) {
+            Some("a second formula for the same box".to_string())
+        } else {
+            f.check(&op.kind).err()
+        };
+        match why {
+            Some(why) => dropped.push((short(&f.field), why)),
+            None => kept.push(f),
+        }
+    }
+    op.formulas = kept;
+    dropped
+}
+
 /// The number now in a box, mm (`None` for an unset optional box or one this operation doesn't
 /// have).
 #[must_use]
