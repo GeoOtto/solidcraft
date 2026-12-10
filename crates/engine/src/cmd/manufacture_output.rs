@@ -683,8 +683,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
-    let (post_left_out, post_notes) = post_warning_lines(&setup, &programs);
+    let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
     left_out.extend(post_left_out);
+    // The programs read back and run on the machine: a rotary past its travel or a program wider
+    // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
+    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
+    post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
     let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
@@ -693,6 +697,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
+    unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
@@ -702,7 +707,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
