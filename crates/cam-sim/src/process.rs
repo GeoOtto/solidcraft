@@ -296,6 +296,50 @@ impl ProcessStock {
     }
 }
 
+/// One operation of a [`ProcessEnds`]: its simulation's report (no stock).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OperationEnd {
+    pub operation: String,
+    /// The simulation's findings, or why it could not run.
+    pub report: Result<SimReport, String>,
+}
+
+/// One setup of a [`ProcessEnds`]: its stock at the end (as far as the run went) and its
+/// operations' reports, in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupEnd {
+    pub setup: String,
+    pub end: InProcessStock,
+    pub operations: Vec<OperationEnd>,
+}
+
+/// A job's in-process stock kept light: each setup's stock at its end, and every operation's
+/// report ([`run_ends`], [`run_from`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessEnds {
+    pub setups: Vec<SetupEnd>,
+    /// False when the run was cancelled: the setups and operations listed are those finished,
+    /// and the last setup's `end` is its stock after the last operation listed.
+    pub complete: bool,
+    /// As [`ProcessStock::not_run`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<SetupNotRun>,
+}
+
+impl ProcessEnds {
+    /// The stock at a setup's end.
+    #[must_use]
+    pub fn after_setup(&self, setup: &str) -> Option<&InProcessStock> {
+        self.setups.iter().find(|s| s.setup == setup).map(|s| &s.end)
+    }
+
+    /// An operation's report.
+    #[must_use]
+    pub fn operation(&self, setup: &str, operation: &str) -> Option<&OperationEnd> {
+        self.setups.iter().find(|s| s.setup == setup)?.operations.iter().find(|o| o.operation == operation)
+    }
+}
+
 /// The grid for a new stock covering `w × h` mm.
 fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> {
     match options.cell {
@@ -305,9 +349,9 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
 }
 
 /// A setup's starting stock.
-pub(crate) fn start_stock(
+pub(crate) fn start_stock<'a>(
     setup: &Setup,
-    done: &[SetupStock],
+    earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
     bodies: &[(&str, &dyn Obstacle)],
     options: &ProcessOptions,
 ) -> Result<InProcessStock, SimError> {
@@ -367,11 +411,8 @@ pub(crate) fn start_stock(
             Ok(InProcessStock { dexels, frame })
         }
         Stock::FromSetup { setup: earlier, cuts } => {
-            let mut stock = done
-                .iter()
-                .find(|s| &s.setup == earlier)
-                .map(|s| s.end().clone())
-                .ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
+            let mut stock =
+                earlier_end(earlier).cloned().ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
             // Saw cuts by hand between the setups, given in design coordinates, made in the
             // earlier stock's own frame.
             let back = stock.frame.inverse();
@@ -449,34 +490,173 @@ pub fn run(
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
-    let mut done: Vec<SetupStock> = Vec::new();
-    let mut not_run: Vec<SetupNotRun> = Vec::new();
-    for s in setups {
-        if cancel() {
-            return Ok(ProcessStock { setups: done, complete: false, not_run });
+    let mut kept = Some(Vec::new());
+    let ends = run_core(setups, bodies, options, cancel, ProcessEnds::default(), Resume::Fresh(0), &mut kept)?;
+    let kept = kept.unwrap_or_default();
+    let setups = ends
+        .setups
+        .into_iter()
+        .zip(kept)
+        .map(|(e, (start, afters))| SetupStock {
+            setup: e.setup,
+            start,
+            operations: e
+                .operations
+                .into_iter()
+                .zip(afters)
+                .map(|(o, after)| OperationStock { operation: o.operation, after, report: o.report })
+                .collect(),
+        })
+        .collect();
+    Ok(ProcessStock { setups, complete: ends.complete, not_run: ends.not_run })
+}
+
+/// As [`run`], keeping only each setup's stock at its end (a later setup's stock may come from
+/// it) and each operation's report: no copy of the stock after every operation, which on a long
+/// job is most of the memory a [`ProcessStock`] takes.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_ends(
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ProcessEnds, SimError> {
+    run_core(setups, bodies, options, cancel, ProcessEnds::default(), Resume::Fresh(0), &mut None)
+}
+
+/// As [`run_ends`], going on from `prior`, an earlier run of the start of the same job: what it
+/// ran is kept and only the rest is simulated. The stock after an operation depends only on the
+/// setups and operations up to it (each setup's grid comes from its own stock and the options,
+/// never from a later toolpath), so the answer is the same as [`run_ends`] over the whole job,
+/// column for column, PROVIDED the caller gives the same setups, bodies, tools, toolpaths and
+/// options for the part `prior` ran: that is not checked here, only the ids and their order.
+///
+/// # Errors
+/// [`SimError::Option`] when `prior` is not a start of `setups` (its setups and operations,
+/// by id and in order, then at most one setup cut short), and as [`run`].
+pub fn run_from(
+    prior: &ProcessEnds,
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ProcessEnds, SimError> {
+    let resume = resume_point(prior, setups)?;
+    let mut ends = prior.clone();
+    ends.complete = false;
+    run_core(setups, bodies, options, cancel, ends, resume, &mut None)
+}
+
+/// Where [`run_from`] goes on: a setup to start fresh, or the last setup of the prior run, with
+/// how many of its operations ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Resume {
+    Fresh(usize),
+    Within(usize, usize),
+}
+
+fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, SimError> {
+    let not_prefix = |why: String| SimError::Option { name: "prior", why: format!("is not a start of this job: {why}") };
+    let mut next = 0;
+    let mut covered_not_run = 0;
+    for (i, s) in setups.iter().enumerate() {
+        let id = s.setup.id.as_str();
+        if prior.not_run.iter().any(|n| n.setup == id) {
+            covered_not_run += 1;
+            continue;
         }
-        let start = match start_stock(s.setup, &done, bodies, options) {
-            Ok(start) => start,
-            // A grid past the work cap: nothing can be made at this cell, and the caller may try
-            // a coarser one.
-            Err(e @ SimError::TooMuchWork(_)) => return Err(e),
-            Err(e) => {
-                let why = match &s.setup.stock {
-                    Stock::FromSetup { setup: earlier, .. } if not_run.iter().any(|n| &n.setup == earlier) => {
-                        format!("its stock comes from setup {earlier}, which could not be simulated")
+        let Some(e) = prior.setups.get(next) else {
+            if covered_not_run != prior.not_run.len() {
+                return Err(not_prefix("a setup it could not run is not among these".into()));
+            }
+            return Ok(Resume::Fresh(i));
+        };
+        if e.setup != id {
+            return Err(not_prefix(format!("it ran setup {} where this job has {id}", e.setup)));
+        }
+        let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
+        if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
+            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+        }
+        next += 1;
+        if e.operations.len() < ids.len() {
+            if next != prior.setups.len() || covered_not_run != prior.not_run.len() {
+                return Err(not_prefix(format!("setup {id} was cut short, yet it ran setups after it")));
+            }
+            return Ok(Resume::Within(i, e.operations.len()));
+        }
+    }
+    if next != prior.setups.len() || covered_not_run != prior.not_run.len() {
+        return Err(not_prefix("it ran setups this job does not have".into()));
+    }
+    Ok(Resume::Fresh(setups.len()))
+}
+
+/// The loop behind [`run`], [`run_ends`] and [`run_from`]: goes on from `ends` at `resume`.
+/// With `kept`, each setup's start and the stock after every operation are kept there too.
+#[allow(clippy::type_complexity)]
+fn run_core(
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+    mut ends: ProcessEnds,
+    resume: Resume,
+    kept: &mut Option<Vec<(InProcessStock, Vec<InProcessStock>)>>,
+) -> Result<ProcessEnds, SimError> {
+    let (first, within) = match resume {
+        Resume::Fresh(i) => (i, None),
+        Resume::Within(i, k) => (i, Some(k)),
+    };
+    for (i, s) in setups.iter().enumerate().skip(first) {
+        if cancel() {
+            ends.complete = false;
+            return Ok(ends);
+        }
+        // Going on inside the prior run's last setup: from its end, after its first k operations.
+        let (mut current, skip) = match within {
+            Some(k) if i == first => match ends.setups.pop() {
+                Some(e) => {
+                    let current = e.end.clone();
+                    ends.setups.push(e);
+                    (current, k)
+                }
+                None => return Err(SimError::Option { name: "prior", why: "has no setup to go on from".into() }),
+            },
+            _ => {
+                let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
+                let start = match start_stock(s.setup, &earlier_end, bodies, options) {
+                    Ok(start) => start,
+                    // A grid past the work cap: nothing can be made at this cell, and the caller
+                    // may try a coarser one.
+                    Err(e @ SimError::TooMuchWork(_)) => return Err(e),
+                    Err(e) => {
+                        let why = match &s.setup.stock {
+                            Stock::FromSetup { setup: earlier, .. } if ends.not_run.iter().any(|n| &n.setup == earlier) => {
+                                format!("its stock comes from setup {earlier}, which could not be simulated")
+                            }
+                            _ => e.to_string(),
+                        };
+                        ends.not_run.push(SetupNotRun { setup: s.setup.id.clone(), why });
+                        continue;
                     }
-                    _ => e.to_string(),
                 };
-                not_run.push(SetupNotRun { setup: s.setup.id.clone(), why });
-                continue;
+                if let Some(k) = kept.as_mut() {
+                    k.push((start.clone(), Vec::new()));
+                }
+                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), end: start.clone(), operations: Vec::new() });
+                (start, 0)
             }
         };
-        let mut current = start.clone();
-        let mut ops = Vec::new();
-        for op in &s.operations {
+        for op in s.operations.iter().skip(skip) {
             if cancel() {
-                done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
-                return Ok(ProcessStock { setups: done, complete: false, not_run });
+                if let Some(e) = ends.setups.last_mut() {
+                    e.end = current;
+                }
+                ends.complete = false;
+                return Ok(ends);
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
@@ -492,11 +672,19 @@ pub fn run(
                     simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
                 })
                 .map_err(|e| e.to_string());
-            ops.push(OperationStock { operation: op.toolpath.operation.clone(), after: current.clone(), report });
+            if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
+                afters.push(current.clone());
+            }
+            if let Some(e) = ends.setups.last_mut() {
+                e.operations.push(OperationEnd { operation: op.toolpath.operation.clone(), report });
+            }
         }
-        done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
+        if let Some(e) = ends.setups.last_mut() {
+            e.end = current;
+        }
     }
-    Ok(ProcessStock { setups: done, complete: true, not_run })
+    ends.complete = true;
+    Ok(ends)
 }
 
 /// A stock read in another frame.
@@ -545,8 +733,9 @@ impl StockView<'_> {
         })
     }
 
-    /// No material is higher than this along the view's Z (the model's material grown by a cell,
-    /// so stock the model's grid only just misses is under it too), or `None` when none is left.
+    /// No material is higher than this along the view's Z (each column's material grown as its
+    /// view needs, see [`StockModel::Conservative`], so stock the model's grid only just misses
+    /// is under it too), or `None` when none is left.
     #[must_use]
     pub fn top(&self) -> Option<f64> {
         let up = self.to_stock.inverse();
@@ -563,7 +752,7 @@ impl StockView<'_> {
     }
 
     /// No material is higher than this along the view's Z through `(x, y)` of the view (the
-    /// model's material grown by a cell, as for [`StockView::top`]), or `None` when none is over
+    /// material grown as for [`StockView::top`]), or `None` when none is over
     /// that point. Too high is the safe side: a retract over it clears the stock.
     ///
     /// # Errors
@@ -606,10 +795,12 @@ impl StockView<'_> {
     }
 
     /// The material at height `z` of the view, as regions in the view's XY: a superset of the
-    /// model's material (every point of the model's material at that height is inside, the
-    /// material grown by one cell of the model's grid; then each sample square of `tol` touching
-    /// it is taken whole), as lines along the view's X and Y. Empty when no material is at that
-    /// height.
+    /// model's material (every point of the model's material at that height is inside: each
+    /// column's material grown as its view needs, see [`StockModel::Conservative`], then each
+    /// sample square of `tol` touching it taken whole), as lines along the view's X and Y. Empty
+    /// when no material is at that height. Read straight down the stock's Z, a section shows at most
+    /// [`conservative_skin`] more than a Conservative stock's real material across, plus a sample
+    /// square's reach (√2·`tol`, 2·`tol` in a view turned about Z), and nothing more along Z.
     ///
     /// # Errors
     /// [`SimError::Option`] for a `tol` or `z` that is not a finite number above zero, and
