@@ -32,8 +32,8 @@ pub const TOUCH_TOL: f64 = 0.1;
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
 /// boss is read from the picked geometry, so it is on the [`ProbeCycle`], not here. The angle
-/// types are kept so a form can show them, but no post emits them until the manual's P9843 page
-/// is cited.
+/// types make a [`ProbeCycle::Angle`], but no post emits it until the manual's P9843 page is
+/// cited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeKind {
@@ -290,7 +290,8 @@ pub enum ProbeLeftOut {
     Collision,
     /// The feature is too narrow for the stylus and twice the overtravel.
     TooNarrow,
-    /// A cycle no post emits yet (the angle cycles, until P9843 is cited).
+    /// A cycle no post emits yet. No toolpath makes it now (the angle cycles are planned, and the
+    /// post leaves them out until P9843 is cited); kept so findings saved earlier still read.
     NotSupported,
 }
 
