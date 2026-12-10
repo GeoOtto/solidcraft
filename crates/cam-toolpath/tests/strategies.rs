@@ -1484,6 +1484,7 @@ fn setup() -> Setup {
         fixture_bodies: vec![],
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -1576,10 +1577,10 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
+    // From outside with the stock given as a body: no box to enter beside yet, so it cuts what
+    // the helix entry cuts, with one note saying why.
     let outside =
         Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
-    // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
-    // sections arrive).
     let inside = Strategy::Adaptive2d {
         faces: vec![],
         passes: p.clone(),
@@ -1588,8 +1589,10 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         heavy_bite: Default::default(),
         rest: false,
     };
-    let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
-    let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
+    let mut body = setup();
+    body.stock = Stock::Body { body: "Stock".into() };
+    let a = generate(&K, &body, &op(outside), &tool(), &geo).unwrap();
+    let b = generate(&K, &body, &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);
     assert_eq!(a.findings.len(), b.findings.len() + 1);
     assert!(matches!(&a.findings.last().unwrap().kind, FindingKind::Note { text, .. } if text.starts_with("Entered by helix")));
@@ -2433,7 +2436,9 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         entry: None,
     };
     let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
-    let plain = contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER).unwrap();
+    let plain =
+        contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER)
+            .unwrap();
     assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
 
@@ -3673,4 +3678,110 @@ fn the_plate_level_cuts_every_point_the_fronts_plan_to_clear() {
         found.len()
     );
     assert!(missed.is_empty(), "{} planned samples not cut, first {:?}", missed.len(), missed.iter().take(5).collect::<Vec<_>>());
+}
+
+/// 2D adaptive from outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
+/// George, 2026-12-09): a 40 x 30 part (x 30..70, y 10..40) in the 100 x 50 box, the 10 mm mill.
+fn outside_op(p: Passes) -> Operation {
+    op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 2.0, from_outside: true, heavy_bite: Default::default(), rest: false })
+}
+
+/// The first move down of each level (after its section marker): where the level is entered.
+fn level_entries(tp: &Toolpath) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    let mut want = false;
+    for w in tp.moves.windows(2) {
+        if matches!(w[1].kind, MoveKind::Section { .. }) {
+            want = true;
+            continue;
+        }
+        let (a, b) = (w[0].to, w[1].to);
+        if want && b[2] < a[2] - 1e-9 && (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9 && b[2] < 1.0 {
+            out.push(b);
+            want = false;
+        }
+    }
+    out
+}
+
+fn cuts_at(tp: &Toolpath, z: f64) -> Vec<[f64; 3]> {
+    tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] - z).abs() < 1e-9).map(|m| m.to).collect()
+}
+
+#[test]
+fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part() {
+    let geo = Geometry { regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![rect(45.0, 20.0, 55.0, 30.0)])], ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo).unwrap();
+    // One entry per level, every one in the air: the whole tool clear of the box.
+    let entries = level_entries(&tp);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for e in &entries {
+        assert!(outside_box(*e, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]) >= 5.0, "an entry over the stock at {e:?}");
+    }
+    // No helix: no arc that changes height.
+    assert!(!tp.moves.windows(2).any(|w| matches!(w[1].kind, MoveKind::Arc { .. }) && (w[1].to[2] - w[0].to[2]).abs() > 1e-9));
+    // The stock round the part is cut, the part (and the pocket inside it) never.
+    let bottom = cuts_at(&tp, -6.0);
+    assert!(bottom.iter().any(|p| p[0] < 10.0) && bottom.iter().any(|p| p[0] > 90.0), "round the part");
+    for p in bottom.iter().chain(cuts_at(&tp, -3.0).iter()) {
+        assert!(outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) >= 5.0 - 1e-6, "into the part at {p:?}");
+    }
+    // No lap round the floor's outer edge out in the air (George: no wasted circles when the cut
+    // is open): every arc cut at a level touches the stock (tool radius 5).
+    for w in tp.moves.windows(2) {
+        if matches!(w[1].kind, MoveKind::Arc { .. }) && (w[1].to[2] - w[0].to[2]).abs() < 1e-9 {
+            let off = outside_box(w[0].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]).min(outside_box(w[1].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]));
+            assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
+        }
+    }
+    // Nothing modelled holding it: one red warning to check the open sides.
+    let red: Vec<_> =
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
+    assert_eq!(red.len(), 1, "{:?}", tp.findings);
+    assert!(red[0].kind.holds_post());
+}
+
+#[test]
+fn adaptive_from_outside_in_a_vise_comes_in_from_the_open_ends() {
+    // Jaws flush along the box's -Y and +Y sides (top -2): the entries come from -X or +X, every
+    // cut below the jaws' top keeps the tool off them, and nothing is unchecked.
+    let jaws = Boxes(vec![("vise", [-30.0, -15.0, -50.0], [130.0, 0.0, -2.0]), ("vise", [-30.0, 50.0, -50.0], [130.0, 65.0, -2.0])], vec![]);
+    let geo = Geometry { regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate_with(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo, None, Some(&jaws), Stop::NEVER).unwrap();
+    let keep = 5.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let entries = level_entries(&tp);
+    assert!(!entries.is_empty());
+    for e in &entries {
+        assert!(e[0] <= -5.0 || e[0] >= 105.0, "an entry not from an open end at {e:?}");
+        for j in &jaws.0 {
+            assert!(outside_box(*e, j.1, j.2) >= keep - 0.01, "an entry by the jaw at {e:?}");
+        }
+    }
+    for p in cuts_at(&tp, -6.0).iter().chain(cuts_at(&tp, -3.0).iter()) {
+        for j in &jaws.0 {
+            assert!(outside_box(*p, j.1, j.2) >= keep - 0.01, "a cut by the jaw at {p:?}");
+        }
+    }
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
+}
+
+#[test]
+fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
+    // Flutes 10 long, shank 16 across (radius 8, wider than the 5 mm cutting radius), 40 out of
+    // the holder: at the level 15 below the stock top (top 1, level -14) the shank comes down
+    // beside the stock too, so that entry stands off by the shank's radius; at -7 (8 below the
+    // top, within the flutes) by the cutting radius (Verify Vera's #147 rule, every tool part).
+    let mut t = tool();
+    t.flute_length = 10.0;
+    t.shaft_diameter = 16.0;
+    t.body_length = 40.0;
+    let geo = Geometry { regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -14.0, 7.0, 4.0)), &t, &geo).unwrap();
+    let entries = level_entries(&tp);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let off = |e: [f64; 3]| outside_box(e, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]);
+    let deep = entries.iter().find(|e| (e[2] + 14.0).abs() < 1e-9).expect("the deep level's entry");
+    assert!(off(*deep) >= 8.0, "the shank against the stock at {deep:?}");
+    let shallow = entries.iter().find(|e| (e[2] + 7.0).abs() < 1e-9).expect("the first level's entry");
+    assert!(off(*shallow) >= 5.0, "{shallow:?}");
 }

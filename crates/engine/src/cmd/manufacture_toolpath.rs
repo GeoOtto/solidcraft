@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
@@ -669,10 +670,12 @@ fn geometry(
             }
         }
         Strategy::ThreadMill { holes, .. } => {
+            // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
+            // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((hole(frame, b, i, reference)?.0, b.name.clone()))) {
-                    Ok((h, body)) => {
-                        g.holes.push(h);
+                match drill_hole(st, bodies, frame, reference, false) {
+                    Ok((h, diameter, body)) => {
+                        g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
                         used.push(body);
                     }
                     Err(why) => leave_out(reference, why),

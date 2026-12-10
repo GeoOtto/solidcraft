@@ -31,6 +31,12 @@ pub struct Setup {
     /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// Where this setup's work offset (`wcs.offset`) sits on the machine: the values its register
+    /// holds. `None` (the default): not known, so a check of the posted program against the
+    /// machine's travel can only say the window each offset must be set in. Readers read
+    /// [`OffsetPlace::at`]; nothing asks a person for it, and nothing guesses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_place: Option<OffsetPlace>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -68,25 +74,51 @@ impl Setup {
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
     /// operation stores in the WCS moves by the same amount, and so does each fixture placed on the
-    /// table. A turn of the axes is refused while the setup has operations, and so is a move when
-    /// an operation holds something this cannot carry over (toolpath edits, a multi-axis
-    /// strategy): the reason names the operation. Nothing changes on an error.
+    /// table.
+    ///
+    /// Never refuses for the operations (George, 2026-12-09: "i should be able to change
+    /// anything"): a turn of the axes leaves every operation's stored numbers as they are, and a
+    /// move leaves alone an operation holding something this cannot carry over (toolpath edits,
+    /// an imported or multi-axis toolpath). Each operation left so is named in one
+    /// [`crate::SetupFinding::OperationsNotFollowed`] warning; heights measured from the part or
+    /// stock are measured again by the engine either way. The work offset's place on the machine
+    /// ([`Setup::offset_place`]) moves with zero, and a turn clears it. The only errors are a
+    /// zero that is not a usable point and a moved offset place past its limit, and nothing
+    /// changes then.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
         if !same_axes(old, &self.wcs) {
-            return match self.operations.first() {
-                Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
-                None => Ok(()),
-            };
+            let ids: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+            self.note_not_followed(ids, "the setup was turned: their heights and places are still the old ones".into());
+            // The part sits another way on the table: the old register values no longer place
+            // this zero.
+            self.offset_place = None;
+            return Ok(());
         }
         let d = zero_move(old, &self.wcs)?;
         if d.iter().all(|v| *v == 0.0) {
             return Ok(());
         }
-        let mut ops = self.operations.clone();
-        for op in &mut ops {
-            shift_operation(op, d, "make a new setup")?;
+        // The part stays where it is on the table, so the register moves with zero.
+        let place = match &self.offset_place {
+            Some(p) => Some(p.moved(d)?),
+            None => None,
+        };
+        self.offset_place = place;
+        let mut left = Vec::new();
+        let mut why = None;
+        for op in &mut self.operations {
+            let mut moved = op.clone();
+            match shift_operation(&mut moved, d, "check it") {
+                Ok(()) => *op = moved,
+                Err(e) => {
+                    left.push(op.id.clone());
+                    why.get_or_insert(e);
+                }
+            }
         }
-        self.operations = ops;
+        if let Some(why) = why {
+            self.note_not_followed(left, why);
+        }
         for u in &mut self.workholding {
             if let Some(at) = &mut u.at {
                 at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
@@ -95,13 +127,51 @@ impl Setup {
         Ok(())
     }
 
+    /// Adds `operations` (ids) to this setup's [`crate::SetupFinding::OperationsNotFollowed`]
+    /// warning, making it when there is none; `why` is the latest reason.
+    fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
+        if operations.is_empty() {
+            return;
+        }
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations: had, why: old } = f {
+                for id in operations {
+                    if !had.contains(&id) {
+                        had.push(id);
+                    }
+                }
+                *old = why;
+                return;
+            }
+        }
+        self.findings.push(crate::SetupFinding::OperationsNotFollowed { operations, why });
+    }
+
+    /// Takes operation `id` off the [`crate::SetupFinding::OperationsNotFollowed`] warning (it was
+    /// saved again, so the programmer has looked at it), dropping the warning once it names none.
+    pub fn operation_checked(&mut self, id: &str) {
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| o != id);
+            }
+        }
+        self.findings.retain(|f| !matches!(f, crate::SetupFinding::OperationsNotFollowed { operations, .. } if operations.is_empty()));
+    }
+
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
     /// holds a fixture with that id (it was added to the library and the setup placed again).
     /// Kinds this build does not know are kept.
     pub fn clear_settled_findings(&mut self) {
+        let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
+        for f in &mut self.findings {
+            if let crate::SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                operations.retain(|o| ops.contains(o));
+            }
+        }
         let workholding = &self.workholding;
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
         });
     }
@@ -246,6 +316,71 @@ fn round_up(size: f64, step: Option<f64>) -> f64 {
     match step {
         Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
         _ => size,
+    }
+}
+
+/// The largest machine coordinate an [`OffsetPlace`] may hold, mm (10 m: past every machine
+/// table in the shop, small enough that a wrong unit or a stray digit is refused).
+pub const OFFSET_PLACE_MAX: f64 = 10_000.0;
+
+/// Where a setup's work offset sits on the machine (Iggy, 2026-12-10, for the machine
+/// simulation's full travel check).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OffsetPlace {
+    /// The register's values: the machine X, Y and Z of the WCS origin, mm, with every rotary at
+    /// zero (where the shop probes it) and Z at the spindle gauge line (`Machine.spindle_gauge`,
+    /// which tool lengths are measured from). Only the origin: the WCS axes on the machine are
+    /// what the post already takes them to be.
+    pub at: Vec3,
+    /// Where the values came from.
+    pub from: OffsetFrom,
+}
+
+/// Where an [`OffsetPlace`] came from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OffsetFrom {
+    /// Typed by a person (read off the control, or a value the shop keeps for that vise). It wins
+    /// over any fixture: nothing works it out again.
+    Typed,
+    /// Worked out from a fixture of this setup standing on the table: `use_id` is the fixture
+    /// use ([`crate::FixtureUse::use_id`]) and `mount` the machine coordinates of that use's frame
+    /// origin (same rotaries and gauge line as `at`). Whoever places the fixture works `at` out
+    /// again when the fixture or zero moves; readers still read only `at`.
+    Fixture { use_id: String, mount: Vec3 },
+}
+
+impl OffsetPlace {
+    /// Why this place can't be used (a value not finite, or past [`OFFSET_PLACE_MAX`]; a
+    /// fixture with no use id), else `None`.
+    pub fn problem(&self) -> Option<String> {
+        let usable = |v: &Vec3| v.iter().all(|c| c.is_finite() && c.abs() <= OFFSET_PLACE_MAX);
+        if !usable(&self.at) {
+            return Some(format!("the work offset's machine place must be finite and within {OFFSET_PLACE_MAX} mm"));
+        }
+        match &self.from {
+            OffsetFrom::Typed => None,
+            OffsetFrom::Fixture { use_id, mount } => {
+                if use_id.trim().is_empty() {
+                    Some("the work offset's fixture has no id".into())
+                } else if !usable(mount) {
+                    Some(format!("the fixture's machine place must be finite and within {OFFSET_PLACE_MAX} mm"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The place after zero moved by `d` on the part (in the WCS axes, which are the machine's):
+    /// the register moves by the same amount, a fixture's mount stays. Refused when the result
+    /// can't be used.
+    pub fn moved(&self, d: Vec3) -> Result<OffsetPlace, String> {
+        let p = OffsetPlace { at: [self.at[0] + d[0], self.at[1] + d[1], self.at[2] + d[2]], from: self.from.clone() };
+        match p.problem() {
+            Some(why) => Err(why),
+            None => Ok(p),
+        }
     }
 }
 

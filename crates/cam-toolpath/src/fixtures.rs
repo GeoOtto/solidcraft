@@ -104,6 +104,10 @@ impl Column {
     }
 }
 
+/// The fixture a red [`FindingKind::FixtureUnchecked`] names when there was none to check an
+/// entry from outside the stock against (George's card, 2026-12-09: "Yes, with a red warning").
+pub const NO_WORKHOLDING: &str = "workholding";
+
 /// The keep-out of one operation: its fixtures, its tool column and its retract height.
 pub struct KeepOut<'a> {
     fixtures: &'a dyn Fixtures,

@@ -237,6 +237,13 @@ pub fn thread_mill(
         // Tooth-tip radii: from the hole wall (or the boss) to full depth.
         let (r_start, r_end, major_r) = if spec.internal {
             let major_r = spec.major_diameter.map_or(hole_r + depth, |d| d / 2.0);
+            // The default major takes the hole as modelled at the tap drill. A hole modelled at
+            // the thread's own size would be cut oversize by twice the depth: said on the hole
+            // (Verify Vera on #437).
+            if spec.major_diameter.is_none() {
+                let text = "Thread major diameter {} assumed: it takes the hole as modelled at the tap drill size. If the hole is modelled at the thread size, set the major diameter";
+                findings.push(Finding { at: [hole.at.x, hole.at.y, top], kind: FindingKind::note(text, &[2.0 * major_r]) });
+            }
             (hole_r, major_r, major_r)
         } else {
             let major_r = spec.major_diameter.map_or(hole_r, |d| d / 2.0);
