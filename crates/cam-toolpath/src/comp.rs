@@ -116,7 +116,7 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
     }
     radii.push(0.0);
     for rho in radii {
-        let leads = shape(p, d, free, rho, comp);
+        let leads = shape(p, free, rho, comp);
         if fits(kernel, p, &leads, keep, place)? {
             return Ok(Some(leads));
         }
@@ -124,8 +124,9 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
     Ok(None)
 }
 
-/// The leads at `p` (loop direction `d`, free side `free`) with an arc of radius `rho` (0: none).
-fn shape(p: Vec2, d: Vec2, free: Vec2, rho: f64, comp: &Comp) -> Leads {
+/// The leads at `p` (free side `free`, left of the loop's direction) with an arc of radius `rho`
+/// (0: none).
+fn shape(p: Vec2, free: Vec2, rho: f64, comp: &Comp) -> Leads {
     let len = comp.straight;
     if rho <= 0.0 {
         let out = p + free * len;
