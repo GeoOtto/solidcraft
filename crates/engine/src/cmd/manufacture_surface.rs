@@ -690,6 +690,11 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     let mut changed = 0;
     let mut at: Option<[f64; 3]> = None;
     for m in moves.drain(..) {
+        // A marker is not a move: its point means nothing.
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
         let from = at;
         at = Some(m.to);
         let Some(p) = from.filter(|_| matches!(m.kind, MoveKind::Rapid)) else {
