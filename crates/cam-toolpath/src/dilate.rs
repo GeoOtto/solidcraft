@@ -180,7 +180,7 @@ fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
         let mut found = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
-                for &j in starts.get(&(kx + dx, ky + dy)).map_or(&[][..], Vec::as_slice) {
+                for &j in starts.get(&(kx.saturating_add(dx), ky.saturating_add(dy))).map_or(&[][..], Vec::as_slice) {
                     if pieces[j].start().dist(end) <= JOINT {
                         if found.is_some() {
                             return None;
