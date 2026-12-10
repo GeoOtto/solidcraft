@@ -1006,6 +1006,16 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
 }
 
 #[test]
+fn an_issue_at_a_move_carries_the_move_for_the_playback() {
+    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false };
+    let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
+    assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
+    assert!(issue.message.contains("move 7"), "{}", issue.message);
+    let v = serde_json::to_value(&issue).unwrap();
+    assert_eq!(v["move_index"], 6);
+}
+
+#[test]
 fn the_sheet_names_only_the_pictures_written_beside_it() {
     let (mut s, setup, _) = session_with_setup("OP20");
     with_machine(&mut s, &setup);
@@ -1192,7 +1202,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
         "chamfer_tip_offset": 1.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
-        "tenon_height": 4.0, "parallels_height": 25.0
+        "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4
     });
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));

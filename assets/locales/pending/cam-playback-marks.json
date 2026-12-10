@@ -1,0 +1,58 @@
+{
+  "en": {
+    "help.cam.playback_mark": "Click to go to this moment. The playback stops there.",
+    "ui.cam.playback_found": "Problems Simulate found in this setup: {count}. Red marks on the bar show where; click one to go there.",
+    "ui.cam.playback_found_none": "Simulate found no problems in this setup.",
+    "ui.cam.playback_mark_missing": "{text} (this move is not played)",
+    "ui.cam.playback_marks_more": "…and {count} more, marked on the bar."
+  },
+  "ar": {
+    "help.cam.playback_mark": "انقر للانتقال إلى هذه اللحظة. يتوقف التشغيل هناك.",
+    "ui.cam.playback_found": "وجدت المحاكاة {count} مشكلات في هذا الإعداد. تبيّن العلامات الحمراء على الشريط مواضعها؛ انقر إحداها للانتقال إليها.",
+    "ui.cam.playback_found_none": "لم تجد المحاكاة أي مشكلات في هذا الإعداد.",
+    "ui.cam.playback_mark_missing": "{text} (هذه الحركة لا تُشغَّل)",
+    "ui.cam.playback_marks_more": "…و{count} أخرى معلّمة على الشريط."
+  },
+  "de": {
+    "help.cam.playback_mark": "Klicken, um zu diesem Moment zu springen. Die Wiedergabe hält dort an.",
+    "ui.cam.playback_found": "Simulieren hat in dieser Aufspannung {count} Probleme gefunden. Rote Markierungen auf dem Balken zeigen, wo; klicken Sie eine an, um dorthin zu springen.",
+    "ui.cam.playback_found_none": "Simulieren hat in dieser Aufspannung keine Probleme gefunden.",
+    "ui.cam.playback_mark_missing": "{text} (diese Bewegung wird nicht abgespielt)",
+    "ui.cam.playback_marks_more": "…und {count} weitere, auf dem Balken markiert."
+  },
+  "he": {
+    "help.cam.playback_mark": "לחצו כדי לעבור לרגע הזה. ההפעלה נעצרת שם.",
+    "ui.cam.playback_found": "הסימולציה מצאה {count} בעיות בהצבה הזו. סימנים אדומים על הפס מראים היכן; לחצו על אחד כדי לעבור אליו.",
+    "ui.cam.playback_found_none": "הסימולציה לא מצאה בעיות בהצבה הזו.",
+    "ui.cam.playback_mark_missing": "{text} (התנועה הזו לא מופעלת)",
+    "ui.cam.playback_marks_more": "…ועוד {count}, מסומנים על הפס."
+  },
+  "ja": {
+    "help.cam.playback_mark": "クリックでこの時点へ移動し、そこで再生を止めます。",
+    "ui.cam.playback_found": "シミュレートはこの段取りで {count} 件の問題を見つけました。バー上の赤い印が場所を示します。クリックでそこへ移動します。",
+    "ui.cam.playback_found_none": "シミュレートはこの段取りで問題を見つけませんでした。",
+    "ui.cam.playback_mark_missing": "{text}（この移動は再生されません）",
+    "ui.cam.playback_marks_more": "…ほか {count} 件はバー上に印があります。"
+  },
+  "ko": {
+    "help.cam.playback_mark": "클릭하면 이 순간으로 이동하고 재생이 그곳에서 멈춥니다.",
+    "ui.cam.playback_found": "시뮬레이트가 이 셋업에서 문제 {count}개를 찾았습니다. 막대의 빨간 표시가 위치를 보여 줍니다. 클릭하면 그곳으로 이동합니다.",
+    "ui.cam.playback_found_none": "시뮬레이트가 이 셋업에서 문제를 찾지 못했습니다.",
+    "ui.cam.playback_mark_missing": "{text} (이 이동은 재생되지 않음)",
+    "ui.cam.playback_marks_more": "…외 {count}개는 막대에 표시되어 있습니다."
+  },
+  "vi": {
+    "help.cam.playback_mark": "Nhấp để đến thời điểm này. Mô phỏng dừng tại đó.",
+    "ui.cam.playback_found": "Mô phỏng tìm thấy {count} vấn đề trong lần gá này. Dấu đỏ trên thanh cho biết vị trí; nhấp một dấu để đến đó.",
+    "ui.cam.playback_found_none": "Mô phỏng không tìm thấy vấn đề nào trong lần gá này.",
+    "ui.cam.playback_mark_missing": "{text} (chuyển động này không được phát)",
+    "ui.cam.playback_marks_more": "…và {count} vấn đề khác, được đánh dấu trên thanh."
+  },
+  "zh": {
+    "help.cam.playback_mark": "点击跳到此刻，播放在此停止。",
+    "ui.cam.playback_found": "仿真在此装夹中发现 {count} 个问题。条上的红色标记显示位置；点击一个即可跳到那里。",
+    "ui.cam.playback_found_none": "仿真在此装夹中未发现问题。",
+    "ui.cam.playback_mark_missing": "{text}（此移动不播放）",
+    "ui.cam.playback_marks_more": "……另有 {count} 个，已在条上标记。"
+  }
+}

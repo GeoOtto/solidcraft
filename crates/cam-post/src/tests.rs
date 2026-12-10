@@ -491,7 +491,7 @@ fn smoothing_and_block_numbers_follow_the_options() {
         vec![section("Rough", false), rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0), section("Finish", true), line(p(2.0, 0.0, 0.1), 20.0)];
     let options = PostOptions {
         sequence_numbers: Some(10),
-        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
         ..PostOptions::default()
     };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
@@ -614,7 +614,7 @@ fn a_serial_number_posts_g47_p1_with_one_hash_per_digit_and_sharp_corners_wrap_i
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187", "M09"]);
 
     // With smoothing on, the level the toolpath was at (rough, P2) comes back after the cycle.
-    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }), ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &[path("Serial", "em", 10_000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187 P2", "M09"]);
 }
@@ -1355,7 +1355,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
                 && d.optional_stop
                 && d.prestage_next_tool
                 && d.park_at_end == ParkAtEnd::TableForward
-                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: Some(1) }),
             "{}: {d:?}",
             m.name
         );
@@ -1409,6 +1409,35 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         feeds_source: Default::default(),
         imported: None,
     }
+}
+
+/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
+#[test]
+fn a_facing_operation_is_smoothed_at_the_face_level() {
+    let moves = |finish: bool| vec![section("Pass", finish), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut face = path("Face", "em", 5000.0, moves(false));
+    face.moves.extend([section("Last", true), line(p(2.0, 0.0, 1.0), 10.0)]);
+    let contour = path("Contour", "em", 5000.0, moves(false));
+    let mut s = setup(54);
+    s.operations = vec![operation("Face", Compensation::Computer)];
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone(), contour.clone()], shop.clone(), None).unwrap_or_default();
+    let blocks: Vec<&str> = text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b)).collect();
+    assert_eq!(blocks, ["G187 P1", "G187 P2"], "{text}");
+    // On a 3+2 plane it is still facing.
+    if let Some(op) = s.operations.first_mut()
+        && let OperationKind::ThreeAxis(strategy) = op.kind.clone()
+    {
+        op.kind = OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy };
+    }
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone()], shop.clone(), None).unwrap_or_default();
+    assert!(text.contains("G187 P1") && !text.contains("G187 P3"), "{text}");
+    // With no face level, facing is smoothed like any other operation.
+    let mut plain = shop;
+    plain.smoothing = plain.smoothing.map(|c| ControlSmoothing { face: None, ..c });
+    let text = run_setup(&vf2(), &s, &tools(), &[face], plain, None).unwrap_or_default();
+    assert!(!text.contains("G187 P1") && text.contains("G187 P2") && text.contains("G187 P3"), "{text}");
 }
 
 #[test]
@@ -1646,6 +1675,8 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
         (r#"{"sequence_start":100000}"#, "sequence_start"),
         (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
         (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":0}}"#, "smoothing.face"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":4}}"#, "smoothing.face"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":0.0}}"#, "smoothing.tolerance"),
         (r#"{"max_arc_sweep":0.0}"#, "max_arc_sweep"),
@@ -1668,7 +1699,7 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     }
     // The edges are taken: step 1 and 1000, levels 1 and 3, a full turn, 1 mm.
     let ok: PostOptions = serde_json::from_str(
-        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
+        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127,"face":1},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
     )
     .unwrap_or_default();
     assert_eq!(ok.check(), Ok(()));

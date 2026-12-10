@@ -37,6 +37,8 @@ use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
 
+use solidcraft_cam_library::shop_defaults::ShopDefaults;
+
 use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
@@ -264,8 +266,16 @@ const RETRACT_ABOVE: f64 = 5.0;
 const CLEARANCE_ABOVE_INCH: f64 = 0.4 * 25.4;
 const RETRACT_ABOVE_INCH: f64 = 0.2 * 25.4;
 
-/// How far above the top a new operation's clearance and retract heights start, mm: round
-/// numbers in the design's unit.
+/// How far above the top a new operation's clearance and retract heights start, mm: the shop's
+/// values when it has a file, else round numbers in the design's unit.
+fn above_for(doc: &Document, shop: Option<&ShopDefaults>) -> (f64, f64) {
+    if let Some(d) = shop {
+        return (d.clearance_above, d.retract_above);
+    }
+    above(doc)
+}
+
+/// The built-in heights above the top, mm: round numbers in the design's unit.
 fn above(doc: &Document) -> (f64, f64) {
     if length_input::unit(doc) == "in" { (CLEARANCE_ABOVE_INCH, RETRACT_ABOVE_INCH) } else { (CLEARANCE_ABOVE, RETRACT_ABOVE) }
 }
@@ -306,6 +316,10 @@ pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
 /// The form's state: text fields as typed, in the design's unit.
 #[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture) a new
+    /// operation was seeded from; `None`: the shop has no file, so the built-in values. Only new
+    /// values come from it: what the form sends is always the numbers it shows.
+    pub(crate) shop: Option<ShopDefaults>,
     /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
     /// library name (it reads the shared drive), so the tool list can offer them under the job's.
     pub(crate) library: Option<(String, Vec<Value>)>,
@@ -515,7 +529,7 @@ pub struct OperationForm {
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
     pub auto_name: String,
-    pub named_for: Option<(String, StrategyChoice)>,
+    pub named_for: Option<(String, StrategyChoice, Option<&'static str>)>,
     /// The heights as the form last filled them itself. Measuring again (a pick added or taken
     /// out, a new type or plane) refills only a height still holding that value: one the person
     /// typed stays (Ben, 2026-12-06).
@@ -648,6 +662,7 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
         let mut form = OperationForm {
+            shop: None,
             library: None,
             setup: setup.to_string(),
             editing: None,
@@ -790,6 +805,58 @@ impl OperationForm {
         // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
         // preset gives none (George, 2026-12-07).
         form
+    }
+
+    /// A new operation's form seeded from the shop's starting values (`None`: the shop has no
+    /// file, and the form keeps its built-in values, which are the same numbers). Every value
+    /// lands in a box the form shows and sends as it stands, so a saved operation never depends
+    /// on the file (Verify Vera, plan "Lean forms and shop defaults").
+    pub(crate) fn seeded(mut self, doc: &Document, program: &Value, shop: Option<ShopDefaults>) -> OperationForm {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let deg = |v: f64| format!("{} deg", trim_number(v));
+        // The same top `new` started the heights from.
+        let (_, top) = program_of(program).setup(&self.setup).and_then(stock_z).unwrap_or((0.0, 0.0));
+        self.clearance = len(top + d.clearance_above);
+        self.retract = len(top + d.retract_above);
+        self.filled.clearance = Some(self.clearance.clone());
+        self.filled.retract = Some(self.retract.clone());
+        // The lead radius follows the tool, at the shop's share of its diameter (Verify Vera on
+        // #462); the file's fixed `lead_radius` seeds nothing.
+        if let Some(tool) = program_of(program).tool(&self.tool)
+            && tool.diameter > 0.0
+        {
+            self.lead_radius = len(tool.diameter * d.lead_radius_of_diameter);
+        }
+        self.ramp_angle = deg(d.ramp_angle);
+        self.finish_stepover = len(d.finish_stepover);
+        self.tip_offset = len(d.chamfer_tip_offset);
+        self.dwell = trim_number(d.drill_dwell);
+        self.rigid = d.rigid_tap;
+        self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.bore_finish = d.bore_finish_turns.to_string();
+        self.spring_pass = d.spring_pass;
+        self.slope = deg(d.steep_angle);
+        self.probe_clearance = len(d.probe_clearance);
+        self.letter_height = len(d.engrave_height);
+        self.depth = len(d.engrave_depth);
+        self.engrave_clearance = len(d.engrave_clearance);
+        if self.strategy == StrategyChoice::Engrave {
+            self.cutting_feed = mm_per_min(doc, d.engrave_feed);
+            self.plunge_feed = mm_per_min(doc, d.engrave_plunge);
+        }
+        self.shop = Some(d);
+        self
+    }
+
+    /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
+    fn lead_share(&self) -> f64 {
+        self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
+    }
+
+    /// An engraving's feed and plunge, mm/min: the shop's, else George's built-in values.
+    fn engrave_feeds(&self) -> (f64, f64) {
+        self.shop.as_ref().map_or((ENGRAVE_FEED, ENGRAVE_PLUNGE), |d| (d.engrave_feed, d.engrave_plunge))
     }
 
     /// The form for the operation `op` of the program, as it is saved.
@@ -1084,8 +1151,9 @@ impl OperationForm {
             return;
         }
         if self.strategy == StrategyChoice::Engrave {
-            self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-            self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+            let (feed, plunge) = self.engrave_feeds();
+            self.cutting_feed = mm_per_min(doc, feed);
+            self.plunge_feed = mm_per_min(doc, plunge);
         }
         let d = tool.diameter;
         if d > 0.0 {
@@ -1099,7 +1167,7 @@ impl OperationForm {
                 (StrategyChoice::Contour, None) => String::new(),
                 (_, None) => len(d * 0.5),
             };
-            self.lead_radius = len(d * 0.25);
+            self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
     }
@@ -1110,7 +1178,8 @@ impl OperationForm {
     /// last (or nothing); a name typed in is never replaced. An operation being edited follows the
     /// same rule when its saved name is one the form made (George, 2026-12-08).
     pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
-        let key = (self.tool.clone(), self.strategy);
+        let stage = stage_word(self.strategy, self.leaves_stock(doc));
+        let key = (self.tool.clone(), self.strategy, stage);
         if self.named_for.as_ref() == Some(&key) {
             return;
         }
@@ -1125,9 +1194,15 @@ impl OperationForm {
             .setup(&self.setup)
             .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
             .unwrap_or_default();
-        let name = default_name(doc, p.tool(&self.tool), self.strategy, &taken);
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, stage, &taken);
         self.name = name.clone();
         self.auto_name = name;
+    }
+
+    /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
+    /// above zero (a box that doesn't read counts as none).
+    fn leaves_stock(&self, doc: &Document) -> bool {
+        [&self.radial_stock, &self.axial_stock].iter().any(|t| length_input::eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
     }
 
     /// Change the operation's type in place, keeping what still applies: the tool and its
@@ -1166,8 +1241,9 @@ impl OperationForm {
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
             match (choice, tool.and_then(|t| t.presets.first())) {
                 (StrategyChoice::Engrave, _) => {
-                    self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-                    self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+                    let (feed, plunge) = self.engrave_feeds();
+                    self.cutting_feed = mm_per_min(doc, feed);
+                    self.plunge_feed = mm_per_min(doc, plunge);
                 }
                 (_, Some(p)) => {
                     self.cutting_feed = mm_per_min(doc, p.cutting_feed);
@@ -1202,8 +1278,9 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + above(doc).0));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + above(doc).1));
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
@@ -1617,8 +1694,9 @@ impl OperationForm {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);
             self.engrave_top = len(0.0);
-            self.clearance = len(above(doc).0);
-            self.retract = len(above(doc).1);
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            self.clearance = len(clearance);
+            self.retract = len(retract);
         }
     }
 
@@ -1939,6 +2017,25 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
     }
 }
 
+/// The shop's stage word for an operation (George, 2026-12-06): adaptive clearing roughs
+/// (`RGH`); a cutting type that finishes walls or floors is a finish (`FN`), or a semi-finish
+/// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
+fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
+    match choice {
+        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        StrategyChoice::Contour
+        | StrategyChoice::Pocket
+        | StrategyChoice::Slot
+        | StrategyChoice::Parallel
+        | StrategyChoice::SteepShallow
+        | StrategyChoice::Bore => Some(if leaves_stock { "SF" } else { "FN" }),
+        _ => None,
+    }
+}
+
+/// Every stage word a made name may end in.
+const STAGE_WORDS: [&str; 3] = ["RGH", "SF", "FN"];
+
 /// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
 /// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
 /// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
@@ -2015,6 +2112,8 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
         Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => head,
         _ => name,
     };
+    // Any stage word is the form's: it follows the stock to leave.
+    let base = STAGE_WORDS.iter().find_map(|w| base.strip_suffix(w).and_then(|b| b.strip_suffix(' '))).unwrap_or(base);
     let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
     if code.is_empty() {
         return tool.is_none();
@@ -2041,14 +2140,18 @@ fn code_length_in(doc: &Document, mm: f64) -> String {
     }
 }
 
-/// A new operation's name: the tool's code and what the operation does, numbered 1, 2... when the
-/// setup already has an operation by that name. Without a tool, what it does alone.
-fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, taken: &[&str]) -> String {
+/// A new operation's name: the tool's code, what the operation does and its stage, numbered
+/// 1, 2... when the setup already has an operation by that name (`EM .5 Pocket SF 1`). Without a
+/// tool, what it does alone.
+fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, stage: Option<&str>, taken: &[&str]) -> String {
     let word = strategy_word(choice);
-    let base = match tool {
+    let mut base = match tool {
         Some(t) => format!("{} {word}", tool_code(doc, t)),
         None => word.to_string(),
     };
+    if let Some(stage) = stage {
+        base = format!("{base} {stage}");
+    }
     if !taken.contains(&base.as_str()) {
         return base;
     }
