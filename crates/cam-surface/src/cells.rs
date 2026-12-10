@@ -137,7 +137,8 @@ pub(crate) fn allowed<'a>(
     let start = [origin[0] - pad as f64 * cell, origin[1] - pad as f64 * cell];
     // Per cell, minus the square of the radius (in cells) of the circle it keeps the axis out of.
     let mut weight = vec![f64::INFINITY; big_n * big_m];
-    let radius_of = |g: usize, top: f64| pieces[g].iter().filter_map(|p| reach(p, top - z)).fold(None, |a: Option<f64>, r| Some(a.map_or(r, |a| a.max(r))));
+    let radius_of =
+        |g: usize, top: f64| pieces[g].iter().filter_map(|p| reach(p, top - z)).fold(None, |a: Option<f64>, r| Some(a.map_or(r, |a| a.max(r))));
     let (mut slab, mut piece, mut tmp) = (Vec::new(), Vec::new(), Vec::new());
     for (p, zmax, group) in tris {
         if !(zmax - z - lowest - TOUCH > 0.0) {
