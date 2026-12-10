@@ -714,7 +714,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         assert!(g.holes.is_empty() && used == ["Part"]);
         let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
         assert!(
-            t.at.dist(Vec2::new(45.0, 20.0)) < 1e-9
+            t.at.distance(Vec2::new(45.0, 20.0)) < 1e-9
                 && (t.top - 20.0).abs() < 1e-9
                 && (t.depth - 10.0).abs() < 1e-9
                 && (t.diameter - 6.0).abs() < 1e-9,
@@ -742,7 +742,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let moves = moves_of(&mut s, &op);
     assert!(
-        moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && Vec2::new(m.to[0], m.to[1]).dist(Vec2::new(45.0, 20.0)) < 3.0),
+        moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && Vec2::new(m.to[0], m.to[1]).distance(Vec2::new(45.0, 20.0)) < 3.0),
         "{moves:?}"
     );
 }
