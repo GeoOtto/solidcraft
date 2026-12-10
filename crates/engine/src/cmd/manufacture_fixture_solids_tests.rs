@@ -376,6 +376,56 @@ fn three_of_one_vise_are_three_obstacles_each_named_by_its_use() {
 }
 
 #[test]
+fn a_fixture_body_is_given_where_it_stands_with_names_that_do_not_move() {
+    use solidcraft_doc::manufacture::model::Wcs;
+    use solidcraft_kernel::FaceSurface;
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    let wcs: Wcs = st.wcs.clone();
+    let body = |uses: &[FixtureUse], stock: &Stock, id: &str, name: &str| fixture_body(uses, stock, None, &wcs, Some(dir.path()), id, name);
+    // The fixed jaw's face against the stock is the plane y = 0; the moving jaw's, y = 50.
+    let against_stock = |b: &solidcraft_doc::ModelBody, y: f64| {
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len())
+            .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.vec().y.abs() > 0.5 && (point.y - y).abs() < 1e-9))
+            .map(|i| names[i].clone())
+            .unwrap_or_else(|| panic!("no face at y {y}: {names:?}"))
+    };
+    let fixed = body(&st.workholding, &st.stock, "vise", "Fixed").unwrap();
+    let fixed_face = against_stock(&fixed, 0.0);
+    assert!(fixed_face.starts_with("Fixed:face:"), "{fixed_face}");
+    let moving = body(&st.workholding, &st.stock, "vise", "Moving").unwrap();
+    let moving_face = against_stock(&moving, 50.0);
+
+    // A wider stock: the moving jaw is 20 mm further, and its face has the name it had.
+    let wide = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 70.0, 0.0], tenon: None };
+    let moved = body(&st.workholding, &wide, "vise", "Moving").unwrap();
+    assert_eq!(against_stock(&moved, 70.0), moving_face);
+    assert_eq!(against_stock(&body(&st.workholding, &wide, "vise", "Fixed").unwrap(), 0.0), fixed_face);
+
+    // The second of two vises is read by its own id, where it stands.
+    let mut two = st.workholding.clone();
+    let at = Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    two.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: Some(at) });
+    let second = body(&two, &st.stock, "vise-2", "Fixed").unwrap();
+    let b = second.body.exact_bounds().unwrap();
+    assert!(near(b.min, [180.0, -20.0, -50.0]) && near(b.max, [300.0, 0.0, -10.0]), "{b:?}");
+
+    // Said in words when it can't be given.
+    let why = body(&st.workholding, &st.stock, "kurt", "Fixed").unwrap_err();
+    assert!(why.contains("no longer in this setup"), "{why}");
+    let why = body(&st.workholding, &st.stock, "vise", "Jaw").unwrap_err();
+    assert!(why.contains("no body \"Jaw\"") && why.contains("Fixed"), "{why}");
+    let mut changed = st.workholding.clone();
+    changed[0].def.model.sha256 = "0".repeat(64);
+    let why = body(&changed, &st.stock, "vise", "Fixed").unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+    let why = fixture_body(&st.workholding, &st.stock, None, &wcs, None, "vise", "Fixed").unwrap_err();
+    assert!(why.contains("folder"), "{why}");
+}
+
+#[test]
 fn a_second_vise_on_the_first_ones_stock_is_unchecked_by_name_until_it_has_its_place() {
     let dir = folder();
     let hash = write_vise(dir.path());
@@ -391,4 +441,17 @@ fn a_second_vise_on_the_first_ones_stock_is_unchecked_by_name_until_it_has_its_p
     st.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
     let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
+}
+
+#[test]
+fn no_body_is_given_of_a_vise_standing_on_another_ones_stock() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    let wcs = st.wcs.clone();
+    // A zero picked on it would be a made-up zero.
+    let why = fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise-2", "Fixed").unwrap_err();
+    assert!(why.contains("same stock as vise") && why.contains("place on the table"), "{why}");
+    assert!(fixture_body(&st.workholding, &st.stock, None, &wcs, Some(dir.path()), "vise", "Fixed").is_ok());
 }

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use solidcraft_cam_fixture::{PlacedParallel, StockBox, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureDef, Frame, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, Frame, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -219,11 +219,25 @@ pub(crate) fn solids_of(
     cancel: &dyn Fn() -> bool,
     by_stamp: bool,
 ) -> Result<FixtureSolids, String> {
-    let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
+    solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, by_stamp, &|_| true)
+}
+
+/// [`solids_of`] for a workholding and stock that are in no setup yet (what a form would make),
+/// reading the models of the uses `wanted` picks only. All are placed.
+fn solids_where(
+    workholding: &[FixtureUse],
+    stock: &Stock,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+    by_stamp: bool,
+    wanted: &dyn Fn(&FixtureUse) -> bool,
+) -> Result<FixtureSolids, String> {
+    let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
     let library = if by_stamp { None } else { folder.and_then(library_now) };
-    for u in &setup.workholding {
+    for u in workholding.iter().filter(|u| wanted(u)) {
         // Named by its use in the setup (one fixture can stand in it several times); held to the
         // library by the fixture's own id.
         let id = &u.use_id().to_string();
@@ -330,6 +344,44 @@ pub(crate) fn solids_of(
         }
     }
     Ok(out)
+}
+
+/// One body of a library fixture as it stands in the setup, in design coordinates, to take exact
+/// faces, edges and corners from (a zero picked on the fixture). `fixture` is the use's id
+/// ([`FixtureUse::use_id`]), `body` the body's name in the fixture's model; a body of a moving
+/// jaw is where the jaw is. The model is read and held to its hash and to the library's entry as
+/// for any check. The body is named as in the model, so its face names (`<body>:face:<n>`, by
+/// the model's own face order) do not change when the stock, the opening or the WCS does.
+///
+/// # Errors
+/// In words: no folder, the fixture or the body is not there, the placement's refusal, or why
+/// the fixture's model can't be used (missing, changed, changed in the library).
+pub fn fixture_body(
+    workholding: &[FixtureUse],
+    stock: &Stock,
+    stock_box: Option<StockBox>,
+    wcs: &Wcs,
+    folder: Option<&Path>,
+    fixture: &str,
+    body: &str,
+) -> Result<solidcraft_doc::ModelBody, String> {
+    let Some(u) = workholding.iter().find(|u| u.use_id() == fixture) else {
+        return Err(format!("fixture {fixture:?} is no longer in this setup"));
+    };
+    let name = &u.def.name;
+    // Only this fixture's model is read; the others are placed, since one can stand on another.
+    let read = |o: &FixtureUse| o.use_id() == fixture;
+    let solids = solids_where(workholding, stock, folder, stock_box, &|| false, false, &read)?;
+    if let Some(why) = solids.unchecked.iter().find(|x| x.fixture == fixture) {
+        return Err(format!("fixture {name:?} can't be read: {}", why.reason));
+    }
+    let Some(found) = solids.solids.iter().find(|s| s.fixture == fixture && s.body == body) else {
+        let names: Vec<&str> = solids.solids.iter().filter(|s| s.fixture == fixture).take(12).map(|s| s.body.as_str()).collect();
+        return Err(format!("fixture {name:?} has no body {body:?} in this setup (it has {})", names.join(", ")));
+    };
+    let placed = solidcraft_kernel::transform_matrix(&found.solid, super::manufacture_fixture_view::wcs_to_design(wcs))
+        .map_err(|e| format!("fixture {name:?}, body {body:?}: {e}"))?;
+    Ok(solidcraft_doc::ModelBody::new(body.to_string(), placed, 0))
 }
 
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
