@@ -254,7 +254,7 @@ mod tests {
     use solidcraft_kernel_api::regions::Regions;
 
     use super::*;
-    use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+    use crate::offset::{BOOLEAN_TOLERANCE, offset_by_booleans};
 
     fn area(regions: &[Region2]) -> f64 {
         regions.iter().map(|r| r.outer.signed_area() + r.holes.iter().map(|h| h.signed_area()).sum::<f64>()).sum()
@@ -268,7 +268,7 @@ mod tests {
     fn same_as_booleans(regions: &[Region2], d: f64) -> Vec<Region2> {
         let k = Solidcore;
         let quick = grow_any(regions, d).expect("grown without booleans");
-        let slow = offset_regions(&k, regions, d).expect("grown by booleans");
+        let slow = offset_by_booleans(&k, regions, d, crate::Stop::NEVER).expect("grown by booleans");
         for (a, b, what) in [(&quick, &slow, "more"), (&slow, &quick, "less")] {
             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
             assert!(area(&extra) < 1e-6, "{what} than the booleans by {} mm2 at d {d}", area(&extra));
