@@ -311,6 +311,34 @@ pub fn check_path_with(
     options: SceneOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<MachineCheck, SceneError> {
+    check_inner(machine, kinematics, path, tool, work, options, false, cancel)
+}
+
+/// Only the tool's own pairs along `path` (no travel, no body-to-body pairs): for checking each
+/// tool over the stretch of program it is in the spindle, beside one whole check with none.
+pub(crate) fn check_tool_steps(
+    machine: &Machine,
+    kinematics: &dyn MachineKinematics,
+    path: &[JointSample],
+    tool: &SpindleTool,
+    work: &[WorkBody],
+    options: SceneOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<MachineCheck, SceneError> {
+    check_inner(machine, kinematics, path, Some(tool), work, options, true, cancel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_inner(
+    machine: &Machine,
+    kinematics: &dyn MachineKinematics,
+    path: &[JointSample],
+    tool: Option<&SpindleTool>,
+    work: &[WorkBody],
+    options: SceneOptions,
+    tool_only: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<MachineCheck, SceneError> {
     let ax = axes(machine);
     let n = ax.len();
     if let Some(s) = path.iter().find(|s| s.joints.len() != n || s.joints.iter().any(|v| !v.is_finite())) {
@@ -325,11 +353,16 @@ pub fn check_path_with(
     }
     let (parts, not_checked) = parts(machine, tool, work)?;
     let mut out = MachineCheck { findings: Vec::new(), not_checked };
-    travel(&ax, path, &mut out.findings);
+    if !tool_only {
+        travel(&ax, path, &mut out.findings);
+    }
     let pairs: Vec<(usize, usize)> = (0..parts.len())
         .flat_map(|i| (0..parts.len()).map(move |j| (i, j)))
         .filter(|&(i, j)| {
             let (a, b) = (&parts[i], &parts[j]);
+            if tool_only && !a.tool {
+                return false;
+            }
             // The tool cuts the stock by design, and the part is the gouge check's.
             if a.tool && matches!(b.work, Some(WorkKind::Stock | WorkKind::Part)) {
                 return false;
