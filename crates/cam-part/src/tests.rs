@@ -455,6 +455,39 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
 }
 
 #[test]
+fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
+    // George's plate 102936: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
+    // more than the check's tolerance, so no pose of a finishing ball could be cleared whole on
+    // the facets and every one was searched (6,070 cells a move, 164 s for one Steep and
+    // Shallow). Where the facets cannot say, the exact part is asked at the ball's centre.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let dome = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::new(0.0, 0.0, 0.0), 30.0).unwrap()]).unwrap();
+    let slack = 2.25 * opts.tolerance;
+    let facets = crate::FacetSolid::from_part(dome(), opts.tolerance / 8.0, opts.tolerance).unwrap().with_slack(slack);
+    let pass = |into: f64, degrees: u32| {
+        let at = |deg: f64| {
+            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+            [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
+        };
+        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
+        let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
+        moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    let r = check_part(&pass(0.0, 40), &ball, Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 3_000, "{} cells", r.cells_searched);
+    // One into it is still found, as on the exact part.
+    let t = pass(0.1, 2);
+    let on = check_part(&t, &ball, Some(&facets), None, &opts).unwrap();
+    let want = check_part(&t, &ball, Some(&dome()), None, &opts).unwrap();
+    let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+    assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{:?} vs {:?}", on.events, want.events);
+}
+
+#[test]
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).

@@ -339,3 +339,34 @@ fn moves_the_check_left_out_are_named_one_by_one_counted_from_one_then_counted()
     assert_eq!(words[10], "2 more moves were not checked");
     assert!(super::left_out_words(&[]).is_empty());
 }
+
+#[test]
+fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one_is_asked() {
+    // George, 2026-12-10: "We don't have to gouge check if we never gouge". A 3D strategy drops
+    // the tool on the part itself; its flutes on feed moves are not checked again by default.
+    let (mut s, setup) = plate();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "stepover": 1.0, "angle": 0.0}));
+    let t = through_the_plate(&op, 0.0);
+    let paths = [(op.clone(), t.clone())];
+    let left_out = super::part_gouges_watched(&s, &setup, &paths, &never, &|_| {}, false).unwrap();
+    assert!(left_out.hits.is_empty(), "{left_out:?}");
+    assert_eq!(left_out.made_against_part, vec![op.clone()]);
+    assert!(left_out.unchecked.is_empty() && left_out.partly.is_empty(), "{left_out:?}");
+    // The Preferences switch asks every one: the cut through the plate is a gouge again.
+    let every = super::part_gouges_watched(&s, &setup, &paths, &never, &|_| {}, true).unwrap();
+    assert!(every.hits.iter().any(|h| h.kind == EventKind::Gouge), "{every:?}");
+    assert!(every.made_against_part.is_empty());
+    // A 2.5D operation is always checked (its depths are typed or picked).
+    let floor = floor_face(&s);
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let check = super::part_gouges_watched(&s, &setup, &[(pocket.clone(), through_the_plate(&pocket, 0.0))], &never, &|_| {}, false).unwrap();
+    assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge) && check.made_against_part.is_empty(), "{check:?}");
+    // A toolpath edit turned on makes the 3D path one a person changed: checked.
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut edited = s.doc.manufacture.setups[si].operations[oi].clone();
+    assert!(super::made_against_the_part(&edited));
+    edited.edits.push(serde_json::from_value(json!({"id": "e1", "edit": "delete_passes", "passes": []})).unwrap());
+    assert!(!super::made_against_the_part(&edited));
+    edited.edits[0].on = false;
+    assert!(super::made_against_the_part(&edited));
+}

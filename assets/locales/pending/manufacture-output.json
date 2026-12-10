@@ -29,7 +29,10 @@
     "manufacture.output.stop": "Stop",
     "manufacture.output.stopped": "Simulation stopped.",
     "manufacture.output.stopping": "Stopping…",
-    "manufacture.output.stopping_after": "Stopping once the check of {operation} ends. Nothing is posted."
+    "manufacture.output.stopping_after": "Stopping once the check of {operation} ends. Nothing is posted.",
+    "prefs.manufacture.check_every_operation": "Check every operation for gouges",
+    "prefs.manufacture.check_every_operation_help": "Also check 3D operations, which are made against the part and can't cut into it. Slow on a big 3D finish.",
+    "prefs.manufacture.simulate": "Simulate"
   },
   "ar": {
     "cmd.cam.job": "المهمة",
@@ -61,7 +64,10 @@
     "manufacture.output.stop": "إيقاف",
     "manufacture.output.stopped": "توقفت المحاكاة.",
     "manufacture.output.stopping": "جارٍ الإيقاف…",
-    "manufacture.output.stopping_after": "سيتوقف عند انتهاء فحص {operation}. لن يُخرج أي شيء."
+    "manufacture.output.stopping_after": "سيتوقف عند انتهاء فحص {operation}. لن يُخرج أي شيء.",
+    "prefs.manufacture.check_every_operation": "فحص كل عملية بحثًا عن الحفر",
+    "prefs.manufacture.check_every_operation_help": "افحص أيضًا العمليات ثلاثية الأبعاد، التي تُصنع على القطعة نفسها ولا يمكنها القطع فيها. بطيء في تشطيب ثلاثي الأبعاد كبير.",
+    "prefs.manufacture.simulate": "المحاكاة"
   },
   "de": {
     "cmd.cam.job": "Auftrag",
@@ -93,7 +99,10 @@
     "manufacture.output.stop": "Anhalten",
     "manufacture.output.stopped": "Simulation angehalten.",
     "manufacture.output.stopping": "Halte an…",
-    "manufacture.output.stopping_after": "Hält an, sobald die Prüfung von {operation} endet. Es wird nichts ausgegeben."
+    "manufacture.output.stopping_after": "Hält an, sobald die Prüfung von {operation} endet. Es wird nichts ausgegeben.",
+    "prefs.manufacture.check_every_operation": "Jede Operation auf Ausbrüche prüfen",
+    "prefs.manufacture.check_every_operation_help": "Auch 3D-Operationen prüfen, die am Bauteil selbst erzeugt werden und nicht hineinschneiden können. Langsam bei einer großen 3D-Schlichtbearbeitung.",
+    "prefs.manufacture.simulate": "Simulieren"
   },
   "he": {
     "cmd.cam.job": "עבודה",
@@ -125,7 +134,10 @@
     "manufacture.output.stop": "עצור",
     "manufacture.output.stopped": "ההדמיה נעצרה.",
     "manufacture.output.stopping": "עוצר…",
-    "manufacture.output.stopping_after": "ייעצר כשבדיקת {operation} תסתיים. שום דבר לא ייוצא."
+    "manufacture.output.stopping_after": "ייעצר כשבדיקת {operation} תסתיים. שום דבר לא ייוצא.",
+    "prefs.manufacture.check_every_operation": "בדוק כל פעולה לחיתוך יתר",
+    "prefs.manufacture.check_every_operation_help": "בדוק גם פעולות תלת-ממד, שנוצרות מול החלק עצמו ואינן יכולות לחתוך לתוכו. איטי בגימור תלת-ממד גדול.",
+    "prefs.manufacture.simulate": "סימולציה"
   },
   "ja": {
     "cmd.cam.job": "ジョブ",
@@ -157,7 +169,10 @@
     "manufacture.output.stop": "停止",
     "manufacture.output.stopped": "シミュレーションを停止しました。",
     "manufacture.output.stopping": "停止中…",
-    "manufacture.output.stopping_after": "{operation} の確認が終わり次第停止します。何も出力されません。"
+    "manufacture.output.stopping_after": "{operation} の確認が終わり次第停止します。何も出力されません。",
+    "prefs.manufacture.check_every_operation": "すべての工程の削り込みをチェック",
+    "prefs.manufacture.check_every_operation_help": "部品に対して作成され部品に食い込めない3D工程もチェックします。大きな3D仕上げでは時間がかかります。",
+    "prefs.manufacture.simulate": "シミュレーション"
   },
   "ko": {
     "cmd.cam.job": "작업",
@@ -189,7 +204,10 @@
     "manufacture.output.stop": "멈춤",
     "manufacture.output.stopped": "시뮬레이션을 멈췄습니다.",
     "manufacture.output.stopping": "멈추는 중…",
-    "manufacture.output.stopping_after": "{operation} 확인이 끝나면 멈춥니다. 아무것도 출력되지 않습니다."
+    "manufacture.output.stopping_after": "{operation} 확인이 끝나면 멈춥니다. 아무것도 출력되지 않습니다.",
+    "prefs.manufacture.check_every_operation": "모든 작업의 과삭 검사",
+    "prefs.manufacture.check_every_operation_help": "부품에 맞춰 만들어져 부품을 파고들 수 없는 3D 작업도 검사합니다. 큰 3D 정삭에서는 느립니다.",
+    "prefs.manufacture.simulate": "시뮬레이션"
   },
   "vi": {
     "cmd.cam.job": "Công việc",
@@ -221,7 +239,10 @@
     "manufacture.output.stop": "Dừng",
     "manufacture.output.stopped": "Đã dừng mô phỏng.",
     "manufacture.output.stopping": "Đang dừng…",
-    "manufacture.output.stopping_after": "Sẽ dừng khi kiểm tra {operation} xong. Không xuất gì cả."
+    "manufacture.output.stopping_after": "Sẽ dừng khi kiểm tra {operation} xong. Không xuất gì cả.",
+    "prefs.manufacture.check_every_operation": "Kiểm tra cắt lẹm cho mọi nguyên công",
+    "prefs.manufacture.check_every_operation_help": "Kiểm tra cả các nguyên công 3D, vốn được tạo theo chính chi tiết và không thể cắt vào nó. Chậm với nguyên công tinh 3D lớn.",
+    "prefs.manufacture.simulate": "Mô phỏng"
   },
   "zh": {
     "cmd.cam.job": "作业",
@@ -253,6 +274,9 @@
     "manufacture.output.stop": "停止",
     "manufacture.output.stopped": "仿真已停止。",
     "manufacture.output.stopping": "正在停止…",
-    "manufacture.output.stopping_after": "{operation} 的检查结束后停止。不会输出任何程序。"
+    "manufacture.output.stopping_after": "{operation} 的检查结束后停止。不会输出任何程序。",
+    "prefs.manufacture.check_every_operation": "检查每个工序是否过切",
+    "prefs.manufacture.check_every_operation_help": "也检查3D工序；它们按零件本身生成，不会切入零件。大型3D精加工时较慢。",
+    "prefs.manufacture.simulate": "仿真"
   }
 }
