@@ -17,7 +17,7 @@ use solidcraft_cam_sheet::features::{
 };
 
 use super::CommandSpec;
-use super::print_match::{MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, MM_PER_INCH, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -171,8 +171,10 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             "chamfer" => FeatureKind::Chamfer,
             "dimension" if c.diameter_sign => FeatureKind::Diameter,
             // A diameter sign drawn as lines leaves no text: the round size it is nearest tells.
+            // Not when a hole position fits too: then nothing says it is a diameter.
             "dimension"
                 if matches!(row.status.as_str(), "matched" | "several" | "outside")
+                    && !row.notes.iter().any(|n| n.starts_with(ALSO_POSITION))
                     && row.candidates.first().is_some_and(|k| matches!(k.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink")) =>
             {
                 FeatureKind::Diameter
@@ -197,13 +199,13 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             _ => (None, None),
         };
         number += 1;
-        let text = c.lines.join(" ");
+        let text = spec_text(&c.lines);
         let chosen = row.candidates.first();
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
         // A size won, but a hole position fits too: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with("also a hole position"));
+        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION));
         let (status, in_tolerance) = match row.status.as_str() {
             "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
@@ -271,4 +273,10 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// The callout's lines as one line of print text, spaces tidied inside brackets.
+fn spec_text(lines: &[String]) -> String {
+    let words = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    words.replace("[ ", "[").replace(" ]", "]").replace("( ", "(").replace(" )", ")")
 }
