@@ -618,7 +618,7 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
 }
 
 #[test]
-fn cutter_compensation_is_refused_on_the_mazak_until_it_is_written() {
+fn cutter_compensation_is_left_out_on_the_mazak_until_it_is_written() {
     // A compensation span (marker before a straight lead-in, cancel after the lead-out).
     let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
     let moves = vec![
@@ -630,12 +630,12 @@ fn cutter_compensation_is_refused_on_the_mazak_until_it_is_written() {
         mk(None),
         line(p(1.0, -0.5, -0.1), 10.0),
     ];
-    let why = refused(&mill(), 54, &[path("Finish", "em", 6000.0, moves)], PostOptions::default());
+    let why = left_out(&mill(), &[path("Finish", "em", 6000.0, moves)], PostOptions::default());
     assert!(why.contains("G41/G42"), "{why}");
     // A Control profile beside the centre path, with no markers: refused the same way.
     let mut profiled = contour();
     profiled.control_profile = Some(profiled.moves.clone());
-    let why = refused(&mill(), 54, &[profiled], PostOptions::default());
+    let why = left_out(&mill(), &[profiled], PostOptions::default());
     assert!(why.contains("G41/G42"), "{why}");
 }
 
