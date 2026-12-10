@@ -466,6 +466,10 @@ pub struct OperationForm {
     /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
     pub cap_holes: bool,
     pub cap_width: String,
+    /// 3D Adaptive: step up between levels by at most `fine_stepdown`, and a level at each flat.
+    pub step_up: bool,
+    pub fine_stepdown: String,
+    pub flats: bool,
     pub parallel_angle: String,
     pub slope: String,
     /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
@@ -739,6 +743,11 @@ impl OperationForm {
             cut_direction: 2,
             cap_holes: false,
             cap_width: len(25.4),
+            // A new 3D Adaptive steps up and finds flats (George, 2026-12-10: "Our 3d adaptive
+            // lacks the step up", "I also want it to detect where flats are").
+            step_up: true,
+            fine_stepdown: len(0.508),
+            flats: true,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
             boundary: 0,
@@ -937,8 +946,13 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, .. } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, .. } => {
                 self.optimal_load = len(*optimal_load);
+                self.step_up = fine_stepdown.is_some();
+                if let Some(f) = fine_stepdown {
+                    self.fine_stepdown = len(*f);
+                }
+                self.flats = *flats;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
             Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings } => {
@@ -1320,7 +1334,18 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
                 let passes = Passes { stepover: optimal_load, ..passes()? };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true }
+                let fine_stepdown = if self.step_up {
+                    let f = self
+                        .eval(doc, &self.fine_stepdown, ValueKind::Length)
+                        .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fine_stepdown"), reason = &e.to_string()))?;
+                    if !(f.is_finite() && f > 0.0) {
+                        return Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fine_stepdown"), reason = &trim_number(f)).to_string());
+                    }
+                    Some(f)
+                } else {
+                    None
+                };
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true, fine_stepdown, flats: self.flats }
             }
             StrategyChoice::Parallel => {
                 let angle = self
@@ -3631,6 +3656,12 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
         if form.cap_holes {
             tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
         }
+    } else {
+        tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_step_up"), &mut form.step_up));
+        if form.step_up {
+            tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fine_stepdown"), &mut form.fine_stepdown));
+        }
+        tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats));
     }
     let mut boundaries =
         vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];

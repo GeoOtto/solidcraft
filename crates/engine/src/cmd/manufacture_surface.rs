@@ -136,6 +136,8 @@ fn make_3d(
     };
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
+    // The same, with lengths written in the reader's units (`{}` in the text).
+    let mut measured: Vec<(String, Vec<f64>)> = Vec::new();
     if !faces.is_empty() {
         asked.push(
             "Choosing faces to machine is not built yet: the whole part was machined. Use surface groups to keep the tool off faces".to_string(),
@@ -166,10 +168,13 @@ fn make_3d(
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, capped)) => {
             if let Some(w) = cap {
-                asked.push(match capped {
-                    0 => format!("No closed openings up to {w:.3} mm wide were found to ride over"),
-                    n => format!("Rode over {n} opening(s) up to {w:.3} mm wide instead of dropping in"),
-                });
+                measured.push((
+                    match capped {
+                        0 => "No closed openings up to {} wide were found to ride over".to_string(),
+                        n => format!("Rode over {n} opening(s) up to {{}} wide instead of dropping in"),
+                    },
+                    vec![w],
+                ));
             }
             if *bare > 0 {
                 asked.push(format!(
@@ -248,8 +253,10 @@ fn make_3d(
     };
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
+            // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
+            let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
             let s = Rough3d {
                 top: passes.top,
@@ -262,6 +269,8 @@ fn make_3d(
                 retract_height: passes.retract_height,
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                fine_stepdown: *fine_stepdown,
+                flats,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -366,6 +375,7 @@ fn make_3d(
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
+    findings.extend(measured.into_iter().map(|(text, lengths)| Finding { at, kind: FindingKind::note(text, &lengths) }));
     let toolpath = Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),

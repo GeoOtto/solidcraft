@@ -568,8 +568,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _ } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
+            if let Some(f) = fine_stepdown {
+                positive_length("fine_stepdown", *f)?;
+            }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
@@ -1934,8 +1937,24 @@ mod tests {
             boundary: Boundary3d::Stock,
             surfaces: vec![],
             rest: true,
+            fine_stepdown: None,
+            flats: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
+        let stepped = |f: f64| Strategy::Adaptive3d {
+            faces: vec![],
+            passes: passes(),
+            optimal_load: 1.0,
+            tolerance: 0.1016,
+            boundary: Boundary3d::Stock,
+            surfaces: vec![],
+            rest: true,
+            fine_stepdown: Some(f),
+            flats: true,
+        };
+        assert!(check_strategy(&stepped(0.5)).is_ok());
+        assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");
+        assert!(check_strategy(&stepped(f64::NAN)).is_err());
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
             faces: vec![],
             passes: passes(),

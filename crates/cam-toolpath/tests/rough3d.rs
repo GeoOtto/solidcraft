@@ -97,6 +97,8 @@ fn settings() -> Rough3d {
         retract_height: 20.0,
         clearance_height: 25.0,
         style: FrontStyle::Sharp,
+        fine_stepdown: None,
+        flats: Vec::new(),
     }
 }
 
@@ -556,6 +558,8 @@ fn big_plate_timing() {
         retract_height: 5.0,
         clearance_height: 10.0,
         style: FrontStyle::Sharp,
+        fine_stepdown: None,
+        flats: Vec::new(),
     };
     let t0 = std::time::Instant::now();
     let all =
@@ -652,4 +656,119 @@ fn a_level_with_no_room_beside_the_stock_is_entered_by_the_helix() {
     let downs = descents(&got.moves);
     assert!(downs.iter().any(|(p, q)| (p[0] - q[0]).abs() > 1e-6 || (p[1] - q[1]).abs() > 1e-6), "a helix goes down round, not straight");
     assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", got.findings);
+}
+
+/// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
+fn boss_on_plate(height: f64) -> Part3d {
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, height)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    match Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn rough_with(part: &Part3d, s: &Rough3d) -> solidcraft_cam_toolpath::rough3d::Roughed {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    match rough(&K, part, &stack, cutter, &[square(30.0)], s, &feeds(), None, Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): round a dome the levels 4 mm
+/// apart leave steps on its slope; with a 1 mm fine stepdown each space is cut again at 1 mm
+/// steps, only in the band the slope left (a flat end mill of radius 5 at height z touches the
+/// sphere of radius 15 out to 5 + sqrt(15² - z²)), and every move passes the last check.
+#[test]
+fn step_up_cuts_the_steps_a_slope_left_between_levels_and_nothing_else() {
+    let part = dome_on_plate();
+    let plain = rough_with(&part, &settings());
+    let s = Rough3d { fine_stepdown: Some(1.0), ..settings() };
+    let got = rough_with(&part, &s);
+    let main = [12.0, 8.0, 4.0];
+    let is_main = |z: f64| main.iter().any(|m| (m - z).abs() < 1e-6);
+    assert!(!level_cuts(&plain.moves).iter().any(|(_, q)| !is_main(q[2])), "without it, only the levels");
+    let steps: Vec<([f64; 3], [f64; 3])> = level_cuts(&got.moves).into_iter().filter(|(_, q)| !is_main(q[2])).collect();
+    let heights: std::collections::BTreeSet<i64> = steps.iter().map(|(_, q)| (q[2] * 1000.0).round() as i64).collect();
+    for z in [5000, 6000, 7000, 9000, 10000, 11000] {
+        assert!(heights.contains(&z), "a step-up level at {z} µm: {heights:?}");
+    }
+    // Each step-up cut stands in the band between the level below's reach and this one's.
+    for (p, q) in &steps {
+        let z = q[2];
+        let below = main.iter().copied().filter(|m| *m < z).fold(f64::NEG_INFINITY, f64::max);
+        let inner = 5.0 + (SPHERE * SPHERE - z * z).max(0.0).sqrt();
+        let outer = 5.0 + (SPHERE * SPHERE - below * below).max(0.0).sqrt();
+        for r in [p[0].hypot(p[1]), q[0].hypot(q[1])] {
+            assert!(r > inner - 0.5 && r < outer + 5.0 + 0.5, "a step-up cut at z {z} radius {r} is out of the band {inner}..{outer}");
+        }
+    }
+    // Far less cutting than the levels themselves.
+    let length = |c: &[([f64; 3], [f64; 3])]| c.iter().map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1])).sum::<f64>();
+    let all = level_cuts(&got.moves);
+    let levels_only: Vec<_> = all.iter().copied().filter(|(_, q)| is_main(q[2])).collect();
+    assert!(length(&steps) < length(&levels_only), "{} vs {}", length(&steps), length(&levels_only));
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    if let Err(e) = verify(&part, &stack, None, &got.moves, None, s.tolerance, Stop::NEVER) {
+        panic!("{e}");
+    }
+}
+
+/// Straight walls leave no steps: the step-up levels between levels round a box boss cut nothing
+/// (the two levels' fitted outlines of a wall differ by a sliver, which is not cut).
+#[test]
+fn straight_walls_need_no_step_up() {
+    let part = boss_on_plate(12.0);
+    let s = Rough3d { top: 12.0, fine_stepdown: Some(1.0), ..settings() };
+    let got = rough_with(&part, &s);
+    let cuts = level_cuts(&got.moves);
+    assert!(cuts.iter().any(|(_, q)| (q[2] - 4.0).abs() < 1e-6));
+    let off: Vec<f64> = cuts.iter().map(|(_, q)| q[2]).filter(|z| (z - 8.0).abs() > 1e-6 && (z - 4.0).abs() > 1e-6).collect();
+    assert!(off.is_empty(), "step-up cuts by straight walls: {off:?}");
+}
+
+/// Flats (George, 2026-12-10: "I also want it to detect where flats are"): a boss whose top is at
+/// 10, between the levels at 12 and 8. Without it, its top keeps 2 mm (the level at 8 cannot stand
+/// over it); with the flat given, a level just above 10 clears over the boss top.
+#[test]
+fn a_flat_between_two_levels_gets_its_own_level() {
+    let part = boss_on_plate(10.0);
+    let over_top = |r: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        level_cuts(&r.moves).iter().filter(|(_, q)| q[0].abs() < 9.0 && q[1].abs() < 9.0).map(|(_, q)| q[2]).fold(f64::INFINITY, f64::min)
+    };
+    let plain = rough_with(&part, &settings());
+    assert!((over_top(&plain) - 12.0).abs() < 1e-6, "without flats the boss top is cut at 12 only: {}", over_top(&plain));
+    let s = Rough3d { flats: vec![10.0], ..settings() };
+    let got = rough_with(&part, &s);
+    let z = over_top(&got);
+    assert!(z >= 10.0 && z <= 10.0 + 2.0 * s.tolerance + 1e-6, "the flat's level stands just above it: {z}");
+    // A flat outside the levels' span, or within a tolerance of a level, adds nothing.
+    let s = Rough3d { flats: vec![30.0, 12.0 - 2.0 * 0.1, 2.0], ..settings() };
+    let got = rough_with(&part, &s);
+    let heights: std::collections::BTreeSet<i64> = level_cuts(&got.moves).iter().map(|(_, q)| (q[2] * 1000.0).round() as i64).collect();
+    assert_eq!(heights.into_iter().collect::<Vec<_>>(), vec![4000, 8000, 12000]);
+}
+
+/// Under go-through a roughing that cuts nothing says why (Iggy, 2026-12-10): a boundary inside
+/// the dome's foot leaves the tool no place to stand at any level.
+#[test]
+fn a_roughing_that_cuts_nothing_says_why() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let got = match rough(&K, &part, &stack, cutter, &[square(3.0)], &settings(), &feeds(), None, Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(!got.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })));
+    let said: Vec<&str> = got.findings.iter().filter_map(|f| match &f.kind {
+        FindingKind::Note { text, .. } => Some(text.as_str()),
+        _ => None,
+    }).collect();
+    assert!(said.iter().any(|t| t.starts_with("Nothing was cut") && t.contains("outside the boundary")), "{said:?}");
 }

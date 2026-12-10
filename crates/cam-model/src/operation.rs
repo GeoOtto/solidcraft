@@ -265,6 +265,16 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         rest: bool,
+        /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): after the levels,
+        /// each space between two levels is cut again from the bottom up in steps of at most this
+        /// (mm), only where the part's slope left steps. `None` (saved files): off.
+        #[serde(default)]
+        fine_stepdown: Option<f64>,
+        /// Flats (George, 2026-12-10: "I also want it to detect where flats are"): a level is added
+        /// just above every flat face facing up, so each flat is cleared to its stock to leave.
+        /// Saved files read off.
+        #[serde(default)]
+        flats: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.

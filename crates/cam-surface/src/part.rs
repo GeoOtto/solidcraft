@@ -55,6 +55,9 @@ impl Frame {
     }
 }
 
+/// How far apart (mm) a face's control points may stand in height for it to count as flat.
+const FLAT_HEIGHT_TOL: f64 = 1e-6;
+
 /// One Bézier patch of a face, the rectangle of the face's (u, v) it covers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacePatch {
@@ -87,6 +90,26 @@ pub struct Part3d {
 }
 
 impl Part3d {
+    /// The heights of the flat faces of the part (group 0): faces whose every point stands at one
+    /// height, so a level just above each clears it (3D Adaptive's flats; George, 2026-12-10: "I
+    /// also want it to detect where flats are"). Lowest first, each once.
+    pub fn flat_heights(&self) -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::new();
+        for p in self.patches.iter().filter(|p| p.group == 0) {
+            let zs: Vec<f64> = p.patch.pts.iter().flatten().filter(|h| h[3].abs() > 1e-12).map(|h| h[2] / h[3]).collect();
+            let (lo, hi) = zs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| (a.min(z), b.max(z)));
+            if zs.is_empty() || !(lo.is_finite() && hi.is_finite()) || hi - lo > FLAT_HEIGHT_TOL {
+                continue;
+            }
+            let z = 0.5 * (lo + hi);
+            if !out.iter().any(|o| (o - z).abs() <= FLAT_HEIGHT_TOL) {
+                out.push(z);
+            }
+        }
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
     /// Every face of `bodies` in `frame`. A face whose surface is not a plane or a B-spline and
     /// carries no NURBS form becomes an [`Unread`] box when one can be bounded; a face that can't
     /// even be bounded refuses the read, naming it.
