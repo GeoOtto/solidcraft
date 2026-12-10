@@ -1053,8 +1053,8 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
         "s1".to_string(),
         SetupExtras {
             workholding: vec![
-                SheetFixture { id: "kurt".into(), name: "6 in Kurt".into(), jaws: Some("gripper".into()) },
-                SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None },
+                SheetFixture { id: "kurt".into(), name: "6 in Kurt".into(), jaws: Some("gripper".into()), offset: Some("G55".into()) },
+                SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None, offset: None },
             ],
             placement_findings: vec![
                 SetupFinding::JawSetPicked { fixture: "kurt".into(), set: "gripper".into() },
@@ -1075,7 +1075,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         v["setups"][0]["workholding"],
-        serde_json::json!([{"id": "kurt", "name": "6 in Kurt", "jaws": "gripper"}, {"id": "kurt-2", "name": "6 in Kurt"}])
+        serde_json::json!([{"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55"}, {"id": "kurt-2", "name": "6 in Kurt"}])
     );
     // No workholding: the field is left out.
     let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();

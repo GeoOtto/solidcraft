@@ -730,6 +730,43 @@ pub fn mount_place(workholding: &[FixtureUse], placement: &Placement, use_id: &s
     Some(frame_of(&m.then(&rigid(&f.frame, "fixture").ok()?)))
 }
 
+/// The workholding with the stock moved into `holder` (a fixture with a seat standing idle on the
+/// table, by use id), the table left as it stood: the fixture that held the stock stands idle
+/// just where it was, and every fixture standing on the table keeps its place against the
+/// others. Places are in the WCS, which goes with the stock, so each one is moved by the motion
+/// that takes `holder`'s old place to the place the stock puts it. `stand_in` as for [`place`].
+///
+/// # Errors
+/// `holder` is not in the workholding, has no seat or no place on the table, or either
+/// workholding can't be placed.
+pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option<StockBox>, holder: &str) -> Result<Vec<FixtureUse>, PlaceError> {
+    let bad = PlaceError;
+    let new = workholding.iter().find(|u| u.use_id() == holder).ok_or_else(|| bad(format!("fixture {holder:?} is not in this setup")))?;
+    if new.def.seat.is_none() {
+        return Err(bad(format!("fixture {holder:?} has no seat to hold the stock")));
+    }
+    let Some(was_at) = new.at else { return Ok(workholding.to_vec()) };
+    let before = place(workholding, stock, stand_in)?;
+    let old = solidcraft_cam_model::holding_use(workholding).map(|u| u.use_id().to_string());
+    let mut out = workholding.to_vec();
+    for u in &mut out {
+        if u.use_id() == holder {
+            u.at = None;
+        } else if old.as_deref() == Some(u.use_id()) {
+            u.at = Some(mount_place(workholding, &before, u.use_id()).ok_or_else(|| bad(format!("fixture {:?} is not placed", u.use_id())))?);
+        }
+    }
+    let after = place(&out, stock, stand_in)?;
+    let now_at = mount_place(&out, &after, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
+    let motion = rigid(&was_at, "place")?.inverse().then(&rigid(&now_at, "place")?);
+    for u in &mut out {
+        if let Some(at) = &u.at {
+            u.at = Some(frame_of(&rigid(at, "place")?.then(&motion)));
+        }
+    }
+    Ok(out)
+}
+
 /// A rigid motion as a frame: the image of the origin and the X and Z axes.
 pub fn frame_of(r: &Rigid3) -> Frame {
     Frame { origin: [r.shift.x, r.shift.y, r.shift.z], x_axis: [r.x.x, r.x.y, r.x.z], z_axis: [r.z.x, r.z.y, r.z.z] }

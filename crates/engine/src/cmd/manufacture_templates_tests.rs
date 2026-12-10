@@ -252,3 +252,66 @@ fn a_fixture_named_twice_in_a_template_is_made_once_and_stays_a_finding() {
     assert_eq!(only_setup(&s).workholding.len(), 1);
     assert_eq!(only_setup(&s).findings, vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }]);
 }
+
+/// Three vises on a VF-2SS table, one per work offset (George, 2026-12-07): the setup runs in the
+/// offset of the vise holding the stock, follows it when another vise takes the stock, keeps a
+/// typed offset otherwise (said, not red), and a template keeps each vise's offset.
+#[test]
+fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
+    use solidcraft_doc::manufacture::model::{SetupFinding, WorkOffset};
+    let dir = library();
+    let mut s = with_part(40.0);
+    let g = |number: u8| json!({"kind": "standard", "number": number});
+    let vise_at = |id: &str, number: u8, x: Option<f64>| {
+        let mut u = vise_use(&dir);
+        u["id"] = json!(id);
+        u["offset"] = g(number);
+        if let Some(x) = x {
+            u["at"] = json!({"origin": [x, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+        }
+        u
+    };
+    let three = |holder: usize| {
+        (0..3usize)
+            .map(|k| {
+                let id = if k == 0 { "vise".to_string() } else { format!("vise-{}", k + 1) };
+                let number = 54 + u8::try_from(k).unwrap();
+                vise_at(&id, number, (k != holder).then_some(250.0 * f64::from(u8::try_from(k).unwrap())))
+            })
+            .collect::<Vec<_>>()
+    };
+    // Made in the middle vise, with G54 typed: it runs in G55.
+    let made = run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let n = |number| WorkOffset::Standard { number };
+    assert_eq!(only_setup(&s).wcs.offset, n(55));
+    assert!(only_setup(&s).offset_findings().is_empty());
+    // The stock moved into the first vise: G54.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(0)}));
+    assert_eq!(only_setup(&s).wcs.offset, n(54));
+    // A typed offset stays, and is said (not red) against the holding vise's.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "wcs": {"offset": g(57)}}));
+    assert_eq!(only_setup(&s).wcs.offset, n(57));
+    let said = only_setup(&s).offset_findings();
+    assert_eq!(said, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "vise".into(), fixture_offset: n(54), setup_offset: n(57) }]);
+    assert!(!said[0].is_red());
+    // The same workholding sent again (the form's save) leaves the typed offset alone.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "name": "OP 50", "workholding": three(0)}));
+    assert_eq!(only_setup(&s).wcs.offset, n(57));
+    // Two vises in one offset are refused.
+    let mut twice = three(1);
+    twice[2]["offset"] = g(55);
+    assert!(refused(&mut s, "cam.setup.update", json!({"setup": made, "workholding": twice})).contains("same work offset"));
+    // A template keeps each vise's offset, and the setup it makes runs in the holder's.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(2)}));
+    run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "VF-2SS three vises"}));
+    let mut b = with_part(70.0);
+    let from = run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-three-vises"}));
+    assert_eq!(from["findings"], json!([]));
+    let offsets: Vec<_> = only_setup(&b).workholding.iter().map(|u| u.offset).collect();
+    assert_eq!(offsets, [Some(n(54)), Some(n(55)), Some(n(56))]);
+    assert_eq!(only_setup(&b).wcs.offset, n(56));
+}

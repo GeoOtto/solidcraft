@@ -646,6 +646,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
+    // A new setup runs in the work offset of the vise holding its stock, when it has one.
+    setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
     Ok(setup)
 }
@@ -739,7 +741,16 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     // turn is refused while there are any.
     setup.follow_moved_zero(&before.wcs).map_err(|e| bad(cmd, e))?;
     match r.workholding {
-        Some(v) => setup.workholding = read_workholding(cmd, v, &setup.stock)?,
+        Some(v) => {
+            setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            // Another vise holding the stock, or the holding vise given another offset: the
+            // setup runs in that offset. Left alone otherwise, so a typed offset stays (and is
+            // said, not red, when it differs).
+            let holder = |w: &[model::FixtureUse]| model::holding_use(w).map(|u| (u.use_id().to_string(), u.offset));
+            if holder(&setup.workholding) != holder(&before.workholding) {
+                setup.follow_holding_offset();
+            }
+        }
         // A new stock is checked against the workholding the setup has.
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }

@@ -144,6 +144,10 @@ pub struct SheetFixture {
     /// picked for the stock; `None` for the plain jaws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jaws: Option<String>,
+    /// The work offset its parts run in, as the control reads it ("G55", "G154 P3"), when the
+    /// setup gives it one (three vises on one table, one offset each).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<String>,
 }
 
 /// What a caller adds to a setup that only the model or the screen knows.
@@ -688,7 +692,8 @@ fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> 
     e
 }
 
-fn work_offset_code(offset: WorkOffset) -> Option<String> {
+/// A work offset as the control reads it ("G55", "G154 P3"); `None` for one that does not exist.
+pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
     if !offset.is_valid() {
         return None;
     }

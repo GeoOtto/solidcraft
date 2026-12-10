@@ -362,7 +362,12 @@ fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
         .workholding
         .iter()
         .zip(&placed.fixtures)
-        .map(|(u, f)| sheet::SheetFixture { id: f.id.clone(), name: u.def.name.clone(), jaws: f.jaw_set.clone() })
+        .map(|(u, f)| sheet::SheetFixture {
+            id: f.id.clone(),
+            name: u.def.name.clone(),
+            jaws: f.jaw_set.clone(),
+            offset: u.offset.and_then(sheet::work_offset_code),
+        })
         .collect();
     sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
 }

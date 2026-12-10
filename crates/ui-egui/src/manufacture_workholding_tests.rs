@@ -253,3 +253,43 @@ fn ticking_parallels_fills_in_the_shops_height() {
     tick_parallels(&mut none, "");
     assert!(none.parallels && none.parallel_height.is_empty());
 }
+
+/// Three vises, one per work offset: each typed offset is sent and read back, a wrong one is
+/// refused by the fixture's name, and the setup's offset follows the vise holding the stock
+/// only when that vise (or its offset) changes.
+#[test]
+fn each_vise_carries_its_work_offset_and_the_setup_follows_the_one_holding_the_stock() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    for _ in 0..2 {
+        let mut next = fresh_use(&doc, &vise(), &f);
+        next.place_beside = None;
+        (next.table_x, next.table_y, next.table_z) = ("8".into(), "0".into(), "-3".into());
+        f.uses.push(next);
+    }
+    for (u, typed) in f.uses.iter_mut().zip(["G54", "g55", "56"]) {
+        u.offset = typed.into();
+    }
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    let g = |number| Some(WorkOffset::Standard { number });
+    assert_eq!(sent.iter().map(|u| u.offset).collect::<Vec<_>>(), [g(54), g(55), g(56)]);
+    let again = edit_fields(&doc, &json!({"workholding": sent}));
+    assert_eq!(again.uses.iter().map(|u| u.offset.as_str()).collect::<Vec<_>>(), ["G54", "G55", "G56"]);
+    // Opening an edit takes the holder as it is: the setup's typed offset stays.
+    let mut again = again;
+    assert_eq!(followed_offset(&mut again), None);
+    // A new setup's first vise with an offset: the setup follows it once.
+    assert_eq!(followed_offset(&mut f).as_deref(), Some("G54"));
+    assert_eq!(followed_offset(&mut f), None);
+    // The stock moved to the second vise: the setup runs in G55.
+    f.uses[0].table = true;
+    f.uses[1].table = false;
+    assert_eq!(followed_offset(&mut f).as_deref(), Some("G55"));
+    // Blank: none sent, and the setup's offset is left as typed.
+    f.uses[1].offset = " ".into();
+    assert_eq!(followed_offset(&mut f), None);
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent[1].offset, None);
+    f.uses[2].offset = "G60".into();
+    assert!(list_param(&doc, &f).unwrap_err().contains("6 in Kurt"));
+}
