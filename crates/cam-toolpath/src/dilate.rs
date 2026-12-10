@@ -437,7 +437,7 @@ fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
         let mut found = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
-                for &j in starts.get(&(kx + dx, ky + dy)).map_or(&[][..], Vec::as_slice) {
+                for &j in starts.get(&(kx.saturating_add(dx), ky.saturating_add(dy))).map_or(&[][..], Vec::as_slice) {
                     if pieces[j].start().dist(end) <= JOINT {
                         if found.is_some() {
                             return None;
@@ -511,7 +511,7 @@ mod tests {
     use solidcraft_kernel_api::regions::Regions;
 
     use super::*;
-    use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+    use crate::offset::{BOOLEAN_TOLERANCE, offset_by_booleans};
 
     fn area(regions: &[Region2]) -> f64 {
         regions.iter().map(|r| r.outer.signed_area() + r.holes.iter().map(|h| h.signed_area()).sum::<f64>()).sum()
@@ -564,7 +564,7 @@ mod tests {
     fn same_as_booleans(regions: &[Region2], d: f64) -> Vec<Region2> {
         let k = Solidcore;
         let quick = grow_any(regions, d).expect("grown without booleans");
-        let slow = offset_regions(&k, regions, d).expect("grown by booleans");
+        let slow = offset_by_booleans(&k, regions, d, crate::Stop::NEVER).expect("grown by booleans");
         for (a, b, what) in [(&quick, &slow, "more"), (&slow, &quick, "less")] {
             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
             assert!(area(&extra) < 1e-6, "{what} than the booleans by {} mm2 at d {d}", area(&extra));
@@ -781,7 +781,7 @@ mod tests {
                 // One shape in four is also held against the booleans' growth, area for area.
                 if shape % 4 == 0 && d < 4.0 {
                     let k = Solidcore;
-                    if let Ok(slow) = offset_regions(&k, &regions, d) {
+                    if let Ok(slow) = offset_by_booleans(&k, &regions, d, crate::Stop::NEVER) {
                         for (a, b, what) in [(&got, &slow, "more"), (&slow, &got, "less")] {
                             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
                             assert!(area(&extra) < 1e-6, "shape {shape} d {d}: {what} than the booleans by {} mm2", area(&extra));
