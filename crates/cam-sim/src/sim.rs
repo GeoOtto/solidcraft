@@ -1150,8 +1150,9 @@ impl PartPlan {
             asked += 1;
             // Each point asked counted as a cell searched.
             *cells += 1;
-            // Asked over the widest reach: a ball any narrower than that covers less.
-            let Ok(d) = obstacle.signed_distance_over(frame.tip + frame.axis * m, reach(h1).max(0.0)) else { return false };
+            // Asked plainly: up a wall each point would be in a facet part's thin band, and an
+            // exact distance for each of a hundred points a pose costs more than the search.
+            let Ok(d) = obstacle.signed_distance(frame.tip + frame.axis * m) else { return false };
             if !(d.is_finite() && d > 0.0) {
                 return false;
             }
