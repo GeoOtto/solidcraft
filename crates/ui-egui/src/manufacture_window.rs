@@ -552,7 +552,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             Some(Form::Operation(f)) => f.editing.clone(),
             _ => None,
         };
-        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::out_of_date_operations(&app.session)
+        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session)
             .into_iter()
             .filter(|o| open.as_deref() != Some(o.as_str()))
             .collect();
@@ -1114,7 +1114,7 @@ fn program_view(
         crate::manufacture_actions::show(app, ui, target.as_deref());
     }
     // The simulation plays the same setup Simulate and Post act on.
-    crate::manufacture_playback_view::panel(app, ui);
+    crate::manufacture_playback_view::panel(app, ui, w.generating.is_some());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         ui_kit::checkbox(ui, tr!("ui.cam.color_by_feed"), &mut w.feed_colours);
         ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
