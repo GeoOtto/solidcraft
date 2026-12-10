@@ -216,9 +216,11 @@ fn default_limits_ride_on_a_default_row() {
     assert_eq!((f[1].default_upper, f[1].default_lower), (None, None));
     assert_eq!((f[2].default_upper, f[2].default_lower), (None, None));
     assert_eq!((f[2].upper, f[2].lower), (Some(0.002), Some(0.0)), "its own limits are kept");
-    assert_eq!((f[3].default_upper, f[3].default_lower), (None, Some(-0.005)));
+    assert_eq!((f[3].default_upper, f[3].default_lower), (None, None), "a lone side is left out");
     let w = l.warnings.join("\n");
-    for words in ["F2: the default lower limit is above", "F3: default limits on a row", "F4: the default upper is not a number"] {
+    for words in
+        ["F2: the default lower limit is above", "F3: default limits on a row", "F4: the default upper is not a number", "F4: only one default limit"]
+    {
         assert!(w.contains(words), "{words} in {w}");
     }
     // A file without them reads as before, and a row without them writes no keys.

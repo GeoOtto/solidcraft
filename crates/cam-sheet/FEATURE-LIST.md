@@ -69,4 +69,4 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `operation` | object or null | `setup_id`, `op_number` (the ProShop op: the setup's op number, as on the setup sheet) |
 | `picture` | string or null | The callout cropped from the print, beside this file |
 
-**The tolerance a reader writes:** `upper`/`lower` when they are set; else `default_upper`/`default_lower` when `default_applied`; else none (never zero). Default limits on a row the default does not apply to, or with the lower above the upper, are left out with a warning.
+**The tolerance a reader writes:** `upper`/`lower` when they are set; else `default_upper`/`default_lower` when `default_applied`; else none (never zero). Default limits on a row the default does not apply to, only one of the two, or with the lower above the upper, are left out with a warning; a missing side is never read as 0.
