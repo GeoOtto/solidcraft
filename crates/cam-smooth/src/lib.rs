@@ -387,9 +387,11 @@ fn fits_in_run(m: &Move, from: P) -> bool {
 /// Where the tool is after `m`, starting at `from`, when that is known exactly.
 fn end_of(m: &Move, from: Option<P>) -> Option<P> {
     match m.kind {
-        MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } => Some(m.to),
+        // A probe cycle ends back where it starts (cam-model `ProbeCycle::expanded`).
+        MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => Some(m.to),
         MoveKind::Section { .. } => from,
-        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => None,
+        // After a Manual NC entry the post has sent Z home and forgotten where the tool is.
+        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::Manual { .. } => None,
     }
 }
 

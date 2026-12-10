@@ -21,6 +21,8 @@ pub enum Field {
     Diameter,
     CornerRadius,
     TipAngle,
+    /// The flat at the point (chamfer mills, countersinks, engraving points).
+    TipDiameter,
     FluteLength,
     /// Stick-out from the holder.
     BodyLength,
@@ -33,6 +35,28 @@ pub enum Field {
     ThreadPitch,
     /// The holder: its description, product id or shape.
     Holder,
+}
+
+impl Field {
+    /// The field's name in a tool library file (`diameter`, `holder`, ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Kind => "kind",
+            Field::Diameter => "diameter",
+            Field::CornerRadius => "corner_radius",
+            Field::TipAngle => "tip_angle",
+            Field::TipDiameter => "tip_diameter",
+            Field::FluteLength => "flute_length",
+            Field::BodyLength => "body_length",
+            Field::OverallLength => "overall_length",
+            Field::ShankDiameter => "shaft_diameter",
+            Field::NeckDiameter => "neck_diameter",
+            Field::ShoulderLength => "shoulder_length",
+            Field::TaperAngle => "taper_angle",
+            Field::ThreadPitch => "thread_pitch",
+            Field::Holder => "holder",
+        }
+    }
 }
 
 /// How a program's tool compares with the machine's library.
@@ -101,6 +125,7 @@ pub fn shape_differences(program: &Tool, library: &Tool) -> Vec<Field> {
     }
     let options = [
         (Field::TipAngle, program.tip_angle, library.tip_angle, ANGLE_TOLERANCE),
+        (Field::TipDiameter, nonzero(program.tip_diameter), nonzero(library.tip_diameter), LENGTH_TOLERANCE),
         (Field::NeckDiameter, program.neck_diameter, library.neck_diameter, LENGTH_TOLERANCE),
         (Field::TaperAngle, nonzero(program.taper_angle), nonzero(library.taper_angle), ANGLE_TOLERANCE),
         (Field::ThreadPitch, program.thread_pitch, library.thread_pitch, LENGTH_TOLERANCE),

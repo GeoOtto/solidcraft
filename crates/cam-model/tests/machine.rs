@@ -46,8 +46,22 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         proshop_resources: vec![],
+        tool_library: None,
         post_defaults: Default::default(),
+        home_centre: None,
     }
+}
+
+#[test]
+fn a_machines_tool_library_survives_a_round_trip_and_an_old_file_reads_none() {
+    let mut m = machine(vec![]);
+    m.tool_library = Some("_VF2ss".into());
+    let back: Machine = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+    assert_eq!(back.tool_library.as_deref(), Some("_VF2ss"));
+    let mut v = serde_json::to_value(machine(vec![])).unwrap();
+    v.as_object_mut().unwrap().remove("tool_library");
+    let old: Machine = serde_json::from_value(v).unwrap();
+    assert_eq!(old.tool_library, None);
 }
 
 #[test]

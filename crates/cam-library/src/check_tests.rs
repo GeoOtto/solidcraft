@@ -20,11 +20,14 @@ fn end_mill() -> Tool {
         overall_length: 72.0,
         shaft_diameter: 10.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
         thread_teeth: None,
+        centre_cutting: None,
         profile_angle: None,
+        tip_diameter: None,
         material: None,
         coolant: Coolant::Flood,
         manual_tool_change: false,
@@ -49,6 +52,7 @@ fn end_mill() -> Tool {
             coolant: Coolant::Flood,
         }],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -114,6 +118,44 @@ fn a_tip_angle_must_be_between_0_and_a_half_turn() {
     assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
     t.tip_angle = None;
     assert_eq!(fields(&t, Severity::Warning), vec!["tip_angle"]);
+}
+
+#[test]
+fn a_pointed_tools_angle_is_its_tip_angle_never_a_side_taper() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"]);
+    let message = check_tool(0, &t).into_iter().map(|p| p.message).collect::<Vec<_>>().join(" ");
+    assert!(message.contains("45 degrees") && message.contains("tip_angle"), "{message}");
+    for kind in [ToolKind::Drill, ToolKind::SpotDrill, ToolKind::CenterDrill, ToolKind::CounterSink] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), vec!["taper_angle"], "{kind:?}");
+    }
+    // 0 is no taper, and tapered and dovetail mills keep theirs.
+    t.taper_angle = Some(0.0);
+    assert_eq!(fields(&t, Severity::Error), Vec::<String>::new());
+    t.taper_angle = Some(std::f64::consts::FRAC_PI_4);
+    for kind in [ToolKind::TaperedMill, ToolKind::DovetailMill] {
+        t.kind = kind;
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_tip_flat_must_be_smaller_than_the_tool() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    for good in [0.0, 0.5, 9.9] {
+        t.tip_diameter = Some(good);
+        assert_eq!(fields(&t, Severity::Error), Vec::<String>::new(), "{good}");
+    }
+    for bad in [-0.1, 10.0, 12.0, f64::NAN] {
+        t.tip_diameter = Some(bad);
+        assert_eq!(fields(&t, Severity::Error), vec!["tip_diameter"], "{bad}");
+    }
 }
 
 #[test]
@@ -196,4 +238,33 @@ fn keeping_the_valid_tools_cuts_a_long_name_on_a_character() {
     let (kept, problems) = keep_valid(lib);
     assert!(kept.name.len() <= MAX_TEXT && kept.name.chars().all(|c| c == 'é'));
     assert_eq!(problems.len(), 1);
+}
+
+#[test]
+fn every_shaft_section_above_the_neck_is_read_checked_and_kept() {
+    // A quarter-inch 90 degree dovetail: a 0.154 in neck, then a section that flares to the
+    // 0.25 in shank over 0.063 in.
+    let inch = 25.4;
+    let mut t = end_mill();
+    t.kind = ToolKind::DovetailMill;
+    t.neck_diameter = Some(0.154 * inch);
+    t.shaft = vec![HolderSegment { height: 0.063 * inch, lower_diameter: 0.154 * inch, upper_diameter: 0.25 * inch }];
+    assert_eq!(check_tool(0, &t), vec![]);
+    let text = serde_json::to_string(&t).unwrap_or_default();
+    let back: Tool = serde_json::from_str(&text).unwrap_or_else(|_| end_mill());
+    assert_eq!(back.shaft, t.shaft, "the sections survive a round trip");
+    // A tool written before the field reads as having none, and none is not written.
+    let plain = serde_json::to_value(end_mill()).unwrap_or_default();
+    assert!(plain.get("shaft").is_none());
+    let old: Tool = serde_json::from_value(plain).unwrap_or_else(|_| t.clone());
+    assert!(old.shaft.is_empty());
+    // Sections that run past the stick-out reach into the holder: a warning.
+    let mut deep = t.clone();
+    deep.shaft[0].height = deep.body_length;
+    assert_eq!(fields(&deep, Severity::Warning), vec!["shaft"]);
+    // A section that is not a length, or too many of them, is an error.
+    t.shaft[0].upper_diameter = f64::NAN;
+    assert_eq!(fields(&t, Severity::Error), vec!["shaft[0].upper_diameter"]);
+    t.shaft = vec![HolderSegment { height: 1.0, lower_diameter: 4.0, upper_diameter: 6.0 }; 257];
+    assert_eq!(fields(&t, Severity::Error), vec!["shaft"]);
 }

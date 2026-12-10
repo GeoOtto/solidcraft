@@ -228,6 +228,11 @@ pub(super) fn design_file_stem(name: &str) -> String {
 /// Returns whether to retake the screenshot and whether the user closed the form.
 pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -> (bool, bool) {
     let mut retake = false;
+    // The shop's build sends to the shop's own bug-report box instead of GitHub (`shop_box`).
+    let shop = crate::fork_options::SHOP_BUILD;
+    if shop {
+        super::shop_box::poll(draft, ctx);
+    }
     let t = solidcraft_theme::Tokens::get();
     let screen = ctx.content_rect();
     let cards = ((screen.width() - 2.0 * t.space_16) / t.form_card_width).clamp(0.5, 2.6);
@@ -258,7 +263,13 @@ pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -
         .sum::<f32>()
     });
     let compact = cards * t.form_card_width < actions_width + 2.0 * t.space_12 + 2.0 * t.space_6 + t.space_8;
-    let open_label = if compact { "Open GitHub" } else { "Open GitHub issue form" };
+    let open_label = if shop {
+        "Send report"
+    } else if compact {
+        "Open GitHub"
+    } else {
+        "Open GitHub issue form"
+    };
     let close_label = if compact { "" } else { "Close draft" };
     let (closed, mut action) = ui_kit::Window::new(Id::unique("sc_issue_report"), "bug_report", tr_label("Report a bug"))
         .cards(cards)
@@ -311,20 +322,30 @@ pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -
                             .chain(SCREENSHOT_GUIDANCE.iter())
                             .map(|g| ui.painter().layout(tr_label(g).to_string(), font.clone(), t.form_dim, width).size().y)
                             .fold(0.0_f32, f32::max);
-                        ui.allocate_ui(vec2(width, tallest), |ui| {
-                            ui_kit::text(ui, tr_label(guidance), ui_kit::Text::Note("guidance"));
+                        if shop {
+                            ui_kit::text(ui, crate::fork_options::REPORT_GOES_TO, ui_kit::Text::Note("guidance"));
+                            if !draft.note.is_empty() {
+                                ui_kit::text(ui, &draft.note, ui_kit::Text::Note("sent"));
+                            }
+                        }
+                        ui.allocate_ui(vec2(width, if shop { 0.0 } else { tallest }), |ui| {
+                            if !shop {
+                                ui_kit::text(ui, tr_label(guidance), ui_kit::Text::Note("guidance"));
+                            }
                         });
-                        ui_kit::text(ui, tr_label("Reports are public. A GitHub account is required."), ui_kit::Text::Note("public"));
-                        ui_kit::text(
-                            ui,
-                            tr_label("SolidCraft cannot submit reports directly. Submit on GitHub; no token is needed in the app."),
-                            ui_kit::Text::Note("submission"),
-                        );
-                        ui_kit::text(
-                            ui,
-                            tr_label("If you are offline or GitHub does not open, use Copy report and keep the text to submit later."),
-                            ui_kit::Text::Note("offline"),
-                        );
+                        if !shop {
+                            ui_kit::text(ui, tr_label("Reports are public. A GitHub account is required."), ui_kit::Text::Note("public"));
+                            ui_kit::text(
+                                ui,
+                                tr_label("SolidCraft cannot submit reports directly. Submit on GitHub; no token is needed in the app."),
+                                ui_kit::Text::Note("submission"),
+                            );
+                            ui_kit::text(
+                                ui,
+                                tr_label("If you are offline or GitHub does not open, use Copy report and keep the text to submit later."),
+                                ui_kit::Text::Note("offline"),
+                            );
+                        }
                         ui_kit::divider(ui, "report");
                         ui_kit::text(ui, tr_label("Summary"), ui_kit::Text::Heading("Summary"));
                         let response = ui_kit::bounded_cell_editor(
@@ -356,7 +377,9 @@ pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -
                                 draft.missing_description = false;
                             }
                         }
-                        ui_kit::text(ui, tr_label(shortcut_hint(ui.ctx().os())), ui_kit::Text::Note("shortcut"));
+                        if !shop {
+                            ui_kit::text(ui, tr_label(shortcut_hint(ui.ctx().os())), ui_kit::Text::Note("shortcut"));
+                        }
                         let steps = answer(
                             ui,
                             "Steps to reproduce (optional)",
@@ -402,14 +425,21 @@ pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -
     match action {
         ui_kit::Action::Ok => {
             draft.missing_description = draft.description.trim().is_empty();
-            if !draft.missing_description {
+            if !draft.missing_description && shop {
+                super::shop_box::send(draft, ctx);
+                ctx.request_repaint();
+            } else if !draft.missing_description {
                 open_github(draft, ctx, &screenshot_path(app.shots.token));
                 ctx.request_repaint();
             }
         }
         ui_kit::Action::Apply => {
             ctx.copy_text(draft.report_body());
-            draft.note = "Report copied. Keep this text to submit on GitHub when you are online.".into();
+            draft.note = if shop {
+                "Report copied. Paste it into an email to George if it can't be sent from here.".into()
+            } else {
+                "Report copied. Keep this text to submit on GitHub when you are online.".into()
+            };
         }
         _ => {}
     }
