@@ -609,7 +609,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             let low = z + p.lift;
             if low < top {
                 let sec = section_of(o.stock, low, top, tol)?;
-                add(offset_regions(kernel, &sec, p.radius + TOL_LINK)?, &mut cover)?;
+                add(crate::remaining::grown(kernel, &sec, p.radius + TOL_LINK)?, &mut cover)?;
             }
         }
         let checked = match o.fixtures {
@@ -631,7 +631,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             _ => false,
         };
         // The air within reach of the boundary, clear of the part at this height.
-        let near = offset_regions(kernel, bounds, reach)?;
+        let near = crate::remaining::grown(kernel, bounds, reach)?;
         let near = kernel.region_boolean(&near, here, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
         let air = if cover.is_empty() { near.clone() } else { kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
         if air.is_empty() {
