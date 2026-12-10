@@ -140,6 +140,8 @@ mod ply_complex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_callouts;
 #[cfg(not(target_arch = "wasm32"))]
+mod print_picture;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod print_read;
 pub use ply::ply_counts;
 pub use ply::read_ply_mesh;

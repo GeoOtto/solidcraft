@@ -174,20 +174,47 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// [`SimError`] for a tool or option that cannot be simulated, or past the work caps. A move that
 /// cannot be followed is not an error: it is listed in [`SimReport::left_out`] and the run goes on.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
-    simulate_eroded(toolpath, tool, stock, options, 0.0)
+    simulate_eroded(toolpath, tool, stock, options, Erosion::default())
 }
 
-/// [`simulate`], but the material is taken out by the flutes shrunk by `erode` all round
-/// ([`Cutter::eroded_flutes`]); the events are still found with the whole tool.
+/// How far the flutes are shrunk before they take material out: `across` by a disk square to
+/// the axis ([`Cutter::eroded_across`]), `all_round` by a ball ([`Cutter::eroded_flutes`]); with
+/// both, by a ball of their sum (which holds the disk and the ball together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Erosion {
+    pub across: f64,
+    pub all_round: f64,
+}
+
+impl Erosion {
+    pub(crate) fn round(d: f64) -> Erosion {
+        Erosion { across: 0.0, all_round: d }
+    }
+
+    pub(crate) fn total(self) -> f64 {
+        self.across.max(0.0) + self.all_round.max(0.0)
+    }
+}
+
+/// [`simulate`], but the material is taken out by the flutes shrunk by `erode`; the events are
+/// still found with the whole tool.
 pub(crate) fn simulate_eroded(
     toolpath: &Toolpath,
     tool: &Tool,
     stock: &mut DexelStock,
     options: &SimOptions,
-    erode: f64,
+    erode: Erosion,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
-    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
+    let erode_by = erode.total();
+    let shrunk = if erode.all_round > 0.0 {
+        Cutter::eroded_flutes(tool, erode_by)?
+    } else if erode.across > 0.0 {
+        Cutter::eroded_across(tool, erode.across)?
+    } else {
+        Some(cutter.clone())
+    };
+    let erode = erode_by;
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
@@ -574,6 +601,14 @@ const WHOLE_POSE_POINTS: usize = 256;
 
 /// The shortest run of heights [`PartPlan::cleared_whole`] splits down to, mm.
 const WHOLE_POSE_STEP: f64 = 0.02;
+
+/// The shrinks (up from the tip, in from the side, as shares of the tolerance, each pair within
+/// it: 0.4² + 0.9² < 1) [`PartPlan::cleared_whole`] tries cylinders with, in order.
+const WHOLE_POSE_SHRINKS: [(f64, f64); 2] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2)];
+
+/// How many times [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did
+/// not clear (up to 16 bands) before it asks points up the axis instead.
+const WHOLE_POSE_BANDS: u32 = 4;
 
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
@@ -1016,19 +1051,80 @@ impl PartPlan {
         if !self.cutter.flutes_widen() {
             return false;
         }
-        let e = self.tol / std::f64::consts::SQRT_2;
         let g = radial.abs().max(axial.abs());
         let length = self.cutter.flute_length();
-        // The grown flutes' radius at heights `a..b`, less `e`, never under it: a grown point at
-        // height `h` came from a point of the flutes within `g` of it, at most `radial` further out.
+        let top = length + g;
+        // The grown flutes' radius at heights up to `hi`, less `inward`: a grown point at height
+        // `h` came from a point of the flutes within `g` of it, at most `radial` further out.
         // (The flutes widen going up, so the most is at the top of the reach.)
-        let reach = |hi: f64| self.cutter.flute_radius_at((hi + g).clamp(0.0, length)) + radial.max(0.0) - e;
+        let reach = |inward: f64| move |hi: f64| self.cutter.flute_radius_at((hi + g).clamp(0.0, length)) + radial.max(0.0) - inward;
+        // A ball end grown alike all round stays a ball about the same centre: one distance there
+        // clears all of it shrunk by `inward` (a point deeper than the tolerance has that
+        // point inward of it in reach), and the flutes above the centre are cleared as below
+        // from there up. A ball on a slope touches the part below its centre, which no ball up
+        // the axis can clear (each one's reach is the widest of the flutes up to its top).
+        if let Some(hc) = self.ball_end()
+            && (radial - axial).abs() <= 1e-12
+        {
+            let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
+            let rim = hc + radial;
+            *cells += 1;
+            let clear = rim > inward && matches!(obstacle.signed_distance(frame.tip + frame.axis * hc), Ok(d) if d > rim - inward);
+            if clear && hc < top {
+                let above = reach(inward);
+                match self.cylinders_miss(obstacle, frame, hc, top, &above, cells) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => {
+                        if self.balls_cover(obstacle, frame, hc, top, &above, cells) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        // A solid that can say a cylinder misses it clears the flutes in a few bands, each as
+        // wide as their reach at its top: a tool standing on a floor beside a wall, which no ball
+        // about its axis can clear (the floor is under its tip, the wall at its side). The
+        // argument above holds for any shrink of `up` from the tip and `inward` from the side
+        // with up² + inward² ≤ tolerance²: first the one that leaves most room at the side (a
+        // finishing pass whose arcs are walked as chords cuts their sag into a wall at no stock
+        // to leave), then the even one (a tip a little below a floor).
+        for (up, inward) in WHOLE_POSE_SHRINKS {
+            let h0 = up * self.tol - axial.abs();
+            if !(top > h0) {
+                continue;
+            }
+            match self.cylinders_miss(obstacle, frame, h0, top, &reach(inward * self.tol), cells) {
+                Some(true) => return true,
+                Some(false) => {}
+                // The solid cannot say: ask points up the axis.
+                None => break,
+            }
+        }
         // From `e` above the lowest the grown tip can be to the top of the grown flutes (the
         // shank goes on above, so a point of the side there is `e` inside at its own height).
-        let (h0, h1) = (e - axial.abs(), length + g);
-        if !(h1 > h0) {
-            return false;
+        let e = self.tol / std::f64::consts::SQRT_2;
+        let h0 = e - axial.abs();
+        top > h0 && self.balls_cover(obstacle, frame, h0, top, &reach(e), cells)
+    }
+
+    /// The height of a ball end's centre above the tip: the flutes start with a half sphere
+    /// whose radius is that height.
+    fn ball_end(&self) -> Option<f64> {
+        let (_, first) = self.cutter.pieces().iter().find(|(k, _)| *k == ToolPart::Flutes)?;
+        match *first {
+            Piece::Sphere { hc, radius, h0, h1 } if h0.abs() <= 1e-9 && (h1 - hc).abs() <= 1e-9 && (radius - hc).abs() <= 1e-9 && hc > 0.0 => {
+                Some(hc)
+            }
+            _ => None,
         }
+    }
+
+    /// Whether balls about points of the axis at `frame`, each as big as the distance there,
+    /// cover heights `h0..h1` out to `reach` at the top of each ball. Each point asked is counted
+    /// in `cells`.
+    fn balls_cover(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> bool {
         // Up the axis: each point's ball covers the heights within `c` of it; the next point is
         // placed as far up as the last one covered, closer when it leaves a gap.
         let (mut low, mut step) = (h0, (h1 - h0) / 2.0);
@@ -1056,6 +1152,27 @@ impl PartPlan {
             step = c;
         }
         true
+    }
+
+    /// Whether `obstacle` misses the cylinders about the axis at `frame` that cover heights
+    /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, up to
+    /// [`WHOLE_POSE_BANDS`] times. `None` when the solid cannot say. Each band asked is counted
+    /// in `cells`.
+    fn cylinders_miss(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> Option<bool> {
+        let mut bands = vec![(h0, h1, 0u32)];
+        while let Some((a, b, depth)) = bands.pop() {
+            *cells += 1;
+            match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, reach(b).max(0.0))? {
+                Ok(true) => {}
+                Ok(false) if depth < WHOLE_POSE_BANDS => {
+                    let m = (a + b) / 2.0;
+                    bands.push((a, m, depth + 1));
+                    bands.push((m, b, depth + 1));
+                }
+                _ => return Some(false),
+            }
+        }
+        Some(true)
     }
 
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
