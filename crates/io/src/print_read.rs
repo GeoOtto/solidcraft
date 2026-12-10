@@ -57,7 +57,7 @@ const SAME_DIRECTION_DEG: f64 = 2.0;
 const SAME_SIZE_SHARE: f64 = 0.15;
 /// The part of an em above and below the baseline a span's box covers.
 const ASCENT_EMS: f64 = 0.8;
-const DESCENT_EMS: f64 = 0.2;
+pub(crate) const DESCENT_EMS: f64 = 0.2;
 
 /// A print's text, page by page.
 #[derive(Clone, Debug, Serialize)]
@@ -771,6 +771,32 @@ fn length(v: [f64; 2]) -> f64 {
     solidcraft_kernel::affine::unit_axis_direction(v3, 0.0).map_or(0.0, |unit| solidcraft_kernel::affine::distance_along([0.0; 3], unit, v3).abs())
 }
 
+/// A span from its text and its baseline's two ends, reading along unit `dir`, of em `size`, all on
+/// the sheet in millimetres; its box runs a descent below the baseline and an ascent above.
+pub(crate) fn baseline_span(text: &str, start: [f64; 2], end: [f64; 2], dir: [f64; 2], size: f64) -> Option<TextSpan> {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    let normal = [-dir[1], dir[0]];
+    let below = [normal[0] * -DESCENT_EMS * size, normal[1] * -DESCENT_EMS * size];
+    let above = [normal[0] * ASCENT_EMS * size, normal[1] * ASCENT_EMS * size];
+    let corner = |p: [f64; 2], off: [f64; 2]| [p[0] + off[0], p[1] + off[1]];
+    Some(TextSpan {
+        text,
+        at: start,
+        angle: solidcraft_kernel::affine::signed_unit_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [dir[0], dir[1], 0.0]).unwrap_or(0.0).to_degrees(),
+        size,
+        length: length([end[0] - start[0], end[1] - start[1]]),
+        corners: [corner(start, below), corner(end, below), corner(end, above), corner(start, above)],
+    })
+}
+
+/// A sheet vector's length, through the kernel, for the scan reader.
+pub(crate) fn sheet_length(v: [f64; 2]) -> f64 {
+    length(v)
+}
+
 /// Join glyphs that follow on along one baseline into spans.
 fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
     struct Open {
@@ -782,25 +808,8 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         up: [f64; 2],
     }
     fn close(open: Open) -> Option<TextSpan> {
-        let text = open.text.trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        let normal = [-open.dir[1], open.dir[0]];
-        let below = [normal[0] * -DESCENT_EMS * open.size, normal[1] * -DESCENT_EMS * open.size];
-        let above = [normal[0] * ASCENT_EMS * open.size, normal[1] * ASCENT_EMS * open.size];
-        let corner = |p: [f64; 2], off: [f64; 2]| [p[0] + off[0], p[1] + off[1]];
         let _ = open.up;
-        Some(TextSpan {
-            text,
-            at: open.start,
-            angle: solidcraft_kernel::affine::signed_unit_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [open.dir[0], open.dir[1], 0.0])
-                .unwrap_or(0.0)
-                .to_degrees(),
-            size: open.size,
-            length: length([open.end[0] - open.start[0], open.end[1] - open.start[1]]),
-            corners: [corner(open.start, below), corner(open.end, below), corner(open.end, above), corner(open.start, above)],
-        })
+        baseline_span(&open.text, open.start, open.end, open.dir, open.size)
     }
     let mut out = Vec::new();
     let mut open: Option<Open> = None;
