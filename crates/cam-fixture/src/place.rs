@@ -288,11 +288,15 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
     if !(seat.jaw_height.is_finite() && seat.jaw_height > 0.0) {
         return bad(format!("`{}`: the seat's jaw height must be a length above 0", id));
     }
+    // Dovetail stock sits on its step (below): a grip or parallels typed are left out, never
+    // checked, so they never stop the placement (go-through; `ParallelsLeftOut` says so).
+    let dovetail_stock = matches!(stock, Stock::Box { tenon: Some(_), .. });
     let grip = match (u.config.grip, &u.config.parallels) {
+        _ if dovetail_stock => seat.jaw_height,
         (None, Some(p)) => {
             crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", id)))?;
             if p.height >= seat.jaw_height {
-                return bad(format!("`{}`: the parallels must be lower than the jaws, {} mm", id, seat.jaw_height));
+                return bad(format!("`{}`: the parallels must be lower than the jaws, {}", id, inch(seat.jaw_height)));
             }
             seat.jaw_height - p.height
         }

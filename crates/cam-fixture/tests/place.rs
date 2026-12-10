@@ -232,6 +232,13 @@ fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
     // Said, as a plain line: the parallels typed were left out.
     assert!(p.findings.contains(&SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }), "{:?}", p.findings);
     assert!(!SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }.is_red());
+    // Parallels taller than the jaws, or a grip typed beside them, never stop the placement: the
+    // stock is on its step and the plain line says the parallels were left out.
+    let mut tall = config(QuarterTurn::R0, Some(1.0));
+    tall.parallels = Some(Parallels { height: 10.0, fixed_thickness: 3.0, moving_thickness: 3.0, length: None });
+    let p = place(&[uses(dovetail(), tall)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
+    assert!(p.findings.contains(&SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }), "{:?}", p.findings);
     // A tenon shorter than the jaws still has its step on the jaws' top (named as not matching):
     // the stock 1 mm lower than a 4 mm tenon's.
     let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
