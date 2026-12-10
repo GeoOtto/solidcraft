@@ -1767,6 +1767,23 @@ fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
 }
 
 #[test]
+fn x_and_y_go_home_before_the_unwind_turns_the_table() {
+    // home_xy_before_index clears the part before every table turn, the unwind's included.
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { home_xy_before_index: true, ..PostOptions::default() };
+    let paths = [path("Wrap", "em", 8000.0, spiral(4)), face];
+    let text = run_with(&umc_b_limited(), 54, &paths, options.clone(), Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
+    // At the end of the program too.
+    let text = run_with(&umc_b_limited(), 54, &paths[..1], options, Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 B0. C0."]);
+    let lines: Vec<&str> = text.lines().collect();
+    for i in (0..lines.len()).filter(|&i| lines[i].starts_with("G91 G28")) {
+        assert_eq!(lines[..i].iter().rev().find(|l| !l.starts_with('(')).copied(), Some("G00 G53 X0. Y0."), "{text}");
+    }
+}
+
+#[test]
 fn c_within_half_a_turn_of_zero_goes_back_without_g28() {
     // One quarter turn (C-90) and two (C-180, exactly half): a plain C0. is already the short way.
     for quarters in [1, 2] {
