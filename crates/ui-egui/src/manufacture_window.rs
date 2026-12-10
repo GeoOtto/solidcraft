@@ -983,10 +983,12 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
+    // The simulation plays the picked setup, the picked operation's setup, or the only setup.
     let target = target_setup(w, &setups);
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);
     }
+    crate::manufacture_playback_view::panel(app, ui, target.as_deref());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {
@@ -1237,7 +1239,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
         ui,
-        tr!("ui.cam.offset_place"),
+        // The unit in the label too: the hint naming it shows only while the row is empty (Bench
+        // Ben, #448).
+        &format!("{} ({})", tr!("ui.cam.offset_place"), length_input::unit(&app.session.doc)),
         &mut f.offset_place,
         &tr!("ui.cam.offset_place_hint", unit = length_input::unit(&app.session.doc)),
     );

@@ -243,6 +243,9 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
         // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
         {"number": 15, "page": 1, "kind": "dimension", "value": 0.7874016, "places": 7, "deviations": [0.001, 0.0], "lines": [".7874016 +.001 -.000"]},
+        // ".394" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
+        {"number": 16, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+        {"number": 17, "page": 1, "kind": "chamfer", "count": 4, "value": 0.125, "degrees": 45.0, "lines": ["4X 1/8\" X 45\u{00B0}"]},
     ]);
     let reply = run(
         &mut s,
@@ -264,11 +267,28 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
     let texts: Vec<&str> = rows.iter().map(|r| r["nominal_text"].as_str().unwrap()).collect();
     assert_eq!(
         texts,
-        ["2X \u{00D8}.394 THRU", "1.5752 +.0001 -.0000", "\u{00D8}6.0 MM", "BREAK ALL EDGES", "5.00", ".7874016 +.001 -.000"],
+        [
+            "2X \u{00D8}.394 THRU",
+            "1.5752 +.0001 -.0000",
+            "\u{00D8}6.0 MM",
+            "BREAK ALL EDGES",
+            "5.00",
+            ".7874016 +.001 -.000",
+            ".394",
+            "4X 1/8\" X 45\u{00B0}"
+        ],
         "{reply}"
     );
     let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(
+        (rows[7]["kind"].as_str(), rows[7]["angle"].as_f64(), rows[7]["count"].as_u64()),
+        (Some("chamfer"), Some(45.0), Some(4)),
+        "{}",
+        rows[7]
+    );
+    assert_eq!(rows[6]["kind"], "diameter", "{}", rows[6]);
+    assert_eq!(rows[1]["kind"], "linear", "a width stays linear");
     assert_eq!(rows[5]["in_tolerance"], true, "{}", rows[5]);
 
     let hole = &rows[0];

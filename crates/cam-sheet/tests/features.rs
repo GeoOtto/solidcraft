@@ -21,6 +21,9 @@ fn feature(number: u32) -> Feature {
         default_applied: false,
         default_upper: None,
         default_lower: None,
+        angle: None,
+        angle_upper: None,
+        angle_lower: None,
         gdt: None,
         thread: None,
         drawing_spec: "4X Ø.250 +.002/-.000 THRU".into(),
@@ -225,4 +228,62 @@ fn default_limits_ride_on_a_default_row() {
     }
     // A file without them reads as before, and a row without them writes no keys.
     assert!(!text.contains("\"default_upper\": null"));
+}
+
+/// A chamfer row: its leg in `nominal`, its angle beside it, a bad angle left out.
+#[test]
+fn a_chamfer_carries_its_angle() {
+    let mut c = feature(1);
+    (c.kind, c.count, c.nominal, c.angle) = (FeatureKind::Chamfer, 4, Some(0.125), Some(45.0));
+    let mut flat = feature(2);
+    (flat.kind, flat.angle, flat.angle_upper) = (FeatureKind::Chamfer, Some(120.0), Some(1.0));
+    let mut nan = feature(3);
+    (nan.kind, nan.angle) = (FeatureKind::Chamfer, Some(f64::NAN));
+    let text = to_json(list(vec![c, flat, nan])).expect("written");
+    assert!(text.contains("\"kind\": \"chamfer\""), "{text}");
+    let l = from_json(&text).expect("read");
+    assert_eq!((l.features[0].kind, l.features[0].angle, l.features[0].count), (FeatureKind::Chamfer, Some(45.0), 4));
+    assert_eq!((l.features[1].angle, l.features[1].angle_upper), (None, None));
+    assert_eq!(l.features[2].angle, None);
+    let w = l.warnings.join("\n");
+    assert!(w.contains("F2: the chamfer angle 120"), "{w}");
+    assert!(w.contains("F3: the angle is not a number"), "{w}");
+    // A row with no angle writes no angle keys.
+    assert!(!text.contains("\"angle\": null"));
+}
+
+/// An angle's tolerance is two-sided, low below high, and only on a chamfer with an angle.
+#[test]
+fn an_angle_tolerance_is_both_sides_on_a_chamfer() {
+    let chamfer = |n: u32, angle: Option<f64>, up: Option<f64>, low: Option<f64>| {
+        let mut f = feature(n);
+        (f.kind, f.angle, f.angle_upper, f.angle_lower) = (FeatureKind::Chamfer, angle, up, low);
+        f
+    };
+    let mut not_chamfer = feature(5);
+    (not_chamfer.angle, not_chamfer.angle_upper, not_chamfer.angle_lower) = (Some(45.0), Some(1.0), Some(-1.0));
+    let rows = vec![
+        chamfer(1, Some(45.0), Some(1.0), Some(-1.0)),
+        chamfer(2, Some(45.0), Some(1.0), None),
+        chamfer(3, Some(45.0), Some(-1.0), Some(1.0)),
+        chamfer(4, None, Some(1.0), Some(-1.0)),
+        not_chamfer,
+    ];
+    let l = from_json(&to_json(list(rows)).expect("written")).expect("read");
+    let f = &l.features;
+    assert_eq!((f[0].angle, f[0].angle_upper, f[0].angle_lower), (Some(45.0), Some(1.0), Some(-1.0)));
+    for g in &f[1..4] {
+        assert_eq!((g.angle_upper, g.angle_lower), (None, None), "F{}", g.number);
+    }
+    assert_eq!((f[1].angle, f[2].angle), (Some(45.0), Some(45.0)), "the angle itself stays");
+    assert_eq!((f[4].angle, f[4].angle_upper, f[4].angle_lower), (None, None, None));
+    let w = l.warnings.join("\n");
+    for words in [
+        "F2: only one side",
+        "F3: the angle tolerance's lower side",
+        "F4: an angle tolerance with no angle",
+        "F5: an angle on a row that is not a chamfer",
+    ] {
+        assert!(w.contains(words), "{words} in {w}");
+    }
 }

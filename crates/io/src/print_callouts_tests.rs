@@ -291,3 +291,102 @@ fn a_revision_table_in_a_corner_is_not_on_the_views() {
     let on_views: Vec<&Callout> = c.iter().filter(|c| c.place == Place::Drawing).collect();
     assert_eq!(on_views.len(), 1, "{c:#?}");
 }
+
+/// A span with its measured length, as the reader gave it on a real print.
+fn span_len(text: &str, x: f64, y: f64, size: f64, length: f64) -> TextSpan {
+    let mut s = span(text, x, y, size, 0.0);
+    s.length = length;
+    s.corners = [[x, y - 0.2 * size], [x + length, y - 0.2 * size], [x + length, y + 0.8 * size], [x, y + 0.8 * size]];
+    s
+}
+
+/// A SolidWorks revision table at the top right: its rows under the header are table text, not
+/// balloons (measured on a real print; words replaced).
+#[test]
+fn a_revision_tables_rows_are_table_text() {
+    let mut spans = vec![
+        span_len("ECN", 253.21, 264.95, 2.82, 6.0),
+        span_len("REV.", 268.18, 264.95, 2.82, 7.0),
+        span_len("DESCRIPTION", 308.04, 264.95, 2.82, 20.0),
+        span_len("DATE", 366.78, 264.95, 2.82, 8.0),
+        span_len("APPROVED", 393.12, 264.95, 2.82, 15.0),
+        span_len("A+", 269.28, 257.73, 2.82, 4.0),
+        span_len("ONE TWO THREE", 298.59, 257.73, 2.82, 36.61),
+        span_len("1/2/20", 364.31, 257.73, 2.82, 10.0),
+        span_len("XX", 399.05, 257.73, 2.82, 4.0),
+        span_len("B+", 269.51, 251.88, 2.82, 4.0),
+        span_len("ONE TWO THREE FOUR", 298.16, 251.88, 2.82, 37.47),
+        span_len("3/4/21", 363.53, 251.88, 2.82, 10.0),
+        span_len("XX", 398.42, 251.88, 2.82, 4.0),
+    ];
+    // A drawing dimension in its own size close under the table stays a size.
+    spans.push(span_len("1.313", 300.0, 240.0, 4.67, 11.6));
+    let c = read(spans);
+    for x in c.iter().filter(|x| x.lines != ["1.313"]) {
+        assert_eq!(x.place, Place::TitleBlock, "{x:#?}");
+    }
+    let dim = c.iter().find(|x| x.lines == ["1.313"]).unwrap_or_else(|| panic!("{c:#?}"));
+    assert_eq!(dim.place, Place::Drawing);
+}
+
+/// Stacked tolerances as two real prints draw them.
+#[test]
+fn stacked_tolerances_as_real_prints_draw_them() {
+    // SolidWorks: "1.251 +.001/-.000", the pieces as big as the value (one a hair bigger).
+    let c = read(vec![
+        span_len("1.251", 139.38, 156.68, 4.67, 12.93),
+        span_len("+", 152.31, 159.19, 4.670_001, 2.83),
+        span_len(".001", 155.14, 159.19, 4.670_001, 9.05),
+        span_len("-", 152.95, 154.66, 4.670_001, 1.55),
+        span_len(".000", 155.14, 154.66, 4.670_001, 9.05),
+    ]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!((c[0].value, c[0].deviations), (Some(1.251), Some([0.001, 0.0])), "{c:#?}");
+    // Autodesk: "49.90 +.00/-.03 [1.965 +.000/-.001]", smaller pieces set mostly above the line,
+    // the minus and its value one span.
+    let c = read(vec![
+        span_len("49.90", 13.72, 135.95, 4.13, 10.42),
+        span_len("+", 24.83, 137.79, 2.73, 1.59),
+        span_len("- .03", 25.15, 135.32, 2.73, 5.33),
+        span_len(".00", 26.61, 137.79, 2.73, 3.87),
+        span_len("[", 32.0, 135.06, 9.21, 1.47),
+        span_len("1.965", 33.46, 135.95, 4.13, 10.42),
+        span_len("+", 44.58, 137.79, 2.73, 1.59),
+        span_len("-.001", 44.96, 135.32, 2.73, 6.79),
+        span_len(".000", 46.35, 137.79, 2.73, 5.39),
+        span_len("]", 51.82, 135.06, 9.21, 1.47),
+    ]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!((c[0].value, c[0].deviations, c[0].bracketed), (Some(49.9), Some([0.0, -0.03]), Some(1.965)), "{c:#?}");
+}
+
+/// A routing list and a stock list on the sheet are not balloons; general notes are.
+#[test]
+fn routing_and_stock_lists_are_sheet_text() {
+    let mut spans: Vec<TextSpan> =
+        ["REC", "SAW", "WELD", "BRIDGEPORT", "GRIND", "LATHE", "V. CNC", "H. CNC", "BORING MILL", "HEAT TREAT", "O.S.", "O.S.", "PREP", "BO/BA"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| span_len(t, 360.81, 196.15 - 6.0 * i as f64, 4.25, 4.0 * t.len() as f64))
+            .collect();
+    spans.extend([
+        span_len("STOCK LIST", 359.85, 213.49 + 30.0, 4.25, 30.0),
+        span_len("STOCK NUMBER", 337.63, 207.77 + 30.0, 4.25, 35.0),
+        span_len("MATERIAL", 391.67, 207.77 + 30.0, 4.25, 22.0),
+        span_len("4\" x 3\" x 3/8\" x 70.0 mm LG.", 328.10, 201.99 + 30.0, 4.25, 60.0),
+        span_len("Steel Angle", 391.41, 201.99 + 30.0, 4.25, 25.0),
+        // General notes: sentences, kept.
+        span_len("1. BREAK SHARP EDGES", 30.0, 60.0, 3.0, 50.0),
+        span_len("2. REMOVE ALL BURRS", 30.0, 55.0, 3.0, 50.0),
+        span_len("3. DEBURR ALL HOLES", 30.0, 50.0, 3.0, 50.0),
+        span_len("4. CLEAN BEFORE SHIPPING", 30.0, 45.0, 3.0, 50.0),
+        span_len("5. MARK PART NUMBER", 30.0, 40.0, 3.0, 50.0),
+    ]);
+    let c = read(spans);
+    let routing = c.iter().find(|x| x.lines.first().is_some_and(|l| l == "REC")).unwrap_or_else(|| panic!("{c:#?}"));
+    assert_eq!(routing.place, Place::TitleBlock, "{routing:#?}");
+    let stock = c.iter().find(|x| x.lines.first().is_some_and(|l| l == "STOCK LIST")).unwrap_or_else(|| panic!("{c:#?}"));
+    assert_eq!(stock.place, Place::TitleBlock, "{stock:#?}");
+    let notes = c.iter().find(|x| x.lines.first().is_some_and(|l| l.contains("BREAK"))).unwrap_or_else(|| panic!("{c:#?}"));
+    assert_eq!(notes.place, Place::Drawing, "{notes:#?}");
+}
