@@ -10,7 +10,9 @@ use solidcraft_cam_model::{
 };
 
 use crate::format::{comment_text, num};
-use crate::{ControlSmoothing, Piece, PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Units, plan_programs, post, post_programs};
+use crate::{
+    ControlSmoothing, ParkAtEnd, Piece, PostError, PostJob, PostOptions, PostSetup, RotaryKinematics, Units, plan_programs, post, post_programs,
+};
 
 const IN: f64 = 25.4;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -41,6 +43,7 @@ fn vf2() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
     }
@@ -146,6 +149,7 @@ fn setup(offset: u32) -> Setup {
         fixture_bodies: vec![],
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -267,14 +271,14 @@ fn a_contour_posts_a_whole_three_axis_program() {
     let expected = "%
 O01001 (TEST [PART])
 (HAAS VF-2SS)
-(T1 D=0.5 CR=0. - 1/2 FLAT EM)
+(T1 D=0.5 CR=0. - ZMIN=-0.1 - 1/2 FLAT EM)
 G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+(CONTOUR)
 T1 M06
 (1/2 FLAT EM)
-(CONTOUR)
 G00 G90 G54 X0. Y0. S5000 M03
 G43 H1 Z1. M08
 Z0.1
@@ -289,6 +293,38 @@ M30
 %
 ";
     assert_eq!(text, expected);
+}
+
+#[test]
+fn a_tool_on_several_work_offsets_lists_its_lowest_z_in_each() {
+    // Z in G54 says nothing of Z in G55: one ZMIN per offset (Vera, #428).
+    let cut = |name: &str, z: f64| path(name, "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, z), 10.0), line(p(1.0, 0.0, z), 20.0)]);
+    let (a, b, c) = ([cut("Vise 1", -0.5)], [cut("Vise 2", -0.3)], [cut("Vise 2 finish", -0.35)]);
+    let (m, one, mut two) = (vf2(), setup(54), setup(55));
+    two.name = "Vise 2".into();
+    let mut three = setup(55);
+    three.name = "Vise 2 again".into();
+    let t = tools();
+    let job = |setups| PostJob {
+        program_number: 1,
+        comment: "ZMIN".into(),
+        machine: &m,
+        tools: &t,
+        setups,
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let text = post(&job(vec![
+        PostSetup { setup: &one, toolpaths: &a },
+        PostSetup { setup: &two, toolpaths: &b },
+        PostSetup { setup: &three, toolpaths: &c },
+    ]))
+    .unwrap_or_default();
+    assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.5 G54, -0.35 G55 - 1/2 FLAT EM)"]);
+    // One offset: as before.
+    let text = post(&job(vec![PostSetup { setup: &two, toolpaths: &b }, PostSetup { setup: &three, toolpaths: &c }])).unwrap_or_default();
+    assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.35 - 1/2 FLAT EM)"]);
 }
 
 #[test]
@@ -351,9 +387,9 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
     assert_block(
         &text,
         &[
+            "(DRILL)",
             "T2 M06",
             "(#7 DRILL)",
-            "(DRILL)",
             "G00 G90 G54 X0. Y0. S2000 M03",
             "G43 H2 Z0.1 M08",
             // The next tool is staged after the length offset, as the shop's programs do.
@@ -363,6 +399,7 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
             "G80",
             "M09",
             "G00 G53 Z0.",
+            "(TAP)",
             "T3 M06",
         ],
     );
@@ -382,6 +419,8 @@ fn three_plus_two_turns_the_table_then_invokes_dwo_and_posts_turned_coordinates(
         &text,
         &[
             "(SIDE HOLE)",
+            "T2 M06",
+            "(#7 DRILL)",
             "G00 G90 G54 B-90. C0.",
             "G254",
             "X0.5 Y0. S3000 M03",
@@ -422,6 +461,8 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
         &text,
         &[
             "(SWARF)",
+            "T1 M06",
+            "(1/2 FLAT EM)",
             "G00 G90 G54 B0. C0.",
             "X0. Y0. S8000 M03",
             "G234 H1",
@@ -452,7 +493,7 @@ fn smoothing_and_block_numbers_follow_the_options() {
         ..PostOptions::default()
     };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
-    assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "N40 T1 M06"]);
+    assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "(FACE)", "N40 T1 M06"]);
     assert_block(&text, &["N50 G00 G90 G154 P3 X0. Y0. S5000 M03", "N60 G187 P2", "N70 G43 H1 Z0.1 M08"]);
     assert_block(&text, &["(FINISH)", "N90 G187 P3", "N100 X2."]);
 }
@@ -539,6 +580,8 @@ fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
         &text,
         &[
             "(ENGRAVE PART NUMBER)",
+            "T1 M06",
+            "(1/2 FLAT EM)",
             "G00 G90 G54 X2. Y2. S10000 M03",
             "G43 H1 Z0.1 M08",
             "G47 P0 (MMT 2-18387 rev A) X2. Y2. I45. J0.125 R0.1 Z-0.005 F15. E10.",
@@ -654,15 +697,15 @@ fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups
         &text,
         &[
             "G00 G53 Z0.",
+            "(PROBE TOP)",
             "T24 M06",
             "(OMP40-2 6MM PROBE)",
-            "(PROBE TOP)",
             "G00 G90 G55 X1. Y1.",
             "G43 H24 Z1.",
             "G55",
             "G65 P9832",
             "G65 P9810 X1. Y1. Z0.4 F40.",
-            "G65 P9811 Z0. Q0.4 S2",
+            "G65 P9811 Z0. Q0.4 S2.",
             // Up again still protected: the probe is on until P9833.
             "G65 P9810 X1. Y1. Z1. F40.",
             "G65 P9833",
@@ -731,12 +774,12 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
         &[
             "G65 P9832",
             "G65 P9810 X-0.5 Y-0.5 Z-0.25 F40.",
-            "G65 P9816 X0. Y0. Q0.4 S1",
+            "G65 P9816 X0. Y0. Q0.4 S1.",
             "G65 P9810 X-0.5 Y-0.5 Z1. F40.",
             // Between spots: a protected move, not G00 (the shop's VF-2SS programs, ProShop #18).
             "G65 P9810 X0.5 Y0.5 Z1. F40.",
             "G65 P9810 X0.5 Y0.5 Z-0.25 F40.",
-            "G65 P9815 X1. Y1. Q0.4 S1",
+            "G65 P9815 X1. Y1. Q0.4 S1.",
             "G65 P9810 X0.5 Y0.5 Z1. F40.",
             "G65 P9833",
         ],
@@ -750,6 +793,225 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
     ];
     let r = post_probe(54, probe_path("Probe corner", bad), PostOptions::default());
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
+}
+
+/// Angle plan step 4: an angle is P9843 X|Y D A B Q (manual p. 9-38), with no S: the cycle sets
+/// no offset. A Rotate or TurnC choice measures and checks only, with a warning, until steps 5
+/// and 6 post what turns the part.
+#[test]
+fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
+    use solidcraft_cam_model::{AngleSettings, AngleUse, ProbeAxis, ProbeCycle};
+    // A face along Y at X 2 in, probed from X 1.5 in, touches 2 in apart, +-0.5 degree.
+    let angle = |apply| ProbeCycle::Angle {
+        axis: ProbeAxis::X,
+        target: 2.0 * IN,
+        spacing: 2.0 * IN,
+        nominal_deg: 90.0,
+        angle: AngleSettings { apply, tolerance_deg: 0.5 },
+    };
+    let moves =
+        |apply| vec![rapid(p(1.5, 0.0, 1.0)), guarded(p(1.5, 0.0, -0.25)), probe_at(p(1.5, 0.0, -0.25), angle(apply)), guarded(p(1.5, 0.0, 1.0))];
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let (text, warnings) = run_warned(
+        &vf2(),
+        &setup(54),
+        &probe_tools(),
+        &[probe_path("Probe angle", moves(AngleUse::CheckOnly)), face.clone()],
+        PostOptions::default(),
+        None,
+    )
+    .unwrap_or_default();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_block(
+        &text,
+        &["G65 P9832", "G65 P9810 X1.5 Y0. Z-0.25 F40.", "G65 P9843 X2. D2. A90. B0.5 Q0.4", "G65 P9810 X1.5 Y0. Z1. F40.", "G65 P9833"],
+    );
+    assert!(!text.contains("G68") && text.contains("S5000 M03"), "{text}");
+    // TurnC posts the same check, with a warning that C is not turned yet (step 6).
+    {
+        let apply = AngleUse::TurnC;
+        let (text, warnings) =
+            run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves(apply)), face.clone()], PostOptions::default(), None)
+                .unwrap_or_default();
+        assert!(
+            matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("does not turn")),
+            "{warnings:?}"
+        );
+        assert!(text.contains("G65 P9843 X2. D2. A90. B0.5 Q0.4") && !text.contains("G68"), "{text}");
+    }
+}
+
+/// An angle probe set to rotate: the angle error goes in #520 (#189 less the cycle's A, manual
+/// p. 9-39), and the cutting operations after it run under `G68 X0. Y0. R#520` (Haas G68 page),
+/// with `G69` before any later probe (manual p. 9-40), at the next setup and at the end.
+fn angle_probe(op: &str, x_in: f64, apply: solidcraft_cam_model::AngleUse) -> Toolpath {
+    use solidcraft_cam_model::{AngleSettings, ProbeAxis, ProbeCycle};
+    let cycle = ProbeCycle::Angle {
+        axis: ProbeAxis::X,
+        target: x_in * IN,
+        spacing: 2.0 * IN,
+        nominal_deg: 90.0,
+        angle: AngleSettings { apply, tolerance_deg: 0.5 },
+    };
+    let s = x_in - 0.5;
+    probe_path(op, vec![rapid(p(s, 0.0, 1.0)), guarded(p(s, 0.0, -0.25)), probe_at(p(s, 0.0, -0.25), cycle), guarded(p(s, 0.0, 1.0))])
+}
+
+fn face(op: &str) -> Toolpath {
+    path(op, "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)])
+}
+
+#[test]
+fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
+    use solidcraft_cam_model::{AngleUse, ProbeCycle};
+    let bore = probe_path(
+        "Bore check",
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_at(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+            guarded(p(2.0, 1.0, 1.0)),
+        ],
+    );
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), face("Face A"), bore, face("Face B")];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    // The bore sets X and Y 2.236 in from the zero: a part turned by up to 0.5 deg moves its
+    // centre by up to 2.236 x tan 0.5 deg = 0.0195 in, past half a thousandth.
+    assert!(
+        matches!(&warnings[..], [w, b] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("single-block")
+            && !b.left_out && b.operation.as_deref() == Some("Bore check")
+            && b.text == "touches 2.236 in from the zero: a part turned by up to 0.5° sets X and Y off by up to 0.020 in; touch near the zero"),
+        "{warnings:?}"
+    );
+    assert_block(&text, &["G65 P9843 X2. D2. A90. B0.5 Q0.4", "#520=[#189-90.]"]);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+    let all = |l: &str| lines.iter().enumerate().filter(|(_, x)| **x == l).map(|(i, _)| i).collect::<Vec<_>>();
+    // G68 after the probe, before each face's approach; G69 before the bore check's probe goes on
+    // and before M30.
+    let g68 = all("G68 X0. Y0. R#520");
+    let g69 = all("G69");
+    assert_eq!((g68.len(), g69.len()), (2, 2), "{text}");
+    assert!(at("#520=[#189-90.]") < at("(FACE A)") && at("(FACE A)") < g68[0], "{text}");
+    // Every G68 is guarded against an angle past the probe's tolerance; one program, so no check
+    // for a vacant variable.
+    assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
+    assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
+    assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
+    assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1.") < g68[1], "{text}");
+    // After the setup's last operation the angle is cleared, so no later program turns by it.
+    assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
+    // A bore near the zero moves less than half a thousandth: no warning.
+    let near = probe_path(
+        "Bore check",
+        vec![
+            rapid(p(0.03, 0.02, 1.0)),
+            guarded(p(0.03, 0.02, -0.25)),
+            probe_at(p(0.03, 0.02, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+            guarded(p(0.03, 0.02, 1.0)),
+        ],
+    );
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), near, face("Face A")];
+    let (_, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.operation.as_deref() == Some("Probe angle")), "{warnings:?}");
+    // Check only: no variable, no G68.
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::CheckOnly), face("Face A")];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(warnings.is_empty() && !text.contains("#520") && !text.contains("G68") && !text.contains("G69"), "{warnings:?}\n{text}");
+}
+
+#[test]
+fn rotation_stops_at_the_next_setup_and_leaves_out_engraving_and_warns_when_the_angle_is_not_first() {
+    use solidcraft_cam_model::{AngleUse, ProbeAxis, ProbeCycle};
+    // The angle after a Z probe: a warning. The face at X0: a warning (alarm 91 maybe).
+    let z = probe_path(
+        "Probe Z",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.2)),
+            probe_at(p(1.0, 1.0, 0.2), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            guarded(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let e = Move {
+        kind: MoveKind::TextEngrave {
+            content: text("A1"),
+            height: 3.0,
+            angle: 0.0,
+            depth: 0.1,
+            retract: 2.5,
+            plunge_feed: 250.0,
+            sharp_corners: false,
+            strokes: vec![],
+        },
+        to: [10.0, 5.0, 0.0],
+        axis: UP,
+        feed: 400.0,
+    };
+    let mark = path("Mark", "em", 10_000.0, vec![rapid([10.0, 5.0, 2.5]), e]);
+    let top = [z, angle_probe("Probe angle", 0.0, AngleUse::Rotate), mark, face("Face A")];
+    let mut side = setup(55);
+    side.name = "Side".into();
+    let other = [face("Face side")];
+    let (m, top_setup) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &probe_tools(),
+        setups: vec![PostSetup { setup: &top_setup, toolpaths: &top }, PostSetup { setup: &side, toolpaths: &other }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    let has =
+        |op: &str, bit: &str, out: bool| warnings.iter().any(|w| w.operation.as_deref() == Some(op) && w.text.contains(bit) && w.left_out == out);
+    assert!(has("Probe angle", "probe the angle first", false), "{warnings:?}");
+    assert!(has("Probe angle", "alarm 91", false), "{warnings:?}");
+    assert!(has("Mark", "G47", true), "{warnings:?}");
+    assert!(!text.contains("G47 P"), "{text}");
+    // Face A turns; the next setup's face does not (G69 before its offset).
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+    assert!(at("(FACE A)") < at("G68 X0. Y0. R#520") && at("G68 X0. Y0. R#520") < at("G69") && at("G69") < at("(OP10 - SIDE)"), "{text}");
+    assert_eq!(text.matches("G68 X0. Y0. R#520").count(), 1, "{text}");
+}
+
+#[test]
+fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
+    use solidcraft_cam_model::AngleUse;
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths = [
+        angle_probe("Probe angle", 2.0, AngleUse::Rotate),
+        path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
+    ];
+    let (m, s) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = post_programs(&job).unwrap_or_default();
+    assert_eq!(programs.len(), 2);
+    // The setup goes on in the second program: the first keeps the angle.
+    assert!(programs[0].text.contains("#520=[#189-90.]") && !programs[0].text.contains("G68"), "{}", programs[0].text);
+    assert!(!programs[0].text.contains("#520=#0"), "{}", programs[0].text);
+    // The second program states the offset, stops if no angle was measured or it is past the
+    // tolerance, then turns, before the face mill's approach; it clears the angle at the end.
+    assert_block(
+        &programs[1].text,
+        &["G90 G54", "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#520"],
+    );
+    assert_block(&programs[1].text, &["G69", "#520=#0"]);
 }
 
 #[test]
@@ -811,7 +1073,7 @@ fn metric_probing_writes_millimetres_and_a_shifted_plane_shifts_the_target() {
     assert_block(&text, &["G21"]);
     assert_block(
         &text,
-        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1"],
+        &["G00 G90 G54 X12.7 Y0.", "G43 H24 Z12.7", "G54", "G65 P9832", "G65 P9810 X12.7 Y0. Z-6.35 F1016.", "G65 P9811 X38.1 Q10.16 S1."],
     );
     assert_block(&text, &["G65 P9810 X12.7 Y0. Z12.7 F1016.", "G65 P9833"]);
 }
@@ -884,6 +1146,58 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.0001, 0.0, 0.005, 0.1, false)).contains("0.001 in"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 400.0, 0.005, 0.1, false)).contains("-360 to 360"));
     assert!(refuse(engrave(text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.0, 0.1, false)).contains("depth"));
+}
+
+#[test]
+fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged_while_probing() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The shop's posted programs (trial part 2-10865, VF-2SS): the tool list gives each tool's
+    // lowest tip Z, a drill's tip angle, and the operation's name comes before M01 and M06; the
+    // probe calls up the next tool after its G43, like every other tool.
+    let mut t = probe_tools();
+    t[1].tip_angle = Some(135f64.to_radians());
+    let probe = probe_path(
+        "Probe web",
+        vec![
+            rapid(p(0.0, -0.5, 2.0)),
+            guarded(p(0.0, -0.5, 1.8)),
+            probe_at(p(0.0, -0.5, 1.8), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.25 * IN, z: 1.4 * IN }),
+            rapid(p(0.0, -0.5, 2.0)),
+        ],
+    );
+    // A hole 0.25 deep from Z1.4 bottoms at Z1.15; a half-circle lead of radius 0.1 in the XZ
+    // plane about Z1.6 dips to Z1.5 although both its ends are at Z1.6.
+    let drill = path(
+        "Drill",
+        "drill",
+        4000.0,
+        vec![rapid(p(0.75, -0.5, 2.0)), cycle(p(0.75, -0.5, 1.4), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 1.8, 14.0)],
+    );
+    let lead = path(
+        "Face",
+        "em",
+        3000.0,
+        vec![
+            rapid(p(1.1, 0.0, 2.0)),
+            line(p(1.1, 0.0, 1.6), 20.0),
+            arc(p(0.9, 0.0, 1.6), p(1.0, 0.0, 1.6), [0.0, 1.0, 0.0], true, 20.0),
+            line(p(0.0, 0.0, 1.6), 20.0),
+        ],
+    );
+    let options = PostOptions { optional_stop: true, ..PostOptions::default() };
+    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead, drill], options, None).unwrap_or_default();
+    assert_block(
+        &text,
+        &[
+            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
+            "(T1 D=0.5 CR=0. - ZMIN=1.5 - 1/2 FLAT EM)",
+            "(T2 D=0.201 CR=0. TIP=135DEG - ZMIN=1.15 - #7 DRILL)",
+        ],
+    );
+    assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
+    assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
+    assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
 }
 
 #[test]
@@ -993,6 +1307,64 @@ fn the_real_umc_750_kinematics_turn_a_side_face_to_b90() {
     assert_block(&text, &["G00 G90 G54 B90. C0.", "G254", "X0.5 Y0. S3000 M03", "G43 H2 Z1.1 M08", "G98 G81 X0.5 Y0. Z0.75 R1.1 F5."]);
 }
 
+#[test]
+fn the_real_umcs_post_brake_codes_by_default() {
+    // The shop's UMC programs all post clamp codes, and George confirmed (2026-12-06) B is the
+    // 4th axis (M10/M11) and C the 5th (M12/M13): both UMCs' post defaults turn the brakes on.
+    for machine in [solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()] {
+        assert!(machine.post_defaults.rotary_clamps, "{}", machine.name);
+        let kin = match solidcraft_cam_kinematics::TableTable::new(&machine, solidcraft_cam_kinematics::WorkOffset::default()) {
+            Ok(k) => k,
+            Err(e) => panic!("{} kinematics: {e}", machine.name),
+        };
+        let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        let mut m = machine.clone();
+        m.post = "haas-ngc".into();
+        let options = PostOptions { sequence_numbers: None, ..m.post_defaults.clone() };
+        let text = run_with(&m, 54, &[tp], options, Some(&kin)).unwrap_or_else(|e| panic!("post failed: {e}"));
+        assert_block(&text, &["M11", "M13", "G00 G90 G54 B90. C0.", "M10", "M12", "G254"]);
+    }
+}
+
+#[test]
+fn every_haas_starts_from_the_shops_own_program_habits() {
+    // The shop's Haas programs (Fusion survey, 99 programs; trial part 2-10865 on the VF-2SS):
+    // block numbers from N10 by 5, an optional stop before every tool change but the first, the
+    // next tool called up after G43, and the table brought forward at the end.
+    let machines: Vec<Machine> = solidcraft_cam_kinematics::haas_verticals()
+        .into_iter()
+        .chain([solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()])
+        .collect();
+    for m in &machines {
+        let d = &m.post_defaults;
+        assert!(
+            d.sequence_numbers == Some(5)
+                && d.sequence_start == Some(10)
+                && d.optional_stop
+                && d.prestage_next_tool
+                && d.park_at_end == ParkAtEnd::TableForward
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+            "{}: {d:?}",
+            m.name
+        );
+        d.check_for(m).unwrap_or_else(|e| panic!("{}: {e}", m.name));
+    }
+    let m = solidcraft_cam_kinematics::vf_2ss();
+    let cut = |op: &str, tool: &str| path(op, tool, 3000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 20.0)]);
+    let paths = [cut("Face", "em"), cut("Spot", "drill")];
+    let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
+    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
+    // An operation that only drills puts the control's own smoothing back first.
+    let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    let text = run_with(&m, 54, &[cut("Face", "em"), holes], m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
+    let after = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(after.contains(" G187\n") && !after.contains("G187 P"), "{text}");
+    assert!(text.contains("G53 Y0.\nN") && text.trim_end().ends_with("M30\n%"), "{text}");
+}
+
 fn operation(id: &str, compensation: Compensation) -> Operation {
     let passes = Passes {
         top: 0.0,
@@ -1024,6 +1396,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
@@ -1069,21 +1442,21 @@ fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
     assert_eq!(summary, [(1001, "Plate", None), (1002, "Plate - T9 BY HAND", Some(9)), (1003, "Plate", None)]);
     let [first, hand, last] = [&programs[0].text, &programs[1].text, &programs[2].text];
     // The changer program never stages the hand-loaded tool.
-    assert_block(first, &["T1 M06", "(1/2 FLAT EM)", "(ROUGH)"]);
+    assert_block(first, &["(ROUGH)", "T1 M06", "(1/2 FLAT EM)"]);
     assert_block(first, &["G43 H1 Z1. M08", "T2"]);
-    assert_block(first, &["T2 M06", "(#7 DRILL)", "(SPOT)"]);
+    assert_block(first, &["(SPOT)", "T2 M06", "(#7 DRILL)"]);
     assert!(!first.contains("T9") && !first.contains("T3"), "{first}");
     let expected = "%
 O01002 (PLATE - T9 BY HAND)
 (HAAS VF-2SS)
-(T9 D=4. CR=0. - 4IN FACE MILL)
+(T9 D=4. CR=0. - ZMIN=1. - 4IN FACE MILL)
 G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+(FACE)
 (PUT T2 AWAY, LOAD T9 BY HAND)
 (T9 IN THE SPINDLE - 4IN FACE MILL)
-(FACE)
 G00 G90 G54 X0. Y0. S1000 M03
 G43 H9 Z1. M08
 G01 X1. F10.
@@ -1102,14 +1475,14 @@ M30
         &[
             "O01003 (PLATE)",
             "(HAAS VF-2SS)",
-            "(T3 D=0.25 CR=0. - 1/4-20 TAP)",
+            "(T3 D=0.25 CR=0. - ZMIN=1. - 1/4-20 TAP)",
             "G20",
             "G00 G17 G40 G49 G80 G90 G94 G98",
             "(OP10 - TOP)",
             "G00 G53 Z0.",
+            "(TAP)",
             "T3 M06",
             "(1/4-20 TAP)",
-            "(TAP)",
         ],
     );
     // One program is not enough for this job.
@@ -1229,9 +1602,10 @@ fn optional_stop_comes_before_every_tool_change_but_the_first() {
     let options = PostOptions { optional_stop: true, ..PostOptions::default() };
     let on = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
     assert_eq!(on.matches("M01").count(), 2, "{on}");
-    assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "T1 M06"]);
-    assert_block(&on, &["M09", "G00 G53 Z0.", "M01", "T2 M06"]);
-    assert_block(&on, &["M01", "T3 M06"]);
+    // The operation's name comes before the stop, so the operator reads what is next.
+    assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "(ROUGH)", "T1 M06"]);
+    assert_block(&on, &["M09", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
+    assert_block(&on, &["(TAP)", "M01", "T3 M06"]);
     // With it off, nothing else changes.
     assert_eq!(on.replace("M01\n", ""), off);
 }
@@ -1257,6 +1631,8 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     let cases = [
         (r#"{"sequence_numbers":0}"#, "sequence_numbers"),
         (r#"{"sequence_numbers":1001}"#, "sequence_numbers"),
+        (r#"{"sequence_start":0}"#, "sequence_start"),
+        (r#"{"sequence_start":100000}"#, "sequence_start"),
         (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
         (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
@@ -1286,6 +1662,284 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     .unwrap_or_default();
     assert_eq!(ok.check(), Ok(()));
     assert_eq!(PostOptions::default().check(), Ok(()));
+}
+
+#[test]
+fn the_shops_block_numbers_start_at_10_by_5_and_words_can_run_together() {
+    let moves = vec![rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0)];
+    let options = PostOptions {
+        sequence_numbers: Some(5),
+        sequence_start: Some(10),
+        spaces_between_words: false,
+        write_machine_name: false,
+        ..PostOptions::default()
+    };
+    let text = run_with(&vf2(), 54, &[path("Face", "em", 5000.0, moves.clone())], options, None).unwrap_or_default();
+    // Comments keep their spaces; the machine's name is left out.
+    assert_block(&text, &["N10G20", "N15G00G17G40G49G80G90G94G98", "(OP10 - TOP)", "N20G00G53Z0.", "(FACE)", "N25T1M06"]);
+    assert!(!text.contains(&format!("({})", comment_text(&vf2().name))), "{text}");
+    // The defaults post as before: spaces, the machine's name, numbers from the step.
+    let options = PostOptions { sequence_numbers: Some(5), ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
+    assert_block(&text, &["N5 G20", "N10 G00 G17 G40 G49 G80 G90 G94 G98"]);
+    assert!(text.contains(&format!("({})", comment_text(&vf2().name))), "{text}");
+}
+
+#[test]
+fn xy_goes_home_before_the_table_turns_and_the_table_parks_where_asked() {
+    // Same side hole as the 3+2 test: the table turns to B-90 from an unknown angle, so X and Y
+    // go home after Z first; at the end it turns back to zero, so they go home again.
+    let side = || {
+        let mut tp = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let mut m = umc();
+    // Table centre at machine X-10" Y-5" (mm in the file).
+    m.home_centre = Some([-254.0, -127.0, 0.0]);
+    let options = PostOptions { home_xy_before_index: true, park_at_end: ParkAtEnd::TableCentre, ..PostOptions::default() };
+    let text = run_with(&m, 54, &[side()], options, Some(&TestTable)).unwrap_or_default();
+    assert_block(&text, &["G00 G53 X0. Y0.", "G00 G90 G54 B-90. C0.", "G254"]);
+    assert_block(&text, &["G255", "G00 G53 Z0.", "G00 G53 X0. Y0.", "G00 G90 B0. C0.", "G00 G53 X-10. Y-5.", "M30"]);
+    let z = text.find("T2 M06").unwrap_or(usize::MAX);
+    let xy = text.find("G00 G53 X0. Y0.").unwrap_or(0);
+    assert!(z < xy, "Z goes home (with the tool change) before X and Y:\n{text}");
+
+    // A 3-axis toolpath: one homing for the first turn to zero, none at the end (already zero).
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { home_xy_before_index: true, park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
+    let text = run_with(&m, 54, std::slice::from_ref(&face), options, Some(&TestTable)).unwrap_or_default();
+    assert_eq!(text.matches("G53 X0. Y0.").count(), 1, "{text}");
+    assert_block(&text, &["G00 G90 B0. C0.", "G53 Y0.", "M30"]);
+
+    // Off (the default): no homing and no parking.
+    let text = run_with(&m, 54, &[face], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(!text.contains("G53 X") && !text.contains("G53 Y"), "{text}");
+}
+
+#[test]
+fn parking_at_the_table_centre_is_refused_for_a_machine_with_no_centre() {
+    let options = PostOptions { park_at_end: ParkAtEnd::TableCentre, ..PostOptions::default() };
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let r = run_with(&umc(), 54, &[face], options.clone(), Some(&TestTable));
+    assert!(matches!(&r, Err(PostError::Options(w)) if w.contains("`park_at_end`") && w.contains("home_centre")), "{r:?}");
+    // The options alone are fine; only the machine lacks the centre.
+    assert_eq!(options.check(), Ok(()));
+    let mut m = umc();
+    m.home_centre = Some([0.0, 0.0, 0.0]);
+    assert_eq!(options.check_for(&m), Ok(()));
+}
+
+#[test]
+fn an_older_file_that_parks_the_table_forward_still_parks_it_forward() {
+    // `park_table_forward` was a bool before `park_at_end`; a file holding it reads the same way.
+    let read = |json: &str| serde_json::from_str::<PostOptions>(json).unwrap_or_else(|e| panic!("{json}: {e}")).park_at_end;
+    assert_eq!(read(r#"{"park_table_forward":true}"#), ParkAtEnd::TableForward);
+    assert_eq!(read(r#"{"park_table_forward":false}"#), ParkAtEnd::Stay);
+    assert_eq!(read("{}"), ParkAtEnd::Stay);
+    // A file that names `park_at_end` is taken at its word.
+    assert_eq!(read(r#"{"park_table_forward":true,"park_at_end":"table_centre"}"#), ParkAtEnd::TableCentre);
+    // Every option reads through the same wire: Mazak's clearance park is on unless a file
+    // turns it off.
+    let clearance = |json: &str| serde_json::from_str::<PostOptions>(json).map(|o| o.clearance_park).unwrap_or_else(|e| panic!("{json}: {e}"));
+    assert!(clearance("{}") && clearance(r#"{"park_table_forward":true}"#));
+    assert!(!clearance(r#"{"clearance_park":false}"#));
+    // So is a machine file's post_defaults, and a program from it parks forward.
+    let mut v = serde_json::to_value(vf2()).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("post_defaults".into(), serde_json::json!({ "park_table_forward": true }));
+    }
+    let m: Machine = serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m.post_defaults.park_at_end, ParkAtEnd::TableForward);
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let text = run_with(&m, 54, &[face], m.post_defaults.clone(), None).unwrap_or_default();
+    assert_block(&text, &["G53 Y0.", "M30"]);
+    // What is written back names only the new field.
+    let out = serde_json::to_string(&m.post_defaults).unwrap_or_default();
+    assert!(out.contains(r#""park_at_end":"table_forward""#) && !out.contains("park_table_forward"), "{out}");
+}
+
+#[test]
+fn rotary_brakes_are_released_to_turn_and_engaged_to_cut_and_stay_released_under_tcpc() {
+    // Haas M11/M10 release/engage the 4th axis brake and M13/M12 the 5th (mill M-code reference,
+    // M10 and M12); the brakes are normally engaged. On the UMC the first rotary (B) is the 4th.
+    let clamps = PostOptions { rotary_clamps: true, ..PostOptions::default() };
+    let mut side = path("Side hole", "drill", 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    side.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let text = run_with(&umc(), 54, &[side], clamps.clone(), Some(&TestTable)).unwrap_or_default();
+    assert_block(&text, &["M11", "M13", "G00 G90 G54 B-90. C0.", "M10", "M12", "G254"]);
+    assert_block(&text, &["G00 G53 Z0.", "M11", "M13", "G00 G90 B0. C0.", "M10", "M12", "M30"]);
+
+    // Simultaneous: released for the whole toolpath, engaged once G49 has cancelled TCPC.
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let tilt = [s, 0.0, s];
+    let moves = vec![
+        rapid(p(0.0, 0.0, 2.0)),
+        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+    ];
+    let text = run_with(&umc(), 54, &[path("Swarf", "em", 8000.0, moves)], clamps, Some(&TestTable)).unwrap_or_default();
+    assert_block(&text, &["M11", "M13", "G00 G90 G54 B0. C0.", "X0. Y0. S8000 M03", "G234 H1"]);
+    assert_block(&text, &["G49", "G00 G53 Z0.", "M10", "M12"]);
+    let between = text.split("G234 H1").nth(1).and_then(|t| t.split("G49").next()).unwrap_or_default();
+    assert!(!between.contains("M10") && !between.contains("M12"), "{between}");
+
+    // Off (the default), and on a machine with no rotaries: no brake codes.
+    let face = || path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let off = run_with(&umc(), 54, &[face()], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    let on_vf2 = run_with(&vf2(), 54, &[face()], PostOptions { rotary_clamps: true, ..PostOptions::default() }, None).unwrap_or_default();
+    for text in [off, on_vf2] {
+        assert!(!["M10", "M11", "M12", "M13"].iter().any(|m| text.lines().any(|l| l == *m)), "{text}");
+    }
+}
+
+#[test]
+fn a_fast_tool_change_leaves_z_to_m06_but_a_hand_loaded_tool_still_retracts() {
+    // Haas M06 moves Z to the tool change position and orients the spindle by itself (mill M-code
+    // reference, M06), so the G53 Z0. before it can go.
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let paths = [face("Rough", "em"), face("Spot", "drill")];
+    let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
+    let text = run_with(&vf2(), 54, &paths, fast.clone(), None).unwrap_or_default();
+    assert_block(&text, &["(OP10 - TOP)", "(ROUGH)", "T1 M06"]);
+    assert_block(&text, &["M09", "(SPOT)", "T2 M06"]);
+    // The end still sends Z home: M06 is not there to do it.
+    assert_block(&text, &["M05", "G00 G53 Z0.", "M30"]);
+    let slow = run_with(&vf2(), 54, &paths, PostOptions::default(), None).unwrap_or_default();
+    assert_block(&slow, &["M09", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+    // With it off, only those two retracts differ.
+    assert_eq!(slow.matches("G00 G53 Z0.").count(), text.matches("G00 G53 Z0.").count() + 2, "{slow}\n---\n{text}");
+}
+
+#[test]
+fn brake_codes_on_a_machine_with_three_rotaries_are_refused() {
+    let mut m = umc();
+    let extra = m.table_axes.iter().chain(m.head_axes.iter()).find(|a| a.kind == AxisKind::Rotary).cloned();
+    if let Some(mut a) = extra {
+        a.address = 'A';
+        m.table_axes.push(a);
+    }
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let r = run_with(&m, 54, &[face], PostOptions { rotary_clamps: true, ..PostOptions::default() }, Some(&TestTable));
+    assert!(matches!(&r, Err(PostError::Options(w)) if w.contains("`rotary_clamps`")), "{r:?}");
+}
+
+/// Walks a posted program and fails on any B or C change while that axis's brake is engaged
+/// (M10/M11 for the first rotary, M12/M13 for the second; engaged at the start, Haas: normally
+/// engaged). Returns how many times each brake was released.
+#[track_caller]
+fn assert_no_turn_while_braked(text: &str) -> [usize; 2] {
+    let mut released = [false; 2];
+    let mut releases = [0usize; 2];
+    let mut last: [Option<String>; 2] = [None, None];
+    for line in text.lines().filter(|l| !l.starts_with('(') && !l.starts_with('%') && !l.starts_with('O')) {
+        for word in line.split_whitespace() {
+            match word {
+                "M11" => {
+                    released[0] = true;
+                    releases[0] += 1;
+                }
+                "M10" => released[0] = false,
+                "M13" => {
+                    released[1] = true;
+                    releases[1] += 1;
+                }
+                "M12" => released[1] = false,
+                _ => {
+                    for (i, letter) in ['B', 'C'].into_iter().enumerate() {
+                        if let Some(v) = word.strip_prefix(letter) {
+                            let changed = last[i].as_deref() != Some(v);
+                            assert!(!changed || released[i], "{letter} moves to {v} with its brake engaged in `{line}`:\n{text}");
+                            last[i] = Some(v.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(!released[0] && !released[1], "the program ends with a brake released:\n{text}");
+    releases
+}
+
+#[test]
+fn the_unwind_turns_the_table_with_its_brakes_released() {
+    // G91 G28 C0. turns C like any other move: M13 before it, on the approach and at the end.
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { rotary_clamps: true, ..PostOptions::default() };
+    for paths in [vec![path("Wrap", "em", 8000.0, spiral(4)), face], vec![path("Wrap", "em", 8000.0, spiral(5))]] {
+        let text = run_with(&umc_b_limited(), 54, &paths, options.clone(), Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("G91 G28 C0."), "{text}");
+        assert_no_turn_while_braked(&text);
+    }
+}
+
+#[test]
+fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_never_drops_z_first() {
+    // Two 3+2 ops with a tool change between (the +X face at B-90 C0, the -X face at B-90 C-180), a
+    // TCPC op, then home at the end.
+    let side = |op: &str, id: &str, x_side: f64| {
+        let mut tp = path(op, id, 3000.0, vec![cycle([0.0; 3], DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+        tp.work_plane = Some((p(x_side, 0.0, -0.5), [0.0, 1.0, 0.0], [x_side, 0.0, 0.0]));
+        tp
+    };
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let tilt = [s, 0.0, s];
+    let swarf = path(
+        "Swarf",
+        "em",
+        8000.0,
+        vec![
+            rapid(p(0.0, 0.0, 2.0)),
+            Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+            Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+        ],
+    );
+    let paths = [side("Side A", "drill", 1.0), side("Side B", "tap", -1.0), swarf];
+    let options = PostOptions { rotary_clamps: true, fast_tool_change: true, ..PostOptions::default() };
+    let text = run_with(&umc(), 54, &paths, options, Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+    // The walk itself catches a turn with the brakes on: the same program without brake codes fails it.
+    let unbraked = run_with(&umc(), 54, &paths, PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(std::panic::catch_unwind(|| assert_no_turn_while_braked(&unbraked)).is_err());
+    let releases = assert_no_turn_while_braked(&text);
+    // Released for each op's turn (3) and the return home (1).
+    assert_eq!(releases, [4, 4], "{text}");
+    assert_block(&text, &["G00 G90 G54 B-90. C0."]);
+    assert_block(&text, &["G00 G90 G54 B-90. C-180."]);
+    assert!(text.contains("G234 H1"), "{text}");
+
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, l) in lines.iter().enumerate().filter(|(_, l)| l.ends_with("M06")) {
+        // No G53 Z0. just before M06 (M06 takes Z up itself).
+        let before = lines[..i].iter().rev().find(|l| !l.starts_with('('));
+        assert_ne!(before.copied(), Some("G00 G53 Z0."), "{text}");
+        // After M06, X and Y are positioned before Z comes down with G43.
+        let rest = &lines[i + 1..];
+        let xy = rest.iter().position(|l| !l.starts_with('(') && l.split_whitespace().any(|w| w.starts_with('X')));
+        let z = rest.iter().position(|l| l.starts_with("G43") || l.starts_with("G234"));
+        assert!(matches!((xy, z), (Some(a), Some(b)) if a < b), "after `{l}`, XY must come before Z:\n{text}");
+    }
+
+    // A hand-loaded tool has no M06 to lift Z, so its program still sends Z home first.
+    let mut t = tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let paths = [face("Rough", "em"), face("Face", "big")];
+    let (m0, s0) = (vf2(), setup(54));
+    let programs = post_programs(&PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions { fast_tool_change: true, ..PostOptions::default() },
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let hand = programs.iter().find(|p| p.hand_loaded_tool == Some(9)).map(|p| p.text.as_str()).unwrap_or_default();
+    assert_block(hand, &["G00 G53 Z0.", "(FACE)", "(PUT T1 AWAY, LOAD T9 BY HAND)"]);
 }
 
 mod haas_read;
@@ -1385,6 +2039,23 @@ fn a_wound_c_is_rewound_before_the_next_toolpath_turns_the_table() {
     // Once only: the end of the program finds C at zero.
     assert_eq!(text.lines().filter(|l| l.contains("G28") && !l.starts_with('(')).count(), 1, "{text}");
     no_absolute_g28(&text);
+}
+
+#[test]
+fn x_and_y_go_home_before_the_unwind_turns_the_table() {
+    // home_xy_before_index clears the part before every table turn, the unwind's included.
+    let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let options = PostOptions { home_xy_before_index: true, ..PostOptions::default() };
+    let paths = [path("Wrap", "em", 8000.0, spiral(4)), face];
+    let text = run_with(&umc_b_limited(), 54, &paths, options.clone(), Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 G54 B0. C0."]);
+    // At the end of the program too.
+    let text = run_with(&umc_b_limited(), 54, &paths[..1], options, Some(&WindingTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G53 X0. Y0.", "(UNWIND - SETTING 108 QUICK ROTARY G28 MUST BE ON)", "G91 G28 C0.", "G00 G90 B0. C0."]);
+    let lines: Vec<&str> = text.lines().collect();
+    for i in (0..lines.len()).filter(|&i| lines[i].starts_with("G91 G28")) {
+        assert_eq!(lines[..i].iter().rev().find(|l| !l.starts_with('(')).copied(), Some("G00 G53 X0. Y0."), "{text}");
+    }
 }
 
 #[test]
@@ -1510,7 +2181,7 @@ fn an_optional_stop_before_a_tool_change_is_written_once() {
     let paths = [cut("Face", "em"), manual_nc("Check", ManualAction::OptionalStop), cut("Spot", "drill"), cut("Tap", "tap")];
     let text = run_with(&vf2(), 54, &paths, options, None).unwrap_or_default();
     // The operator may have jogged during the stop: Z home again before the tool change.
-    assert_block(&text, &["M05", "G00 G53 Z0.", "M01", "G00 G53 Z0.", "T2 M06"]);
+    assert_block(&text, &["M05", "G00 G53 Z0.", "M01", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
     // One M01 for the entry before T2, and the option's own before T3.
     assert_eq!(text.matches("M01").count(), 2, "{text}");
 }
@@ -1519,7 +2190,7 @@ fn an_optional_stop_before_a_tool_change_is_written_once() {
 fn a_stop_first_in_the_program_comes_before_the_first_tool() {
     use solidcraft_cam_model::ManualAction;
     let text = run(&vf2(), &[manual_nc("Load", ManualAction::Stop { text: "load part".into() }), cut("Face", "em")]);
-    assert_block(&text, &["(OP10 - TOP)", "M05", "G00 G53 Z0.", "(LOAD PART)", "M00", "G00 G53 Z0.", "T1 M06"]);
+    assert_block(&text, &["(OP10 - TOP)", "M05", "G00 G53 Z0.", "(LOAD PART)", "M00", "G00 G53 Z0.", "(FACE)", "T1 M06"]);
 }
 
 #[test]

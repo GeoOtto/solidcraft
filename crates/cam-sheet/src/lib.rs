@@ -14,6 +14,7 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+pub mod features;
 pub mod job;
 pub mod motion;
 pub mod pictures;
@@ -537,6 +538,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
+        SetupFinding::OperationsNotFollowed { operations, why } => {
+            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -682,6 +686,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::NotMade { why, lengths } => {
+            ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -719,6 +726,21 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             },
         ),
         FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
+        FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
+        FindingKind::ImportNotCompared => ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string()),
+        FindingKind::ImportOriginalActive { original } => {
+            ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
+        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least } => {
+            ("import_cuts_deeper", format!("Cuts {} {} deeper or wider than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least } => {
+            ("import_leaves_more", format!("Leaves {} {} more than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportCompareCoarse { cell } => (
+            "import_compare_coarse",
+            format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -959,7 +981,7 @@ pub fn from_json(text: &str) -> Result<SetupSheet, String> {
 }
 
 /// Names Windows keeps for devices, with or without an extension (`CON`, `nul.txt`, `COM1`).
-fn windows_reserved(stem: &str) -> bool {
+pub(crate) fn windows_reserved(stem: &str) -> bool {
     let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))

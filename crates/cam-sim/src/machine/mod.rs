@@ -7,17 +7,19 @@
 //! before the work offsets' places are known; the pairs table
 //! (step 4) and the posted-against-toolpath comparison (step 6) build on it.
 
+pub mod chain;
 pub mod fit;
 pub mod pair;
 pub mod posted;
 pub mod replay;
 pub mod scene;
 
+pub use chain::{MachineChain, PlacedBody, bodies_at};
 pub use fit::{OffsetWindow, PastTravel, PostedFit, WINDOWS_ASSUME, fit};
 pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
     step_is_clear,
 };
-pub use posted::{PostedCheck, PostedOffsets, PostedReport, check_posted, tool_lengths};
+pub use posted::{NOMINAL, PostedCheck, PostedOffsets, PostedReport, ROUGH_SHAPES, check_posted, check_posted_with, tool_lengths};
 pub use replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
-pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, check_path};
+pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, WorkBody, WorkKind, check_path, check_path_with};

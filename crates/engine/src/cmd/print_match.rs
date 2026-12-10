@@ -43,11 +43,14 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
     .params(
         "callouts: [callout as `solidcraft-cli print-callouts` reads it], bodies?: [body names] (default every solid body), units?: in|mm (default: read \
          from the print, else in) → units, units_from, rows: per callout {number, kind, status (matched|several|outside|unmatched|not_a_size|\
-         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|diameter|radius|angle|hole_to_face|hole_spacing|bolt_circle), \
+         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|diameter|radius|angle|hole_to_face|hole_spacing|hole_from_axis|bolt_circle), \
          size (mm, degrees for an angle), off, within, count?, faces: [{body, index, name?}], at?}], notes?}, measured: {holes, distances, rounds, \
          angles, positions}, left_out",
     )];
 
+/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// reads a few millionths of a millimetre either side once converted.
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
@@ -56,6 +59,13 @@ const MAX_FACES: usize = 100_000;
 const MAX_LEVELS: usize = 400;
 /// Two directions are one when their cosine is this close to one either way.
 const PARALLEL: f64 = 1.0 - 1e-9;
+/// A candidate this share of the limits' width nearer than the next is the match.
+const CLEAR_SHARE: f64 = 0.25;
+/// The kinds of size that say where a hole is.
+const POSITIONS: [&str; 4] = ["hole_to_face", "hole_spacing", "bolt_circle", "hole_from_axis"];
+/// A hole runs along a round face's axis when their cosine is this close to one either way (a
+/// read model's hole axes carry the file's own rounding).
+const HOLE_PARALLEL: f64 = 1.0 - 1e-6;
 /// The most holes whose positions are measured.
 const MAX_POSITION_HOLES: usize = 300;
 /// The most hole position sizes kept.
@@ -68,7 +78,7 @@ const ACROSS: f64 = 1e-6;
 const SAME_MM: f64 = 1e-6;
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 
 /// A size of the model.
 #[derive(Clone)]
@@ -92,7 +102,7 @@ fn cosine(a: [f64; 3], b: [f64; 3]) -> f64 {
     affine::distance_along([0.0; 3], b, a)
 }
 
-fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "print.match";
     let params: PrintMatchParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.callouts.len() > MAX_CALLOUTS {
@@ -318,6 +328,13 @@ fn off_line(p: [f64; 3], origin: [f64; 3], axis: [f64; 3]) -> f64 {
 /// and the diameter of the circle a hole sits on round a round face's axis (a bolt circle). All
 /// from the holes' exact centres and the faces' exact planes and axes. Returns how many.
 fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 3], [f64; 3], FaceRef)], sizes: &mut Vec<Size>) -> usize {
+    // Each round face's line once.
+    let mut lines: Vec<&([f64; 3], [f64; 3], FaceRef)> = Vec::new();
+    for a in axes {
+        if !lines.iter().any(|b| cosine(a.1, b.1).abs() >= PARALLEL && off_line(a.0, b.0, b.1) <= SAME_MM) {
+            lines.push(a);
+        }
+    }
     let mut found: BTreeMap<(&'static str, i64), Size> = BTreeMap::new();
     let mut add = |what: &'static str, size: f64, at: &[[f64; 3]], faces: &[FaceRef]| {
         if !size.is_finite() || size <= SAME_MM || found.len() >= MAX_POSITION_SIZES {
@@ -359,26 +376,65 @@ fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 
             }
         }
     }
-    let mut made = found.len();
-    sizes.extend(found.into_values());
-    // Bolt circles: two or more holes the same distance from one round face's axis.
-    let mut lines: Vec<&([f64; 3], [f64; 3], FaceRef)> = Vec::new();
-    for a in axes {
-        if !lines.iter().any(|b| cosine(a.1, b.1).abs() >= PARALLEL && off_line(a.0, b.0, b.1) <= SAME_MM) {
-            lines.push(a);
-        }
-    }
-    for (origin, axis, face) in lines {
-        let mut circles: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
-        for h in holes.iter().filter(|h| cosine(h.axis, *axis).abs() >= PARALLEL) {
-            let r = off_line(h.at, *origin, *axis);
-            if r > SAME_MM {
-                circles.entry((r / POSITION_KEY_MM).round() as i64).or_default().push(h.at);
+    // Round parts: a hole's centre from a round face's axis, along each face direction and the
+    // model's own axes square to it (an ordinate from the centre line).
+    let mut frame: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    frame.extend(directions.iter().map(|(n, _)| *n));
+    for (origin, axis, face) in &lines {
+        for h in holes.iter().filter(|h| cosine(h.axis, *axis).abs() >= HOLE_PARALLEL) {
+            let mut seen: Vec<[f64; 3]> = Vec::new();
+            for d in frame.iter().filter(|d| cosine(**d, *axis).abs() < ACROSS) {
+                if seen.iter().any(|e| cosine(*e, *d).abs() >= PARALLEL) {
+                    continue;
+                }
+                seen.push(*d);
+                add("hole_from_axis", affine::distance_along(*origin, *d, h.at).abs(), &[h.at], std::slice::from_ref(face));
             }
         }
-        for (key, at) in circles {
+    }
+    // Keys round to POSITION_KEY_MM: two sizes of one kind either side of a rounding boundary are one.
+    let mut merged: Vec<Size> = Vec::new();
+    for size in found.into_values() {
+        match merged.last_mut() {
+            Some(m) if m.what == size.what && (size.size - m.size).abs() <= POSITION_KEY_MM => {
+                for p in size.at {
+                    if m.at.len() < 16 && !m.at.iter().any(|q| length(minus(p, *q)) <= SAME_MM) {
+                        m.at.push(p);
+                    }
+                }
+                for f in size.faces {
+                    if m.faces.len() < 8 && !m.faces.contains(&f) {
+                        m.faces.push(f);
+                    }
+                }
+            }
+            _ => merged.push(size),
+        }
+    }
+    let mut made = merged.len();
+    sizes.extend(merged);
+    // Bolt circles: two or more holes the same distance from one round face's axis.
+    for (origin, axis, face) in lines {
+        // Radii low to high, grouped while each is within SAME_MM of the one before.
+        let mut radii: Vec<(f64, [f64; 3])> = holes
+            .iter()
+            .filter(|h| cosine(h.axis, *axis).abs() >= HOLE_PARALLEL)
+            .map(|h| (off_line(h.at, *origin, *axis), h.at))
+            .filter(|(r, _)| *r > SAME_MM)
+            .collect();
+        radii.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut circles: Vec<(f64, Vec<[f64; 3]>)> = Vec::new();
+        let mut last = f64::NEG_INFINITY;
+        for (r, at) in radii {
+            match circles.last_mut() {
+                Some(c) if r - last <= SAME_MM => c.1.push(at),
+                _ => circles.push((r, vec![at])),
+            }
+            last = r;
+        }
+        for (r, at) in circles {
             if at.len() >= 2 && sizes.len() < MAX_POSITION_SIZES {
-                let size = 2.0 * key as f64 * POSITION_KEY_MM;
+                let size = 2.0 * r;
                 sizes.push(Size {
                     what: "bolt_circle",
                     size,
@@ -476,6 +532,23 @@ fn major_mm(thread: &str) -> Option<f64> {
     Some(inch * MM_PER_INCH)
 }
 
+/// The unit one callout is in: the print's, unless its own words name the other ("Ø5.0 MM").
+pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
+    let words: Vec<String> = c
+        .lines
+        .iter()
+        .flat_map(|l| l.split_whitespace())
+        .map(|w| w.trim_matches(|ch: char| !ch.is_ascii_alphanumeric()).to_ascii_uppercase())
+        .collect();
+    if c.bracketed.is_none() && words.iter().any(|w| w == "MM") {
+        1.0
+    } else if c.bracketed.is_none() && words.iter().any(|w| w == "IN" || w == "INCH") {
+        MM_PER_INCH
+    } else {
+        print_scale
+    }
+}
+
 fn match_one(
     c: &crate::schema::print_match::CalloutIn,
     sizes: &[Size],
@@ -500,7 +573,7 @@ fn match_one(
     let kinds: &[&str] = match c.kind.as_str() {
         "hole" => &["hole", "counterbore", "countersink", "diameter"],
         "dimension" if c.diameter_sign => &["hole", "diameter", "counterbore", "countersink", "bolt_circle"],
-        "dimension" => &["distance", "diameter", "hole", "hole_to_face", "hole_spacing", "bolt_circle"],
+        "dimension" => &["distance", "diameter", "hole", "hole_to_face", "hole_spacing", "hole_from_axis", "bolt_circle"],
         "radius" => &["radius"],
         "angle" => &["angle"],
         "thread" => &["hole"],
@@ -522,7 +595,10 @@ fn match_one(
         row.notes.push("a tapped hole may be modelled at its tap drill, its minor or its major diameter: matched loosely".to_owned());
         (major, [0.7 * major, 1.05 * major], "thread")
     } else {
-        let k = if angle { 1.0 } else { scale };
+        let k = if angle { 1.0 } else { callout_scale(c, scale) };
+        if k != scale && !angle {
+            row.notes.push(format!("read in {}, as the callout says", if k == 1.0 { "mm" } else { "inches" }));
+        }
         if let Some([low, high]) = c.limits {
             let (low, high) = (low.min(high) * k, high.max(low) * k);
             ((low + high) / 2.0, [low, high], "callout")
@@ -540,6 +616,20 @@ fn match_one(
                         defaults.iter().find(|d| d.angular).map(|d| d.tolerance)
                     } else if c.fraction {
                         defaults.iter().find(|d| d.fractional).map(|d| d.tolerance)
+                    } else if c.places == Some(0) {
+                        // A whole number: an inch print's fraction tolerance, else the default
+                        // with the fewest places.
+                        let fewest = defaults
+                            .iter()
+                            .filter(|d| !d.angular && !d.fractional && d.places.is_some_and(|p| p > 0))
+                            .map(|d| d.places)
+                            .min()
+                            .flatten();
+                        let decimal =
+                            defaults.iter().filter(|d| !d.angular && !d.fractional && d.places == fewest && fewest.is_some()).map(|d| d.tolerance);
+                        let decimal = if units == "in" { decimal.reduce(f64::min) } else { decimal.reduce(f64::max) };
+                        let fraction = defaults.iter().find(|d| d.fractional).map(|d| d.tolerance);
+                        if k == MM_PER_INCH { fraction.or(decimal) } else { decimal }
                     } else {
                         // Where an inch column and a metric column give the same places, the unit picks.
                         let same: Vec<f64> = defaults
@@ -573,7 +663,7 @@ fn match_one(
     for s in sizes {
         let Some(rank) = kinds.iter().position(|k| *k == s.what) else { continue };
         let off = s.size - value;
-        let within = s.size >= limits[0] - 1e-9 && s.size <= limits[1] + 1e-9;
+        let within = s.size >= limits[0] - LIMIT_SLACK_MM && s.size <= limits[1] + LIMIT_SLACK_MM;
         if !within && off.abs() > NEAR_WIDTHS * width {
             continue;
         }
@@ -594,9 +684,19 @@ fn match_one(
                 row.notes.push(format!("the print calls out {want}, the model has {have} holes of {:.4} mm", s.size));
             }
             if c.thru && s.through == Some(false) && s.what == "hole" {
-                cand.within = false;
+                if c.kind == "thread" {
+                    // Tapped holes are often modelled blind at the tap drill's depth.
+                    if cand.within {
+                        row.notes.push(format!("the print says THRU; the model's {:.4} mm hole is blind", s.size));
+                    }
+                } else {
+                    cand.within = false;
+                }
             }
-            if let (Some(depth), Some(have), false) = (c.depth, s.depth, c.thru) {
+            // A callout that names its own unit ("Ø6.0 MM X .315 DEEP" on an inch print) may mix
+            // units, so its depth's unit is not known: no depth note rather than a wrong one.
+            let own_unit = callout_scale(c, scale) != scale;
+            if let (Some(depth), Some(have), false, false) = (c.depth, s.depth, c.thru, own_unit) {
                 let want = depth * scale;
                 if (have - want).abs() > width.max(0.0005 * MM_PER_INCH) {
                     row.notes.push(format!("depth on the print {want:.4} mm, the model's {have:.4} mm"));
@@ -605,22 +705,59 @@ fn match_one(
         }
         found.push((rank, cand));
     }
-    found.sort_by(|a, b| b.1.within.cmp(&a.1.within).then(a.0.cmp(&b.0)).then(a.1.off.abs().total_cmp(&b.1.off.abs())));
+    // Within the limits first, nearest first (kind order on a tie); then the near misses.
+    found.sort_by(|a, b| b.1.within.cmp(&a.1.within).then(a.1.off.abs().total_cmp(&b.1.off.abs())).then(a.0.cmp(&b.0)));
     let within: Vec<&Candidate> = found.iter().map(|(_, c)| c).filter(|c| c.within).collect();
     let best_rank = found.iter().filter(|(_, c)| c.within).map(|(r, _)| *r).min();
     let within_best = found.iter().filter(|(r, c)| c.within && Some(*r) == best_rank).count();
-    row.status = match (within.len(), within_best) {
+    // A hole note whose count picks out one of the holes within.
+    let by_count = match (c.kind.as_str(), c.count) {
+        ("hole" | "thread", Some(n)) => {
+            let fits: Vec<usize> = found.iter().enumerate().filter(|(_, (_, f))| f.within && f.count == Some(n as usize)).map(|(i, _)| i).collect();
+            (fits.len() == 1).then(|| fits[0])
+        }
+        _ => None,
+    };
+    let near = CLEAR_SHARE * width;
+    let chosen = if within.len() == 1 {
+        Some(0)
+    } else if within.len() > 1 && within[1].off.abs() - within[0].off.abs() >= near {
+        // One is clearly nearer than the rest.
+        Some(0)
+    } else if let Some(i) = by_count {
+        Some(i)
+    } else if within_best == 1 {
+        // The one of the first kind, when it is as near as the nearest.
+        found.iter().position(|(r, f)| f.within && Some(*r) == best_rank).filter(|i| found[*i].1.off.abs() - within[0].off.abs() < near)
+    } else {
+        None
+    };
+    row.status = match (within.len(), chosen) {
         (0, _) if found.is_empty() => "unmatched",
         (0, _) => "outside",
-        (_, 1) => "matched",
+        (_, Some(_)) => "matched",
         _ => "several",
     }
     .to_owned();
+    if let Some(i) = chosen
+        && i > 0
+    {
+        let pick = found.remove(i);
+        found.insert(0, pick);
+    }
+    let within: Vec<&Candidate> = found.iter().map(|(_, c)| c).filter(|c| c.within).collect();
     if c.kind == "dimension"
         && !c.diameter_sign
         && within.first().is_some_and(|c| matches!(c.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink"))
     {
         row.notes.push("matched a round size; the print's diameter sign may be drawn as lines".to_owned());
+    }
+    // A size won, but a hole position is also within the limits: say so, the person checking picks.
+    if row.status == "matched"
+        && !found.first().is_some_and(|(_, f)| POSITIONS.contains(&f.what.as_str()))
+        && let Some(other) = found.iter().skip(1).find(|(_, c)| c.within && POSITIONS.contains(&c.what.as_str()))
+    {
+        row.notes.push(format!("also a hole position ({}) within the limits", other.1.what));
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
     row
