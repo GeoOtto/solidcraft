@@ -13,12 +13,17 @@
 //!   the offset's place in every direction at once: those moves' linear axes are listed as not
 //!   checked, with why. Their rotaries are still checked.
 //!
-//! Arcs and turning moves are sampled as [`super::replay`] samples them, so a window can be up
-//! to its `chord_tol` too generous on an arc's far side.
+//! Which joints count as machine positions is decided joint by joint ([`super::JointFrom`]): after
+//! `G53 Z0.` the X and Y joints still hold the last work move's reach, and Z holds a machine value
+//! until a work word sets it again (likewise after `G28` and a tool change).
+//!
+//! Arcs and turning moves are sampled as [`super::replay`] samples them, within `chord_tol`: each
+//! window is shrunk by `chord_tol` at both ends, so it is never generous. The windows rest on the
+//! tool lengths given ([`WINDOWS_ASSUME`] says so wherever they are shown).
 
 use solidcraft_cam_model::{AxisKind, Machine, NcMode, NcReadBack, WorkOffset};
 
-use super::replay::{NotChecked, ReplayOptions, replay};
+use super::replay::{JointFrom, NotChecked, ReplayOptions, replay};
 
 /// Where an offset must sit on one linear axis (mm, machine coordinates as the control holds
 /// it) for every move made in it to stay within that axis's travel.
@@ -52,6 +57,11 @@ pub struct PastTravel {
     pub line: usize,
 }
 
+/// Said beside the windows wherever they are shown: they rest on the tools' lengths as the tool
+/// list gives them.
+pub const WINDOWS_ASSUME: &str =
+    "These ranges take each tool's length from the tool list; a tool set longer or shorter on the machine moves its Z range by the difference.";
+
 /// The result of [`fit`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PostedFit {
@@ -79,7 +89,6 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
     }
     let zeroed = ReplayOptions { offsets: used.iter().map(|o| (*o, [0.0; 3])).collect(), ..options.clone() };
     let r = replay(program, machine, &zeroed, cancel)?;
-    let mode_of = |line: usize| program.motions.iter().rev().find(|m| m.line == line).map(|m| m.mode);
 
     let all: Vec<&solidcraft_cam_model::Axis> = machine.head_axes.iter().chain(machine.table_axes.iter()).collect();
     let mut out = PostedFit { not_checked: r.not_checked, ..PostedFit::default() };
@@ -88,12 +97,11 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
     // Per (offset, axis index): lowest reach and its line, highest reach and its line.
     let mut reach: Vec<(WorkOffset, usize, (f64, usize), (f64, usize))> = Vec::new();
     let mut turned: Vec<usize> = Vec::new();
-    for s in &r.samples {
-        let mode = mode_of(s.line);
+    for (s, from) in r.samples.iter().zip(&r.from) {
         for (i, a) in all.iter().enumerate() {
             let v = s.joints[i];
-            let exact = a.kind == AxisKind::Rotary || mode == Some(NcMode::Machine);
-            if exact {
+            let from = from.get(i).copied();
+            if a.kind == AxisKind::Rotary || from == Some(JointFrom::Machine) {
                 let limit = match (a.limits.min, a.limits.max) {
                     (Some(lo), _) if v < lo - 1e-9 => Some(lo),
                     (_, Some(hi)) if v > hi + 1e-9 => Some(hi),
@@ -108,8 +116,8 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
                 continue;
             }
             was_past[i] = false;
-            match mode {
-                Some(NcMode::Work { offset }) => {
+            match from {
+                Some(JointFrom::Offset(offset)) => {
                     // The joint is the offset plus the reach along the axis's own sign.
                     let sign = a.direction.iter().copied().find(|d| d.abs() > 0.5).unwrap_or(1.0).signum();
                     let w = v * sign;
@@ -148,7 +156,16 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
             (Some(x), Some(y)) => (-y, -x),
             _ => (f64::NEG_INFINITY, f64::INFINITY),
         };
-        out.windows.push(OffsetWindow { offset, axis: a.address, lowest: tmin - lo.0, highest: tmax - hi.0, low_line: lo.1, high_line: hi.1 });
+        // Shrunk by the chord tolerance, so a sampled arc's far side never makes it generous.
+        let tol = options.chord_tol;
+        out.windows.push(OffsetWindow {
+            offset,
+            axis: a.address,
+            lowest: tmin - lo.0 + tol,
+            highest: tmax - hi.0 - tol,
+            low_line: lo.1,
+            high_line: hi.1,
+        });
     }
     Ok(out)
 }
@@ -245,6 +262,10 @@ mod tests {
         fit(&NcReadBack { motions, findings: Vec::new() }, m, &options, &|| false).unwrap()
     }
 
+    fn near(w: &OffsetWindow, lowest: f64, highest: f64) -> bool {
+        (w.lowest - lowest).abs() < 1e-9 && (w.highest - highest).abs() < 1e-9
+    }
+
     fn window(f: &PostedFit, o: WorkOffset, axis: char) -> &OffsetWindow {
         f.windows.iter().find(|w| w.offset == o && w.axis == axis).unwrap()
     }
@@ -253,17 +274,18 @@ mod tests {
     fn each_offset_gets_the_window_it_must_be_probed_in_from_the_farthest_moves() {
         // G54: X from −50 to +100, Y 0 to 20, Z −10 to 50 with a 100 mm tool. X travels −762..0, so
         // G54 X fits from −762 + 50 = −712 up to 0 − 100 = −100. Z reaches 90..150: −598..−150.
+        // Each end comes in by the 0.01 mm chord tolerance.
         let f = run(
             &machine(false),
             vec![mv(1, work(G54), -50.0, 0.0, 50.0, None), mv(2, work(G54), 100.0, 20.0, -10.0, None), mv(3, work(G55), 0.0, 0.0, 0.0, None)],
         );
         let x = window(&f, G54, 'X');
-        assert_eq!((x.lowest, x.highest, x.low_line, x.high_line), (-712.0, -100.0, 1, 2));
+        assert!(near(x, -711.99, -100.01) && (x.low_line, x.high_line) == (1, 2), "{x:?}");
         assert!(x.fits());
         let z = window(&f, G54, 'Z');
-        assert_eq!((z.lowest, z.highest, z.low_line, z.high_line), (-598.0, -150.0, 2, 1));
+        assert!(near(z, -597.99, -150.01) && (z.low_line, z.high_line) == (2, 1), "{z:?}");
         // G55's one move, at its own zero: X anywhere in the travel.
-        assert_eq!((window(&f, G55, 'X').lowest, window(&f, G55, 'X').highest), (-762.0, 0.0));
+        assert!(near(window(&f, G55, 'X'), -761.99, -0.01));
         assert_eq!(f.windows.len(), 6);
         assert!(f.past.is_empty() && f.not_checked.is_empty());
     }
@@ -273,7 +295,7 @@ mod tests {
         // 800 mm of X on a 762 mm axis.
         let f = run(&machine(false), vec![mv(1, work(G54), -400.0, 0.0, 0.0, None), mv(2, work(G54), 400.0, 0.0, 0.0, None)]);
         let x = window(&f, G54, 'X');
-        assert!(!x.fits() && (x.lowest - x.highest - 38.0).abs() < 1e-9, "{x:?}");
+        assert!(!x.fits() && (x.lowest - x.highest - 38.02).abs() < 1e-9, "{x:?}");
     }
 
     #[test]
@@ -321,5 +343,56 @@ mod tests {
         assert!(f.not_checked[0].why.contains("G254 or G234"));
         // G54's window comes from line 1 alone.
         assert_eq!(window(&f, G54, 'X').high_line, 1);
+    }
+
+    fn g53_z0(line: usize) -> NcMotion {
+        let mut up = mv(line, NcMode::Machine, 0.0, 0.0, 0.0, None);
+        up.kind = NcMotionKind::Rapid;
+        up.target = NcAxes { z: Some(0.0), ..NcAxes::default() };
+        up
+    }
+
+    /// A work move that writes X and Y but not Z (as the reader leaves Z after G53, G28 or a
+    /// tool change, until a Z word).
+    fn xy(line: usize, x: f64, y: f64) -> NcMotion {
+        let mut m = mv(line, work(G54), x, y, 0.0, None);
+        m.target.z = None;
+        m
+    }
+
+    #[test]
+    fn g53_z0_checks_z_alone_and_leaves_x_and_y_to_the_window() {
+        // X+100 in G54 (reach 100, past X's top of 0 if it were a machine value), then G53 Z0.
+        let f = run(&machine(false), vec![mv(1, work(G54), 100.0, 0.0, 10.0, None), g53_z0(2)]);
+        assert!(f.past.is_empty(), "{:?}", f.past);
+        assert_eq!(window(&f, G54, 'X').high_line, 1);
+        // A G28 home of Z alone is the same.
+        let mut home = g53_z0(2);
+        home.kind = NcMotionKind::Home { axes: vec!['Z'] };
+        let f = run(&machine(false), vec![mv(1, work(G54), 100.0, 0.0, 10.0, None), home]);
+        assert!(f.past.is_empty(), "{:?}", f.past);
+    }
+
+    #[test]
+    fn z_at_home_after_g53_or_a_tool_change_is_not_counted_as_offset_reach() {
+        // G54 Z50 with a 100 mm tool reaches 150 on Z; then Z goes home (machine 0) and the
+        // program moves in X and Y with no Z word. Z's window stays from line 1 alone: up to
+        // 0 − 150, never narrowed by the home Z of 0 counted as reach.
+        let want = |f: &PostedFit| {
+            let z = window(f, G54, 'Z');
+            assert!(near(z, -508.0 - 150.0 + 0.01, -150.01) && (z.low_line, z.high_line) == (1, 1), "{z:?}");
+        };
+        want(&run(&machine(false), vec![mv(1, work(G54), 0.0, 0.0, 50.0, None), g53_z0(2), xy(3, 10.0, 10.0), xy(4, 20.0, 10.0)]));
+        let mut change = g53_z0(2);
+        change.kind = NcMotionKind::ToolChange { tool: 2, by_hand: false };
+        change.mode = work(G54);
+        change.target = NcAxes { x: Some(0.0), y: Some(0.0), z: None, ..NcAxes::default() };
+        want(&run(&machine(false), vec![mv(1, work(G54), 0.0, 0.0, 50.0, None), change, xy(3, 10.0, 10.0)]));
+        // And a Z word sets it back to offset reach: Z−10 widens the low end.
+        let f = run(
+            &machine(false),
+            vec![mv(1, work(G54), 0.0, 0.0, 50.0, None), g53_z0(2), xy(3, 10.0, 10.0), mv(4, work(G54), 10.0, 10.0, -10.0, None)],
+        );
+        assert_eq!(window(&f, G54, 'Z').low_line, 4);
     }
 }

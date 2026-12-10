@@ -12,10 +12,10 @@ pub mod pair;
 pub mod replay;
 pub mod scene;
 
-pub use fit::{OffsetWindow, PastTravel, PostedFit, fit};
+pub use fit::{OffsetWindow, PastTravel, PostedFit, WINDOWS_ASSUME, fit};
 pub use pair::{
     ChainAxis, Convex, Gap, PairError, Placed, SweepOutcome, bounding_sphere, certify_sweep, chain_displacement, cutter_convexes, gap, gap_between,
     step_is_clear,
 };
-pub use replay::{NotChecked, Replay, ReplayOptions, replay};
+pub use replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
 pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, check_path};
