@@ -501,7 +501,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             Some(Form::Operation(f)) => f.editing.clone(),
             _ => None,
         };
-        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::out_of_date_operations(&app.session)
+        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session)
             .into_iter()
             .filter(|o| open.as_deref() != Some(o.as_str()))
             .collect();
