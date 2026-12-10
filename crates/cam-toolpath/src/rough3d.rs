@@ -725,7 +725,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             let key = [z, slack, at_lo[0], at_lo[1], at_hi[0], at_hi[1]].map(f64::to_bits);
             let level = match outlines.get(key) {
                 Some(level) => level,
-                None => outlines.keep(key, waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
+                None => outlines.keep(key, waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
             };
             if k == 0
                 && let Some(&p) = level.unsettled.first()

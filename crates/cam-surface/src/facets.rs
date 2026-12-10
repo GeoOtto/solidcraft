@@ -275,6 +275,13 @@ impl Facets {
         Ok(Facets { tris, bound, origin, cell, nx, ny, starts, items, top, block_top, bounds })
     }
 
+    /// The cells of a level's grid (`n × m` of side `cell` from `origin`, cell `(i, j)` at
+    /// `i * m + j`) where `stack` may stand with its tip at `z` anywhere in the cell: see
+    /// [`crate::cells`]. `None` when the grid is too large for it.
+    pub fn level_cells(&self, stack: &Stack, z: f64, origin: [f64; 2], cell: f64, n: usize, m: usize) -> Option<Vec<bool>> {
+        crate::cells::allowed(self.tris.iter().map(|t| (&t.p, t.zmax, t.group)), self.bound, stack, z, origin, cell, n, m)
+    }
+
     /// How far the facets may stand from the true faces (mm).
     pub fn bound(&self) -> f64 {
         self.bound
@@ -512,6 +519,13 @@ impl crate::search::Surface for Mixed {
             (None, Some(_)) => b,
             _ => a,
         })
+    }
+    fn level_cells(&self, stack: &Stack, z: f64, origin: [f64; 2], cell: f64, n: usize, m: usize) -> Option<Vec<bool>> {
+        // Only when every face is a facet: an exact face beside them is asked place by place.
+        if self.rest.bounds().is_some() {
+            return None;
+        }
+        self.facets.level_cells(stack, z, origin, cell, n, m)
     }
     fn bounds(&self) -> Option<Box3> {
         match (self.facets.bounds(), self.rest.bounds()) {

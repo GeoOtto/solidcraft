@@ -527,6 +527,12 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn bounds(&self) -> Option<Box3>;
     /// See [`drop_touching`].
     fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError>;
+    /// The cells of a level's grid where `stack` may stand at `z` anywhere in the cell, all at
+    /// once, for a surface that can say so without being asked place by place
+    /// ([`crate::facets::Facets::level_cells`]). `None`: ask place by place.
+    fn level_cells(&self, _stack: &Stack, _z: f64, _origin: [f64; 2], _cell: f64, _n: usize, _m: usize) -> Option<Vec<bool>> {
+        None
+    }
 }
 
 impl Surface for Part3d {
@@ -548,6 +554,9 @@ impl Surface for Part3d {
 }
 
 impl Surface for crate::facets::Facets {
+    fn level_cells(&self, stack: &Stack, z: f64, origin: [f64; 2], cell: f64, n: usize, m: usize) -> Option<Vec<bool>> {
+        crate::facets::Facets::level_cells(self, stack, z, origin, cell, n, m)
+    }
     fn drop(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
         stop.check()?;
         self.drop_at(stack, x, y)

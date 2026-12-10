@@ -75,6 +75,39 @@ pub fn level(
     tolerance: f64,
     stop: Stop,
 ) -> Result<Level, SurfaceError> {
+    level_with(part, stack, z, min, max, cell, tolerance, stop, false)
+}
+
+/// [`level`] for roughing: where the surface can say every cell at once
+/// ([`Surface::level_cells`]) that is taken, which is much quicker and only ever allows less (by
+/// up to about a cell and a half more than the place-by-place way). Finishing outlines that are
+/// refined afterwards keep to [`level`].
+#[allow(clippy::too_many_arguments)]
+pub fn level_quick(
+    part: &dyn Surface,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Level, SurfaceError> {
+    level_with(part, stack, z, min, max, cell, tolerance, stop, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn level_with(
+    part: &dyn Surface,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    stop: Stop,
+    quick: bool,
+) -> Result<Level, SurfaceError> {
     for (name, v) in [("height", z), ("cell size", cell), ("tolerance", tolerance)] {
         if !v.is_finite() {
             return Err(SurfaceError::Parameter { name, value: v });
@@ -96,6 +129,32 @@ pub fn level(
     }
     let mut grid = Grid { origin: min, cell, n, m, allowed: vec![false; n * m] };
     let mut out = Level::default();
+    // A surface that can say every cell at once is asked first.
+    let way = std::env::var("MILLMOLD_LEVEL_WAY").ok();
+    if quick
+        && way.as_deref() != Some("tree")
+        && let Some(cells) = part.level_cells(stack, z, min, cell, n, m)
+    {
+        stop.check()?;
+        if way.as_deref() == Some("both") {
+            let t0 = std::time::Instant::now();
+            // Prototype only: the tree's answer beside the cells'.
+            let tree = level_by_tree(part, stack, z, min, cell, n, m, tolerance, stop)?;
+            let (mut only_cells, mut only_tree, mut both) = (0usize, 0usize, 0usize);
+            for (a, b) in cells.iter().zip(tree.iter()) {
+                match (a, b) {
+                    (true, true) => both += 1,
+                    (true, false) => only_cells += 1,
+                    (false, true) => only_tree += 1,
+                    _ => {}
+                }
+            }
+            eprintln!("LEVELCMP z {z:.3} cells {n}x{m}: both {both} only-cells {only_cells} only-tree {only_tree} tree {:.3}s", t0.elapsed().as_secs_f64());
+        }
+        grid.allowed = cells;
+        out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
+        return Ok(out);
+    }
     // Quadtree over a power-of-two block of cells. The top of the tree is walked here; each block
     // of `SPREAD` cells a side or less is then worked through on its own, on every core at once
     // (a block's answer depends on nothing outside it), and the blocks' answers are put together
@@ -128,6 +187,25 @@ pub fn level(
     }
     out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
     Ok(out)
+}
+
+/// The quadtree's allowed cells alone (for comparing the two ways).
+#[allow(clippy::too_many_arguments)]
+fn level_by_tree(part: &dyn Surface, stack: &Stack, z: f64, min: [f64; 2], cell: f64, n: usize, m: usize, tolerance: f64, stop: Stop) -> Result<Vec<bool>, SurfaceError> {
+    let side = n.max(m).next_power_of_two();
+    let mut w = Walk::default();
+    walk(part, stack, z, min, cell, n, m, tolerance, (0, 0, side), 0, &mut w, None, stop)?;
+    let mut allowed = vec![false; n * m];
+    for (i, j, s) in w.allowed {
+        for a in i..(i + s).min(n) {
+            for b in j..(j + s).min(m) {
+                if let Some(c) = allowed.get_mut(a * m + b) {
+                    *c = true;
+                }
+            }
+        }
+    }
+    Ok(allowed)
 }
 
 /// How many blocks a side the top of a level's quadtree is cut into for the cores (so up to its
