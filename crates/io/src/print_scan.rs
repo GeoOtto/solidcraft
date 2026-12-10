@@ -38,10 +38,17 @@ pub struct ScanSpan {
     /// The text's box in the picture's pixels, x right and y down from its top-left corner:
     /// `[[x0, y0], [x1, y1]]`.
     pub box_px: [[f64; 2]; 2],
-    /// Which way the text reads, degrees counter-clockwise as the picture is viewed: 0, 90, 180
-    /// or 270.
+    /// Which way the text reads, degrees counter-clockwise as the picture is viewed (not as the
+    /// sheet is): 0, 90, 180 or 270. On a picture stored on its side, upright text reading top to
+    /// bottom in the pixels is 270.
     #[serde(default)]
     pub turned: i32,
+    /// The callout this span belongs to, numbered by whoever reads the picture: spans with one
+    /// number are read as one callout, and never joined with spans of another number or none.
+    /// Give each callout its own number, a handwritten note too, so a note written beside a
+    /// printed size stays its own row. Left out, spans join by nearness as on a text layer.
+    #[serde(default)]
+    pub callout: Option<u32>,
 }
 
 fn first() -> u32 {
@@ -124,7 +131,9 @@ fn place(pic: &PagePicture, s: &ScanSpan) -> std::result::Result<TextSpan, Strin
     if !(unit > 0.0 && size > 0.0) {
         return Err("the picture's placement squashes it flat".to_owned());
     }
-    baseline_span(&s.text, start, end, [dir_mm[0] / unit, dir_mm[1] / unit], size).ok_or_else(|| "its text is empty".to_owned())
+    let mut span = baseline_span(&s.text, start, end, [dir_mm[0] / unit, dir_mm[1] / unit], size).ok_or_else(|| "its text is empty".to_owned())?;
+    span.group = s.callout;
+    Ok(span)
 }
 
 #[cfg(test)]
