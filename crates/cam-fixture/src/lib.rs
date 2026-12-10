@@ -12,6 +12,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod edit;
 pub mod place;
 
 use serde_json::{Map, Value};
@@ -241,6 +242,11 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
     }
     if def.model.sha256.len() != 64 || !def.model.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err("the model's sha256 must be 64 lower-case hex digits".into());
+    }
+    if let Some(link) = &def.proshop
+        && !edit::proshop_link_is_valid(link)
+    {
+        return Err(format!("the ProShop link must start with https:// and be at most {} characters, with no spaces", edit::MAX_LINK_CHARS));
     }
     items("parts", def.parts.len())?;
     items("jaw sets", def.jaw_sets.len())?;

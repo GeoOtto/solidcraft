@@ -663,6 +663,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        proshop: None,
         datums: vec![],
     };
     let config = FixtureConfig {

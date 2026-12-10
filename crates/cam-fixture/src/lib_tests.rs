@@ -5,6 +5,7 @@ use solidcraft_cam_model::{FixturePart, ModelRef, Seat, Slide};
 
 pub(crate) fn plate() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "plate".into(),
         name: "Plate".into(),
         kind: FixtureKind::Plate,
@@ -25,6 +26,7 @@ pub(crate) fn plate() -> FixtureDef {
 
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "Vise".into(),
         kind: FixtureKind::Vise,
