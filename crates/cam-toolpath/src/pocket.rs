@@ -11,6 +11,7 @@ use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
+use crate::link;
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
@@ -21,7 +22,9 @@ use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_
 /// down the ramp when `passes.ramp_angle` is set, the first one and any after a retract alike;
 /// without a ramp angle it plunges. Links between rings stay down when the straight link stays
 /// inside the tool-centre region; such a link cuts up to one stepover of uncut material at full
-/// depth (2D adaptive is the strategy that keeps the engagement constant).
+/// depth (2D adaptive is the strategy that keeps the engagement constant). When it does not,
+/// the link is routed through the rings already cut, or through the level above, and stays down
+/// when that is no slower than a lift ([`crate::link`]).
 pub fn pocket<K: Regions>(
     kernel: &K,
     regions: &[Region2],
@@ -50,7 +53,7 @@ pub fn pocket<K: Regions>(
         };
         path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
         for part in &order {
-            for (n, lp) in part.iter().enumerate() {
+            for (n, (ring, lp)) in part.iter().enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                 let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
@@ -58,13 +61,29 @@ pub fn pocket<K: Regions>(
                 let Some(p) = segs.first().map(|s| s.start()) else { continue };
                 let at = path.pos().map(|q| q[2]);
                 // At this level already (a ring after the first of a part): stay down if the
-                // link stays inside the tool-centre region.
+                // link stays inside the region this ring bounds. Inside it, everything but the
+                // one stepover band next to this ring is cut, so the link never buries the tool
+                // deeper than one stepover; the whole tool-centre region would let a link slot
+                // through rings not cut yet (Bench Ben on #145).
+                let bounded = plan.rings.get(*ring).map(|r| r.1.as_slice()).unwrap_or(&[]);
                 if n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
-                    && link_inside(kernel, &allowed, h, p)?
+                    && link_inside(kernel, bounded, h, p)?
                 {
                     path.line(v3(p, z), feeds.cutting);
+                    path.segs_at(&segs, z);
+                    continue;
+                }
+                // Or routed through the rings inside this one, all cut by now (innermost first),
+                // its first and last legs inside the region this ring bounds (so across the one
+                // stepover band only), when that beats a lift. Only at a stepover within the tool
+                // radius, where the swept rings' region grown by the radius is surely cut.
+                if n > 0
+                    && plan.stepover_used <= cutter.radius
+                    && let Some((_, swept)) = plan.rings.get(ring + 1)
+                    && stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds)?
+                {
                     path.segs_at(&segs, z);
                     continue;
                 }
@@ -76,7 +95,9 @@ pub fn pocket<K: Regions>(
                 };
                 if linked {
                     path.line(v3(p, z_above), feeds.cutting);
-                } else {
+                } else if !(plan.stepover_used <= cutter.radius && stay_down(kernel, &mut path, &allowed, None, p, z_above, passes, feeds)?) {
+                    // The level above is all cut (at a stepover within the tool radius), so a
+                    // route anywhere in the tool-centre region keeps the tool in cut material.
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                 }
                 match passes.ramp_angle {
@@ -175,16 +196,17 @@ pub fn leftover<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)], r: f64, s
     Ok(left.iter().map(|r| r.area()).sum())
 }
 
-/// The loops to cut, part by part: each part of the wall ring's region with every ring inside
-/// it, innermost ring first; in a ring, each region's outer loop then its holes.
-fn cutting_order<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)]) -> Result<Vec<Vec<Loop2>>, ToolpathError> {
+/// The loops to cut, part by part, each with its ring's index: each part of the wall ring's
+/// region with every ring inside it, innermost ring first; in a ring, each region's outer loop
+/// then its holes.
+fn cutting_order<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)]) -> Result<Vec<Vec<(usize, Loop2)>>, ToolpathError> {
     let Some((_, parts)) = rings.first() else { return Ok(Vec::new()) };
-    let mut order: Vec<Vec<Loop2>> = vec![Vec::new(); parts.len()];
+    let mut order: Vec<Vec<(usize, Loop2)>> = vec![Vec::new(); parts.len()];
     for (k, (_, regions)) in rings.iter().enumerate().rev() {
         for (j, region) in regions.iter().enumerate() {
             let part = if k == 0 { j } else { part_of(kernel, parts, region)? };
             if let Some(list) = order.get_mut(part) {
-                list.extend(region.loops().cloned());
+                list.extend(region.loops().cloned().map(|lp| (k, lp)));
             }
         }
     }
@@ -200,6 +222,33 @@ fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Resul
         }
     }
     Ok(0)
+}
+
+/// Feeds from the tool's point to `to` at height `z` along a route inside `swept` (tool centres
+/// already swept at `z`; the first and last legs inside `ends` when given), when the tool is down at
+/// `z` and the route is no longer than a lift's plunge-feed descent is slow
+/// ([`link::stay_down_budget`]). Whether it did.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stay_down<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    swept: &[Region2],
+    ends: Option<&[Region2]>,
+    to: Vec2,
+    z: f64,
+    passes: &Passes,
+    feeds: &Feeds,
+) -> Result<bool, ToolpathError> {
+    let Some(at) = path.pos() else { return Ok(false) };
+    if (at[2] - z).abs() > TOL {
+        return Ok(false);
+    }
+    let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
+    let Some(points) = link::route(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget)? else { return Ok(false) };
+    for q in points {
+        path.line(v3(q, z), feeds.cutting);
+    }
+    Ok(true)
 }
 
 /// Whether the straight move `a`-`b` stays inside the tool-centre region `allowed` (so the tool
