@@ -1317,6 +1317,7 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
 
+mod haas_read;
 mod mazak;
 
 /// [`TestTable`] with C kept on the turn nearest the previous angle, as the shop's kinematics

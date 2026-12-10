@@ -79,6 +79,7 @@ mod hole_stacks;
 mod holes;
 mod join_pieces;
 mod loft_handles;
+mod print_match;
 mod tab_slot;
 mod thread_engagement;
 pub(crate) use bom::SAME_AS_COMPONENT;
@@ -837,6 +838,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(hole_stacks::COMMANDS.iter());
     v.extend(loft_handles::COMMANDS.iter());
     v.extend(holes::COMMANDS.iter());
+    v.extend(print_match::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
     v.extend(socket_reach::COMMANDS.iter());

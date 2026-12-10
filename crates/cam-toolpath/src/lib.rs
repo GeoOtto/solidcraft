@@ -293,6 +293,13 @@ pub fn generate_with<K: Regions>(
             let at = moves.iter().find(|m| m.kind != solidcraft_cam_model::MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
             findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
         }
+        // The setup's fixtures given for the keep-out are not among a probe's obstacles yet
+        // either: each is named as not checked by this strategy, so Post warns about it.
+        if let Some(fx) = fixtures {
+            let at = moves.iter().find(|m| m.kind != MoveKind::Rapid).or(moves.first()).map_or([0.0, 0.0, clearance], |m| m.to);
+            findings.extend(fixtures::unchecked_findings(fx, at));
+            findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
+        }
         return Ok(Toolpath {
             operation: op.id.clone(),
             tool: tool.id.clone(),
@@ -336,6 +343,8 @@ pub fn generate_with<K: Regions>(
             | Strategy::Adaptive2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
+            | Strategy::Bore { .. }
+            | Strategy::Trace { .. }
     );
     let moves = match strategy {
         Strategy::Face { passes } => {
@@ -704,13 +713,38 @@ pub fn generate_with<K: Regions>(
                 climb,
                 ae_limit: preset_stepover(op, tool),
             };
-            let (moves, found) = bore::bore(&geometry.bores, &spec, passes, tool, &feeds, stop)?;
-            findings = found;
-            moves
+            // Among fixtures: the heights raised over them, and each hole cut only when every
+            // tool centre of its own moves stays out of the keep-out at its deepest point, as
+            // drilled and thread-milled holes are ([`holes_clear_of`]).
+            let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
+            let passes = lifted.as_ref().unwrap_or(passes);
+            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
+            let kept = match fixtures {
+                Some(fx) => {
+                    let keep = fixtures::KeepOut::new(fx, tool, passes);
+                    holes_clear_of(kernel, &geometry.bores, |h| h.at, |one| cut(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                }
+                None => geometry.bores.clone(),
+            };
+            // Every hole skipped for a fixture: the operation is still made, with no moves.
+            if kept.is_empty() && !geometry.bores.is_empty() {
+                Vec::new()
+            } else {
+                let (moves, found) = cut(&kept)?;
+                findings.extend(found);
+                moves
+            }
         }
         Strategy::Trace { passes, axial_offset, chamfer, .. } => {
             let spec = trace::TraceSpec { axial_offset: *axial_offset, chamfer: chamfer.map(|c| (c.width, c.tip_offset)) };
-            let (moves, found) = trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?;
+            let (moves, found) = match fixtures {
+                Some(fx) => {
+                    let lifted = fixtures::KeepOut::lift(fx, passes);
+                    let keep = fixtures::KeepOut::new(fx, tool, &lifted);
+                    trace::trace_around(kernel, &geometry.paths, &spec, &lifted, tool, &keep, &feeds, stop)?
+                }
+                None => trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?,
+            };
             findings = found;
             moves
         }
@@ -949,6 +983,8 @@ fn strategy_words(s: &Strategy) -> &'static str {
         Strategy::Engrave(_) => "engrave",
         Strategy::Bore { .. } => "bore",
         Strategy::Trace { .. } => "trace",
+        Strategy::Probe(_) => "probe",
+        Strategy::Scribe { .. } => "scribe",
         _ => "3D",
     }
 }
