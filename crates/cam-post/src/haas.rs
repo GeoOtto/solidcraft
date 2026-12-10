@@ -1867,14 +1867,12 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     })
 }
 
+/// Why an angle probe (P9843, manual p. 9-38) is left out: its macro call and what the post does
+/// with the measured angle come in angle plan steps 4 to 6.
+pub(crate) const ANGLE_NOT_CITED: &str = "the angle probe cycle (P9843) is not posted yet, so nothing on this part is turned by a measured angle";
+
 /// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1-S6 for G54-G59,
 /// S154.01-S154.99 for G154 P1-P99.
-/// Why an angle probe (P9843) is left out: the Renishaw manual's page for it (H-2000-6222,
-/// p. 9-38) is not cited yet, so its words, the angle's sign and its variable are unknown
-/// (angle plan, step 4).
-pub(crate) const ANGLE_NOT_CITED: &str =
-    "the angle probe cycle (P9843) is not posted yet: its Renishaw manual page is not cited, so nothing on this part is turned by a measured angle";
-
 fn probe_offset_word(offset: &[String]) -> Result<String, String> {
     match offset {
         [g] => g
