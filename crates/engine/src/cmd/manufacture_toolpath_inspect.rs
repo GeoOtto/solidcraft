@@ -115,6 +115,13 @@ impl Obstacle for Stoppable<'_> {
         }
         self.inner.box_bounds(min, max)
     }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        if let Err(e) = self.go() {
+            return Some(Err(e));
+        }
+        self.inner.misses_cylinder(base, axis, h0, h1, radius)
+    }
 }
 
 fn clearance_of(

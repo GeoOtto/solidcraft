@@ -575,6 +575,14 @@ const WHOLE_POSE_POINTS: usize = 256;
 /// The shortest run of heights [`PartPlan::cleared_whole`] splits down to, mm.
 const WHOLE_POSE_STEP: f64 = 0.02;
 
+/// The shrinks (up from the tip, in from the side, as shares of the tolerance, each pair within
+/// it: 0.4² + 0.9² < 1) [`PartPlan::cleared_whole`] tries cylinders with, in order.
+const WHOLE_POSE_SHRINKS: [(f64, f64); 2] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2)];
+
+/// How many times [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did
+/// not clear (up to 16 bands) before it asks points up the axis instead.
+const WHOLE_POSE_BANDS: u32 = 4;
+
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
@@ -1029,6 +1037,27 @@ impl PartPlan {
         if !(h1 > h0) {
             return false;
         }
+        // A solid that can say a cylinder misses it clears the flutes in a few bands, each as
+        // wide as their reach at its top: a tool standing on a floor beside a wall, which no ball
+        // about its axis can clear (the floor is under its tip, the wall at its side). The
+        // argument above holds for any shrink of `up` from the tip and `inward` from the side
+        // with up² + inward² ≤ tolerance²: first the one that leaves most room at the side (a
+        // finishing pass whose arcs are walked as chords cuts their sag into a wall at no stock
+        // to leave), then the even one (a tip a little below a floor).
+        for (up, inward) in WHOLE_POSE_SHRINKS {
+            let (up, inward) = (up * self.tol, inward * self.tol);
+            let reach = |hi: f64| self.cutter.flute_radius_at((hi + g).clamp(0.0, length)) + radial.max(0.0) - inward;
+            let (h0, h1) = (up - axial.abs(), length + g);
+            if !(h1 > h0) {
+                continue;
+            }
+            match self.cylinders_miss(obstacle, frame, h0, h1, &reach, cells) {
+                Some(true) => return true,
+                Some(false) => {}
+                // The solid cannot say: ask points up the axis.
+                None => break,
+            }
+        }
         // Up the axis: each point's ball covers the heights within `c` of it; the next point is
         // placed as far up as the last one covered, closer when it leaves a gap.
         let (mut low, mut step) = (h0, (h1 - h0) / 2.0);
@@ -1056,6 +1085,27 @@ impl PartPlan {
             step = c;
         }
         true
+    }
+
+    /// Whether `obstacle` misses the cylinders about the axis at `frame` that cover heights
+    /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, up to
+    /// [`WHOLE_POSE_BANDS`] times. `None` when the solid cannot say. Each band asked is counted
+    /// in `cells`.
+    fn cylinders_miss(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> Option<bool> {
+        let mut bands = vec![(h0, h1, 0u32)];
+        while let Some((a, b, depth)) = bands.pop() {
+            *cells += 1;
+            match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, reach(b).max(0.0))? {
+                Ok(true) => {}
+                Ok(false) if depth < WHOLE_POSE_BANDS => {
+                    let m = (a + b) / 2.0;
+                    bands.push((a, m, depth + 1));
+                    bands.push((m, b, depth + 1));
+                }
+                _ => return Some(false),
+            }
+        }
+        Some(true)
     }
 
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
