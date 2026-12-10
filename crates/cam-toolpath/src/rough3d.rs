@@ -582,6 +582,18 @@ impl Outlines {
     }
 }
 
+/// What [`Job::air`] needs that does not change with the outline tried ([`Job::beside`]).
+struct Beside {
+    /// What the tool must stay out of on its way down: each part of it grown by its own radius.
+    cover: Vec<Region2>,
+    /// The fixtures alone: the tool may cut in beside the stock but never into them.
+    fixture_cover: Vec<Region2>,
+    /// The level's bounds grown by the reach.
+    near: Vec<Region2>,
+    /// Whether fixtures were there to check.
+    checked: bool,
+}
+
 /// The area of `regions` (mm2).
 fn area_of(regions: &[Region2]) -> f64 {
     use solidcraft_math::Region2Geom;
@@ -700,7 +712,10 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let rest = to_clear(kernel, boundary, &section, reach)?;
                 // What the whole radius would have reached, for the note below.
                 if reach < cutter.radius {
-                    skinned = Some((wall, crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| kernel.region_boolean(boundary, &g, BoolOp::Intersect, BOOLEAN_TOLERANCE).ok())));
+                    skinned = Some((
+                        wall,
+                        crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| crate::remaining::meet(kernel, boundary, &g).ok()),
+                    ));
                 }
                 if rest.is_empty() {
                     out.done = true;
@@ -733,6 +748,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         };
         let mut left_at = None;
         let mut unsafe_at = None;
+        // The same for every outline tried: worked out once, when first wanted.
+        let mut beside: Option<Option<Beside>> = None;
         for (k, &slack) in slacks.iter().enumerate() {
             let grown = stack.widened(margin + slack);
             // The outline depends only on the height, the slack and the area looked at, not on
@@ -755,12 +772,12 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
-            let Ok(area) = kernel.region_boolean(&here, bounds, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
+            let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
             // Said once (the levels' notes are joined) where the shortened reach left out a place
             // the whole radius would have had the tool cut: a place of the whole reach's area
             // farther than the skin from what is cleared here.
             if let Some((wall, whole)) = skinned.take() {
-                let left_out = match whole.map(|w| kernel.region_boolean(&here, &w, BoolOp::Intersect, BOOLEAN_TOLERANCE)) {
+                let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
                     Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE).map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, BOOLEAN_TOLERANCE)) {
                         Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
@@ -796,8 +813,12 @@ impl<K: Regions + Sync> Job<'_, K> {
                     // A refused boolean: the coarser outline.
                     Err(_) => continue,
                 },
-                (None, Some(o)) => match self.air(o, &area, bounds, &here, z, retract, reach, &mut out.findings) {
-                    Ok(Some((joined, air))) => (joined, Some(air), material.clone()),
+                (None, Some(o)) => match beside
+                    .get_or_insert_with(|| self.beside(o, bounds, z, retract, reach).ok().flatten())
+                    .as_ref()
+                    .map(|b| self.air(o, b, &area, &here, z, &mut out.findings))
+                {
+                    Some(Ok(Some((joined, air)))) => (joined, Some(air), material.clone()),
                     _ => (area, None, material.clone()),
                 },
                 (None, None) => (area, None, material.clone()),
@@ -1076,14 +1097,65 @@ impl<K: Regions + Sync> Job<'_, K> {
     fn air(
         &self,
         o: Outside<'_>,
+        beside: &Beside,
         area: &[Region2],
-        bounds: &[Region2],
         here: &[Region2],
         z: f64,
-        retract: f64,
-        reach: f64,
         findings: &mut Vec<Finding>,
     ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
+        let kernel = self.kernel;
+        let Beside { cover, fixture_cover, near, checked } = beside;
+        let checked = *checked;
+        // The air within reach of the boundary, clear of the part at this height.
+        let near = crate::remaining::meet(kernel, near, here)?;
+        let air = if cover.is_empty() { near.clone() } else { crate::remaining::combine(kernel, &near, cover, BoolOp::Cut)? };
+        if air.is_empty() {
+            return Ok(None);
+        }
+        // The tool cuts in from the air through the band between it and the area (the stock's
+        // edge, where the tool centre stands outside the boundary but the tool is in the stock),
+        // so the whole reach joins the area, less any fixture. Rest roughing keeps to the air
+        // that meets its area: the band was cut by the earlier roughing, and the conservative
+        // stock's skin there (a superset) would only be cut over again.
+        let open = if self.remaining.is_some() {
+            air.clone()
+        } else if fixture_cover.is_empty() {
+            near
+        } else {
+            crate::remaining::combine(kernel, &near, fixture_cover, BoolOp::Cut)?
+        };
+        let joined = crate::remaining::combine(kernel, area, &open, BoolOp::Union)?;
+        // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
+        let mut kept = Vec::new();
+        for piece in joined {
+            let shared = crate::remaining::meet(kernel, std::slice::from_ref(&piece), area)?;
+            if !shared.is_empty() {
+                kept.push(piece);
+            }
+        }
+        let air = crate::remaining::meet(kernel, &air, &kept)?;
+        if air.is_empty() || kept.is_empty() {
+            return Ok(None);
+        }
+        if let Some(f) = o.fixtures {
+            findings.extend(crate::fixtures::unchecked_findings(f, [0.0, 0.0, z]));
+        }
+        if !checked && let Some(p) = air.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()) {
+            findings.push(Finding {
+                at: [p.x, p.y, z],
+                kind: FindingKind::FixtureUnchecked {
+                    fixture: NO_WORKHOLDING.to_string(),
+                    reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
+                },
+            });
+        }
+        Ok(Some((kept, air)))
+    }
+
+    /// What [`Job::air`] works from that is the same for every outline tried at a level: what the
+    /// tool must stay out of on its way down beside the stock, the fixtures alone, and the reach
+    /// round the level's bounds. `None`: the stock has no top (no air beside this level).
+    fn beside(&self, o: Outside<'_>, bounds: &[Region2], z: f64, retract: f64, reach: f64) -> Result<Option<Beside>, ToolpathError> {
         let kernel = self.kernel;
         let tol = self.s.tolerance;
         let Some(top) = o.stock.top() else { return Ok(None) };
@@ -1127,55 +1199,6 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
             _ => false,
         };
-        // The air within reach of the boundary, clear of the part at this height.
-        let near = crate::remaining::grown(kernel, bounds, reach)?;
-        let near = kernel.region_boolean(&near, here, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let air = if cover.is_empty() {
-            near.clone()
-        } else {
-            kernel.region_boolean(&near, &cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-        };
-        if air.is_empty() {
-            return Ok(None);
-        }
-        // The tool cuts in from the air through the band between it and the area (the stock's
-        // edge, where the tool centre stands outside the boundary but the tool is in the stock),
-        // so the whole reach joins the area, less any fixture. Rest roughing keeps to the air
-        // that meets its area: the band was cut by the earlier roughing, and the conservative
-        // stock's skin there (a superset) would only be cut over again.
-        let open = if self.remaining.is_some() {
-            air.clone()
-        } else if fixture_cover.is_empty() {
-            near
-        } else {
-            kernel.region_boolean(&near, &fixture_cover, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-        };
-        let joined = kernel.region_boolean(area, &open, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
-        let mut kept = Vec::new();
-        for piece in joined {
-            let shared =
-                kernel.region_boolean(std::slice::from_ref(&piece), area, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-            if !shared.is_empty() {
-                kept.push(piece);
-            }
-        }
-        let air = kernel.region_boolean(&air, &kept, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        if air.is_empty() || kept.is_empty() {
-            return Ok(None);
-        }
-        if let Some(f) = o.fixtures {
-            findings.extend(crate::fixtures::unchecked_findings(f, [0.0, 0.0, z]));
-        }
-        if !checked && let Some(p) = air.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()) {
-            findings.push(Finding {
-                at: [p.x, p.y, z],
-                kind: FindingKind::FixtureUnchecked {
-                    fixture: NO_WORKHOLDING.to_string(),
-                    reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
-                },
-            });
-        }
-        Ok(Some((kept, air)))
+        Ok(Some(Beside { cover, fixture_cover, near: crate::remaining::grown(kernel, bounds, reach)?, checked }))
     }
 }

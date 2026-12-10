@@ -16,6 +16,7 @@
 //! close into loops that nest as regions: never a doubtful region.
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
+use solidcraft_kernel_api::BoolOp;
 use solidcraft_math::prelude::*;
 
 use crate::geom2::seg_meets_seg;
@@ -245,6 +246,158 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
 
 /// The pieces joined end to start into closed loops: each piece's end must be the start of
 /// exactly one other (or its own), else `None`.
+/// A piece of one boundary whose middle is this near (mm) the other regions' boundary is not
+/// surely inside or outside them: [`combine`] gives no answer there.
+const SURELY_APART: f64 = 1e-5;
+
+/// Most pairs of sides [`combine`] takes on.
+const MAX_PAIRS: usize = 25_000_000;
+
+/// `a` and `b` (each: outer loops counter-clockwise, holes clockwise, lines and arcs, none
+/// overlapping another of its own) combined without the kernel: what both hold
+/// ([`BoolOp::Intersect`]), what either holds ([`BoolOp::Union`]) or `a` less `b`
+/// ([`BoolOp::Cut`]). The kernel's planar boolean takes from a few hundredths to a few tenths of
+/// a second on outlines of a hundred sides, and a rest roughing level asks for a dozen.
+///
+/// Every side is cut where it meets a side of the other set; a piece is on the answer's boundary
+/// by where its middle lies (shared: inside the other; either: outside the other; less: `a`'s
+/// outside `b`, and `b`'s inside `a` turned round), and the pieces kept are joined end to start
+/// and nested, as [`grow_any`] does. No piece is refitted.
+///
+/// `None`, and the caller asks the kernel, wherever that is not sure: a piece's middle within a
+/// hair of the other boundary (sides lying along each other), pieces that do not close into
+/// loops that nest, or areas that do not add up: what both hold and what either holds must
+/// together be the two areas, and `a` less `b` with what both hold must be `a`'s. That last
+/// check is made on every answer, so a crossing missed or a piece misplaced is never given.
+pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Region2>> {
+    let mut sides = [0usize; 2];
+    let mut along = 0.0;
+    for (n, rs) in sides.iter_mut().zip([a, b]) {
+        for r in rs {
+            if r.outer.signed_area() <= 0.0 || r.holes.iter().any(|h| h.signed_area() >= 0.0) {
+                return None;
+            }
+            for s in r.loops().flat_map(|l| &l.segs) {
+                if !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. }) {
+                    return None;
+                }
+                *n += 1;
+                along += s.length();
+            }
+        }
+    }
+    if !along.is_finite() || sides[0].saturating_mul(sides[1]) > MAX_PAIRS {
+        return None;
+    }
+    if a.is_empty() || b.is_empty() {
+        return Some(match op {
+            BoolOp::Union if a.is_empty() => b.to_vec(),
+            BoolOp::Union | BoolOp::Cut => a.to_vec(),
+            BoolOp::Intersect => Vec::new(),
+        });
+    }
+    let shared = combined(a, b, BoolOp::Intersect)?;
+    // Joints are within JOINT of each other, so an area is right to about that along the boundary.
+    let slack = 1e-5 * (1.0 + along);
+    let (area_a, area_b) = (area_of(a), area_of(b));
+    match op {
+        BoolOp::Cut => {
+            let less = combined(a, b, BoolOp::Cut)?;
+            ((area_of(&less) + area_of(&shared) - area_a).abs() <= slack).then_some(less)
+        }
+        BoolOp::Union | BoolOp::Intersect => {
+            let either = combined(a, b, BoolOp::Union)?;
+            if (area_of(&shared) + area_of(&either) - area_a - area_b).abs() > slack {
+                return None;
+            }
+            Some(if op == BoolOp::Union { either } else { shared })
+        }
+    }
+}
+
+fn area_of(regions: &[Region2]) -> f64 {
+    regions.iter().map(|r| r.outer.signed_area() + r.holes.iter().map(|h| h.signed_area()).sum::<f64>()).sum()
+}
+
+/// [`combine`] before its areas are checked.
+fn combined(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Region2>> {
+    let mut kept = Vec::new();
+    match op {
+        BoolOp::Intersect => {
+            pieces_by_side(a, b, true, false, &mut kept)?;
+            pieces_by_side(b, a, true, false, &mut kept)?;
+        }
+        BoolOp::Union => {
+            pieces_by_side(a, b, false, false, &mut kept)?;
+            pieces_by_side(b, a, false, false, &mut kept)?;
+        }
+        BoolOp::Cut => {
+            pieces_by_side(a, b, false, false, &mut kept)?;
+            pieces_by_side(b, a, true, true, &mut kept)?;
+        }
+    }
+    if kept.is_empty() {
+        return Some(Vec::new());
+    }
+    regions_of(join(kept)?)
+}
+
+/// The sides of `of` cut where they meet `other`'s, and the pieces whose middle is inside
+/// `other` (`inside`) or outside it kept, turned round when `turned`. `None` where a middle is
+/// within [`SURELY_APART`] of `other`'s boundary.
+fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool, kept: &mut Vec<Seg2>) -> Option<()> {
+    let loops: Vec<(&Loop2, Option<(Vec2, Vec2)>)> = other.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
+    let sides: Vec<(&Seg2, _)> = other.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    for c in of.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs) {
+        let len = c.length();
+        if !(len.is_finite() && len > SHORT) {
+            return None;
+        }
+        let a = c.bounds();
+        let near: Vec<&Seg2> = sides
+            .iter()
+            .filter(|(_, b)| {
+                !(a.min.x > b.max.x + SURELY_APART
+                    || b.min.x > a.max.x + SURELY_APART
+                    || a.min.y > b.max.y + SURELY_APART
+                    || b.min.y > a.max.y + SURELY_APART)
+            })
+            .map(|(s, _)| *s)
+            .collect();
+        let mut cuts = vec![0.0, 1.0];
+        for other in &near {
+            for p in seg_meets_seg(c, other) {
+                let t = c.closest_param(p);
+                if t.is_finite() && t * len > SHORT && (1.0 - t) * len > SHORT {
+                    cuts.push(t);
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        for w in cuts.windows(2) {
+            if (w[1] - w[0]) * len <= SHORT {
+                continue;
+            }
+            let piece = if w[0] == 0.0 && w[1] == 1.0 { *c } else { c.part(w[0], w[1]) };
+            let m = piece.mid();
+            if near.iter().any(|s| s.distance_to(m) < SURELY_APART) {
+                return None;
+            }
+            let around: i64 = loops
+                .iter()
+                .filter(|(_, b)| b.is_some_and(|(lo, hi)| m.x >= lo.x && m.x <= hi.x && m.y >= lo.y && m.y <= hi.y))
+                .map(|(l, _)| crate::grow::winding(l, m))
+                .sum();
+            match around {
+                0 | 1 if (around == 1) == inside => kept.push(if turned { piece.reversed() } else { piece }),
+                0 | 1 => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
 fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
     let cell = 4.0 * JOINT;
     let key = |p: Vec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
@@ -394,6 +547,77 @@ mod tests {
         }
         assert!((area(&quick) - area(&slow)).abs() < 1e-6, "{} against {}", area(&quick), area(&slow));
         quick
+    }
+
+    /// Shared, joined and less, against the kernel's booleans: the same regions on plates,
+    /// discs, rings and stair-stepped outlines that cross each other.
+    #[test]
+    fn regions_combined_without_the_kernel_are_the_regions_its_booleans_give() {
+        let k = Solidcore;
+        let v = Vec2::new;
+        let plate = |x0: f64, y0: f64, x1: f64, y1: f64, holes: Vec<Loop2>| Region2 { outer: rect(x0, y0, x1, y1), holes };
+        let stairs = |x: f64, y: f64, n: usize, step: f64| {
+            let mut pts = vec![v(x, y)];
+            for i in 0..n {
+                pts.push(v(x + step * (i + 1) as f64, y + step * i as f64));
+                pts.push(v(x + step * (i + 1) as f64, y + step * (i + 1) as f64));
+            }
+            pts.push(v(x, y + step * n as f64));
+            Region2 { outer: Loop2::polygon(&pts), holes: vec![] }
+        };
+        let disc = |x: f64, y: f64, r: f64| Region2 { outer: Loop2::circle(v(x, y), r), holes: vec![] };
+        let sets: Vec<Vec<Region2>> = vec![
+            vec![plate(0.0, 0.0, 60.0, 40.0, vec![Loop2::circle(v(20.0, 20.0), 6.0).reversed(), rect(35.0, 10.0, 50.0, 25.0).reversed()])],
+            vec![plate(-7.3, 13.1, 28.4, 55.2, vec![])],
+            vec![disc(31.7, 22.9, 17.3)],
+            vec![disc(3.4, 2.7, 6.4), disc(55.2, 38.3, 9.9), plate(22.2, -5.5, 41.1, 4.4, vec![])],
+            vec![stairs(-3.3, -4.1, 23, 2.13)],
+            vec![plate(10.7, 5.3, 52.9, 33.3, vec![rect(15.1, 9.9, 44.4, 28.8).reversed()])],
+            vec![disc(80.0, 80.0, 3.0)],
+        ];
+        let mut answered = 0;
+        for (i, a) in sets.iter().enumerate() {
+            for (j, b) in sets.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                for op in [BoolOp::Intersect, BoolOp::Union, BoolOp::Cut] {
+                    let quick = combine(a, b, op).unwrap_or_else(|| panic!("sets {i} and {j} {op:?}"));
+                    let slow = k.region_boolean(a, b, op, BOOLEAN_TOLERANCE).expect("boolean");
+                    assert!((area(&quick) - area(&slow)).abs() < 1e-6, "sets {i} and {j} {op:?}: {} against {}", area(&quick), area(&slow));
+                    if !quick.is_empty() && !slow.is_empty() {
+                        for (x, y) in [(&quick, &slow), (&slow, &quick)] {
+                            let extra = k.region_boolean(x, y, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
+                            assert!(area(&extra) < 1e-6, "sets {i} and {j} {op:?}: {} mm2 apart", area(&extra));
+                        }
+                    }
+                    answered += 1;
+                }
+            }
+        }
+        assert_eq!(answered, 7 * 6 * 3);
+    }
+
+    /// Sides along each other, a shared corner, the same region twice and a loop the wrong way
+    /// round are left to the kernel.
+    #[test]
+    fn what_cannot_be_combined_surely_is_none() {
+        let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];
+        let a = plate(0.0, 0.0, 10.0, 10.0);
+        for op in [BoolOp::Intersect, BoolOp::Union, BoolOp::Cut] {
+            assert!(combine(&a, &plate(10.0, 2.0, 20.0, 8.0), op).is_none(), "side on side {op:?}");
+            assert!(combine(&a, &plate(5.0, 0.0, 20.0, 10.0), op).is_none(), "sides along each other {op:?}");
+            // A shared corner: nothing is taken off, and that much is sure.
+            let corner = combine(&a, &plate(10.0, 10.0, 20.0, 20.0), op);
+            assert_eq!(corner.map(|r| area(&r)), (op == BoolOp::Cut).then_some(100.0), "a shared corner {op:?}");
+            // A disc touching a side from inside: its two halves and the side's meet at one place.
+            let touching = vec![Region2 { outer: Loop2::circle(Vec2::new(3.0, 5.0), 3.0), holes: vec![] }];
+            assert!(combine(&a, &touching, BoolOp::Cut).is_none(), "a disc touching a side");
+            assert!(combine(&a, &a, op).is_none(), "the same region {op:?}");
+            let wrong = vec![Region2 { outer: rect(2.0, 2.0, 20.0, 8.0).reversed(), holes: vec![] }];
+            assert!(combine(&a, &wrong, op).is_none(), "a loop the wrong way round {op:?}");
+            assert_eq!(combine(&a, &[], op).map(|r| area(&r)), Some(if op == BoolOp::Intersect { 0.0 } else { 100.0 }));
+        }
     }
 
     /// A plate with a round hole and a square hole, grown until the holes close; an L; and a
