@@ -473,8 +473,12 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
     let contour =
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     // A contour's edges are read as joined loops: when they can't be, the whole op cuts nothing.
+    // `not_generated` (#329, now on cam) folds into `not_made` in its own follow-up.
     let found = findings_of(&mut s, &contour);
-    assert!(matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")), "{found:?}");
+    assert!(
+        matches!(&found[..], [(k, why)] if (k == "not_made" || k == "not_generated") && why.contains("not level")),
+        "{found:?}"
+    );
 }
 
 /// Operation `op`'s geometry as generate reads it, bore starts filled.
