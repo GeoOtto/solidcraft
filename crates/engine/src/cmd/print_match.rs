@@ -5,14 +5,17 @@
 //!   of like holes, depth, THRU, counterbore and countersink); the distances between parallel flat
 //!   faces, from each plane's own normal and point as the kernel holds it; the radius and
 //!   diameter of every round face (cylinder, a round's tube); the included angle of every cone
-//!   and the angles between flat faces. Nothing is measured on a mesh.
+//!   and the angles between flat faces; where the holes are (each centre from every flat level
+//!   across its axis, centre to centre, and bolt circles round a round face's axis). Nothing is
+//!   measured on a mesh.
 //! - **Limits:** the callout's own deviations; else the title block's default for the number of
 //!   decimal places it was written with; else half its last written place either way. A
 //!   fraction takes the title block's fractional default.
 //! - **Which sizes a callout is compared with:** by its kind. A hole note or a value with a
 //!   diameter sign looks at holes and round faces; a plain value at distances first, then
 //!   diameters (a print may draw its diameter sign as lines, so a missing sign never rules out a
-//!   diameter); a radius at round faces; an angle at cones and between faces; a thread at holes
+//!   diameter), then hole positions (ordinates, locations, spacings, bolt circles); a radius at
+//!   round faces; an angle at cones and between faces; a thread at holes
 //!   near its major diameter, loosely, since customers model tapped holes at any size.
 //! - **What a row says:** `matched` when exactly one kind of size is within the limits, `several`
 //!   when more are (a person picks), `outside` with the nearest sizes when none is, and never a
@@ -40,9 +43,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
     .params(
         "callouts: [callout as `solidcraft-cli print-callouts` reads it], bodies?: [body names] (default every solid body), units?: in|mm (default: read \
          from the print, else in) → units, units_from, rows: per callout {number, kind, status (matched|several|outside|unmatched|not_a_size|\
-         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|diameter|radius|angle), \
+         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|diameter|radius|angle|hole_to_face|hole_spacing|bolt_circle), \
          size (mm, degrees for an angle), off, within, count?, faces: [{body, index, name?}], at?}], notes?}, measured: {holes, distances, rounds, \
-         angles}, left_out",
+         angles, positions}, left_out",
     )];
 
 /// The most callouts one call matches.
@@ -53,6 +56,14 @@ const MAX_FACES: usize = 100_000;
 const MAX_LEVELS: usize = 400;
 /// Two directions are one when their cosine is this close to one either way.
 const PARALLEL: f64 = 1.0 - 1e-9;
+/// The most holes whose positions are measured.
+const MAX_POSITION_HOLES: usize = 300;
+/// The most hole position sizes kept.
+const MAX_POSITION_SIZES: usize = 200_000;
+/// Hole positions this close are one size, mm.
+const POSITION_KEY_MM: f64 = 1e-4;
+/// A direction is across a hole's axis when their cosine is below this.
+const ACROSS: f64 = 1e-6;
 /// Two sizes are one when this close, mm.
 const SAME_MM: f64 = 1e-6;
 /// A size this many limit-widths from the value is still listed as near.
@@ -113,9 +124,21 @@ fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     }
     drop(st);
     let mut hole_count = 0;
+    let mut hole_points: Vec<HolePoint> = Vec::new();
     for name in &body_names {
         let found = super::holes::holes(s, &json!({"body": name}))?;
         let holes = found["holes"].as_array().cloned().unwrap_or_default();
+        for h in &holes {
+            if let (Ok(at), Ok(axis)) =
+                (serde_json::from_value::<[f64; 3]>(h["center"].clone()), serde_json::from_value::<[f64; 3]>(h["axis"].clone()))
+                && hole_points.len() < MAX_POSITION_HOLES
+            {
+                hole_points.push(HolePoint { at, axis });
+            }
+        }
+        if holes.len() > MAX_POSITION_HOLES {
+            left_out.push(format!("{name}: hole positions past the first {MAX_POSITION_HOLES} holes"));
+        }
         for g in found["groups"].as_array().into_iter().flatten() {
             let quantity = g["quantity"].as_u64().unwrap_or(1) as usize;
             hole_count += quantity;
@@ -150,6 +173,7 @@ fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     // Flat levels, round faces and cones, from the kernel's exact surfaces.
     let st = s.world_state()?;
     let mut planes: Vec<([f64; 3], f64, FaceRef)> = Vec::new();
+    let mut axes: Vec<([f64; 3], [f64; 3], FaceRef)> = Vec::new();
     let mut rounds = 0;
     let mut angles = 0;
     for b in st.bodies.iter().filter(|b| body_names.contains(&b.name)) {
@@ -166,8 +190,11 @@ fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
                     let n = arr(normal.into());
                     planes.push((n, affine::distance_along([0.0; 3], n, arr(point)), face));
                 }
-                Some(FaceSurface::Cylinder { radius, .. }) => {
+                Some(FaceSurface::Cylinder { origin, axis, radius }) => {
                     rounds += 1;
+                    if axes.len() < MAX_POSITION_HOLES {
+                        axes.push((arr(origin), arr(axis.into()), face.clone()));
+                    }
                     push_round(&mut sizes, "radius", radius, face.clone());
                     push_round(&mut sizes, "diameter", 2.0 * radius, face);
                 }
@@ -184,8 +211,9 @@ fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     drop(st);
-    let distances = plane_sizes(&planes, &mut sizes);
+    let (distances, directions) = plane_sizes(&planes, &mut sizes);
     angles += plane_angles(&planes, &mut sizes);
+    let positions = position_sizes(&directions, &hole_points, &axes, &mut sizes);
 
     let defaults: Vec<&crate::schema::print_match::DefaultIn> = params.callouts.iter().flat_map(|c| &c.defaults).collect();
     let rows = params.callouts.iter().map(|c| match_one(c, &sizes, scale, units, &defaults)).collect();
@@ -193,7 +221,7 @@ fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
         units: units.to_owned(),
         units_from: units_from.to_owned(),
         rows,
-        measured: MeasuredCounts { holes: hole_count, distances, rounds, angles },
+        measured: MeasuredCounts { holes: hole_count, distances, rounds, angles, positions },
         left_out,
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
@@ -215,7 +243,7 @@ fn push_round(sizes: &mut Vec<Size>, what: &'static str, size: f64, face: FaceRe
 }
 
 /// The distances between parallel flat faces, direction by direction; returns how many.
-fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> usize {
+fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> (usize, Vec<Direction>) {
     // Directions up to sign, each with its levels (offset along it) and their faces.
     let mut directions: Vec<([f64; 3], BTreeMap<i64, (f64, Vec<FaceRef>)>)> = Vec::new();
     for (n, offset, face) in planes {
@@ -236,8 +264,9 @@ fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> us
         }
     }
     let mut made = 0;
+    let directions: Vec<Direction> = directions.into_iter().map(|(n, levels)| (n, levels.into_values().collect())).collect();
     for (_, levels) in &directions {
-        let list: Vec<&(f64, Vec<FaceRef>)> = levels.values().collect();
+        let list: Vec<&(f64, Vec<FaceRef>)> = levels.iter().collect();
         for (i, a) in list.iter().enumerate() {
             for b in &list[i + 1..] {
                 let d = (b.0 - a.0).abs();
@@ -253,6 +282,113 @@ fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> us
                         made += 1;
                     }
                 }
+            }
+        }
+    }
+    (made, directions)
+}
+
+/// A direction of flat faces with its levels (offset along it, faces there), low to high.
+type Direction = ([f64; 3], Vec<(f64, Vec<FaceRef>)>);
+
+/// A hole's entry point and axis.
+struct HolePoint {
+    at: [f64; 3],
+    axis: [f64; 3],
+}
+
+/// A vector's length, through the kernel.
+fn length(v: [f64; 3]) -> f64 {
+    affine::unit_axis_direction(v, 0.0).map_or(0.0, |u| affine::distance_along([0.0; 3], u, v).abs())
+}
+
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// How far `p` is from the line through `origin` along unit `axis`.
+fn off_line(p: [f64; 3], origin: [f64; 3], axis: [f64; 3]) -> f64 {
+    let v = minus(p, origin);
+    let along = affine::distance_along([0.0; 3], axis, v);
+    length(minus(v, [axis[0] * along, axis[1] * along, axis[2] * along]))
+}
+
+/// Where holes are: each hole's centre from every flat level across its axis (an ordinate or a
+/// location from a face), the spacing between holes along those directions and straight across,
+/// and the diameter of the circle a hole sits on round a round face's axis (a bolt circle). All
+/// from the holes' exact centres and the faces' exact planes and axes. Returns how many.
+fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 3], [f64; 3], FaceRef)], sizes: &mut Vec<Size>) -> usize {
+    let mut found: BTreeMap<(&'static str, i64), Size> = BTreeMap::new();
+    let mut add = |what: &'static str, size: f64, at: &[[f64; 3]], faces: &[FaceRef]| {
+        if !size.is_finite() || size <= SAME_MM || found.len() >= MAX_POSITION_SIZES {
+            return;
+        }
+        let key = (what, (size / POSITION_KEY_MM).round() as i64);
+        let entry =
+            found.entry(key).or_insert_with(|| Size { what, size, count: None, faces: Vec::new(), at: Vec::new(), depth: None, through: None });
+        for p in at {
+            if entry.at.len() < 16 && !entry.at.iter().any(|q| length(minus(*p, *q)) <= SAME_MM) {
+                entry.at.push(*p);
+            }
+        }
+        for f in faces {
+            if entry.faces.len() < 8 && !entry.faces.contains(f) {
+                entry.faces.push(f.clone());
+            }
+        }
+    };
+    // Across a hole's axis only: along it, the entry point says nothing about where the hole is.
+    let across = |h: &HolePoint, n: [f64; 3]| cosine(h.axis, n).abs() < ACROSS;
+    for (n, levels) in directions {
+        let placed: Vec<(&HolePoint, f64)> =
+            holes.iter().filter(|h| across(h, *n)).map(|h| (h, affine::distance_along([0.0; 3], *n, h.at))).collect();
+        for (i, (h, a)) in placed.iter().enumerate() {
+            for (level, faces) in levels {
+                add("hole_to_face", (a - level).abs(), &[h.at], &faces[..faces.len().min(2)]);
+            }
+            for (h2, b) in &placed[i + 1..] {
+                add("hole_spacing", (a - b).abs(), &[h.at, h2.at], &[]);
+            }
+        }
+    }
+    for (i, h) in holes.iter().enumerate() {
+        for h2 in &holes[i + 1..] {
+            if cosine(h.axis, h2.axis).abs() >= PARALLEL {
+                // Straight across, square to the axes.
+                add("hole_spacing", off_line(h2.at, h.at, h.axis), &[h.at, h2.at], &[]);
+            }
+        }
+    }
+    let mut made = found.len();
+    sizes.extend(found.into_values());
+    // Bolt circles: two or more holes the same distance from one round face's axis.
+    let mut lines: Vec<&([f64; 3], [f64; 3], FaceRef)> = Vec::new();
+    for a in axes {
+        if !lines.iter().any(|b| cosine(a.1, b.1).abs() >= PARALLEL && off_line(a.0, b.0, b.1) <= SAME_MM) {
+            lines.push(a);
+        }
+    }
+    for (origin, axis, face) in lines {
+        let mut circles: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
+        for h in holes.iter().filter(|h| cosine(h.axis, *axis).abs() >= PARALLEL) {
+            let r = off_line(h.at, *origin, *axis);
+            if r > SAME_MM {
+                circles.entry((r / POSITION_KEY_MM).round() as i64).or_default().push(h.at);
+            }
+        }
+        for (key, at) in circles {
+            if at.len() >= 2 && sizes.len() < MAX_POSITION_SIZES {
+                let size = 2.0 * key as f64 * POSITION_KEY_MM;
+                sizes.push(Size {
+                    what: "bolt_circle",
+                    size,
+                    count: Some(at.len()),
+                    faces: vec![face.clone()],
+                    at: at.into_iter().take(16).collect(),
+                    depth: None,
+                    through: None,
+                });
+                made += 1;
             }
         }
     }
@@ -363,8 +499,8 @@ fn match_one(
     }
     let kinds: &[&str] = match c.kind.as_str() {
         "hole" => &["hole", "counterbore", "countersink", "diameter"],
-        "dimension" if c.diameter_sign => &["hole", "diameter", "counterbore", "countersink"],
-        "dimension" => &["distance", "diameter", "hole"],
+        "dimension" if c.diameter_sign => &["hole", "diameter", "counterbore", "countersink", "bolt_circle"],
+        "dimension" => &["distance", "diameter", "hole", "hole_to_face", "hole_spacing", "bolt_circle"],
         "radius" => &["radius"],
         "angle" => &["angle"],
         "thread" => &["hole"],
@@ -425,6 +561,10 @@ fn match_one(
             (value, [value + dev[0], value + dev[1]], from)
         }
     };
+    if c.kind == "dimension" && value.abs() <= SAME_MM && c.limits.is_none() {
+        row.notes.push("an ordinate's zero: the place the others are measured from".to_owned());
+        return row;
+    }
     row.value_mm = Some(value);
     row.limits_mm = Some(limits);
     row.limits_from = Some(from.to_owned());
@@ -476,7 +616,10 @@ fn match_one(
         _ => "several",
     }
     .to_owned();
-    if c.kind == "dimension" && !c.diameter_sign && within.first().is_some_and(|c| c.what != "distance") {
+    if c.kind == "dimension"
+        && !c.diameter_sign
+        && within.first().is_some_and(|c| matches!(c.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink"))
+    {
         row.notes.push("matched a round size; the print's diameter sign may be drawn as lines".to_owned());
     }
     row.candidates = found.into_iter().map(|(_, c)| c).take(MAX_CANDIDATES).collect();
