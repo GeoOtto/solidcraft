@@ -60,6 +60,7 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
         // Nothing to measure: no rotary pivot.
         pivot_measured: false,
         post_defaults: PostOptions::default(),
+        home_centre: None,
         proshop_resources: vec![resource.into()],
         tool_library: None,
     }

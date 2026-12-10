@@ -463,7 +463,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
     check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.

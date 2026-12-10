@@ -371,9 +371,9 @@ fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
     let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], smooth, Some(&TestTable));
     assert!(why.contains("G187") && text.contains("G01 Z-0.25"), "{why}");
-    let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
+    let park = PostOptions { park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], park, Some(&TestTable));
-    assert!(why.contains("forward") && !text.contains("G53 Y"), "{why}");
+    assert!(why.contains("parking the table") && !text.contains("G53 Y"), "{why}");
     // An R plane below the hole's top: posted as programmed (R-0.1 under a top at 0), with a warning.
     let low = cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0);
     let (text, why) = warned(

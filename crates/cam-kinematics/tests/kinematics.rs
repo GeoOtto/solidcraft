@@ -61,7 +61,7 @@ fn the_mazak_reaches_planes_only_within_its_b_travel() {
     let m = mazak_vc_ez_16x();
     assert_eq!(m.post, "mazak-smooth");
     assert!(!m.tcpc && !m.dynamic_work_offset && pivot_is_nominal(&m));
-    assert!(m.post_defaults.smoothing.is_none() && !m.post_defaults.park_table_forward);
+    assert!(m.post_defaults.smoothing.is_none() && m.post_defaults.park_at_end == solidcraft_cam_model::ParkAtEnd::Stay);
     m.post_defaults.check().unwrap();
     let travel = |c: char| -m.head_axes.iter().find(|a| a.address == c).unwrap().limits.min.unwrap();
     assert!(close(travel('X'), 705.0) && close(travel('Y'), 410.0) && close(travel('Z'), 410.0));

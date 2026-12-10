@@ -586,6 +586,7 @@ mod tests {
             spindle_gauge: [0.0, 0.0, 100.0],
             pivot_measured: true,
             post_defaults: solidcraft_cam_model::PostOptions::default(),
+            home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
         }
