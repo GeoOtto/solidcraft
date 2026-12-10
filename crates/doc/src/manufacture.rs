@@ -673,6 +673,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err("`feed` must be above zero".into());
             }
             p.update.check(p.probe)?;
+            p.angle.check()?;
             if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
                 non_negative_length("update.null_band", *null_band)?;
             }
@@ -1275,6 +1276,7 @@ mod tests {
                 clearance,
                 from_stock: false,
                 update: Default::default(),
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1297,6 +1299,7 @@ mod tests {
                 clearance: 5.08,
                 from_stock: false,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());

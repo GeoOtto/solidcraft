@@ -9,6 +9,7 @@
 //! from tip to shank. Machine data comes from the builder's public specifications.
 #![forbid(unsafe_code)]
 
+mod bodies;
 pub mod frame;
 pub mod haas_vertical;
 pub mod mazak;
