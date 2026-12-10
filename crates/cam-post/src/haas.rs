@@ -563,10 +563,6 @@ impl<'a> Haas<'a> {
         self.pos = None;
     }
 
-    /// Rewinds each continuous rotary standing more than half a turn from zero with `G91 G28` (Haas
-    /// Setting 108, Quick Rotary G28: back to zero the shortest way), so the next rotary move
-    /// does not turn back through every turn a wrapped cut wound. Z must be retracted first. The
-    /// rotary's next word is then written in full.
     /// Whether [`Self::unwind`] would write a block now.
     fn unwind_due(&self) -> bool {
         self.angles.as_ref().is_some_and(|angles| {
@@ -576,6 +572,10 @@ impl<'a> Haas<'a> {
         })
     }
 
+    /// Rewinds each continuous rotary standing more than half a turn from zero with `G91 G28` (Haas
+    /// Setting 108, Quick Rotary G28: back to zero the shortest way), so the next rotary move
+    /// does not turn back through every turn a wrapped cut wound. Z must be retracted first. The
+    /// rotary's next word is then written in full.
     fn unwind(&mut self) {
         let Some(angles) = self.angles.clone() else { return };
         let mut words = Vec::new();
