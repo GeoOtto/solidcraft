@@ -26,11 +26,8 @@ fn with(mut t: Value, changes: Value) -> Value {
 
 /// A job tool `id` (T`number`) linked to `master` in `library`, taken when it read `synced`.
 fn linked(id: &str, number: u32, job: Value, library: &str, master: &str, synced: Value) -> Value {
-    with(
-        job,
-        json!({"id": id, "number": number, "length_offset": number, "diameter_offset": number,
-        "source": {"library": library, "tool": master, "synced": synced}}),
-    )
+    with(job, json!({"id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "source": {"library": library, "tool": master, "synced": synced}}))
 }
 
 fn folder(tag: &str) -> std::path::PathBuf {
@@ -94,17 +91,11 @@ fn each_linked_tool_shows_which_side_changed_what() {
     assert_eq!(d["tools"].as_array().map(Vec::len), Some(7), "an unlinked tool is left out: {d}");
     assert_eq!(status(&d, "same")["status"], json!("same"));
     let job = status(&d, "job");
-    assert_eq!(
-        (job["status"].clone(), job["job"].clone(), job["master_changed"].clone()),
-        (json!("both_changed"), json!(["coolant"]), json!(["flute_length"]))
-    );
+    assert_eq!((job["status"].clone(), job["job"].clone(), job["master_changed"].clone()), (json!("both_changed"), json!(["coolant"]), json!(["flute_length"])));
     let master = status(&d, "master");
     assert_eq!((master["status"].clone(), master["master_changed"].clone()), (json!("master_changed"), json!(["flutes"])));
     let clash = status(&d, "clash");
-    assert_eq!(
-        (clash["status"].clone(), clash["conflict"].clone(), clash["job"].clone()),
-        (json!("conflict"), json!(["flutes"]), json!(["coolant"]))
-    );
+    assert_eq!((clash["status"].clone(), clash["conflict"].clone(), clash["job"].clone()), (json!("conflict"), json!(["flutes"]), json!(["coolant"])));
     assert_eq!(status(&d, "gone")["status"], json!("master_gone"));
     assert_eq!(status(&d, "design")["status"], json!("unread"));
     assert_eq!(status(&d, "nolib")["status"], json!("unread"));
@@ -124,10 +115,7 @@ fn taking_the_master_moves_only_its_changes_and_can_be_undone() {
     assert_eq!(r["fields"], json!(["flute_length", "flutes"]), "a setting changed on both sides takes the master's: {r}");
     assert_eq!(r["kept"], json!(["coolant"]));
     let t = job_tool(&mut s, "t");
-    assert_eq!(
-        (t["number"].clone(), t["flutes"].clone(), t["flute_length"].clone(), t["coolant"].clone()),
-        (json!(7), json!(4), json!(30.0), json!("mist"))
-    );
+    assert_eq!((t["number"].clone(), t["flutes"].clone(), t["flute_length"].clone(), t["coolant"].clone()), (json!(7), json!(4), json!(30.0), json!("mist")));
     assert_eq!(t["source"]["synced"]["flutes"], json!(4), "the link now remembers the master as taken");
     let d = run(&mut s, "cam.tools.drift", json!({"folder": f}));
     assert_eq!((status(&d, "t")["status"].clone(), status(&d, "t")["job"].clone()), (json!("job_changed"), json!(["coolant"])));
@@ -151,11 +139,7 @@ fn sending_to_the_master_backs_up_and_keeps_everyone_elses_changes() {
     assert_eq!(r["fields"], json!(["flutes", "coolant"]), "{r}");
     let tools = library_tools(&dir, "lib");
     let m = tools.iter().find(|t| t["id"] == json!("m")).unwrap();
-    assert_eq!(
-        (m["number"].clone(), m["flutes"].clone(), m["coolant"].clone()),
-        (json!(1), json!(4), json!("mist")),
-        "the master keeps its T number"
-    );
+    assert_eq!((m["number"].clone(), m["flutes"].clone(), m["coolant"].clone()), (json!(1), json!(4), json!("mist")), "the master keeps its T number");
     assert_eq!(m["flute_length"], json!(30.0), "the master's own change stays");
     assert!(m.get("source").is_none_or(Value::is_null), "a library tool is never linked");
     assert_eq!(tools.iter().find(|t| t["id"] == json!("o")).unwrap()["flutes"], json!(2), "other tools stay");
@@ -271,14 +255,10 @@ fn another_job_file_is_a_library_its_tools_are_taken_or_copied_never_written() {
     // The other job: two tools, one of them linked to a library of its own.
     let other = dir.join("jobs/plate.sc");
     let mut o = Session::default();
-    run(
-        &mut o,
-        "cam.tools.add",
-        json!({"tools": [
-            with(tool("p1", 1, "EM 1/2", 12.7), json!({"flutes": 4})),
-            linked("p2", 2, tool("x", 0, "DR 8.1", 8.1), "shared", "zz", tool("zz", 2, "DR 8.1", 8.1)),
-        ]}),
-    );
+    run(&mut o, "cam.tools.add", json!({"tools": [
+        with(tool("p1", 1, "EM 1/2", 12.7), json!({"flutes": 4})),
+        linked("p2", 2, tool("x", 0, "DR 8.1", 8.1), "shared", "zz", tool("zz", 2, "DR 8.1", 8.1)),
+    ]}));
     run(&mut o, "file.save", json!({"path": other.to_string_lossy()}));
     let before = std::fs::read(&other).unwrap();
     // This job, saved beside it, reads it as a library and links to it by a relative path.
@@ -295,9 +275,7 @@ fn another_job_file_is_a_library_its_tools_are_taken_or_copied_never_written() {
     assert_eq!((status(&d, "t")["status"].clone(), status(&d, "t")["job"].clone()), (json!("job_changed"), json!(["coolant"])), "{d}");
     // Sending to a job file is refused; copying its tools into a shared library is not.
     assert!(s.execute("cam.tools.send_master", &json!({"folder": f, "tool": "t"})).is_err());
-    assert!(
-        s.execute("cam.tools.library_copy", &json!({"folder": f, "from": "jobs/plate.sc", "to": "shared", "tools": ["p1"], "remove": true})).is_err()
-    );
+    assert!(s.execute("cam.tools.library_copy", &json!({"folder": f, "from": "jobs/plate.sc", "to": "shared", "tools": ["p1"], "remove": true})).is_err());
     run(&mut s, "cam.tools.library_copy", json!({"folder": f, "from": "jobs/plate.sc", "to": "shared", "tools": ["p1"]}));
     assert!(library_tools(&dir, "shared").iter().any(|t| t["id"] == json!("p1")));
     assert_eq!(std::fs::read(&other).unwrap(), before, "the other job is never written");
