@@ -331,13 +331,13 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     c.out
 }
 
-/// Tools with a point, whose tip angle matters to a toolpath.
 /// An angle stored in radians, as a person reads it in a problem message.
 fn degrees(angle: f64) -> String {
     let d = angle.to_degrees();
     if d.is_finite() { format!("{} degrees", (d * 1000.0).round() / 1000.0) } else { format!("{angle} rad") }
 }
 
+/// Tools with a point, whose tip angle matters to a toolpath.
 fn needs_tip_angle(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }

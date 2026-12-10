@@ -44,8 +44,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate,
-    Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
+    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -72,7 +72,7 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
-pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back};
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back, read_back_probed};
 
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
@@ -354,6 +354,9 @@ struct Haas<'a> {
     smoothing: Option<u8>,
     /// Whether the smoothing level last asked for was the finishing one.
     finishing: bool,
+    /// The toolpath being written is a facing operation's: with `ControlSmoothing::face` set,
+    /// its whole smoothing is that level.
+    facing: bool,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -376,6 +379,9 @@ struct Haas<'a> {
     /// A Manual NC stop or optional stop was the last thing written: a tool change right after
     /// it writes no second `M01`.
     stopped: bool,
+    /// `M05` was the last spindle word written (a stop, typed lines or the end): the tool
+    /// change before the next tool writes no second one.
+    spindle_off: bool,
     /// The next tool to stage, written after the new tool's `G43 H` (or `G234 H`) block, as the
     /// shop's programs do, so the changer finds it while the spindle is already cutting.
     stage: Option<u32>,
@@ -422,6 +428,7 @@ impl<'a> Haas<'a> {
             dwo: false,
             smoothing: None,
             finishing: false,
+            facing: false,
             angles: None,
             pos: None,
             axis: None,
@@ -434,6 +441,7 @@ impl<'a> Haas<'a> {
             brakes_released: false,
             tools_seen: false,
             stopped: false,
+            spindle_off: true,
             rotate: false,
             g68: false,
             carry: Carry::default(),
@@ -461,7 +469,8 @@ impl<'a> Haas<'a> {
         let max = self.machine().max_feed;
         let f = if max.is_finite() && max > 0.0 { mm_per_min.min(max) } else { mm_per_min };
         match self.units {
-            Units::Inch => num(f / MM_PER_INCH, 2),
+            // Thousandths of an inch a minute, as the shop's programs write feeds (F38.197).
+            Units::Inch => num(f / MM_PER_INCH, 3),
             Units::Millimetre => num(f, 1),
         }
     }
@@ -770,7 +779,10 @@ impl<'a> Haas<'a> {
             }
         }
         let mut listed: Vec<u32> = Vec::new();
-        for t in order.iter().flatten().flatten() {
+        // By tool number, as the shop's programs list them.
+        let mut used: Vec<&Tool> = order.iter().flatten().flatten().copied().collect();
+        used.sort_by_key(|t| t.number);
+        for t in used {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let mut line = format!("T{} D={} CR={}", t.number, self.len(t.diameter), self.len(t.corner_radius));
@@ -952,6 +964,7 @@ impl<'a> Haas<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
+        self.spindle_off = true;
         self.rotation_off();
         if self.dwo {
             self.w.block(&["G255"]);
@@ -994,6 +1007,7 @@ impl<'a> Haas<'a> {
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
+        self.facing = self.is_facing(tp);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
@@ -1155,6 +1169,12 @@ impl<'a> Haas<'a> {
     fn tool_change(&mut self, tool: &Tool, next: Option<u32>, operation: &str) {
         self.cancel_cycle();
         self.coolant_off();
+        // The spindle stops before Z goes home, as the shop's programs write it (M09, M05,
+        // G53 Z0.); M06 would stop it too, but not before the retract.
+        if !self.spindle_off {
+            self.w.block(&["M05"]);
+            self.spindle_off = true;
+        }
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;
@@ -1182,6 +1202,7 @@ impl<'a> Haas<'a> {
             }
             self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
             self.hand_loaded = Some(tool.number);
+            self.spindle_off = false;
             self.stage = None;
             self.tool = Some(tool.number);
             self.lin = [None, None, None];
@@ -1189,6 +1210,7 @@ impl<'a> Haas<'a> {
             return;
         }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
+        self.spindle_off = false;
         if fast {
             // Z is where M06 left it: a later retract states G53 Z0. again.
             self.retracted = false;
@@ -1218,6 +1240,7 @@ impl<'a> Haas<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
+        self.spindle_off = true;
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;
@@ -1245,6 +1268,8 @@ impl<'a> Haas<'a> {
                 }
                 self.tool = None;
                 self.stopped = false;
+                // Typed lines may start the spindle: the next tool change writes M05.
+                self.spindle_off = false;
             }
         }
         // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
@@ -1283,10 +1308,22 @@ impl<'a> Haas<'a> {
         self.smoothing_block(finishing);
     }
 
+    /// Whether `tp` is a facing operation's (`Strategy::Face`, plain or on a 3+2 plane): its
+    /// operation is found by id in the job's setups.
+    fn is_facing(&self, tp: &Toolpath) -> bool {
+        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).is_some_and(|o| {
+            matches!(&o.kind, OperationKind::ThreeAxis(Strategy::Face { .. }) | OperationKind::Positional { strategy: Strategy::Face { .. }, .. })
+        })
+    }
+
     fn smoothing_block(&mut self, finishing: bool) {
         self.finishing = finishing;
         let Some(s) = self.job.options.smoothing else { return };
-        let level = if finishing { s.finish } else { s.rough };
+        let level = match s.face {
+            Some(face) if self.facing => face,
+            _ if finishing => s.finish,
+            _ => s.rough,
+        };
         if self.smoothing == Some(level) {
             return;
         }
@@ -1367,6 +1404,7 @@ impl<'a> Haas<'a> {
                 xy.extend(self.xy_words(p));
                 xy.extend(spindle);
                 self.w.block(&xy);
+                self.spindle_off = false;
                 self.smoothing = None;
                 self.op_smoothing(tp, finishing);
                 self.w.block(&["G234".to_string(), h]);
@@ -1401,6 +1439,7 @@ impl<'a> Haas<'a> {
                 xy.extend(self.xy_words(p));
                 xy.extend(spindle);
                 self.w.block(&xy);
+                self.spindle_off = false;
                 self.smoothing = None;
                 self.op_smoothing(tp, finishing);
                 let mut z = vec!["G43".to_string(), h];
