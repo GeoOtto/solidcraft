@@ -243,9 +243,12 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
         // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
         {"number": 15, "page": 1, "kind": "dimension", "value": 0.7874016, "places": 7, "deviations": [0.001, 0.0], "lines": [".7874016 +.001 -.000"]},
-        // ".394" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
-        {"number": 16, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+        // ".236" whose diameter sign is drawn as lines: the hole it matches makes it a diameter.
+        {"number": 16, "page": 1, "kind": "dimension", "value": 0.236, "places": 3, "lines": [".236"]},
         {"number": 17, "page": 1, "kind": "chamfer", "count": 4, "value": 0.125, "degrees": 45.0, "lines": ["4X 1/8\" X 45\u{00B0}"]},
+        // ".394" is a 10 mm hole and also the side hole's 10 mm from the bottom: nothing says
+        // diameter, so it stays a length and a person picks. Spaces in brackets are tidied.
+        {"number": 18, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394 [ 10.0 ]"]},
     ]);
     let reply = run(
         &mut s,
@@ -274,13 +277,14 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
             "BREAK ALL EDGES",
             "5.00",
             ".7874016 +.001 -.000",
-            ".394",
-            "4X 1/8\" X 45\u{00B0}"
+            ".236",
+            "4X 1/8\" X 45\u{00B0}",
+            ".394 [10.0]"
         ],
         "{reply}"
     );
     let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(
         (rows[7]["kind"].as_str(), rows[7]["angle"].as_f64(), rows[7]["count"].as_u64()),
         (Some("chamfer"), Some(45.0), Some(4)),
@@ -288,6 +292,7 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         rows[7]
     );
     assert_eq!(rows[6]["kind"], "diameter", "{}", rows[6]);
+    assert_eq!((rows[8]["kind"].as_str(), rows[8]["status"].as_str()), (Some("linear"), Some("needs_review")), "{}", rows[8]);
     assert_eq!(rows[1]["kind"], "linear", "a width stays linear");
     assert_eq!(rows[5]["in_tolerance"], true, "{}", rows[5]);
 
