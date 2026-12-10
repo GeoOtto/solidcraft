@@ -237,7 +237,7 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     assert!(ops[6].imported.is_none() && !ops[6].suppressed && locked::locked_of(&ops[6].kind).is_some());
 
     // The pocket's floor is the plate's own exact floor face.
-    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes, .. }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
     assert_eq!(faces, &vec![floor_face(&s)]);
     assert_eq!((passes.top, passes.bottom, passes.stepdown, passes.ramp_angle), (20.0, 15.0, 2.5, None));
     assert_eq!(ops[0].imported.as_ref().unwrap().source, "hand-written test: 2D Pocket");
@@ -489,7 +489,7 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     let i = ops[0].imported.as_ref().expect("rebuilt");
     assert!(i.original.is_none() && !ops[0].suppressed && locked::locked_of(&ops[0].kind).is_none());
     assert!(i.gaps.iter().any(|g| g.contains("nothing to compare")), "{:?}", i.gaps);
-    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes, .. }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
     assert_eq!((faces, passes.top, passes.bottom), (&vec![floor_face(&s)], 20.0, 15.0));
     // The suppressed one: its rebuilt operation stays off, its original off under it.
     assert!(ops[1].suppressed && ops[2].suppressed);

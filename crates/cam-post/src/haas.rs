@@ -72,6 +72,8 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back};
+
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
 /// the program does not stop there (Verify Vera on #313).

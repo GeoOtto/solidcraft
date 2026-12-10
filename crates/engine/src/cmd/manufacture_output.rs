@@ -377,7 +377,9 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    s.doc.manufacture.setup(id).cloned().ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    let m = &s.doc.manufacture;
+    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:

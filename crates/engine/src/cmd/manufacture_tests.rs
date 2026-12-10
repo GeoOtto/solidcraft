@@ -212,6 +212,21 @@ fn a_setup_used_as_stock_is_kept() {
 }
 
 #[test]
+fn deleting_a_dovetail_pre_op_clears_the_link_to_it() {
+    let mut s = session_with_part();
+    let pre = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let held = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    for x in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
+        if x.id == held {
+            x.made_by = Some(pre.clone());
+        }
+    }
+    run(&mut s, "cam.setup.delete", json!({"setup": pre}));
+    let left = s.doc.manufacture.setup(&held).unwrap();
+    assert_eq!(left.made_by, None);
+}
+
+#[test]
 fn hostile_calls_are_refused_and_change_nothing() {
     let mut s = session_with_part();
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));

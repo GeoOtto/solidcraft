@@ -106,12 +106,14 @@ fn tool(id: &str, number: u32, kind: ToolKind, diameter: f64, description: &str)
         tip_diameter: None,
         manual_tool_change: false,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         material: None,
         coolant: Coolant::Flood,
         holder: None,
         presets: vec![],
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
@@ -143,6 +145,7 @@ fn setup(offset: u32) -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         zero_from: None,
+        made_by: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -1286,6 +1289,7 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     assert_eq!(PostOptions::default().check(), Ok(()));
 }
 
+mod haas_read;
 mod mazak;
 
 /// [`TestTable`] with C kept on the turn nearest the previous angle, as the shop's kinematics

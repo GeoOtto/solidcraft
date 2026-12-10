@@ -161,6 +161,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             machine,
             wcs,
             zero_from: None,
+            made_by: None,
             stock,
             stock_rule,
             fixture_bodies,

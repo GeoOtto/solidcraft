@@ -494,7 +494,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side }
+            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {
@@ -508,7 +508,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 gaps.push(format!("{unmatched} of {} picked faces are not all on this model", r.faces.len()));
             }
             defaults.push("leads");
-            Strategy::Pocket2d { faces, passes }
+            Strategy::Pocket2d { faces, passes, rest: false }
         }
         RebuildKind::Drill => {
             if r.holes.is_empty() {
