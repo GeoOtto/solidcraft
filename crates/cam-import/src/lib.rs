@@ -27,6 +27,36 @@
 //! None`, whatever the folder says, and only the engine records a check, after a pass in its own
 //! session. A source's stated stock to leave is kept only as display text in `settings`.
 //!
+//! An operation may also carry a `rebuild` block ([`Rebuild`]): the source operation in Millmold's
+//! own terms (strategy kind, heights, step-downs, picks in model coordinates), mapped by the
+//! exporter, for the caller to rebuild as a live operation beside the locked one (plan
+//! `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`). A block that can't be read
+//! leaves the operation locked only, and the report says why.
+//!
+//! Setup-level additions (plan `cam-plan/Plan - Fusion migration (2026-12-10).md`, step 3), all
+//! optional so an older folder reads as before:
+//!
+//! - `bodies` (job): the model's bodies by name, each with its `role` (`part`, `stock`,
+//!   `fixture`, `other`) and a free-text `source` (where the exporter's program had it from,
+//!   shown only). A setup's `part_bodies`, `fixture_bodies` and a `body` stock name only these.
+//! - A setup's `stock` is a plain box (`min`, `max`) as before, or one of: `{"kind": "box"}`;
+//!   `{"kind": "relative_box", "min", "max", "rule"}` (the box the source computed, with its rule
+//!   kept as a note, never worked out again here); `{"kind": "cylinder", "center", "radius",
+//!   "z_min", "z_max"}`; `{"kind": "body", "body"}`; `{"kind": "preceding_setup", "setup"}` (an
+//!   earlier setup of the job: the caller uses that setup's in-process stock).
+//! - A setup's `op_number`, `machine` (one of the shop's Millmold machine ids, mapped by the
+//!   exporter through an exact table; the caller checks it exists), `part_bodies`,
+//!   `fixture_bodies`, and `fixtures`: fixtures from Millmold's fixture library, each `library`
+//!   (the library's id, mapped by the exporter through an exact table) and the `body` of the model
+//!   it stands for, if any.
+//! - An operation's `suppressed`, `optional` and `protected` marks (default false), and its
+//!   `toolpath`: `"current"` (the default) or `"out_of_date"`. An out-of-date operation's moves were
+//!   never brought over (`moves` left out): it needs a `rebuild` block, and the caller makes the
+//!   rebuilt operation only, never a locked one.
+//! - `programs` (job): the source's programs, each `name`, `number`, `comment` and the
+//!   `operations` (ids) it held, kept for the setup sheet and shown only; Millmold's own program
+//!   rules decide the posted programs.
+//!
 //! Every folder is hostile input: a whole-job problem refuses the job; an operation's problem
 //! refuses that operation, names why in the report, and the rest still import. Nothing panics.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -34,6 +64,7 @@
 
 mod files;
 mod moves;
+mod rebuild;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +76,7 @@ use solidcraft_cam_model::{
 };
 
 pub use files::{BundleFiles, FolderBundle, MemoryBundle};
+pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
@@ -68,6 +100,13 @@ pub const MAX_SOURCE_CHARS: usize = 2000;
 pub const MAX_LENGTH: f64 = 100_000.0;
 /// Largest feed, mm/min, and spindle speed, rpm.
 pub const MAX_RATE: f64 = 1_000_000.0;
+/// Most bodies, programs and fixtures a job may list.
+pub const MAX_BODIES: usize = 5000;
+pub const MAX_PROGRAMS: usize = 500;
+pub const MAX_FIXTURES: usize = 200;
+/// Largest op and program number.
+pub const MAX_OP_NUMBER: u32 = 9999;
+pub const MAX_PROGRAM_NUMBER: u32 = 99_999;
 
 /// Why a job could not be read at all.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,8 +133,18 @@ pub enum Note {
     ToolRefused { tool: String, why: String },
     /// A tool came with no holder: the part check can't prove the holder clear until one is set.
     NoHolder { tool: String },
-    /// A setup came with no stock: Post holds until stock is set and the part check is run.
+    /// A setup came with no stock: its imported toolpaths stay "not checked" until stock is set and
+    /// the part check is run.
     NoStock { setup: String },
+    /// An operation's `rebuild` block could not be read: it imported as a locked toolpath only.
+    RebuildRefused { operation: String, why: String },
+    /// A setup's stock is the box the source worked out by `rule`: it is used as given.
+    StockRule { setup: String, rule: String },
+    /// The source's toolpath was out of date: its moves were not brought over, so the rebuilt
+    /// operation can't be compared with it.
+    OutOfDate { operation: String },
+    /// A program named an operation that is not in the job (or was left out).
+    ProgramOperationMissing { program: String, operation: String },
 }
 
 impl std::fmt::Display for Note {
@@ -105,6 +154,18 @@ impl std::fmt::Display for Note {
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
             Note::NoStock { setup } => write!(f, "Setup {setup} has no stock: set the stock before the part check"),
+            Note::RebuildRefused { operation, why } => {
+                write!(f, "Operation {operation} came in as an imported toolpath only, not rebuilt: {why}")
+            }
+            Note::StockRule { setup, rule } => {
+                write!(f, "Setup {setup}: the stock is the box the other program worked out ({rule}); check it fits")
+            }
+            Note::OutOfDate { operation } => {
+                write!(f, "Operation {operation}: its toolpath was out of date in the other program, so it can't be compared")
+            }
+            Note::ProgramOperationMissing { program, operation } => {
+                write!(f, "Program {program} named operation {operation}, which did not come in")
+            }
         }
     }
 }
@@ -115,8 +176,55 @@ pub struct ImportedSetup {
     pub id: String,
     pub name: String,
     pub wcs: Wcs,
-    /// A box in WCS coordinates, or `None` when the source gave none.
+    /// The stock (a box or cylinder in WCS coordinates, a body, or an earlier setup's), or
+    /// `None` when the source gave none.
     pub stock: Option<Stock>,
+    pub op_number: Option<u32>,
+    /// A Millmold machine id, as the exporter mapped it; not checked to exist here.
+    pub machine: Option<String>,
+    /// Body names from the job's `bodies`.
+    pub part_bodies: Vec<String>,
+    pub fixture_bodies: Vec<String>,
+    /// Library fixtures, as the exporter mapped them; not checked to exist here.
+    pub fixtures: Vec<ImportedFixture>,
+}
+
+/// A fixture from Millmold's fixture library that a setup uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedFixture {
+    /// The fixture library's id, matched exactly (ignoring case) by the caller.
+    pub library: String,
+    /// The model body it stands for, if any (from the job's `bodies`).
+    pub body: Option<String>,
+}
+
+/// A body of the job's model, as the exporter named it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedBody {
+    pub name: String,
+    pub role: BodyRole,
+    /// Where the source program had it from: shown, never parsed.
+    pub source: String,
+}
+
+/// What a body of the model is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyRole {
+    Part,
+    Stock,
+    Fixture,
+    Other,
+}
+
+/// One of the source's programs, kept for the setup sheet and shown only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedProgram {
+    pub name: String,
+    pub number: Option<u32>,
+    pub comment: String,
+    /// Ids of the job's operations it held, in order (only those that came in).
+    pub operations: Vec<String>,
 }
 
 /// An operation of the job: a locked toolpath and the moves it names.
@@ -134,6 +242,17 @@ pub struct ImportedOperation {
     pub bytes: Vec<u8>,
     /// What the source stated about the operation's settings, shown read-only; never decides.
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// What the exporter says the operation is in Millmold's terms, for the caller to rebuild it
+    /// as a live operation beside the locked one; `None` when the job gave none (or it could not
+    /// be read, which the report says).
+    pub rebuild: Option<Rebuild>,
+    /// The source's optional and protected marks, shown only (suppressed is on `operation`).
+    pub optional: bool,
+    pub protected: bool,
+    /// The source's toolpath was out of date: `moves` and `bytes` are empty and `operation` must
+    /// not be stored as a locked operation; only the rebuilt operation is made (there is always a
+    /// `rebuild` block then).
+    pub out_of_date: bool,
 }
 
 impl ImportedOperation {
@@ -158,6 +277,8 @@ pub struct ImportedJob {
     pub setups: Vec<ImportedSetup>,
     pub tools: Vec<Tool>,
     pub operations: Vec<ImportedOperation>,
+    pub bodies: Vec<ImportedBody>,
+    pub programs: Vec<ImportedProgram>,
     pub notes: Vec<Note>,
 }
 
@@ -188,6 +309,53 @@ struct JobFile {
     setups: Vec<SetupIn>,
     tools: Vec<serde_json::Value>,
     operations: Vec<serde_json::Value>,
+    #[serde(default)]
+    bodies: Vec<BodyIn>,
+    #[serde(default)]
+    programs: Vec<ProgramIn>,
+}
+
+#[derive(Deserialize)]
+struct BodyIn {
+    name: String,
+    role: BodyRole,
+    #[serde(default)]
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct ProgramIn {
+    name: String,
+    #[serde(default)]
+    number: Option<u32>,
+    #[serde(default)]
+    comment: String,
+    operations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct FixtureIn {
+    library: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// A setup's stock: a tagged kind, or a plain box as older folders give it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StockIn {
+    Kind(StockKindIn),
+    Plain(BoxIn),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StockKindIn {
+    Box { min: Vec3, max: Vec3 },
+    RelativeBox { min: Vec3, max: Vec3, rule: String },
+    Cylinder { center: Vec3, radius: f64, z_min: f64, z_max: f64 },
+    Body { body: String },
+    PrecedingSetup { setup: String },
 }
 
 /// A stock box, in the setup's WCS (as `Stock::Box`).
@@ -206,7 +374,25 @@ struct SetupIn {
     x_axis: Vec3,
     z_axis: Vec3,
     work_offset: String,
-    stock: Option<BoxIn>,
+    stock: Option<StockIn>,
+    #[serde(default)]
+    op_number: Option<u32>,
+    #[serde(default)]
+    machine: Option<String>,
+    #[serde(default)]
+    part_bodies: Vec<String>,
+    #[serde(default)]
+    fixture_bodies: Vec<String>,
+    #[serde(default)]
+    fixtures: Vec<FixtureIn>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ToolpathState {
+    #[default]
+    Current,
+    OutOfDate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -250,11 +436,22 @@ struct OpIn {
     work_plane: Option<PlaneIn>,
     #[serde(default)]
     multi_axis: bool,
-    moves: String,
+    #[serde(default)]
+    moves: Option<String>,
+    #[serde(default)]
+    suppressed: bool,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    protected: bool,
+    #[serde(default)]
+    toolpath: ToolpathState,
     #[serde(default)]
     source: String,
     #[serde(default)]
     settings: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    rebuild: Option<serde_json::Value>,
 }
 
 fn name_ok(s: &str) -> bool {
@@ -325,6 +522,20 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
     let k = job.units.mm();
     let mut notes = Vec::new();
 
+    if job.bodies.len() > MAX_BODIES || job.programs.len() > MAX_PROGRAMS {
+        return refuse(format!("a job lists at most {MAX_BODIES} bodies and {MAX_PROGRAMS} programs"));
+    }
+    let mut bodies = Vec::new();
+    for b in job.bodies {
+        if !name_ok(&b.name) || bodies.iter().any(|o: &ImportedBody| o.name == b.name) {
+            return refuse(format!("body {:?}: its name must be set, unique and at most {MAX_NAME_CHARS} characters", b.name));
+        }
+        if b.source.chars().count() > MAX_SOURCE_CHARS {
+            return refuse(format!("body {}: its `source` is longer than {MAX_SOURCE_CHARS} characters", b.name));
+        }
+        bodies.push(ImportedBody { name: b.name, role: b.role, source: b.source });
+    }
+
     let mut setups = Vec::new();
     let mut seen = BTreeSet::new();
     for s in job.setups {
@@ -343,15 +554,49 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
                 notes.push(Note::NoStock { setup: s.name.clone() });
                 None
             }
-            Some(b) => {
-                let (min, max) = (scaled(b.min, k), scaled(b.max, k));
-                if !finite_point(&min) || !finite_point(&max) || (0..3).any(|i| min[i] >= max[i]) {
-                    return refuse(format!("setup {}: its stock box must have a lowest corner below its highest", s.name));
-                }
-                Some(Stock::Box { min, max, tenon: None })
+            Some(stock) => Some(setup_stock(stock, k, &s.name, &setups, &bodies, &mut notes).map_err(Refusal)?),
+        };
+        if s.op_number.is_some_and(|n| n == 0 || n > MAX_OP_NUMBER) {
+            return refuse(format!("setup {}: its op number must be 1 to {MAX_OP_NUMBER}", s.name));
+        }
+        if s.machine.as_deref().is_some_and(|m| !name_ok(m)) {
+            return refuse(format!("setup {}: its machine must be a name of at most {MAX_NAME_CHARS} characters", s.name));
+        }
+        let known = |list: &[String], what: &str| -> Result<(), Refusal> {
+            if list.len() > MAX_BODIES {
+                return refuse(format!("setup {}: it lists more than {MAX_BODIES} {what}", s.name));
+            }
+            match list.iter().find(|n| !bodies.iter().any(|b| &b.name == *n)) {
+                Some(n) => refuse(format!("setup {}: {what} {n:?} is not in the job's bodies", s.name)),
+                None => Ok(()),
             }
         };
-        setups.push(ImportedSetup { id: s.id, name: s.name, wcs: Wcs { origin, x_axis, z_axis, offset }, stock });
+        known(&s.part_bodies, "part body")?;
+        known(&s.fixture_bodies, "fixture body")?;
+        if s.fixtures.len() > MAX_FIXTURES {
+            return refuse(format!("setup {}: it uses more than {MAX_FIXTURES} fixtures", s.name));
+        }
+        let mut fixtures = Vec::new();
+        for f in s.fixtures {
+            if !name_ok(&f.library) {
+                return refuse(format!("setup {}: a fixture's library id must be set and at most {MAX_NAME_CHARS} characters", s.name));
+            }
+            if let Some(b) = &f.body {
+                known(std::slice::from_ref(b), "fixture body")?;
+            }
+            fixtures.push(ImportedFixture { library: f.library, body: f.body });
+        }
+        setups.push(ImportedSetup {
+            id: s.id,
+            name: s.name,
+            wcs: Wcs { origin, x_axis, z_axis, offset },
+            stock,
+            op_number: s.op_number,
+            machine: s.machine,
+            part_bodies: s.part_bodies,
+            fixture_bodies: s.fixture_bodies,
+            fixtures,
+        });
     }
 
     let mut tools: Vec<Tool> = Vec::new();
@@ -397,7 +642,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
                 continue;
             }
         };
-        match operation(op, k, &setup_ids, &by_id, &mut op_ids, files, &mut total) {
+        match operation(op, k, &setup_ids, &by_id, &mut op_ids, files, &mut total, &mut notes) {
             Ok(o) => operations.push(o),
             Err(why) => notes.push(Note::OperationRefused { operation: label, why }),
         }
@@ -405,9 +650,80 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             return refuse(format!("the job's moves files are larger than {MAX_JOB_MOVES_BYTES} bytes in all"));
         }
     }
-    Ok(ImportedJob { source: job.source, model: job.model, setups, tools, operations, notes })
+    let mut programs = Vec::new();
+    for p in job.programs {
+        if !name_ok(&p.name) || p.comment.chars().count() > MAX_SOURCE_CHARS {
+            return refuse(format!(
+                "program {:?}: its name must be set and at most {MAX_NAME_CHARS} characters, its comment {MAX_SOURCE_CHARS}",
+                p.name
+            ));
+        }
+        if p.number.is_some_and(|n| n > MAX_PROGRAM_NUMBER) || p.operations.len() > MAX_OPERATIONS {
+            return refuse(format!(
+                "program {}: its number is at most {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} operations",
+                p.name
+            ));
+        }
+        let mut held = Vec::new();
+        for id in p.operations {
+            if operations.iter().any(|o: &ImportedOperation| o.operation.id == id) {
+                held.push(id);
+            } else {
+                notes.push(Note::ProgramOperationMissing { program: p.name.clone(), operation: id.chars().take(MAX_NAME_CHARS).collect() });
+            }
+        }
+        programs.push(ImportedProgram { name: p.name, number: p.number, comment: p.comment, operations: held });
+    }
+    Ok(ImportedJob { source: job.source, model: job.model, setups, tools, operations, bodies, programs, notes })
 }
 
+/// A setup's stock in mm: boxes and cylinders in its WCS, a body of the job, or an earlier setup.
+fn setup_stock(
+    stock: StockIn,
+    k: f64,
+    setup: &str,
+    earlier: &[ImportedSetup],
+    bodies: &[ImportedBody],
+    notes: &mut Vec<Note>,
+) -> Result<Stock, String> {
+    let boxed = |min: Vec3, max: Vec3| {
+        let (min, max) = (scaled(min, k), scaled(max, k));
+        if !finite_point(&min) || !finite_point(&max) || (0..3).any(|i| min[i] >= max[i]) {
+            return Err(format!("setup {setup}: its stock box must have a lowest corner below its highest"));
+        }
+        Ok(Stock::Box { min, max, tenon: None })
+    };
+    match stock {
+        StockIn::Plain(b) => boxed(b.min, b.max),
+        StockIn::Kind(StockKindIn::Box { min, max }) => boxed(min, max),
+        StockIn::Kind(StockKindIn::RelativeBox { min, max, rule }) => {
+            if rule.trim().is_empty() || rule.chars().count() > MAX_SOURCE_CHARS {
+                return Err(format!("setup {setup}: a relative stock box needs its rule, at most {MAX_SOURCE_CHARS} characters"));
+            }
+            let stock = boxed(min, max)?;
+            notes.push(Note::StockRule { setup: setup.to_string(), rule });
+            Ok(stock)
+        }
+        StockIn::Kind(StockKindIn::Cylinder { center, radius, z_min, z_max }) => {
+            let (center, radius, z_min, z_max) = (scaled(center, k), radius * k, z_min * k, z_max * k);
+            let fine = |v: f64| v.is_finite() && v.abs() <= MAX_LENGTH;
+            if !finite_point(&center) || !fine(radius) || radius <= 0.0 || !fine(z_min) || !fine(z_max) || z_min >= z_max {
+                return Err(format!("setup {setup}: its stock cylinder needs a radius above 0 and a bottom below its top"));
+            }
+            Ok(Stock::Cylinder { center, radius, z_min, z_max })
+        }
+        StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
+            Some(_) => Ok(Stock::Body { body }),
+            None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
+        },
+        StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {
+            Some(_) => Ok(Stock::FromSetup { setup: from, cuts: Vec::new() }),
+            None => Err(format!("setup {setup}: its stock comes from setup {from:?}, which is not an earlier setup of the job")),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn operation(
     op: OpIn,
     k: f64,
@@ -416,6 +732,7 @@ fn operation(
     ids: &mut BTreeSet<String>,
     files: &dyn BundleFiles,
     total: &mut u64,
+    notes: &mut Vec<Note>,
 ) -> Result<ImportedOperation, String> {
     if !name_ok(&op.id) || !name_ok(&op.name) {
         return Err(format!("its id and name must be set and at most {MAX_NAME_CHARS} characters"));
@@ -459,22 +776,41 @@ fn operation(
     if op.multi_axis && plane.is_some() {
         return Err("it gives both a work plane and multi-axis moves".into());
     }
-    files::relative(&op.moves)?;
-    let raw = files.read(&op.moves, MAX_MOVES_BYTES)?;
-    *total += raw.len() as u64;
+    let out_of_date = op.toolpath == ToolpathState::OutOfDate;
+    let moves_file = match (&op.moves, out_of_date) {
+        (_, true) if op.rebuild.is_none() => {
+            return Err("its toolpath was out of date in the other program and it has no rebuild block, so nothing can be made of it".into());
+        }
+        (_, true) => None,
+        (Some(m), false) => Some(m.clone()),
+        (None, false) => return Err("it names no moves file".into()),
+    };
+    let raw = match &moves_file {
+        Some(m) => {
+            files::relative(m)?;
+            let raw = files.read(m, MAX_MOVES_BYTES)?;
+            *total += raw.len() as u64;
+            Some(raw)
+        }
+        None => None,
+    };
     let lift = match op.point {
         Point::Tip => 0.0,
         // A library ball may say corner radius 0: its centre is still half its diameter up.
         Point::Centre if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill => tool.corner_radius.max(tool.diameter / 2.0),
         Point::Centre => tool.corner_radius,
     };
-    let moves = moves::convert(&raw, k, lift, op.multi_axis)?;
-    let bytes = serde_json::to_vec(&moves).map_err(|e| format!("its moves can't be stored ({e})"))?;
+    let moves = match &raw {
+        Some(raw) => moves::convert(raw, k, lift, op.multi_axis)?,
+        None => Vec::new(),
+    };
+    let bytes = if out_of_date { Vec::new() } else { serde_json::to_vec(&moves).map_err(|e| format!("its moves can't be stored ({e})"))? };
     *total += bytes.len() as u64;
     if bytes.len() as u64 > MAX_MOVES_BYTES {
         return Err(format!("its moves are larger than {MAX_MOVES_BYTES} bytes"));
     }
-    let bounds = moves::bounds(&moves);
+    // An out-of-date operation has no moves: its locked record is never stored (see `out_of_date`).
+    let bounds = if moves.is_empty() { [[0.0; 3]; 2] } else { moves::bounds(&moves) };
     let count = u32::try_from(moves.len()).map_err(|_| "it has too many moves".to_string())?;
     let locked = LockedToolpath {
         moves: format!("locked/{}", op.id),
@@ -503,9 +839,34 @@ fn operation(
         coolant: op.coolant,
         compensation: op.compensation,
         kind,
-        suppressed: false,
+        suppressed: op.suppressed,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        imported: None,
     };
-    Ok(ImportedOperation { setup: op.setup, operation, moves, bytes, settings: op.settings })
+    let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
+        None => None,
+        Some(Ok(r)) => Some(r),
+        Some(Err(why)) => {
+            notes.push(Note::RebuildRefused { operation: operation.name.clone(), why });
+            None
+        }
+    };
+    if out_of_date {
+        if rebuild.is_none() {
+            return Err("its toolpath was out of date in the other program and its rebuild block can't be read, so nothing can be made of it".into());
+        }
+        notes.push(Note::OutOfDate { operation: operation.name.clone() });
+    }
+    Ok(ImportedOperation {
+        setup: op.setup,
+        operation,
+        moves,
+        bytes,
+        settings: op.settings,
+        rebuild,
+        optional: op.optional,
+        protected: op.protected,
+        out_of_date,
+    })
 }

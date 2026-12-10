@@ -508,14 +508,7 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
 /// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the move
 /// overlaps the obstacle's prism, and the heights the part sweeps meet the prism's. Undecided
 /// counts as a hit.
-fn hits<K: Regions>(
-    kernel: &K,
-    a: Vec3,
-    b: Vec3,
-    bands: &[ToolBand],
-    obstacles: &[Obstacle],
-    kinds: &[ObstacleKind],
-) -> Result<bool, ToolpathError> {
+fn hits<K: Regions>(kernel: &K, a: Vec3, b: Vec3, bands: &[ToolBand], obstacles: &[Obstacle], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
     let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
     let seg = Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
     for band in bands {
@@ -546,7 +539,14 @@ fn same(a: Vec3, b: Vec3) -> bool {
 }
 
 /// Whether the expanded cycle meets anything but its own touches.
-fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64, obstacles: &[Obstacle]) -> Result<bool, ToolpathError> {
+fn cycle_hits<K: Regions>(
+    kernel: &K,
+    start: Vec3,
+    moves: &[Move],
+    bands: &[ToolBand],
+    q: f64,
+    obstacles: &[Obstacle],
+) -> Result<bool, ToolpathError> {
     let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
     let mut retrace: Option<Vec3> = None;

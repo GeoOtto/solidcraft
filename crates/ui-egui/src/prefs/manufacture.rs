@@ -81,6 +81,7 @@ fn save(app: &mut SolveApp) {
     let params = serde_json::json!({ "folder": folder, "defaults": page.edit, "base": page.sha256 });
     match app.session.execute("cam.shop_defaults.save", &params) {
         Ok(_) => {
+            crate::manufacture_window::forget_shop_defaults();
             app.prefs_window.cam_defaults.read_from = None;
             refresh(app);
         }
@@ -178,6 +179,13 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     length_row(ui, app, "prefs.manufacture.engrave_clearance", "cam_engrave_clearance", |d| &mut d.engrave_clearance);
                     feed_row(ui, app, "prefs.manufacture.engrave_feed", "cam_engrave_feed", |d| &mut d.engrave_feed);
                     feed_row(ui, app, "prefs.manufacture.engrave_plunge", "cam_engrave_plunge", |d| &mut d.engrave_plunge);
+                });
+            });
+            ui_kit::settings_section(ui, "cam_stock", tr!(app, "prefs.manufacture.stock"), |ui| {
+                ui_kit::settings_form(ui, labels, |ui| {
+                    length_row(ui, app, "prefs.manufacture.stock_round_to", "cam_stock_round_to", |d| &mut d.stock_round_to);
+                    length_row(ui, app, "prefs.manufacture.tenon_height", "cam_tenon_height", |d| &mut d.tenon_height);
+                    length_row(ui, app, "prefs.manufacture.parallels_height", "cam_parallels_height", |d| &mut d.parallels_height);
                 });
             });
             let page = &app.prefs_window.cam_defaults;
