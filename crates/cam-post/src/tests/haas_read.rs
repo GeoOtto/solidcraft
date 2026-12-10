@@ -346,6 +346,81 @@ fn a_block_the_reader_does_not_know_is_named_by_line_and_the_rest_still_reads() 
     round_trip(&r, &tp);
 }
 
+/// The findings' lines and whys, for the typed-line tests.
+fn said(r: &NcReadBack) -> Vec<(usize, String)> {
+    r.findings
+        .iter()
+        .map(|f| match f {
+            NcFinding::Unread { line, why, .. } => (*line, why.clone()),
+            NcFinding::NotFollowed { line, what } => (*line, what.clone()),
+        })
+        .collect()
+}
+
+#[test]
+fn an_incremental_move_from_a_place_not_known_leaves_that_axis_unknown_and_says_so() {
+    // After G53 Z0. the work Z is not known; G91 Z-1. then moves Z by an inch from nowhere known.
+    let r = read_back("G20\nG90 G00 G54 X0. Y0. Z1.\nG53 Z0.\nG91 G01 Z-1. F10.\nX1.", &vf2(), &[]);
+    let after = &r.motions[2];
+    assert_eq!((after.line, after.target.z, after.target.x), (4, None, Some(0.0)));
+    assert!(after.unknown.contains(&'Z'), "{:?}", after.unknown);
+    // The next incremental X knows where X is: no finding; Z stays unknown until written.
+    assert!(r.motions[3].unknown.contains(&'Z') && r.motions[3].target.x == Some(IN));
+    let s = said(&r);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].0, 4);
+    assert!(s[0].1.contains("incremental") && s[0].1.contains('Z'), "{s:?}");
+    // In absolute the same line is a known place, and nothing is said.
+    let r = read_back("G20\nG90 G00 G54 X0. Y0. Z1.\nG53 Z0.\nG01 Z-1. F10.", &vf2(), &[]);
+    assert!(r.findings.is_empty() && r.motions[2].target.z == Some(-IN), "{:?}", r.findings);
+}
+
+#[test]
+fn a_canned_cycle_under_g91_is_named_not_guessed() {
+    let base = "G20\nG90 G00 G54 X0. Y0. Z1.\n";
+    let r = read_back(&format!("{base}G91 G81 X1. Y0. Z-0.5 R-0.9 F10."), &vf2(), &[]);
+    let s = said(&r);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].0 == 3 && s[0].1.contains("G91"), "{s:?}");
+    assert_eq!(r.motions.len(), 1, "no hole expanded: {:?}", r.motions);
+    // The same hole in G90 reads: in to R, down, out.
+    let r = read_back(&format!("{base}G81 X1. Y0. Z-0.5 R0.1 F10."), &vf2(), &[]);
+    assert!(r.findings.is_empty() && r.motions.len() > 1, "{:?}", r.findings);
+}
+
+#[test]
+fn a_typed_number_with_no_decimal_point_is_named_not_guessed() {
+    let base = "G20\nG90 G00 G54 X0. Y0. Z1.\n";
+    for (bad, letter) in [("G01 X1 F10.", 'X'), ("G04 P500", 'P'), ("G01 X1. F10", 'F'), ("G83 X1. Y0. Z-1. R0.1 Q1 F5.", 'Q'), ("G01 Y 2 F10.", 'Y')]
+    {
+        let r = read_back(&format!("{base}{bad}"), &vf2(), &[]);
+        let s = said(&r);
+        assert_eq!(s.len(), 1, "{bad}: {s:?}");
+        assert!(s[0].0 == 3 && s[0].1.contains(&format!("the {letter} word has no decimal point")), "{bad}: {s:?}");
+        assert_eq!(r.motions.len(), 1, "{bad}: nothing read from it");
+    }
+    // A point anywhere is enough; whole numbers that are numbers (S, H, T, G154 P, G65 P, G47 P)
+    // and letters inside comments are left alone.
+    for good in ["G01 X1. Y.5 Z-0. F10.", "G04 P0.5", "S5000 M03", "G43 H1 Z1.", "G154 P7 G00 X0. Y0.", "G65 P9832", "G00 X1. (X1 Y2)", "T2 M06"] {
+        let r = read_back(&format!("{base}{good}"), &vf2(), &[]);
+        assert!(r.findings.is_empty(), "{good}: {:?}", r.findings);
+    }
+}
+
+#[test]
+fn units_never_stated_are_read_as_inch_and_said_once() {
+    let r = read_back("G90 G00 G54 X1. Y0. Z1.\nG01 X2. F10.", &vf2(), &[]);
+    let s = said(&r);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].0 == 1 && s[0].1.contains("units not stated") && s[0].1.contains("Setting 9"), "{s:?}");
+    assert_eq!(r.motions[1].target.x, Some(2.0 * IN));
+    // Stated either way, nothing is said.
+    for units in ["G20", "G21"] {
+        let r = read_back(&format!("{units}\nG90 G00 G54 X1. Y0. Z1."), &vf2(), &[]);
+        assert!(r.findings.is_empty(), "{units}: {:?}", r.findings);
+    }
+}
+
 #[test]
 fn a_hand_loaded_tool_is_read_from_its_comment() {
     let mut t = super::tools();
