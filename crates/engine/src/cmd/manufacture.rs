@@ -72,7 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("import")
         .contract(&TOOLS_IMPORT)
         .output(output_schema_for::<ToolsAdded>)
-        .params("path: a tool library file in the CAM model's JSON ({name, source, tools}) → added, replaced"),
+        .params("path: a tool library file (solidcraft-tool-library; every tool must pass its check, or nothing is added) → added, replaced"),
     CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
         .contract(&TOOL_REMOVE)
         .output(output_schema_for::<Deleted>)
@@ -632,6 +632,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         // Made from the form's own zero: picks are not carried, so they can never disagree
         // with the origin stored here.
         zero_from: None,
+        made_by: None,
+        offset_place: None,
         stock,
         stock_rule,
         fixture_bodies,
@@ -779,7 +781,12 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
-    let gone = manufacture(s).setups.remove(i);
+    let m = manufacture(s);
+    let gone = m.setups.remove(i);
+    // A setup whose stock it made keeps its own box and tenon; only the link goes.
+    for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
+        x.made_by = None;
+    }
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -1010,11 +1017,18 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
-    if op == before {
+    let id = op.id.clone();
+    // Saving an operation again is the programmer's look at it after the setup turned or moved.
+    let flagged = s.doc.manufacture.setups[si]
+        .findings
+        .iter()
+        .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
+    if op == before && !flagged {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
-    let id = op.id.clone();
-    manufacture(s).setups[si].operations[oi] = op;
+    let setup = &mut manufacture(s).setups[si];
+    setup.operations[oi] = op;
+    setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
 }
 
@@ -1022,7 +1036,9 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
     let r: OperationRef = crate::schema::read(CMD, p)?;
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let gone = manufacture(s).setups[si].operations.remove(oi);
+    let setup = &mut manufacture(s).setups[si];
+    let gone = setup.operations.remove(oi);
+    setup.operation_checked(&gone.id);
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -1090,8 +1106,14 @@ fn tools_import(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ToolsImportParams = crate::schema::read(CMD, p)?;
     let bytes = crate::slicer_icon::read_capped(std::path::Path::new(&r.path), MAX_LIBRARY_BYTES)
         .ok_or_else(|| bad(CMD, format!("can't read {:?} (missing, unreadable or over {} MB)", r.path, MAX_LIBRARY_BYTES >> 20)))?;
-    let library: Value = serde_json::from_slice(&bytes).map_err(|e| bad(CMD, format!("not a tool library: {e}")))?;
-    let tools = library.get("tools").and_then(Value::as_array).cloned().ok_or_else(|| bad(CMD, "not a tool library: it has no `tools` list"))?;
+    let imported = solidcraft_cam_library::read(&bytes).map_err(|e| bad(CMD, e.to_string()))?;
+    // All or nothing: a tool the file holds but this build can't use is named, and nothing is added.
+    let left_out: Vec<String> = imported.left_out().map(|p| p.to_string()).collect();
+    if !left_out.is_empty() {
+        return Err(bad(CMD, format!("{} tools in the file can't be used, so none were added: {}", left_out.len(), left_out.join("; "))));
+    }
+    let tools =
+        imported.library.tools.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| bad(CMD, e.to_string()))?;
     add_tools(CMD, s, tools)
 }
 

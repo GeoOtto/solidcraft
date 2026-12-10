@@ -138,7 +138,7 @@ pub fn plus_menu(dark: bool) -> Vec<Item> {
         });
         item
     };
-    vec![
+    let rows = vec![
         Item::heading("Open as a view"),
         kind("plus.model", "Model", "model"),
         kind("plus.sheet", "Sheet", "sheet"),
@@ -148,7 +148,8 @@ pub fn plus_menu(dark: bool) -> Vec<Item> {
         tab_menu_item(PLUS_BESIDE, "Another angle of this view", "", "tiles"),
         tab_menu_item(PLUS_DUPLICATE, "Duplicate this view", "", "duplicate"),
         tab_menu_item(PLUS_REOPEN, "Reopen closed view", "Ctrl+Shift+T", "reopen"),
-    ]
+    ];
+    rows.into_iter().filter(|item| !crate::fork_options::hides(&item.id)).collect()
 }
 
 pub fn layout_menu() -> Vec<Item> {

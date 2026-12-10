@@ -411,6 +411,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: Default::default(),
+        home_centre: None,
         proshop_resources: vec![],
         tool_library: None,
     }
@@ -1037,4 +1038,45 @@ fn time_a_post_with_and_without_pictures() {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false };
+    let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
+    let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
+    assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
+    let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
+    assert!(b.message.contains("(120.321°)") && b.message.ends_with(", 2.000° over"), "{}", b.message);
+    let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
+    assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
+}
+
+#[test]
+fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offset_in() {
+    use crate::cmd::manufacture_machine_check::check_programs;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    // The shop's VF-2SS as the machine list holds it: 30 x 16 x 20 in of travel.
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    for axis in ['X', 'Y', 'Z'] {
+        let want = format!("G54 {axis} must be probed between ");
+        assert!(found.notes.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
+    }
+    assert!(found.notes.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
+    // A post that can't be read back is said not checked, never silent.
+    let mut mazak = cam_kinematics::mazak_vc_ez_16x();
+    mazak.id = "mz".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(mazak);
+    setup.machine = Some("mz".into());
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
 }
