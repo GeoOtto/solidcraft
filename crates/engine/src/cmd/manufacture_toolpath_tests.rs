@@ -891,6 +891,46 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     );
 }
 
+/// An angle probe that is not the first operation its setup runs carries a red finding naming
+/// the one before it, kept toolpath or not; moved first, it doesn't (Verify Vera on #330).
+#[test]
+fn an_angle_probe_after_another_operation_is_said_in_red_until_it_runs_first() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe_op = |s: &mut Session, probe: &str| -> String {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [east.clone()]},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let side = probe_op(&mut s, "surface_x");
+    let angle = probe_op(&mut s, "angle_x");
+    let side_name = s.doc.manufacture.find_operation(&side).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap();
+    let findings = |s: &mut Session| -> Vec<Finding> {
+        let g = run(s, "cam.operation.generate", json!({"operation": angle}));
+        serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap()
+    };
+    let not_first = |f: &[Finding]| f.iter().filter(|f| matches!(&f.kind, FindingKind::AngleProbeNotFirst { .. })).cloned().collect::<Vec<_>>();
+    let f = not_first(&findings(&mut s));
+    assert!(matches!(&f[..], [Finding { kind: FindingKind::AngleProbeNotFirst { before }, .. }] if *before == side_name), "{f:?}");
+    assert!(f[0].kind.holds_post());
+    // The kept toolpath says it too when handed out again.
+    assert_eq!(not_first(&findings(&mut s)).len(), 1);
+    // Dragged before the side probe: nothing to say, though the toolpath is kept.
+    run(&mut s, "cam.operation.move", json!({"operation": angle, "before": side}));
+    assert!(not_first(&findings(&mut s)).is_empty());
+    // The side probe after it is never named.
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": side}));
+    let f: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(not_first(&f).is_empty(), "{f:?}");
+}
+
 /// A toolpath made in one setup is not shown once its operation is dragged to a setup with
 /// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
 #[test]

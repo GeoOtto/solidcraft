@@ -758,6 +758,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             "import_compare_coarse",
             format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
         ),
+        FindingKind::AngleProbeNotFirst { before } => (
+            "angle_probe_not_first",
+            format!("Angle probe not first in its setup: {before} runs before it, on the part before its angle is corrected"),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

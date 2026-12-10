@@ -203,6 +203,12 @@ pub enum FindingKind {
     /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
     /// it still posts.
     ImportCompareCoarse { cell: f64 },
+    /// An angle probe that is not the first operation its setup runs: `before` names the one that
+    /// runs before it ([`crate::angle_probe_not_first`]). The angle must be measured, and the
+    /// part's turn corrected, before any other probe sets the zero and before anything cuts
+    /// (Verify Vera on #330), so what runs before it measures or cuts the part unturned. `at` is
+    /// the toolpath's first point. Shown red; it still posts (George, 2026-12-08).
+    AngleProbeNotFirst { before: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -253,6 +259,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::AngleProbeNotFirst { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

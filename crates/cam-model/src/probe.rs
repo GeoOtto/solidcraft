@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::{OperationKind, Setup, Strategy};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
 pub const DEFAULT_OVERTRAVEL: f64 = 10.16;
@@ -530,4 +531,26 @@ fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64
         }
     }
     Ok(())
+}
+
+/// When operation `op_id` of `setup` is an angle probe ([`ProbeKind::AngleX`] or
+/// [`ProbeKind::AngleY`]) and is not the first operation the setup runs, the name of the operation
+/// that runs before it; `None` otherwise. Suppressed operations don't run and don't count.
+///
+/// The angle is measured, and the part's turn corrected, before any other probe sets the zero
+/// and before anything cuts (Verify Vera on #330, plan "Angle probing"): whatever runs before it
+/// measures or cuts the part as it sits, unturned. Generate shows it as
+/// [`crate::FindingKind::AngleProbeNotFirst`].
+#[must_use]
+pub fn angle_probe_not_first(setup: &Setup, op_id: &str) -> Option<String> {
+    let mut running = setup.operations.iter().filter(|o| !o.suppressed);
+    let first = running.next()?;
+    let op = setup.operations.iter().find(|o| o.id == op_id && !o.suppressed)?;
+    let angle = match &op.kind {
+        OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } => {
+            matches!(p.probe, ProbeKind::AngleX | ProbeKind::AngleY)
+        }
+        _ => false,
+    };
+    (angle && first.id != op.id).then(|| first.name.clone())
 }

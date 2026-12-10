@@ -322,6 +322,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.import_leaves_more_at_least", by = &length(*by), cell = &length(*cell)).to_string()
         }
         FindingKind::ImportCompareCoarse { cell } => tr!("ui.cam.finding.import_compare_coarse", cell = &length(*cell)).to_string(),
+        FindingKind::AngleProbeNotFirst { before } => tr!("ui.cam.finding.angle_probe_not_first", before = before).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
