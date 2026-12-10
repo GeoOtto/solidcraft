@@ -136,7 +136,8 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let mut form = new_setup_form(app, &p, n);
+            let shop = shop_defaults(app);
+            let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -196,6 +197,22 @@ pub(crate) fn new_operation_form(
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
     Ok(crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy))
+}
+
+/// The shop's starting values for a new operation (`shop-defaults.json` in the tool library
+/// folder), read each time a new operation's form opens; `None` when there is no folder, no file,
+/// or a file that can't be read (the form's built-in values are then the same numbers).
+pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    if folder.is_empty() {
+        return None;
+    }
+    let answer = app.session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
+    let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
+    if answer["found"] != true || broken {
+        return None;
+    }
+    serde_json::from_value(answer["defaults"].clone()).ok()
 }
 
 fn import_tools(app: &mut SolveApp) {
@@ -373,6 +390,28 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
 }
 
 impl SetupForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture): a new
+    /// setup's stock round-to and dovetail tenon height, and on any setup the parallels height
+    /// filled in when parallels are ticked. `None`: the shop has no file, and the form keeps its
+    /// built-in values (the same numbers). The form sends what it shows, so a saved setup never
+    /// depends on the file.
+    pub(crate) fn seeded(
+        mut self,
+        doc: &solidcraft_engine::doc::Document,
+        shop: Option<solidcraft_cam_library::shop_defaults::ShopDefaults>,
+    ) -> Self {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| crate::length_input::shown(doc, mm);
+        if self.editing.is_none() {
+            if d.stock_round_to > 0.0 {
+                self.stock.round_to = len(d.stock_round_to);
+            }
+            self.stock.tenon_height = len(d.tenon_height);
+        }
+        self.workholding.parallels_height = if d.parallels_height > 0.0 { len(d.parallels_height) } else { String::new() };
+        self
+    }
+
     /// A setup whose stock is what an earlier one left puts zero on the part's box (the same
     /// corner), since that stock has no box yet.
     fn with_origin_on_the_part_after_earlier_setups(mut self) -> Self {
@@ -781,12 +820,13 @@ fn row_menu(response: &egui::Response, menu: Vec<(ui_kit::Item, RowAction)>) -> 
 }
 
 /// Do what a row asked for: open a form, or leave a command in `run`.
-pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
+pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
     match action {
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s))));
+                let shop = shop_defaults(app);
+                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {

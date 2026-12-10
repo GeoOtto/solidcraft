@@ -61,6 +61,12 @@ pub struct ShopDefaults {
     pub engrave_feed: f64,
     /// Engraving plunge feed (10 in/min).
     pub engrave_plunge: f64,
+    /// A new setup's relative stock sizes are rounded up to a whole this; 0: not rounded.
+    pub stock_round_to: f64,
+    /// A new dovetail stock's tenon height (0.080 in, George 2026-12-06).
+    pub tenon_height: f64,
+    /// Parallels' height when they are ticked on a vise; 0: left for the person to type.
+    pub parallels_height: f64,
 }
 
 impl Default for ShopDefaults {
@@ -85,6 +91,9 @@ impl Default for ShopDefaults {
             engrave_clearance: 2.54,
             engrave_feed: 381.0,
             engrave_plunge: 254.0,
+            stock_round_to: 0.0,
+            tenon_height: 0.080 * 25.4,
+            parallels_height: 0.0,
         }
     }
 }
@@ -141,6 +150,9 @@ impl ShopDefaults {
         check("engrave_clearance", self.engrave_clearance, 0.0, true, MAX_LENGTH);
         check("engrave_feed", self.engrave_feed, 0.0, true, MAX_FEED);
         check("engrave_plunge", self.engrave_plunge, 0.0, true, MAX_FEED);
+        check("stock_round_to", self.stock_round_to, 0.0, false, MAX_LENGTH);
+        check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
+        check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -194,7 +206,10 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         engrave_depth,
         engrave_clearance,
         engrave_feed,
-        engrave_plunge
+        engrave_plunge,
+        stock_round_to,
+        tenon_height,
+        parallels_height
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -242,7 +257,10 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         engrave_depth,
         engrave_clearance,
         engrave_feed,
-        engrave_plunge
+        engrave_plunge,
+        stock_round_to,
+        tenon_height,
+        parallels_height
     );
 }
 
