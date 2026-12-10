@@ -1644,7 +1644,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         let su = &s.doc.manufacture.setups[0];
         let frame = Frame::of_wcs(&su.wcs).unwrap();
         let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
-        let (g, used) = geometry(&st, su, &frame, &strategy).unwrap();
+        let (g, used, left) = geometry(&st, su, &frame, &strategy, s.doc.manufacture.tool("T1").unwrap()).unwrap();
+        assert!(left.is_empty(), "{left:?}");
         assert!(g.holes.is_empty() && used == ["Part"]);
         let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
         assert!(
