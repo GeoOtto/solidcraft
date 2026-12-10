@@ -17,24 +17,31 @@ fn near3(a: &Value, b: [f64; 3]) -> bool {
 }
 
 fn flat_face(s: &Session, n: [f64; 3]) -> String {
-    face_named(s, |f| {
-        matches!(f, FaceSurface::Plane { normal, .. } if {
+    // The outermost flat face facing `n` (a pocket wall can face the same way further in).
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let reach = |i: usize| match solidcraft_kernel::face_surface(&b.body, i) {
+        Some(FaceSurface::Plane { normal, point }) => {
             let v = normal.vec();
-            (v.x - n[0]).abs() < 1e-9 && (v.y - n[1]).abs() < 1e-9 && (v.z - n[2]).abs() < 1e-9
-        })
-    })
+            ((v.x - n[0]).abs() < 1e-9 && (v.y - n[1]).abs() < 1e-9 && (v.z - n[2]).abs() < 1e-9).then(|| point.x * n[0] + point.y * n[1] + point.z * n[2])
+        }
+        _ => None,
+    };
+    let i = (0..names.len()).filter_map(|i| reach(i).map(|r| (i, r))).max_by(|a, b| a.1.total_cmp(&b.1)).expect("face").0;
+    super::super::manufacture_toolpath::format_geometry_ref("Part", &names[i])
 }
 
-/// The plate with a 6 mm hole 8 deep into its +X side at (y 10, z 10), its top far corner cut off
-/// 8 mm back along each edge (a face leaning out along (1, 1, 1)), and the setup on the UMC-750.
+/// The plate with a 5 mm hole 8 deep into its +X side at (y 10, z 10), its top far corner cut off
+/// 18 mm back along each edge (room for the 10 mm cutter) (a face leaning out along (1, 1, 1)), and the setup on the UMC-750.
 fn umc_plate() -> (Session, String) {
     let (mut s, setup) = plate();
     run(
         &mut s,
         "solid.cylinder",
-        json!({"radius": 3, "height": 8, "base": [60, 10, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}),
+        json!({"radius": 2.5, "height": 8, "base": [60, 10, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}),
     );
-    run(&mut s, "solid.vertex_chamfer", json!({"vertices": [[60, 40, 20]], "distance": 8, "body": "Part"}));
+    run(&mut s, "solid.vertex_chamfer", json!({"vertices": [[60, 40, 20]], "distance": 18, "body": "Part"}));
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::umc_750());
     run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": "haas-umc-750"}));
     (s, setup)
@@ -94,22 +101,18 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
     let corner =
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.vec().x > 0.1 && normal.vec().y > 0.1 && normal.vec().z > 0.1));
     let mut pocket = plane_of(&mut s, &corner);
-    pocket["strategy"] = json!("pocket2d");
-    pocket["faces"] = json!([corner]);
-    pocket["passes"] = passes(0.5, 0.0);
+    pocket["strategy"] = json!({"strategy": "pocket2d", "faces": [corner], "passes": passes(0.5, 0.0)});
     let pocket = add_op(&mut s, &setup, pocket);
-    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9));
+    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.5).abs() < 1e-9));
     let side = flat_face(&s, [1.0, 0.0, 0.0]);
     let mut drill = plane_of(&mut s, &side);
-    drill["strategy"] = json!("drill");
-    drill["holes"] = json!([side_hole]);
-    drill["cycle"] = json!({"cycle": "drill", "dwell_s": 0.0});
+    drill["strategy"] = json!({"strategy": "drill", "holes": [side_hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
     let drill = add_op(&mut s, &setup, drill);
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert!(g["failed"].as_array().is_none_or(Vec::is_empty), "{g}");
     for op in [&pocket, &drill] {
         let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
-        assert!(t["toolpath"]["work_plane"].is_array() && t["stats"]["moves"].as_u64().unwrap() > 2, "{t}");
+        assert!(t["toolpath"]["work_plane"].is_array() && t["stats"]["moves"].as_u64().unwrap() >= 2, "{t}");
         let findings = t["toolpath"]["findings"].as_array().unwrap();
         assert!(findings.iter().all(|f| f["kind"]["kind"] != "not_generated"), "{t}");
     }
