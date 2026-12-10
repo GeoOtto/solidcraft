@@ -231,8 +231,9 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 None if seen_cut => link.push(mv.clone()),
                 None => head.push(mv.clone()),
             },
-            // A probe move is kept whole, like a cycle (no edit applies to probing anyway).
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            // A probe move is kept whole, like a cycle (no edit applies to probing anyway), and so
+            // is a Manual NC entry.
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 close(&mut open, &mut passes);
                 if !seen_cut {
                     seen_cut = true;
@@ -297,4 +298,32 @@ pub(crate) fn find(passes: &[Pass], r: &PassRef) -> Option<usize> {
 /// Every pass of a toolpath with the reference an edit names it by, in order.
 pub fn pass_refs(t: &Toolpath) -> Vec<PassRef> {
     split(t).passes.iter().enumerate().map(|(i, p)| p.reference(i)).collect()
+}
+
+/// Which of the toolpath's moves each pass holds (the same passes as [`pass_refs`], in order):
+/// for a picked move, its pass. A section between two passes belongs to neither.
+pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut open: Option<std::ops::Range<usize>> = None;
+    for (i, mv) in t.moves.iter().enumerate() {
+        match &mv.kind {
+            MoveKind::Rapid => out.extend(open.take()),
+            MoveKind::Section { .. } => {
+                if let Some(r) = open.as_mut() {
+                    r.end = i + 1;
+                }
+            }
+            // As `split` does: each is a pass of its own.
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
+                out.extend(open.take());
+                out.push(i..i + 1);
+            }
+            MoveKind::Linear | MoveKind::Arc { .. } => match open.as_mut() {
+                Some(r) => r.end = i + 1,
+                None => open = Some(i..i + 1),
+            },
+        }
+    }
+    out.extend(open);
+    out
 }

@@ -161,7 +161,7 @@ fn component(v: Vec3, k: usize) -> f64 {
     }
 }
 
-fn holes(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn holes(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "inspect.holes";
     let tolerance = match p.get("angle_tolerance_deg") {
         None | Some(Value::Null) => DEFAULT_ANGLE_TOLERANCE_DEG,

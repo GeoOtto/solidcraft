@@ -48,6 +48,15 @@ fn arcs_and_helices_are_measured_along_the_curve() {
     assert!(cut.points[..cut.points.len() - 1].iter().all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9));
     // The helix drops evenly: each point's height follows its angle.
     assert!(cut.points.iter().all(|p| p[2] <= 1e-12 && p[2] >= -3.0 - 1e-12));
+    // Every point names the move that draws the piece ending there: the rapids are moves 0 and
+    // 1, the arcs 3, 4 and 5 (the section, move 2, draws nothing), the line 6.
+    assert!(drawn.iter().all(|p| p.moves.len() == p.points.len()));
+    assert_eq!(drawn[0].moves, vec![1, 1]);
+    assert_eq!(cut.moves.first(), Some(&3));
+    assert_eq!(cut.moves.last(), Some(&6));
+    assert!(cut.moves.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!(cut.moves.iter().filter(|&&m| m == 6).count(), 1);
+    assert!([3, 4, 5].iter().all(|m| cut.moves.contains(m)));
 }
 
 #[test]
@@ -56,10 +65,11 @@ fn a_cycle_goes_down_at_feed_and_back_at_rapid() {
     let t = toolpath(vec![mv(MoveKind::Rapid, [45.0, 20.0, 35.0]), mv(cycle.clone(), [45.0, 20.0, 20.0]), mv(MoveKind::Rapid, [10.0, 20.0, 22.0])]);
     let f = figures(&t);
     assert_eq!(f.holes, 1);
-    // Down from the R plane at 22 to the bottom at 10: 12 at feed; 13 to the R plane, 12 back up
-    // and 35 across at rapid.
+    // Down from the R plane at 22 to the bottom at 10: 12 at feed; 13 down to the R plane, 12 back
+    // up, 13 more back to the height it came in at (G98), then across and down to (10, 20, 22).
     assert!((f.cutting_length - 12.0).abs() < 1e-12, "{f:?}");
-    assert!((f.rapid_length - (13.0 + 12.0 + 35.0)).abs() < 1e-12, "{f:?}");
+    let across = (35.0f64 * 35.0 + 13.0 * 13.0).sqrt();
+    assert!((f.rapid_length - (13.0 + 12.0 + 13.0 + across)).abs() < 1e-12, "{f:?}");
     assert!((f.feed_time_s - 1.2).abs() < 1e-12);
     assert_eq!((f.z_min, f.z_max), (10.0, 35.0));
     let drawn = polylines(&t, usize::MAX);
@@ -89,7 +99,7 @@ fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
     // Down 24 to X-8.08 Z-4, an X touch to X7.16 (15.24 out, cam-model's probe tests) and back,
     // up 24: 78.48 mm at feed, the lowest Z -4.
     let probe =
-        MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 };
+        MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() };
     let t = toolpath(vec![
         mv(MoveKind::Rapid, [-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0]),

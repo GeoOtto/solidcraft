@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/app/windows/exports/solidcraft-executable.ico");
+    // The shop's build (`shop-build`) carries the shop's own mark (crates/ui-egui/src/fork_options.rs).
+    let icon_file = if std::env::var_os("CARGO_FEATURE_SHOP_BUILD").is_some() {
+        "../../assets/fork/millmold.ico"
+    } else {
+        "../../assets/icons/app/windows/exports/solidcraft-executable.ico"
+    };
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(icon_file);
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
@@ -30,6 +36,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The program's name in the Windows details (Task Manager, Explorer's Details tab): the shop's
+/// build (`shop-build` feature) is called Millmold (George, 2026-12-06). Kept in step by hand with
+/// `APP_NAME` in `crates/ui-egui/src/fork_options.rs`; a build script cannot read that crate.
+/// Returns (company, description, product).
+fn names() -> (&'static str, &'static str, &'static str) {
+    if std::env::var_os("CARGO_FEATURE_PREVIEW").is_some() {
+        ("Millennium Mold & Tool", "Millmold Preview, based on SolidCraft", "Millmold Preview")
+    } else if std::env::var_os("CARGO_FEATURE_SHOP_BUILD").is_some() {
+        ("Millennium Mold & Tool", "Millmold, based on SolidCraft", "Millmold")
+    } else {
+        ("SolidCraft contributors", "SolidCraft, parametric 3D CAD", "SolidCraft")
+    }
+}
+
 /// The Windows version resource (what Explorer's Details tab shows and what a launcher reads).
 /// `FileVersion` and `ProductVersion` are the package version verbatim (`0.25.1`, `0.26.0-rc.1`):
 /// ArtCraft's launcher parses the `ProductVersion` string as semver, so a fourth `.0` would not
@@ -38,7 +58,8 @@ fn version_resource(version: &str) -> String {
     let mut numbers = version.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse::<u16>().unwrap_or(0));
     let mut next = || numbers.next().unwrap_or(0);
     let (major, minor, patch) = (next(), next(), next());
+    let (company, description, product) = names();
     format!(
-        "1 VERSIONINFO\nFILEVERSION {major},{minor},{patch},0\nPRODUCTVERSION {major},{minor},{patch},0\nFILEOS 0x40004\nFILETYPE 0x1\n{{\nBLOCK \"StringFileInfo\"\n{{\nBLOCK \"040904B0\"\n{{\nVALUE \"CompanyName\", \"SolidCraft contributors\"\nVALUE \"FileDescription\", \"SolidCraft, parametric 3D CAD\"\nVALUE \"FileVersion\", \"{version}\"\nVALUE \"InternalName\", \"solidcraft\"\nVALUE \"OriginalFilename\", \"solidcraft.exe\"\nVALUE \"ProductName\", \"SolidCraft\"\nVALUE \"ProductVersion\", \"{version}\"\n}}\n}}\nBLOCK \"VarFileInfo\"\n{{\nVALUE \"Translation\", 0x0409, 1200\n}}\n}}\n"
+        "1 VERSIONINFO\nFILEVERSION {major},{minor},{patch},0\nPRODUCTVERSION {major},{minor},{patch},0\nFILEOS 0x40004\nFILETYPE 0x1\n{{\nBLOCK \"StringFileInfo\"\n{{\nBLOCK \"040904B0\"\n{{\nVALUE \"CompanyName\", \"{company}\"\nVALUE \"FileDescription\", \"{description}\"\nVALUE \"FileVersion\", \"{version}\"\nVALUE \"InternalName\", \"solidcraft\"\nVALUE \"OriginalFilename\", \"solidcraft.exe\"\nVALUE \"ProductName\", \"{product}\"\nVALUE \"ProductVersion\", \"{version}\"\n}}\n}}\nBLOCK \"VarFileInfo\"\n{{\nVALUE \"Translation\", 0x0409, 1200\n}}\n}}\n"
     )
 }

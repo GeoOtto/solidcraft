@@ -30,6 +30,16 @@ pub trait Obstacle {
     /// [`ObstacleError`] when the solid cannot answer at `p`.
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError>;
 
+    /// [`Obstacle::signed_distance`] of each of `points`, in order. A solid whose every query has
+    /// a costly set-up (a kernel classification copies the body and builds its search tree each
+    /// call) answers them together; the default asks one at a time.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        points.iter().map(|&p| self.signed_distance(p)).collect()
+    }
+
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 
@@ -55,6 +65,19 @@ pub trait Obstacle {
     /// # Errors
     /// As [`Obstacle::signed_distance`].
     fn box_bounds(&self, _min: Vec3, _max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        None
+    }
+
+    /// Whether no point of the solid lies in the round cylinder of `radius` about the line
+    /// through `base` along unit `axis`, between `h0` and `h1` along it: `Some(Ok(true))` only
+    /// when that is sure, `Some(Ok(false))` when it may not be, `None` when this solid cannot
+    /// say (the check then asks points). A tool standing on a floor beside a wall touches both,
+    /// so neither a point nor a ball up its axis shows it clear; a solid that can answer this
+    /// clears the whole of it at once.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn misses_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<Result<bool, ObstacleError>> {
         None
     }
 }
@@ -399,6 +422,27 @@ impl Obstacle for Union {
         }
         Ok(d)
     }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        let mut d = vec![f64::INFINITY; points.len()];
+        for o in &self.0 {
+            // Each member answers together the points its box could still bring nearer.
+            let (at, ps): (Vec<usize>, Vec<Vec3>) = points
+                .iter()
+                .enumerate()
+                .filter(|&(i, &p)| box_gap((p, p), o.bounds()) < d.get(i).copied().unwrap_or(f64::INFINITY))
+                .map(|(i, &p)| (i, p))
+                .unzip();
+            if ps.is_empty() {
+                continue;
+            }
+            for (i, v) in at.into_iter().zip(o.signed_distances(&ps)?) {
+                if let Some(slot) = d.get_mut(i) {
+                    *slot = slot.min(v);
+                }
+            }
+        }
+        Ok(d)
+    }
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
         let mut d = f64::INFINITY;
         for o in &self.0 {
@@ -408,6 +452,16 @@ impl Obstacle for Union {
             }
         }
         Some(Ok(d))
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        // Missed by the union only when missed by every member.
+        for o in &self.0 {
+            match o.misses_cylinder(base, axis, h0, h1, radius)? {
+                Ok(true) => {}
+                other => return Some(other),
+            }
+        }
+        Some(Ok(true))
     }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // The least of the members: bounded by the least of their bounds.
@@ -438,6 +492,11 @@ pub struct Difference(pub Box<dyn Obstacle>, pub Box<dyn Obstacle>);
 impl Obstacle for Difference {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         Ok(self.0.signed_distance(p)?.max(-self.1.signed_distance(p)?))
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        let a = self.0.signed_distances(points)?;
+        let b = self.1.signed_distances(points)?;
+        Ok(a.into_iter().zip(b).map(|(a, b)| a.max(-b)).collect())
     }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // max(a, −b), through the members' bounds.
