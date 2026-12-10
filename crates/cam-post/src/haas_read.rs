@@ -22,6 +22,13 @@
 //! letters), and the Renishaw probing cycles (`G65 P9811`..`P9816`, which end where they started;
 //! the protected move `P9810` is read as a feed move). A block the reader does not know is a
 //! finding with its line, never skipped silently; the blocks after it are still read.
+//!
+//! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
+//! at, is a finding too: an incremental (`G91`) move on an axis whose place is not known (that axis
+//! becomes unknown), a canned cycle under `G91` (Haas then counts R from the initial point and Z
+//! from R), a length, feed, dwell or peck word with no decimal point (the control may read `X1` as
+//! 0.0001 in and `G04 P500` as milliseconds), `M04` and `M19` (not read), and a motion before any
+//! `G20`/`G21` (read as inch, said once, since the control's Setting 9 may not be).
 
 use solidcraft_cam_model::manual::{Word, words};
 use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
@@ -101,6 +108,11 @@ struct Reader {
     /// Where each axis is, in the work offset's coordinates (with G254/G234 as in force).
     at: NcAxes,
     unknown: Vec<char>,
+    /// The line being read, for a finding raised mid-block.
+    text: String,
+    /// Whether `G20` or `G21` has been read, and whether a motion before it was named.
+    units_stated: bool,
+    units_named: bool,
 }
 
 /// The words of one block, sorted out.
@@ -153,6 +165,9 @@ impl Reader {
             staged: None,
             at: NcAxes::default(),
             unknown: Vec::new(),
+            text: String::new(),
+            units_stated: false,
+            units_named: false,
         }
     }
 
@@ -195,6 +210,13 @@ impl Reader {
 
     /// A move to `to` in the current mode.
     fn move_to(&mut self, kind: NcMotionKind, to: NcAxes) {
+        if !self.units_stated && !self.units_named {
+            self.units_named = true;
+            self.out.findings.push(NcFinding::NotFollowed {
+                line: self.line,
+                what: "units not stated (no G20 or G21 before the first move): read as inch, which the control's Setting 9 may not be".into(),
+            });
+        }
         for l in ['X', 'Y', 'Z', 'B', 'C'] {
             if to.get(l).is_some() {
                 self.unknown.retain(|u| *u != l);
@@ -237,6 +259,15 @@ impl Reader {
             Ok(w) => w,
             Err(e) => return self.unread(raw, e),
         };
+        self.text = raw.to_string();
+        // P is a number, not a length or time, on these: `G154 P7`, `G65 P9810`, `G47 P0`, `G187 P3`.
+        let p_counts = !ws.iter().any(|w| w.letter == 'G' && matches!(w.number, Some(n) if [154.0, 65.0, 47.0, 187.0].contains(&n)));
+        if let Some(l) = pointless(raw, if p_counts { "XYZIJKRQPF" } else { "XYZIJKRQF" }) {
+            return self.unread(
+                raw,
+                format!("the {l} word has no decimal point: write it with one (the control may read it in ten-thousandths or milliseconds)"),
+            );
+        }
         // A G47 block carries its text as a comment in its middle: never a section name.
         if !ws.iter().any(|w| w.letter == 'G' && w.number == Some(47.0)) {
             self.comments(raw);
@@ -287,8 +318,14 @@ impl Reader {
                 3 => motion = Some(Motion::Ccw),
                 4 => dwell = true,
                 17..=19 => self.plane = g,
-                20 => self.inch = true,
-                21 => self.inch = false,
+                20 => {
+                    self.inch = true;
+                    self.units_stated = true;
+                }
+                21 => {
+                    self.inch = false;
+                    self.units_stated = true;
+                }
                 28 => home = true,
                 40 | 94 => {}
                 43 => {
@@ -383,13 +420,30 @@ impl Reader {
         Ok(())
     }
 
-    /// The axes a block's words put the machine at, in the current coordinates.
-    fn target(&self, b: &Block) -> NcAxes {
+    /// The axes a block's words put the machine at, in the current coordinates. An incremental
+    /// word on an axis whose place is not known moves the machine somewhere nobody knows: that
+    /// axis becomes unknown, and the line is named.
+    fn target(&mut self, b: &Block) -> NcAxes {
         let mut to = self.at;
+        let mut lost = Vec::new();
         for l in ['X', 'Y', 'Z', 'B', 'C'] {
             let Some(v) = b.get(l) else { continue };
             let v = if matches!(l, 'B' | 'C') { v.to_radians() } else { self.length(v) };
-            to.set(l, if self.absolute { Some(v) } else { self.at.get(l).map(|a| a + v) });
+            let now = if self.absolute { Some(v) } else { self.at.get(l).map(|a| a + v) };
+            if now.is_none() {
+                lost.push(l);
+            }
+            to.set(l, now);
+        }
+        if !lost.is_empty() {
+            for &l in &lost {
+                if !self.unknown.contains(&l) {
+                    self.unknown.push(l);
+                }
+            }
+            let names: String = lost.iter().collect();
+            let text = self.text.clone();
+            self.unread(&text, format!("an incremental (G91) move on {names} from a place not known: {names} not known after it"));
         }
         to
     }
@@ -442,6 +496,9 @@ impl Reader {
 
     /// One hole of a canned cycle, expanded (Haas mill G-codes, G73-G89).
     fn cycle_hole(&mut self, code: u32, b: &Block, to: NcAxes) -> Result<(), String> {
+        if !self.absolute {
+            return Err(format!("G{code} under G91 (R counted from the initial point, Z from R) is not read; this post writes cycles in G90"));
+        }
         let fresh = b.g.contains(&code) || self.cycle.is_none_or(|c| c.code != code);
         let cyc = if fresh {
             let z = b.get('Z').map(|v| self.length(v)).or(self.cycle.map(|c| c.z)).ok_or("a canned cycle with no Z")?;
@@ -628,6 +685,39 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+/// The first of `letters` whose number is written with no decimal point, outside comments and
+/// expressions (`X1` but not `X1.`, `X.5` or `(X1)`).
+fn pointless(raw: &str, letters: &str) -> Option<char> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    let mut depth = (0, 0);
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '(' => depth.0 += 1,
+            ')' => depth.0 -= 1,
+            '[' => depth.1 += 1,
+            ']' => depth.1 -= 1,
+            l if depth == (0, 0) && letters.contains(l.to_ascii_uppercase()) => {
+                while chars.get(i).is_some_and(|c| *c == ' ') {
+                    i += 1;
+                }
+                let start = i;
+                while chars.get(i).is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')) {
+                    i += 1;
+                }
+                let number = &chars[start..i];
+                if number.iter().any(char::is_ascii_digit) && !number.contains(&'.') {
+                    return Some(l.to_ascii_uppercase());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `n` from a post comment `LOAD Tn BY HAND` or `PUT Tm AWAY, LOAD Tn BY HAND`.
