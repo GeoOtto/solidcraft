@@ -146,6 +146,16 @@ impl FacetSolid {
         self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max)
     }
 
+    /// The same facets with every body's slack set to `slack`, as a body of a loose tolerance
+    /// (an imported STEP) would give: for tests.
+    #[cfg(test)]
+    pub(crate) fn with_slack(mut self, slack: f64) -> FacetSolid {
+        for b in &mut self.bodies {
+            b.slack = slack;
+        }
+        self
+    }
+
     /// The facets' own signed distance at `p` (nothing taken off), and the most taken off it:
     /// for tests that hold the facets against the exact part.
     #[cfg(test)]
@@ -565,6 +575,21 @@ impl Obstacle for FacetSolid {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
         let d = self.settled(self.on_facets(p));
+        if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
+    }
+
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
+        if !p.is_finite() {
+            return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
+        }
+        // The facets' value is at most twice the slack below the true one: when `want` falls in
+        // that gap (a tool running at the tolerance beside the part, on a body whose own
+        // tolerance makes the slack wider than the check's), only the exact part can say.
+        let at = self.on_facets(p);
+        if at <= want && at + 2.0 * self.slack() > want && at >= -self.gate {
+            return self.exact.signed_distance(p);
+        }
+        let d = self.settled(at);
         if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
     }
 

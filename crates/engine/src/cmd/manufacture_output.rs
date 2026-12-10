@@ -138,7 +138,7 @@ struct PartIssues {
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> PartIssues {
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool) -> PartIssues {
     let mut warnings = Vec::new();
     if toolpaths.is_empty() {
         return PartIssues::default();
@@ -152,7 +152,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             (w.progress)(OutputStep::Part { done: k, of: toolpaths.len(), operation });
         }
     };
-    let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started) {
+    let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
         Ok(c) => c,
         Err(e) => {
             return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
@@ -199,6 +199,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     if check.cancelled {
         unchecked.push("the part check was stopped before every operation was checked".into());
+    }
+    // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
+    for op in &check.made_against_part {
+        warnings.push(format!(
+            "{} was made against the part, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
+            name_of(op)
+        ));
     }
     PartIssues { hits: issues, notes: warnings, unchecked }
 }
@@ -596,7 +603,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (shared, left_out) = made_toolpaths(s, &setup)?;
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
-    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w);
+    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     let toolpaths = owned(shared);
@@ -724,7 +731,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
+    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
     // The stock check too: a rapid through material, or the shank or holder in it, is said in red
     // like a gouge (Verify Vera, 2026-12-06).
     let stock = stock_issues(s, &setup, &shared, w);
