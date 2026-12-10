@@ -1924,9 +1924,23 @@ fn feed_finishing(
         ),
         (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
     };
-    feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, plunge);
+    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
+    }
+    // Verify Vera (2026-12-10): a link fed through stock means the finishing tool cuts stock no
+    // roughing took (roughing missing, or after it in the program). Said at the top.
+    if let Some(at) = fed.through {
+        toolpath.findings.insert(
+            0,
+            Finding {
+                at,
+                kind: FindingKind::note(
+                    "This finishing operation cuts stock no roughing has taken: a move between passes goes through it at the plunge feed. Check that the roughing runs before it",
+                    &[],
+                ),
+            },
+        );
     }
 }
 
