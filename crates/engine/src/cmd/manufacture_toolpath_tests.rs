@@ -212,7 +212,7 @@ fn measure_gives_heights_in_the_setup_wcs() {
 }
 
 /// Why `op` got no toolpath: Generate never refuses an operation, it gives an empty toolpath
-/// carrying a [`FindingKind::NotGenerated`] (George, 2026-12-08).
+/// carrying a [`FindingKind::NotMade`] (George, 2026-12-08).
 pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
     let made = run(s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(made["failed"], json!([]), "{made}");
@@ -222,10 +222,10 @@ pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
     t.findings
         .iter()
         .find_map(|f| match &f.kind {
-            FindingKind::NotGenerated { why } => Some(why.clone()),
+            FindingKind::NotMade { why, .. } => Some(why.clone()),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no NotGenerated finding in {:?}", t.findings))
+        .unwrap_or_else(|| panic!("no NotMade finding in {:?}", t.findings))
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert_eq!(g["failed"], json!([]), "{g}");
     assert_eq!(g["generated"][0]["operation"], json!(bad));
-    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_generated", "{g}");
+    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_made", "{g}");
     assert_eq!(g["generated"][1]["operation"], json!(face));
     // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
@@ -254,7 +254,7 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let shown = shown_toolpaths(&s);
     assert_eq!(shown.len(), 2);
     let empty = shown.iter().find(|t| t.operation == bad).unwrap();
-    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotGenerated { .. }));
+    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotMade { .. }));
     let faced = shown.iter().find(|t| t.operation == face).unwrap();
     assert!(faced.paths.iter().any(|p| p.rapid) && faced.paths.iter().any(|p| !p.rapid));
     // A tool taken out of the program: still a toolpath, saying so.

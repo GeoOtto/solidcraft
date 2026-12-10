@@ -832,7 +832,7 @@ pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>
 /// the background): it changes whenever any of the setup's operations gets a different current
 /// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
 /// any of them has no current toolpath (not generated yet, or out of date). One that nothing could
-/// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
+/// be made for has one, empty, with its [`FindingKind::NotMade`]. Each call checks the
 /// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
 /// frame.
 ///
@@ -948,7 +948,7 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 
 /// [`toolpath_of`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
-/// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
+/// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
 /// other until what it depends on changes. Only an operation that isn't in the program is an
 /// error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
@@ -1108,7 +1108,7 @@ fn strategy_toolpath(
 }
 
 /// The toolpath of an operation nothing could be made for: no moves, and one
-/// [`FindingKind::NotGenerated`] at the zero of its frame saying `why`.
+/// [`FindingKind::NotMade`] at the zero of its frame saying `why`.
 fn not_generated(op: &Operation, why: String) -> Toolpath {
     let work_plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
@@ -1121,7 +1121,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         coolant: op.coolant,
         work_plane,
         moves: Vec::new(),
-        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why, lengths: Vec::new() } }],
     }
 }
 
