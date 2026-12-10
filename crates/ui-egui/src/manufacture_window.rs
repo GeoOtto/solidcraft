@@ -1197,7 +1197,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
         ui,
-        tr!("ui.cam.offset_place"),
+        // The unit in the label too: the hint naming it shows only while the row is empty (Bench
+        // Ben, #448).
+        &format!("{} ({})", tr!("ui.cam.offset_place"), length_input::unit(&app.session.doc)),
         &mut f.offset_place,
         &tr!("ui.cam.offset_place_hint", unit = length_input::unit(&app.session.doc)),
     );
