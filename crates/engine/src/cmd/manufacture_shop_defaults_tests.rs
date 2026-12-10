@@ -56,6 +56,17 @@ fn bad_values_are_refused_on_save_and_named_on_read() {
     assert_eq!(r["defaults"]["clearance_above"], json!(0.4 * 25.4));
     assert_eq!(r["bad"][0]["field"], json!("clearance_above"));
     assert!(s.execute("cam.shop_defaults", &json!({"folder": ""})).is_err());
-    std::fs::write(dir.path().join("shop-defaults.json"), "[]").unwrap();
-    assert!(s.execute("cam.shop_defaults", &json!({"folder": path})).is_err());
+    // A broken file reads as the built-ins, named, with its hash, so a save can replace it.
+    for broken in ["[]", "not json {", r#"{"format": "something-else/1"}"#] {
+        std::fs::write(dir.path().join("shop-defaults.json"), broken).unwrap();
+        let r = s.execute("cam.shop_defaults", &json!({"folder": path})).unwrap();
+        assert_eq!(r["bad"][0]["field"], json!("file"), "{broken}");
+        assert_eq!(r["defaults"]["clearance_above"], json!(0.4 * 25.4));
+        assert_eq!(r["newer"], json!(false));
+        let base = r["sha256"].clone();
+        assert!(base.is_string());
+        s.execute("cam.shop_defaults.save", &json!({"folder": path, "defaults": r["defaults"], "base": base})).unwrap();
+        let again = s.execute("cam.shop_defaults", &json!({"folder": path})).unwrap();
+        assert_eq!(again["bad"], json!([]), "{broken}");
+    }
 }

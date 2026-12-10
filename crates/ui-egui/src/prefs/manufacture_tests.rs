@@ -74,3 +74,56 @@ fn a_bad_value_in_the_file_is_named_and_never_used() {
     assert_eq!(page.edit.clearance_above, ShopDefaults::default().clearance_above);
     assert!(page.bad.iter().any(|b| b.starts_with("clearance_above")), "{:?}", page.bad);
 }
+
+/// The folder box reads the file once the typing ends, not on every key (Bench Ben, on #416),
+/// and a shop unit other than inches shows in that unit.
+#[test]
+fn the_file_is_read_once_the_folder_typing_ends() {
+    let dir = folder("typing");
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.prefs_window.cam_defaults.typing = true;
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.read_from, None, "not read while typing");
+    app.prefs_window.cam_defaults.typing = false;
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.read_from.as_deref(), Some(app.preferences.cam_tool_library.as_str()));
+    for (units, want) in [("in", ("in", 25.4)), ("cm", ("cm", 10.0)), ("ft", ("ft", 304.8)), ("mm", ("mm", 1.0)), ("parsec", ("mm", 1.0))] {
+        app.preferences.default_units = units.into();
+        assert_eq!(unit(&app), want, "{units}");
+    }
+}
+
+/// After another PC saved, Save is refused; reading again takes the other PC's values. A file
+/// that can't be read is named and a save writes a good one over it (Verify Vera, on #416).
+#[test]
+fn a_refused_save_reads_again_and_a_broken_file_is_saved_over() {
+    let dir = folder("again");
+    let mut app = SolveApp::new(Default::default(), Default::default());
+    app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    refresh(&mut app);
+    let mut other = SolveApp::new(Default::default(), Default::default());
+    other.preferences.cam_tool_library = app.preferences.cam_tool_library.clone();
+    refresh(&mut other);
+    other.prefs_window.cam_defaults.edit.lead_radius = 2.0;
+    save(&mut other);
+    assert_eq!(other.prefs_window.cam_defaults.error, None);
+    app.prefs_window.cam_defaults.edit.lead_radius = 3.0;
+    save(&mut app);
+    assert!(app.prefs_window.cam_defaults.error.as_deref().is_some_and(|e| e.contains("someone else")));
+    // What the Read again button does.
+    app.prefs_window.cam_defaults.read_from = None;
+    refresh(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.error, None);
+    assert_eq!(app.prefs_window.cam_defaults.edit.lead_radius, 2.0);
+
+    std::fs::write(dir.path().join("shop-defaults.json"), "not json").unwrap();
+    app.prefs_window.cam_defaults.read_from = None;
+    refresh(&mut app);
+    assert!(app.prefs_window.cam_defaults.bad.iter().any(|b| b.starts_with("file")), "{:?}", app.prefs_window.cam_defaults.bad);
+    app.prefs_window.cam_defaults.edit.lead_radius = 4.0;
+    save(&mut app);
+    assert_eq!(app.prefs_window.cam_defaults.error, None);
+    assert_eq!(app.prefs_window.cam_defaults.saved.lead_radius, 4.0);
+    assert!(app.prefs_window.cam_defaults.bad.is_empty());
+}

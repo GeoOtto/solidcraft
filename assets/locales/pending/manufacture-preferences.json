@@ -42,6 +42,7 @@
     "prefs.manufacture.probing_engraving": "Probing and engraving",
     "prefs.manufacture.ramp_angle": "Ramp angle",
     "prefs.manufacture.ramp_angle_help": "The ramp angle a new operation gets when you tick Ramp. Operations plunge straight down unless Ramp is ticked.",
+    "prefs.manufacture.read_again": "Read the file again",
     "prefs.manufacture.retract_above": "Retract above the top",
     "prefs.manufacture.retract_above_help": "How far above the top of the cut a new operation's retract height starts. The tool rises to this height between passes.",
     "prefs.manufacture.rigid_tap": "Rigid tapping",
@@ -54,6 +55,7 @@
     "prefs.manufacture.surfaces": "3D",
     "prefs.manufacture.tool_library": "Tool library folder",
     "prefs.manufacture.tool_library_help": "The folder with the shop's tool libraries and materials.json. The setup form's Choose button sets it too.",
+    "prefs.manufacture.unsaved_folder": "Changes not saved yet are dropped when the folder changes",
     "prefs.structure.manufacture": "Manufacture"
   },
   "de": {

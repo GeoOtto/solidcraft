@@ -23,17 +23,28 @@ pub(crate) struct ShopPage {
     bad: Vec<String>,
     /// Why the file could not be read or saved.
     error: Option<String>,
+    /// The tool library folder box had the keyboard last frame: the file is read once the typing
+    /// ends (Enter or a click elsewhere), not on every key.
+    typing: bool,
 }
 
-/// mm in one shown unit: 25.4 when the shop works in inches.
-fn unit_mm(app: &SolveApp) -> f64 {
-    if app.preferences.default_units == "in" { 25.4 } else { 1.0 }
+/// The shop's length unit (Design > units for new designs) and mm in one of it. A unit this
+/// page does not know shows in mm.
+fn unit(app: &SolveApp) -> (&'static str, f64) {
+    match app.preferences.default_units.as_str() {
+        "in" => ("in", 25.4),
+        "ft" => ("ft", 304.8),
+        "cm" => ("cm", 10.0),
+        "m" => ("m", 1000.0),
+        _ => ("mm", 1.0),
+    }
 }
 
 /// Read the file again when the folder changed since it was read.
 fn refresh(app: &mut SolveApp) {
     let folder = app.preferences.cam_tool_library.trim().to_string();
-    if app.prefs_window.cam_defaults.read_from.as_deref() == Some(folder.as_str()) {
+    let page = &app.prefs_window.cam_defaults;
+    if page.typing || page.read_from.as_deref() == Some(folder.as_str()) {
         return;
     }
     let mut page = ShopPage { read_from: Some(folder.clone()), ..ShopPage::default() };
@@ -103,8 +114,22 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         for b in &app.prefs_window.cam_defaults.bad {
             notes.push(tr!(app, "prefs.manufacture.bad_value", what = b).to_string());
         }
+        let page = &app.prefs_window.cam_defaults;
+        if page.typing && page.edit != page.saved {
+            notes.push(tr!(app, "prefs.manufacture.unsaved_folder").to_string());
+        }
         for note in &notes {
             ui_kit::settings_inline_note(ui, note);
+        }
+        // After a refusal (another PC saved meanwhile) the file is read again on a press; edits
+        // not saved are dropped then.
+        if app.prefs_window.cam_defaults.error.is_some() && !folder {
+            let again = ui_kit::button(ui, tr!(app, "prefs.manufacture.read_again"), ui_kit::Button::Normal);
+            crate::scenario::publish_target("prefs:cam_defaults_read_again", again.rect);
+            if again.clicked() {
+                app.prefs_window.cam_defaults.read_from = None;
+                refresh(app);
+            }
         }
         let read_only = folder || app.prefs_window.cam_defaults.newer;
         ui.add_enabled_ui(!read_only, |ui| {
@@ -113,14 +138,14 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     length_row(ui, app, "prefs.manufacture.clearance_above", "cam_clearance_above", |d| &mut d.clearance_above);
                     length_row(ui, app, "prefs.manufacture.retract_above", "cam_retract_above", |d| &mut d.retract_above);
                     length_row(ui, app, "prefs.manufacture.lead_radius", "cam_lead_radius", |d| &mut d.lead_radius);
-                    number_row(ui, app, "prefs.manufacture.ramp_angle", "cam_ramp_angle", |d| &mut d.ramp_angle, "deg");
+                    number_row(ui, app, "prefs.manufacture.ramp_angle", "cam_ramp_angle", |d| &mut d.ramp_angle, ("deg", 0.1..=90.0));
                 });
             });
             ui_kit::settings_section(ui, "cam_2d", tr!(app, "prefs.manufacture.cutting"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.finish_stepover", "cam_finish_stepover", |d| &mut d.finish_stepover);
                     length_row(ui, app, "prefs.manufacture.chamfer_tip_offset", "cam_chamfer_tip_offset", |d| &mut d.chamfer_tip_offset);
-                    number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, "s");
+                    number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, ("s", 0.0..=60.0));
                     let options = [tr!(app, "prefs.manufacture.heavy_bite_slow"), tr!(app, "prefs.manufacture.heavy_bite_even")];
                     let mut bite = usize::from(app.prefs_window.cam_defaults.edit.heavy_bite.min(1));
                     let response = ui_kit::choice_row(ui, tr!(app, "prefs.manufacture.heavy_bite"), "prefs_cam_heavy_bite", &mut bite, &options)
@@ -142,7 +167,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             });
             ui_kit::settings_section(ui, "cam_3d", tr!(app, "prefs.manufacture.surfaces"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
-                    number_row(ui, app, "prefs.manufacture.steep_angle", "cam_steep_angle", |d| &mut d.steep_angle, "deg");
+                    number_row(ui, app, "prefs.manufacture.steep_angle", "cam_steep_angle", |d| &mut d.steep_angle, ("deg", 1.0..=89.0));
                 });
             });
             ui_kit::settings_section(ui, "cam_probe_engrave", tr!(app, "prefs.manufacture.probing_engraving"), |ui| {
@@ -185,18 +210,22 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
         let hint = app.tr_by_id("prefs.manufacture.folder_none").to_string();
         let (_, response) = ui_kit::text_field_reserving(ui, field(&mut app.preferences), &hint, 0.0);
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
+        // Only the tool library folder holds the shop defaults file.
+        if key == "cam_tool_library" {
+            app.prefs_window.cam_defaults.typing = response.has_focus();
+        }
     });
 }
 
 /// A length kept in mm, shown and typed in the shop's unit.
 fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
-    let k = unit_mm(app);
-    let suffix = if k == 1.0 { "mm" } else { "in" };
+    let (suffix, k) = unit(app);
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
         let mut shown = *field(&mut app.prefs_window.cam_defaults.edit) / k;
-        let speed = if k == 1.0 { 0.1 } else { 0.001 };
+        // A drag moves about 0.1 mm a step in any unit.
+        let speed = 0.1 / k;
         let response = ui_kit::settings_number(ui, &mut shown, 0.0..=254.0 / k, speed);
         if response.changed() && shown.is_finite() {
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
@@ -208,8 +237,8 @@ fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
 
 /// A feed kept in mm/min, shown in in/min or mm/min.
 fn feed_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
-    let k = unit_mm(app);
-    let suffix = if k == 1.0 { "mm/min" } else { "in/min" };
+    let (unit_name, k) = unit(app);
+    let suffix = format!("{unit_name}/min");
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
@@ -219,16 +248,23 @@ fn feed_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        ui_kit::text(ui, suffix, ui_kit::Text::Inline);
+        ui_kit::text(ui, &suffix, ui_kit::Text::Inline);
     });
 }
 
-/// A plain number with its unit (degrees, seconds).
-fn number_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64, suffix: &str) {
+/// A plain number with its unit (degrees, seconds) and the range the shop file allows.
+fn number_row(
+    ui: &mut egui::Ui,
+    app: &mut SolveApp,
+    label: &str,
+    key: &str,
+    field: fn(&mut ShopDefaults) -> &mut f64,
+    (suffix, range): (&str, std::ops::RangeInclusive<f64>),
+) {
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
-        let response = ui_kit::settings_number(ui, field(&mut app.prefs_window.cam_defaults.edit), 0.0..=90.0, 0.1);
+        let response = ui_kit::settings_number(ui, field(&mut app.prefs_window.cam_defaults.edit), range, 0.1);
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
         ui_kit::text(ui, suffix, ui_kit::Text::Inline);
     });

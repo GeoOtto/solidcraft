@@ -66,7 +66,16 @@ fn read(_s: &mut Session, p: &Value) -> Result<Value> {
         let d = serde_json::to_value(ShopDefaults::default()).map_err(|e| bad(CMD, e.to_string()))?;
         return Ok(json!({"found": false, "defaults": d, "bad": [], "newer": false, "sha256": null}));
     };
-    let read = shop_defaults::read(&bytes).map_err(|e| bad(CMD, e))?;
+    let read = match shop_defaults::read(&bytes) {
+        Ok(read) => read,
+        // A broken file (not JSON, not this format) reads as the built-ins, said, with its hash:
+        // saving then writes a good file over it (Verify Vera, on #416). A newer build's file
+        // reads as `newer` above and is never written over.
+        Err(why) => {
+            let d = serde_json::to_value(ShopDefaults::default()).map_err(|e| bad(CMD, e.to_string()))?;
+            return Ok(json!({"found": true, "defaults": d, "bad": [{"field": "file", "why": why}], "newer": false, "sha256": sha(&bytes)}));
+        }
+    };
     let d = serde_json::to_value(&read.defaults).map_err(|e| bad(CMD, e.to_string()))?;
     let bad_values: Vec<Value> = read.bad.iter().map(|b| json!({"field": b.field, "why": b.why})).collect();
     Ok(json!({"found": true, "defaults": d, "bad": bad_values, "newer": read.newer, "sha256": sha(&bytes)}))
