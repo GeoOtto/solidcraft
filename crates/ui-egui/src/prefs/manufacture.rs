@@ -260,7 +260,6 @@ fn feed_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field
     });
 }
 
-/// A plain number with its unit (degrees, seconds) and the range the shop file allows.
 /// A share shown as a percent: `range` in percent, the value kept as a fraction.
 fn percent_row(
     ui: &mut egui::Ui,
@@ -283,6 +282,7 @@ fn percent_row(
     });
 }
 
+/// A plain number with its unit (degrees, seconds) and the range the shop file allows.
 fn number_row(
     ui: &mut egui::Ui,
     app: &mut SolveApp,
