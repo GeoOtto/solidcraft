@@ -56,6 +56,7 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `places` | number or null | Decimal places as printed |
 | `upper`, `lower` | number or null | Signed deviations from the nominal (`lower` is usually negative or 0) |
 | `default_applied` | bool | The title block's default tolerance applies (then `upper`/`lower` are null) |
+| `angle`, `angle_upper`, `angle_lower` | number, optional | A `chamfer` row's angle in degrees as printed and its own signed tolerance when printed; never guessed (added 2026-12-10 within version 1) |
 | `default_upper`, `default_lower` | number, optional | The title block's default limits that apply, signed deviations in the print's units; only when `default_applied` (added 2026-12-10 within version 1) |
 | `gdt` | object or null | `characteristic` (words, e.g. `position`), `tolerance`, `modifier` (`MMC`, `LMC` or null), `datums` |
 | `thread` | string or null | The thread's designation, e.g. `1/4-20 UNC-2B` |
@@ -70,3 +71,5 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `picture` | string or null | The callout cropped from the print, beside this file |
 
 **The tolerance a reader writes:** `upper`/`lower` when they are set; else `default_upper`/`default_lower` when `default_applied`; else none (never zero). Default limits on a row the default does not apply to, only one of the two, or with the lower above the upper, are left out with a warning; a missing side is never read as 0.
+
+**Chamfers (added 2026-12-10 within version 1):** kind `chamfer` has its leg in `nominal` (with `upper`/`lower` or `default_*` as any row), its angle in `angle`, and the count in `count`. A reader that does not know `chamfer` reads it as `other` and keeps the row. An angle that is not a number or not above 0 and at most 90 degrees is left out with a warning, and so is any angle on a row that is not a chamfer; the angle's tolerance is kept only with an angle, with both sides and the lower not above the upper (a missing side is never read as 0).
