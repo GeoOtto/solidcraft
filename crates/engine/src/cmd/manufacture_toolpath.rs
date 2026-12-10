@@ -1882,6 +1882,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| bad(CMD, e))?;
     let mut part_top: Option<f64> = None;
+    let mut part_bottom: Option<f64> = None;
     for b in setup.part_bodies.iter().filter_map(|n| st.body(n)) {
         let bx = b.body.exact_bounds().map_err(|e| bad(CMD, format!("can't measure body {:?}: {e}", b.name)))?;
         for corner in 0..8 {
@@ -1892,10 +1893,11 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             ];
             let z = frame.point_in(q)[2];
             part_top = Some(part_top.map_or(z, |t| t.max(z)));
+            part_bottom = Some(part_bottom.map_or(z, |t| t.min(z)));
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate

@@ -705,7 +705,21 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| form_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+}
+
+/// A refusal as the Manufacture panels show it: what went wrong, without the engine's
+/// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
+/// never command text).
+pub(crate) fn shop_error(error: &str) -> &str {
+    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text)
+}
+
+/// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
+/// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
+fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -718,7 +732,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
-            ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
         }
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
@@ -755,7 +769,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| panel_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -770,7 +784,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if w.form.is_none()
         && let Some(e) = &w.error
     {
-        ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
     program_view(app, ui, &program, &mut w, &mut run, &mut import);
     let ctx = ui.ctx().clone();
@@ -804,6 +818,11 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         }
     } else {
         app.run(id, params)
+    };
+    // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
+    let result = match result {
+        Err(e) if e.contains("nothing to change") => Ok(Value::Null),
+        other => other,
     };
     match result {
         Ok(v) => {

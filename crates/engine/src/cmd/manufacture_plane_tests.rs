@@ -1,0 +1,323 @@
+//! 3+2 work planes: made from a face, X from an edge or the WCS, flipped, placed and checked
+//! against a machine's rotary limits. Expected planes worked out by hand on a 60 x 40 x 20 plate.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_kernel::FaceSurface;
+
+use super::*;
+use crate::Session;
+use crate::cmd::manufacture_toolpath::format_geometry_ref;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// `cam.work_plane` for a plane the machine can't turn to: given anyway (George's go-through
+/// rule), with `reachable` false and why in the note. Returns the note.
+fn unreachable(s: &mut Session, params: Value) -> String {
+    let r = run(s, "cam.work_plane", params);
+    assert_eq!(r["reachable"], json!(false), "{r}");
+    assert!(r["rotary"].as_array().is_some_and(Vec::is_empty), "{r}");
+    assert!(r["z_axis"].as_array().is_some_and(|z| z.len() == 3), "the plane is still given: {r}");
+    r["note"].as_str().unwrap_or_default().to_string()
+}
+
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, &params) {
+        Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// A 60 x 40 x 20 plate from the origin up, with a 6 mm hole 10 deep down from the top at
+/// (45, 20) and one through the right side (x = 60) at (y 20, z 10), 8 deep. One setup, WCS at
+/// the design origin.
+fn plate() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 10, "base": [45, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3, "height": 8, "base": [60, 20, 10], "axis": [-1, 0, 0], "operation": "cut", "targets": ["Part"]}),
+    );
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let i = (0..names.len()).find(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f))).expect("face");
+    format_geometry_ref("Part", &names[i])
+}
+
+fn face_index(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> usize {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    (0..solidcraft_doc::naming::face_names(b).len()).find(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f))).expect("face")
+}
+
+fn plane_facing(normal: [f64; 3]) -> impl Fn(&FaceSurface) -> bool {
+    move |f| matches!(f, FaceSurface::Plane { normal: n, .. } if n.x * normal[0] + n.y * normal[1] + n.z * normal[2] > 0.999)
+}
+
+/// The edge of Part whose points all pass `on`.
+fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> (String, usize) {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("edge");
+    (format_geometry_ref("Part", &names[i]), i)
+}
+
+fn three(v: &Value) -> [f64; 3] {
+    let a: Vec<f64> = v.as_array().unwrap().iter().map(|c| c.as_f64().unwrap()).collect();
+    [a[0], a[1], a[2]]
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+}
+
+fn add_machine(s: &mut Session, setup: &str, m: solidcraft_doc::manufacture::model::Machine) {
+    let id = m.id.clone();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(m);
+    run(s, "cam.setup.update", json!({"setup": setup, "machine": id}));
+}
+
+#[test]
+fn a_side_face_gives_its_normal_the_wcs_origin_on_it_and_y_for_x() {
+    let (mut s, setup) = plate();
+    let right = face_named(&s, plane_facing([1.0, 0.0, 0.0]));
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    // Normal +X; the WCS origin moved along it onto x = 60; WCS X lies along the tool axis, so X
+    // is the WCS Y.
+    assert!(close(three(&r["z_axis"]), [1.0, 0.0, 0.0]), "{r}");
+    assert!(close(three(&r["origin"]), [60.0, 0.0, 0.0]), "{r}");
+    assert!(close(three(&r["x_axis"]), [0.0, 1.0, 0.0]), "{r}");
+    assert!(r["note"].as_str().unwrap().contains("no machine"), "{r}");
+    let flipped = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right, "flip": true}));
+    assert!(close(three(&flipped["x_axis"]), [0.0, -1.0, 0.0]), "{flipped}");
+    // The top face is the WCS itself, lifted to z = 20.
+    let top = face_named(&s, plane_facing([0.0, 0.0, 1.0]));
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}));
+    assert!(close(three(&r["origin"]), [0.0, 0.0, 20.0]) && close(three(&r["x_axis"]), [1.0, 0.0, 0.0]), "{r}");
+}
+
+#[test]
+fn x_follows_a_picked_edge_and_refuses_one_along_the_tool_axis() {
+    let (mut s, setup) = plate();
+    let right = face_named(&s, plane_facing([1.0, 0.0, 0.0]));
+    // The upright edge at x = 60, y = 0: X along it, up or down as the edge runs.
+    let (upright, _) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right, "x_edge": upright}));
+    let x = three(&r["x_axis"]);
+    assert!(close(x, [0.0, 0.0, 1.0]) || close(x, [0.0, 0.0, -1.0]), "{r}");
+    // The bottom front edge runs along X, the tool axis.
+    let (along, _) = edge_where(&s, |p| p.y.abs() < 1e-9 && p.z.abs() < 1e-9);
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": right, "x_edge": along}));
+    assert!(e.contains("along the tool axis"), "{e}");
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": hole}));
+    assert!(e.contains("not a flat face"), "{e}");
+}
+
+#[test]
+fn the_machine_decides_what_can_be_reached() {
+    let (mut s, setup) = plate();
+    let right = face_named(&s, plane_facing([1.0, 0.0, 0.0]));
+    let bottom = face_named(&s, plane_facing([0.0, 0.0, -1.0]));
+    // No machine: a face pointing down is given with why it can't be reached; a side face is fine.
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
+    assert!(e.contains("points down"), "{e}");
+    // The UMC-750: B -35..+120, so the side is B90 and the bottom (B180) is out of reach.
+    add_machine(&mut s, &setup, solidcraft_cam_kinematics::umc_750());
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    let b = r["rotary"].as_array().unwrap().iter().find(|p| p["address"] == "B").expect("B");
+    assert!((b["degrees"].as_f64().unwrap().abs() - 90.0).abs() < 1e-6, "{r}");
+    assert!(r.get("note").is_none() && r["reachable"] == json!(true), "{r}");
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
+    assert!(e.contains("can't reach") && e.contains("outside the rotary limits"), "{e}");
+    // A machine the kinematics can't model (one rotary table axis): the limits go unchecked
+    // with a note, and a tool pointing down is marked out of reach.
+    let mut fourth = solidcraft_cam_kinematics::umc_750();
+    fourth.id = "hmc".into();
+    fourth.name = "4th axis".into();
+    fourth.table_axes.truncate(1);
+    add_machine(&mut s, &setup, fourth);
+    let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("not checked")), "{r}");
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
+    assert!(e.contains("points down"), "{e}");
+    // A three-axis machine reaches only the WCS Z.
+    let mut vertical = solidcraft_cam_kinematics::umc_750();
+    vertical.id = "vf2".into();
+    vertical.name = "VF-2SS".into();
+    vertical.table_axes.clear();
+    add_machine(&mut s, &setup, vertical);
+    let e = unreachable(&mut s, json!({"setup": setup, "face": right}));
+    assert!(e.contains("no rotary axes"), "{e}");
+    let top = face_named(&s, plane_facing([0.0, 0.0, 1.0]));
+    assert_eq!(run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}))["reachable"], json!(true));
+    // A given plane is checked the same way; an unusable one is still refused.
+    let e = unreachable(&mut s, json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}}));
+    assert!(e.contains("no rotary axes"), "{e}");
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [1, 0, 0]}}));
+    assert!(e.contains("right angles"), "{e}");
+}
+
+#[test]
+fn points_rays_and_levels_follow_the_plane() {
+    let (s, setup) = plate();
+    let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    // Plane Y = Z x X = (1,0,0) x (0,1,0) = (0,0,1).
+    let p = plane_to_design(&s, &setup, Some(&plane), [5.0, 7.0, 2.0]).unwrap();
+    assert!(close([p.x, p.y, p.z], [62.0, 5.0, 7.0]), "{p:?}");
+    let q = plane_to_design(&s, &setup, None, [5.0, 7.0, 2.0]).unwrap();
+    assert!(close([q.x, q.y, q.z], [5.0, 7.0, 2.0]), "{q:?}");
+    // A ray from x = 100 straight back down -X meets the plane's Z = 0 at its (y, z).
+    let hit = plane_ray(&s, &setup, Some(&plane), Vec3::new(100.0, 12.0, 9.0), Vec3::new(-1.0, 0.0, 0.0), 0.0).unwrap();
+    assert!((hit[0] - 12.0).abs() < 1e-9 && (hit[1] - 9.0).abs() < 1e-9, "{hit:?}");
+    assert!(plane_ray(&s, &setup, Some(&plane), Vec3::new(100.0, 12.0, 9.0), Vec3::new(0.0, 1.0, 0.0), 0.0).is_none());
+
+    let st = s.world_state().unwrap();
+    let right = face_index(&s, plane_facing([1.0, 0.0, 0.0]));
+    let top = face_index(&s, plane_facing([0.0, 0.0, 1.0]));
+    let side_hole = face_index(&s, |f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.x.abs() > 0.99));
+    let top_hole = face_index(&s, |f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.z.abs() > 0.99));
+    assert_eq!(face_level(&st, &s, &setup, Some(&plane), "Part", right), FaceLevel::Facing);
+    assert_eq!(face_level(&st, &s, &setup, Some(&plane), "Part", top), FaceLevel::Other);
+    assert_eq!(face_level(&st, &s, &setup, Some(&plane), "Part", side_hole), FaceLevel::Along);
+    assert_eq!(face_level(&st, &s, &setup, Some(&plane), "Part", top_hole), FaceLevel::Other);
+    assert_eq!(face_level(&st, &s, &setup, None, "Part", top), FaceLevel::Facing);
+    assert_eq!(face_level(&st, &s, &setup, None, "Part", top_hole), FaceLevel::Along);
+    // The upright edge at x = 60, y = 0 is level to the side plane, not to the WCS.
+    let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+    assert!(edge_is_level(&st, &s, &setup, Some(&plane), "Part", upright));
+    assert!(!edge_is_level(&st, &s, &setup, None, "Part", upright));
+}
+
+#[test]
+fn an_edge_click_stands_for_its_whole_level_loop() {
+    let (s, setup) = plate();
+    let st = s.world_state().unwrap();
+    let top_z = st.body("Part").unwrap().body.edge_faces_and_points().iter().flat_map(|(_, p)| p.iter().map(|q| q.z)).fold(f64::MIN, f64::max);
+    // The top front edge: the top face's outer loop, four edges, all level.
+    let (_, front) = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - top_z).abs() < 1e-9);
+    let lp = edge_loop(&st, &s, &setup, None, "Part", front);
+    assert_eq!(lp.len(), 4, "{lp:?}");
+    assert!(lp.contains(&front));
+    assert!(lp.iter().all(|e| edge_is_level(&st, &s, &setup, None, "Part", *e)));
+    // An upright corner edge lies in no level loop: it stays alone.
+    let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+    assert_eq!(edge_loop(&st, &s, &setup, None, "Part", upright), vec![upright]);
+    // Seen from the side plane, the same upright edge is level, and so is the right face's loop.
+    let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(edge_loop(&st, &s, &setup, Some(&plane), "Part", upright).len(), 4);
+}
+
+/// `body`'s faces that read as a modelled chamfer in `setup`'s WCS, with their size.
+fn chamfers(s: &Session, setup: &str) -> Vec<(usize, ChamferFace)> {
+    let st = s.world_state().unwrap();
+    let n = solidcraft_doc::naming::face_names(st.body("Part").unwrap()).len();
+    (0..n).filter_map(|i| chamfer_face(&st, s, setup, None, "Part", i).map(|c| (i, c))).collect()
+}
+
+/// A 60 x 40 x 20 plate with an 8 mm hole right through at (20, 20), both its mouths chamfered
+/// 1 mm, and the bottom front edge chamfered 1 mm (Vera, #237): only the top countersink faces a
+/// tool coming down Z, so only it is a chamfer, 1 wide, 1 high, 45 degrees from the axis.
+#[test]
+fn only_chamfers_facing_the_tool_count_and_a_countersink_has_its_size() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 20, "base": [20, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[24, 20, 20], [24, 20, 0], [30, 0, 0]], "distance": 1, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let cone = |up: bool| {
+        (0..solidcraft_doc::naming::face_names(b).len())
+            .find(|i| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. }))
+                    && b.body
+                        .edge_faces_and_points()
+                        .iter()
+                        .any(|(fs, pts)| fs.contains(&(*i as u32)) && pts.iter().all(|p| if up { p.z > 19.0 - 1e-6 } else { p.z < 1.0 + 1e-6 }))
+            })
+            .expect("cone")
+    };
+    let (top, bottom) = (cone(true), cone(false));
+    let down_plane = face_index(&s, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.z < -0.5 && normal.z > -0.9));
+    assert_eq!(chamfer_face(&st, &s, &setup, None, "Part", bottom), None, "the hole's bottom mouth faces down");
+    assert_eq!(chamfer_face(&st, &s, &setup, None, "Part", down_plane), None, "the bottom edge's chamfer faces down");
+    let c = chamfer_face(&st, &s, &setup, None, "Part", top).expect("the countersink");
+    assert!((c.width - 1.0).abs() < 1e-6 && (c.height - 1.0).abs() < 1e-6, "{c:?}");
+    assert!((c.angle - std::f64::consts::FRAC_PI_4).abs() < 1e-6, "{c:?}");
+    assert_eq!(chamfers(&s, &setup).iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![top], "nothing else");
+    let (edges, _) = chamfer_edges(&st, &s, &setup, None, "Part", top).expect("its wall edge");
+    let all = b.body.edge_faces_and_points();
+    assert!(!edges.is_empty() && edges.iter().all(|e| all[*e].1.iter().all(|p| (p.z - 19.0).abs() < 1e-6)), "the hole's edge at the chamfer's foot");
+
+    // A drilling's pick of the hole (its wall, or the countersink's top edge) finds the
+    // countersink, 1 wide out from the wall (Vera, 2026-12-07).
+    let wall = face_index(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", Some(wall), None).map(|c| c.width), Some(c.width));
+    let rim = all.iter().position(|(fs, pts)| fs.contains(&(top as u32)) && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-6)).expect("top edge");
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", None, Some(rim)).map(|c| c.width), Some(c.width));
+    let side = face_index(&s, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.x > 0.9));
+    assert_eq!(hole_countersink(&st, &s, &setup, None, "Part", Some(side), None), None, "no countersink beside a side face");
+}
+
+/// A 40 x 30 x 10 boss with its four upright corners rounded 5 mm and its whole top edge
+/// chamfered 1 mm (Vera, #237): four flat chamfer faces and four cone corners are one chamfer, and
+/// a click on any of them picks the same closed ring of eight wall-side edges at z 9.
+#[test]
+fn a_boss_chamfer_of_flats_and_cone_corners_is_one_closed_ring() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 5], [40, 0, 5], [40, 30, 5], [0, 30, 5]], "radius": 5}));
+    let k = 5.0 - 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let tops = [
+        [20.0, 0.0, 10.0],
+        [40.0, 15.0, 10.0],
+        [20.0, 30.0, 10.0],
+        [0.0, 15.0, 10.0],
+        [k, k, 10.0],
+        [40.0 - k, k, 10.0],
+        [40.0 - k, 30.0 - k, 10.0],
+        [k, 30.0 - k, 10.0],
+    ];
+    run(&mut s, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let found = chamfers(&s, &setup);
+    let cones = found.iter().filter(|(i, _)| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. }))).count();
+    assert_eq!((found.len(), cones), (8, 4), "four flats and four cone corners: {found:?}");
+    let all = b.body.edge_faces_and_points();
+    let mut rings = found.iter().map(|(i, _)| chamfer_edges(&st, &s, &setup, None, "Part", *i).expect("a ring").0);
+    let ring = rings.next().unwrap();
+    assert!(rings.all(|r| r == ring), "every face of the chamfer gives the same ring");
+    assert_eq!(ring.len(), 8, "four straight edges and four arcs");
+    assert!(ring.iter().all(|e| all[*e].1.iter().all(|p| (p.z - 9.0).abs() < 1e-6)), "all at the chamfer's foot");
+    // Closed: every end point of the ring is shared by exactly two of its edges.
+    let ends: Vec<Vec3> = ring.iter().flat_map(|e| [all[*e].1[0], *all[*e].1.last().unwrap()]).collect();
+    for p in &ends {
+        assert_eq!(
+            ends.iter().filter(|q| ((q.x - p.x).powi(2) + (q.y - p.y).powi(2) + (q.z - p.z).powi(2)).sqrt() < 1e-6).count(),
+            2,
+            "an open end at {p:?}"
+        );
+    }
+}
