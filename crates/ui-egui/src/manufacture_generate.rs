@@ -1,0 +1,498 @@
+//! Generate made off the window's thread: a long 3D toolpath must never leave the window stuck
+//! (George's Fusion pain). The Manufacture window starts `cam.operation.generate` here with the
+//! same parameters; a worker makes the toolpaths from a copy of the session, which shares the
+//! session's toolpaths, so they show once made. The window shows which operation is being made
+//! and how far it has got, with Stop. In the browser, or when no thread can start, the command
+//! runs at once as before.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+use serde_json::Value;
+use solidcraft_engine::cmd::manufacture_toolpath::GenerateDone;
+
+use crate::SolveApp;
+
+/// How soon after a progress tick from a worker the window draws again: the bar moves ten times
+/// a second at most.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A generate being made on a worker thread. Dropped (the window closed), it stops the worker.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct Generating {
+    /// What the generate was asked with, for the window's note of what failed.
+    params: Value,
+    operations: Vec<String>,
+    /// Stop was pressed (or the window closed): every operation stops.
+    stop: Arc<AtomicBool>,
+    /// One stop for each operation (index as in `operations`): set for one deleted or changed
+    /// while it is being made, so the work on it stops at once and the others go on.
+    each: Arc<Vec<AtomicBool>>,
+    /// Each operation as it was when the generate started (its saved form, as text), to see it
+    /// deleted or changed; and the design's revision last looked at.
+    started_as: Vec<Option<String>>,
+    looked_at: Option<u64>,
+    /// How far each operation has got (index as in `operations`): `None` until it starts, then 0
+    /// to 1, and 1 once it is done. Several are made at once when they don't read one another.
+    at: Arc<Mutex<Vec<Option<f64>>>>,
+    done: mpsc::Receiver<GenerateDone>,
+}
+
+impl Drop for Generating {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Operation `id` as the design has it now, as text: `None` once it is deleted.
+fn op_text(app: &SolveApp, id: &str) -> Option<String> {
+    let mfg = &app.session.doc.manufacture;
+    let (si, oi) = mfg.find_operation(id)?;
+    serde_json::to_string(mfg.setups.get(si)?.operations.get(oi)?).ok()
+}
+
+/// What [`start`] did.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) enum Started {
+    /// Being made on a worker: the window keeps it and calls [`tick`] each frame.
+    Working(Generating),
+    /// Made (or refused) at once, as the command answers.
+    Done(Result<Value, String>),
+}
+
+/// Starts `cam.operation.generate` with `params` on a worker thread.
+pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> Started {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use solidcraft_engine::cmd::manufacture_toolpath::begin_generate;
+        let job = match begin_generate(&app.session, &params) {
+            Ok(job) => job,
+            Err(e) => return Started::Done(Err(e.to_string())),
+        };
+        if let Some(g) = spawn(app, job, params.clone(), ctx) {
+            return Started::Working(g);
+        }
+    }
+    let _ = ctx;
+    Started::Done(app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params))
+}
+
+/// Starts making `ops` again on a worker thread, as live toolpath updates do after an edit.
+/// `None` when nothing could start (none of them left, the browser, no thread).
+pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[String]) -> Option<Generating> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, ops).ok()?;
+        spawn(app, job, serde_json::json!({"operations": ops}), ctx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, ctx, ops);
+        None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+    let operations = job.operations().to_vec();
+    let started_as = operations.iter().map(|o| op_text(app, o)).collect();
+    let stop = Arc::new(AtomicBool::new(false));
+    let each: Arc<Vec<AtomicBool>> = Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect());
+    let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
+    let (tx, rx) = mpsc::channel();
+    let (worker_each, worker_at, worker_ctx) = (each.clone(), at.clone(), ctx.clone());
+    std::thread::Builder::new()
+        .name("generate toolpaths".into())
+        .spawn(move || {
+            let progress = |i: usize, f: f64| {
+                if let Ok(mut at) = worker_at.lock()
+                    && let Some(slot) = at.get_mut(i)
+                {
+                    // Never back: a piece reported late from another thread can't undo progress.
+                    *slot = Some(slot.map_or(f, |was: f64| was.max(f)));
+                }
+                // The bar moves ten times a second at most: a repaint for every tick kept the window
+                // drawing flat out the whole time a toolpath was made.
+                worker_ctx.request_repaint_after(PROGRESS_REPAINT);
+            };
+            let done = job.run_each(&worker_each, &progress);
+            let _ = tx.send(done);
+            worker_ctx.request_repaint();
+        })
+        .ok()?;
+    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, done: rx })
+}
+
+/// Takes up a finished generate: what it was asked with, the command's answer, and the
+/// operations a Stop left unmade. `None` while it is still being made. A worker lost without an
+/// answer says so, rather than passing for a Stop.
+pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value, String>, Vec<String>)> {
+    let g = job.as_ref()?;
+    let done = match g.done.try_recv() {
+        Ok(done) => (done.answer.map_err(|e| e.to_string()), done.stopped),
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => (Err(tr!("ui.cam.generate_lost").to_string()), Vec::new()),
+    };
+    let g = job.take()?;
+    // One stopped because it was deleted or changed is not "left unmade" by a Stop.
+    let stopped = done.1.into_iter().filter(|o| !g.cancelled(o)).collect();
+    Some((g.params.clone(), done.0, stopped))
+}
+
+/// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
+/// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
+// Simulate and Post (#24) call it once both are in cam.
+#[allow(dead_code)]
+pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
+    app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
+}
+
+impl Generating {
+    /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for f in self.each.iter() {
+            f.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops at once the work on any operation deleted or changed since the generate started
+    /// (George, 2026-12-09: deleting one while it generated didn't stop it). What is made from
+    /// old values is never shown as current anyway; this frees the cores. Looks only when the
+    /// design's revision moved.
+    pub(crate) fn stop_changed(&mut self, app: &SolveApp) {
+        let revision = app.session.doc_revision();
+        if self.looked_at == Some(revision) {
+            return;
+        }
+        self.looked_at = Some(revision);
+        for (i, op) in self.operations.iter().enumerate() {
+            if self.started_as.get(i).cloned().flatten() != op_text(app, op)
+                && let Some(f) = self.each.get(i)
+            {
+                f.store(true, Ordering::Relaxed);
+                // Counted as done in the progress line: it is no longer being made.
+                if let Ok(mut at) = self.at.lock()
+                    && let Some(slot) = at.get_mut(i)
+                {
+                    *slot = Some(1.0);
+                }
+            }
+        }
+    }
+
+    /// Whether the work on `operation` was stopped because it was deleted or changed.
+    fn cancelled(&self, operation: &str) -> bool {
+        !self.stopping()
+            && self.operations.iter().position(|o| o == operation).and_then(|i| self.each.get(i)).is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+
+    /// Whether Stop was pressed.
+    pub(crate) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Where the generate is now ([`Now`]).
+    pub(crate) fn now(&self) -> Now<'_> {
+        let at = self.at.lock().map(|a| a.clone()).unwrap_or_default();
+        now_of(&self.operations, &at)
+    }
+
+    /// For an operation's row: how far it has got while it is being made, `Some(None)` while it
+    /// waits its turn, `None` when this generate does not make it (or has made it).
+    pub(crate) fn row(&self, operation: &str) -> Option<Option<f64>> {
+        let k = self.operations.iter().position(|o| o == operation)?;
+        if self.cancelled(operation) {
+            return None;
+        }
+        let f = self.at.lock().ok().and_then(|a| a.get(k).copied()).flatten();
+        match f {
+            None => Some(None),
+            Some(f) if f >= 1.0 => None,
+            Some(f) => Some(Some(f)),
+        }
+    }
+}
+
+/// Where a generate is: the operations being made now, how many are done, of how many, and how
+/// far the whole generate has got (each operation counting the same).
+pub(crate) struct Now<'a> {
+    pub(crate) working: Vec<&'a str>,
+    pub(crate) done: usize,
+    pub(crate) count: usize,
+    pub(crate) fraction: f64,
+}
+
+fn now_of<'a>(operations: &'a [String], at: &[Option<f64>]) -> Now<'a> {
+    let f = |i: usize| at.get(i).copied().flatten();
+    let working = operations.iter().enumerate().filter(|(i, _)| f(*i).is_some_and(|f| f < 1.0)).map(|(_, o)| o.as_str()).collect();
+    let done = (0..operations.len()).filter(|i| f(*i).is_some_and(|f| f >= 1.0)).count();
+    let count = operations.len();
+    let sum: f64 = (0..count).filter_map(f).map(|f| f.clamp(0.0, 1.0)).sum();
+    Now { working, done, count, fraction: if count == 0 { 0.0 } else { sum / count as f64 } }
+}
+
+/// The progress line for `now`: the one operation being made by name, or how many are being made
+/// at once. `name` gives an operation's name from its id.
+pub(crate) fn progress_text(now: &Now<'_>, name: impl Fn(&str) -> String) -> String {
+    let percent = percent(now.fraction);
+    match now.working.as_slice() {
+        [one] => tr!(
+            "ui.cam.generating",
+            operation = &name(one),
+            at = &(now.done + 1).min(now.count).to_string(),
+            count = &now.count.to_string(),
+            percent = &percent
+        )
+        .to_string(),
+        working => tr!(
+            "ui.cam.generating_many",
+            working = &working.len().to_string(),
+            done = &now.done.to_string(),
+            count = &now.count.to_string(),
+            percent = &percent
+        )
+        .to_string(),
+    }
+}
+
+/// A fraction as a whole percentage, for the progress text.
+pub(crate) fn percent(f: f64) -> String {
+    format!("{:.0}", (f.clamp(0.0, 1.0) * 100.0).floor())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::scenario::Harness;
+
+    /// A 40 x 30 box with a face operation, not yet made: the setup's id and the operation's.
+    fn faced(h: &mut Harness) -> (String, String) {
+        h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+        let tool = json!({
+            "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1,
+            "kind": "flat_end_mill", "description": "10 mm", "vendor": null, "product_id": null,
+            "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+            "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+            "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+            "presets": []
+        });
+        h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+        let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let op = h
+            .app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap()["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (setup, op)
+    }
+
+    /// Ticked until the worker answers.
+    fn finish(job: Started) -> (Value, Result<Value, String>, Vec<String>) {
+        let Started::Working(job) = job else { panic!("a worker thread should start") };
+        let mut job = Some(job);
+        for _ in 0..60_000 {
+            if let Some(done) = tick(&mut job) {
+                return done;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the generate never finished");
+    }
+
+    #[test]
+    fn generate_is_made_beside_the_window_and_shows_when_done() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        let ctx = h.ctx.clone();
+        let (params, answer, stopped) = finish(start(&mut h.app, &ctx, json!({"setup": setup})));
+        assert_eq!(params["setup"], setup.as_str());
+        assert!(stopped.is_empty());
+        let answer = answer.unwrap();
+        assert_eq!(answer["generated"][0]["operation"], op.as_str(), "{answer}");
+        // The window's session shows what the worker made, and the command now reuses it.
+        let shown = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], true);
+    }
+
+    #[test]
+    fn a_refused_generate_answers_at_once_and_a_stopped_one_lists_what_it_left() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        let ctx = h.ctx.clone();
+        let Started::Done(Err(e)) = start(&mut h.app, &ctx, json!({"operation": "nope"})) else { panic!("refused at once") };
+        assert!(e.contains("nope"), "{e}");
+        // Stopped before it starts: nothing made, the operation listed as not made yet.
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
+        assert!(job.row(&op).is_none_or(|f| f.is_none_or(|f| (0.0..1.0).contains(&f))));
+        assert!(job.row("not in this generate").is_none());
+        job.stop();
+        assert!(job.stopping());
+        let (_, answer, stopped) = finish(Started::Working(job));
+        // The worker may have finished before Stop: either it is made or it is listed as stopped.
+        let made = answer.unwrap()["generated"].as_array().map_or(0, Vec::len);
+        assert_eq!(made + stopped.len(), 1);
+    }
+
+    #[test]
+    fn a_generate_that_cannot_make_its_operation_ends_at_once_and_leaves_no_progress_showing() {
+        let mut h = Harness::new();
+        let (setup, _) = faced(&mut h);
+        let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": ["Part::no such edge"], "passes": passes, "side": "outside"});
+        let bad = h
+            .app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap()["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        crate::manufacture_window::open(&mut h.app);
+        let ctx = h.ctx.clone();
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"operation": bad})) else { panic!("a worker") };
+        let mut job = Some(job);
+        let mut done = None;
+        for _ in 0..60_000 {
+            // Once the operation has failed it shows as done, never stuck part way.
+            if let Some(g) = &job
+                && g.now().done == 1
+            {
+                assert!(g.row(&bad).is_none() && g.now().working.is_empty());
+            }
+            if let Some(d) = tick(&mut job) {
+                done = Some(d);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (_, answer, stopped) = done.expect("the generate ended");
+        // Generate never refuses (George, 2026-12-08): the operation is answered with an empty
+        // toolpath whose finding says why.
+        let answer = answer.expect("answered");
+        assert_eq!(answer["generated"][0]["findings"][0]["kind"], json!("not_generated"), "{answer}");
+        assert!(stopped.is_empty());
+        // Taken up: nothing left being generated, so no progress line or Stop.
+        assert!(job.is_none());
+    }
+
+    #[test]
+    fn an_operation_deleted_or_changed_while_it_generates_is_stopped_alone() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        let other = "elsewhere".to_string();
+        let (_tx, rx) = mpsc::channel::<GenerateDone>();
+        let mut job = Generating {
+            params: json!({"operation": op}),
+            operations: vec![op.clone(), other.clone()],
+            stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false), AtomicBool::new(false)]),
+            started_as: vec![op_text(&h.app, &op), None],
+            looked_at: Some(h.app.session.doc_revision()),
+            at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            done: rx,
+        };
+        // Nothing changed: nothing stops.
+        job.stop_changed(&h.app);
+        assert!(!job.each[0].load(Ordering::Relaxed) && !job.each[1].load(Ordering::Relaxed));
+        assert_eq!(job.row(&op), Some(Some(0.4)));
+        // Changed: its work stops, the other's goes on, and its row no longer says generating.
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0})).unwrap();
+        job.stop_changed(&h.app);
+        assert!(job.each[0].load(Ordering::Relaxed));
+        assert!(!job.each[1].load(Ordering::Relaxed));
+        assert!(job.cancelled(&op) && !job.cancelled(&other));
+        assert_eq!(job.row(&op), None);
+        assert!(!job.stopping(), "not a Stop: the rest goes on");
+        // Deleted: the same.
+        let (_tx2, rx2) = mpsc::channel::<GenerateDone>();
+        let mut job = Generating {
+            params: json!({"operation": op}),
+            operations: vec![op.clone(), other.clone()],
+            stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false), AtomicBool::new(false)]),
+            started_as: vec![op_text(&h.app, &op), None],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            done: rx2,
+        };
+        h.app.run("cam.operation.delete", json!({"operation": op})).unwrap();
+        job.stop_changed(&h.app);
+        assert!(job.each[0].load(Ordering::Relaxed));
+        // Stop stops them all.
+        job.stop();
+        assert!(job.each.iter().all(|f| f.load(Ordering::Relaxed)) && job.stopping());
+    }
+
+    #[test]
+    fn a_worker_lost_without_an_answer_says_so_rather_than_passing_for_a_stop() {
+        let (tx, rx) = mpsc::channel::<GenerateDone>();
+        drop(tx);
+        let job = Generating {
+            params: json!({"setup": "s"}),
+            operations: vec!["a".into()],
+            stop: Arc::new(AtomicBool::new(false)),
+            each: Arc::new(vec![AtomicBool::new(false)]),
+            started_as: vec![None],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![None])),
+            done: rx,
+        };
+        let (_, answer, stopped) = tick(&mut Some(job)).expect("taken up");
+        assert_eq!(answer, Err(tr!("ui.cam.generate_lost").to_string()));
+        assert!(stopped.is_empty());
+    }
+
+    #[test]
+    fn simulate_and_post_can_tell_what_a_generate_is_making() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        crate::manufacture_window::open(&mut h.app);
+        let ctx = h.ctx.clone();
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
+        assert!(!making(&h.app, &op));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.generating = Some(job);
+        }
+        assert!(making(&h.app, &op) && !making(&h.app, "other"));
+    }
+
+    #[test]
+    fn the_progress_line_names_the_one_operation_or_counts_those_made_at_once() {
+        let ops: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let name = |o: &str| format!("op {o}");
+        // Nothing started: no one working, nothing done.
+        let now = now_of(&ops, &[None, None, None, None]);
+        assert!(now.working.is_empty() && now.done == 0 && now.fraction == 0.0);
+        // One at a time: it is named, with its place.
+        let now = now_of(&ops, &[Some(1.0), Some(0.5), None, None]);
+        assert_eq!(now.working, ["b"]);
+        assert_eq!(
+            progress_text(&now, name),
+            tr!("ui.cam.generating", operation = "op b", at = "2", count = "4", percent = &percent(1.5 / 4.0)).to_string()
+        );
+        // Three at once, one done: counted, the whole generate's share done.
+        let now = now_of(&ops, &[Some(1.0), Some(0.5), Some(0.25), Some(0.25)]);
+        assert_eq!(now.working, ["b", "c", "d"]);
+        assert_eq!(now.done, 1);
+        assert!((now.fraction - 0.5).abs() < 1e-12);
+        assert_eq!(progress_text(&now, name), tr!("ui.cam.generating_many", working = "3", done = "1", count = "4", percent = "50").to_string());
+    }
+}

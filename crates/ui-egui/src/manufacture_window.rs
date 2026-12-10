@@ -65,6 +65,18 @@ pub struct ManufactureWindow {
     pub error: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
+    /// A Generate being made off the window's thread, with its progress and Stop.
+    pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// How many operations the last Generate's Stop left unmade.
+    stopped: usize,
+    /// Toolpaths made again after an edit to the design ("Live toolpath updates"; on unless
+    /// switched off).
+    pub live_on: bool,
+    /// When the saved operations were last made again live.
+    pub(crate) live_saved: crate::manufacture_live::Saved,
+    /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
+    /// its Stop not counted as the machinist's).
+    pub(crate) live_generating: bool,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -104,6 +116,11 @@ pub fn open(app: &mut SolveApp) {
         form: None,
         error: None,
         feed_colours: false,
+        generating: None,
+        stopped: 0,
+        live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
         also: Vec::new(),
         drag: None,
     });
@@ -455,6 +472,46 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         app.manufacture = Some(w);
         return;
     }
+    // An operation deleted or changed while it is being made stops at once.
+    if let Some(job) = w.generating.as_mut() {
+        job.stop_changed(app);
+    }
+    if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
+        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        // A live update stopped by a newer edit is started again; nothing to report.
+        if std::mem::take(&mut w.live_generating) {
+            w.stopped = 0;
+        } else {
+            w.stopped = stopped.len();
+            w.error = result.err();
+        }
+    }
+    // The saved operations: after an edit (and the pause), those generated before that the edit
+    // made out of date are made again; a newer edit stops that work and starts it over. The
+    // operation whose form is open waits for its OK.
+    let revision = app.session.doc_revision();
+    if w.live_generating
+        && w.live_saved.changed_since_tried(revision)
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.live_on && w.generating.is_none() && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time)) {
+        let open = match &w.form {
+            Some(Form::Operation(f)) => f.editing.clone(),
+            _ => None,
+        };
+        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::out_of_date_operations(&app.session)
+            .into_iter()
+            .filter(|o| open.as_deref() != Some(o.as_str()))
+            .collect();
+        if !ops.is_empty()
+            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops)
+        {
+            w.generating = Some(job);
+            w.live_generating = true;
+        }
+    }
     let program = program(app);
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
@@ -581,10 +638,27 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
-    let result = app.run(id, params.clone());
-    if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
-        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
-    }
+    // Generate is made off the window's thread (where a thread can start): its answer is taken
+    // up by `tick` in `show` once made. One at a time: Stop ends the one being made.
+    let result = if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
+        if w.generating.is_some() {
+            return;
+        }
+        w.stopped = 0;
+        match crate::manufacture_generate::start(app, ctx, params.clone()) {
+            crate::manufacture_generate::Started::Working(job) => {
+                w.generating = Some(job);
+                w.error = None;
+                return;
+            }
+            crate::manufacture_generate::Started::Done(result) => {
+                crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+                result
+            }
+        }
+    } else {
+        app.run(id, params)
+    };
     match result {
         Ok(v) => {
             w.error = None;
@@ -813,8 +887,18 @@ fn program_view(
             if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
                 asked = Some(a);
             }
-            // A toolpath's findings show as a badge under its operation.
-            if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+            // While Generate makes it, how far along; else a toolpath's findings show as a badge
+            // under its operation.
+            if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
+                let line = match state {
+                    Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
+                    None => tr!("ui.cam.generate_waiting").to_string(),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
+                });
+            } else if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -848,6 +932,25 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
+    // The Generate being made: which operation, how far, and Stop.
+    if let Some(job) = &w.generating {
+        let now = job.now();
+        if job.stopping() {
+            // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+            ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+        } else if !now.working.is_empty() {
+            let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+            let line = crate::manufacture_generate::progress_text(&now, name);
+            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+        }
+        let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+        crate::scenario::publish_target("cam:generate-stop", stop.rect);
+        if stop.clicked() {
+            job.stop();
+        }
+    } else if w.stopped > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one.
     let target = match &w.pick {
@@ -868,6 +971,7 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
             crate::manufacture_stock_view::set_shown(ui.ctx(), stock);

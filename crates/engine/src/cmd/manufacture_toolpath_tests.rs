@@ -6,6 +6,8 @@ use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 use solidcraft_kernel::FaceSurface;
 
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 use crate::Session;
 
@@ -767,4 +769,146 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
     assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
+}
+
+#[test]
+fn one_operations_stop_stops_it_alone() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    let stops = [AtomicBool::new(true), AtomicBool::new(false)];
+    let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
+    assert_eq!(done.stopped, vec![a.clone()]);
+    let made = done.answer.unwrap();
+    assert_eq!(made["generated"][0]["operation"], json!(b), "{made}");
+    assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
+}
+
+#[test]
+fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": made}));
+    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok() && done.stopped.is_empty());
+    assert!(out_of_date_operations(&s).is_empty());
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
+    let _ = never;
+}
+
+#[test]
+fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // The form changes the feed: nothing made for it yet.
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1200.0;
+    assert!(shown_draft(&s, &setup, &draft).is_none());
+    let revision = s.doc_revision();
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    // Shown for the form; the design and the saved operation's toolpath are untouched.
+    assert!(shown_draft(&s, &setup, &draft).is_some_and(|t| t.operation == op && !t.paths.is_empty()));
+    assert_eq!(s.doc_revision(), revision);
+    assert!(shown_toolpaths(&s).is_empty(), "the saved operation is not made by its draft");
+    assert!(shown_draft(&s, &setup, &saved).is_none());
+    // OK saves the same values: the draft's toolpath is the operation's, not made again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
+    // A new operation's draft (id "draft") is made the same way, and the design has no such operation.
+    let mut new = draft.clone();
+    new.id = "draft".into();
+    new.name = String::new();
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    assert!(shown_draft(&s, &setup, &new).is_some());
+    assert!(s.doc.manufacture.find_operation("draft").is_none());
+    // A stopped draft keeps nothing.
+    new.cutting_feed = 900.0;
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(done.stopped, vec!["draft".to_string()]);
+    assert!(shown_draft(&s, &setup, &new).is_none());
+}
+
+
+/// Two pockets on the plate, at different depths.
+fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
+    let floor = floor_face(s);
+    let a = add_op(s, setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let b = add_op(s, setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    (a, b)
+}
+
+#[test]
+fn a_setup_made_side_by_side_is_the_same_as_its_operations_made_one_at_a_time() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let order: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    assert_eq!(order, [a.as_str(), b.as_str()], "listed in program order: {made}");
+    let together = [moves_of(&mut s, &a), moves_of(&mut s, &b)];
+    // The same design again, each operation made alone.
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    for op in [&a, &b] {
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    }
+    assert_eq!(together, [moves_of(&mut s, &a), moves_of(&mut s, &b)]);
+}
+
+#[test]
+fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_when_each_is_done() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let job = begin_generate(&s, &json!({"setup": setup})).unwrap();
+    assert_eq!(job.operations(), [a, b]);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let stop = AtomicBool::new(false);
+    let done = std::thread::scope(|scope| scope.spawn(|| job.run(&stop, &|i, f| seen.lock().unwrap().push((i, f)))).join().unwrap());
+    assert!(done.stopped.is_empty());
+    let answer = done.answer.unwrap();
+    assert_eq!(answer["generated"].as_array().unwrap().len(), 2, "{answer}");
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort_by_key(|(i, _)| *i);
+    assert_eq!(seen, [(0, 1.0), (1, 1.0)]);
+    // What the worker made is the session's own: the command now takes it unchanged.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(again["generated"].as_array().unwrap().iter().all(|g| g["reused"] == true), "{again}");
+}
+
+#[test]
+fn a_stopped_generate_makes_nothing_more_and_keeps_no_failure() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let done = begin_generate(&s, &json!({"setup": setup})).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(done.stopped, [a.clone(), b]);
+    let answer = done.answer.unwrap();
+    assert!(answer["generated"].as_array().unwrap().is_empty() && answer["failed"].as_array().unwrap().is_empty(), "{answer}");
+    // Nothing was kept, so the next generate makes it.
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": a}))["generated"][0]["reused"], false);
+    // A refused ask is refused before any thread starts.
+    assert!(begin_generate(&s, &json!({"operation": "nope"})).is_err());
+}
+
+#[test]
+fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
+    let (mut s, setup) = plate();
+    let (a, _) = two_pockets(&mut s, &setup);
+    let job = begin_generate(&s, &json!({"operation": a})).unwrap();
+    // The operation changes in the window's session while the worker still has the old one.
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1200.0}));
+    let done = job.run(&AtomicBool::new(false), &|_, _| {});
+    assert_eq!(done.answer.unwrap()["generated"][0]["operation"], a.as_str());
+    // The worker's toolpath is of the old operation: the session does not take it.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": a})).contains("generate it first"));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": a}))["generated"][0]["reused"], false);
 }
