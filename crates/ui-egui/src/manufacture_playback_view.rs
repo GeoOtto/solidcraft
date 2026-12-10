@@ -54,6 +54,9 @@ struct Cutting {
 struct State {
     /// Whether the playback is open.
     on: bool,
+    /// The setup Simulate asked for while toolpaths were still generating: read once they are
+    /// done, so the playback and the generate don't each make the same toolpaths.
+    waiting: Option<String>,
     building: Option<Building>,
     player: Option<(Key, Arc<Player>)>,
     failed: Option<String>,
@@ -240,19 +243,31 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
 
 /// Opens the playback of `setup` and plays it as soon as it is read: what Simulate does
 /// (George, 2026-12-08: one Simulate button, "watch the playback"; the check runs behind it).
-pub(crate) fn start(app: &SolveApp, ctx: &egui::Context, setup: &str) {
+pub(crate) fn start(ctx: &egui::Context, setup: &str) {
     let shared = state(ctx);
     if let Ok(mut st) = shared.lock() {
-        open(app, ctx, &mut st, setup);
+        close(&mut st);
+        st.on = true;
+        st.waiting = Some(setup.to_string());
     }
 }
 
+/// Whether the gouge and collision check Simulate starts may run now: once the playback is read
+/// (or failed, or closed). Run together, the check took every core and the playback sat on
+/// "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+pub(crate) fn check_may_start(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| !st.on || (st.waiting.is_none() && st.building.is_none()))
+}
+
 /// The playback's part of the Manufacture panel once Simulate has opened it: its controls.
-pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui) {
+pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     let shared = state(ui.ctx());
     let Ok(mut st) = shared.lock() else { return };
     if !st.on {
         return;
+    }
+    if !generating && let Some(setup) = st.waiting.take() {
+        open(app, ui.ctx(), &mut st, &setup);
     }
     tick(app, ui.ctx(), &mut st);
     if !st.on {
@@ -262,6 +277,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui) {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((_, player)) = st.player.clone() {
         controls(ui, &mut st, &player);
+    } else if st.waiting.is_some() {
+        ui_kit::text(ui, tr!("ui.cam.playback_waiting_generate"), ui_kit::Text::Note("cam_playback_waiting_generate"));
     } else {
         ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
     }

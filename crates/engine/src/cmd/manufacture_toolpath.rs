@@ -1998,6 +1998,24 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
     out
 }
 
+/// The operations live toolpath updates make: every live operation whose toolpath is not
+/// current, those never generated in this session included. A design opened from a file keeps no
+/// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
+/// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
+/// on making them).
+pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e));
+        if !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
 /// [`begin_generate`] for the operations `ops` (ids, in program order), as live toolpath updates
 /// make them: an operation no longer in the program is left out. Refused when none is left.
 pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<GenerateJob> {

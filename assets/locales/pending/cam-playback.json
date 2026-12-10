@@ -15,7 +15,8 @@
     "ui.cam.playback_getting_ready": "Getting the simulation ready…",
     "ui.cam.playback_not_checked": "Not checked: this only shows the cut. Use Simulate to look for gouges and collisions.",
     "ui.cam.playback_skipped": "Not played: {names}",
-    "ui.cam.playback_speed": "Speed"
+    "ui.cam.playback_speed": "Speed",
+    "ui.cam.playback_waiting_generate": "Waiting for the toolpaths to finish generating…"
   },
   "ar": {
     "help.cam.play_simulation": "يعرض الأداة وهي تتحرك على مسارات هذا الإعداد بينما تُقطع الخامة. هذه صورة وليست فحصًا: الفحص يقوم به «محاكاة».",
@@ -33,7 +34,8 @@
     "ui.cam.playback_getting_ready": "جارٍ تجهيز المحاكاة…",
     "ui.cam.playback_not_checked": "لم يُفحص: هذا يعرض القطع فقط. استخدم المحاكاة للبحث عن الحفر الزائد والاصطدامات.",
     "ui.cam.playback_skipped": "لم يُشغَّل: {names}",
-    "ui.cam.playback_speed": "السرعة"
+    "ui.cam.playback_speed": "السرعة",
+    "ui.cam.playback_waiting_generate": "في انتظار انتهاء توليد مسارات الأداة…"
   },
   "de": {
     "help.cam.play_simulation": "Zeigt das Werkzeug, wie es die Werkzeugwege dieser Aufspannung abfährt, während das Rohteil abgetragen wird. Das ist ein Bild, keine Prüfung: Geprüft wird mit Simulieren.",
@@ -51,7 +53,8 @@
     "ui.cam.playback_getting_ready": "Simulation wird vorbereitet…",
     "ui.cam.playback_not_checked": "Nicht geprüft: Hier wird nur der Schnitt gezeigt. Mit Simulieren nach Konturverletzungen und Kollisionen suchen.",
     "ui.cam.playback_skipped": "Nicht abgespielt: {names}",
-    "ui.cam.playback_speed": "Geschwindigkeit"
+    "ui.cam.playback_speed": "Geschwindigkeit",
+    "ui.cam.playback_waiting_generate": "Warten, bis die Werkzeugwege erzeugt sind…"
   },
   "he": {
     "help.cam.play_simulation": "מציג את הכלי נע לאורך מסלולי ההצבה הזו בזמן שחומר הגלם נחתך. זו תמונה ולא בדיקה: הבדיקה נעשית ב״סימולציה״.",
@@ -69,7 +72,8 @@
     "ui.cam.playback_getting_ready": "מכין את הסימולציה…",
     "ui.cam.playback_not_checked": "לא נבדק: כאן מוצג רק החיתוך. השתמש בסימולציה כדי לחפש חריגות חיתוך והתנגשויות.",
     "ui.cam.playback_skipped": "לא הופעל: {names}",
-    "ui.cam.playback_speed": "מהירות"
+    "ui.cam.playback_speed": "מהירות",
+    "ui.cam.playback_waiting_generate": "ממתין לסיום יצירת מסלולי הכלי…"
   },
   "ja": {
     "help.cam.play_simulation": "この段取りのツールパスに沿って工具が動き、素材が削られていく様子を表示します。これは絵であり、検査ではありません。検査は「シミュレート」が行います。",
@@ -87,7 +91,8 @@
     "ui.cam.playback_getting_ready": "シミュレーションを準備中…",
     "ui.cam.playback_not_checked": "未チェック: 切削を表示するだけです。食い込みや干渉はシミュレートで確認してください。",
     "ui.cam.playback_skipped": "再生されません: {names}",
-    "ui.cam.playback_speed": "速度"
+    "ui.cam.playback_speed": "速度",
+    "ui.cam.playback_waiting_generate": "ツールパスの生成が終わるのを待っています…"
   },
   "ko": {
     "help.cam.play_simulation": "이 셋업의 공구 경로를 따라 공구가 움직이며 소재가 깎이는 모습을 보여 줍니다. 이것은 그림이지 검사가 아닙니다. 검사는 시뮬레이트가 합니다.",
@@ -105,7 +110,8 @@
     "ui.cam.playback_getting_ready": "시뮬레이션 준비 중…",
     "ui.cam.playback_not_checked": "검사하지 않음: 절삭만 보여 줍니다. 과절삭과 충돌은 시뮬레이션으로 확인하세요.",
     "ui.cam.playback_skipped": "재생되지 않음: {names}",
-    "ui.cam.playback_speed": "속도"
+    "ui.cam.playback_speed": "속도",
+    "ui.cam.playback_waiting_generate": "공구 경로 생성이 끝나기를 기다리는 중…"
   },
   "vi": {
     "help.cam.play_simulation": "Hiện dao chạy theo các đường chạy dao của lần gá này trong khi phôi bị cắt đi. Đây là hình ảnh, không phải kiểm tra: việc kiểm tra do Mô phỏng thực hiện.",
@@ -123,7 +129,8 @@
     "ui.cam.playback_getting_ready": "Đang chuẩn bị mô phỏng…",
     "ui.cam.playback_not_checked": "Chưa kiểm tra: phần này chỉ hiển thị đường cắt. Dùng Mô phỏng để tìm cắt lẹm và va chạm.",
     "ui.cam.playback_skipped": "Không phát: {names}",
-    "ui.cam.playback_speed": "Tốc độ"
+    "ui.cam.playback_speed": "Tốc độ",
+    "ui.cam.playback_waiting_generate": "Đang chờ tạo xong đường chạy dao…"
   },
   "zh": {
     "help.cam.play_simulation": "显示刀具沿此装夹的刀具路径移动并切除毛坯。这只是画面，不是检查：检查由“仿真”完成。",
@@ -141,6 +148,7 @@
     "ui.cam.playback_getting_ready": "正在准备仿真…",
     "ui.cam.playback_not_checked": "未检查：这里只显示切削。请用仿真查找过切和碰撞。",
     "ui.cam.playback_skipped": "未播放：{names}",
-    "ui.cam.playback_speed": "速度"
+    "ui.cam.playback_speed": "速度",
+    "ui.cam.playback_waiting_generate": "正在等待刀具路径生成完成…"
   }
 }

@@ -169,6 +169,8 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": made}));
     assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    // Live updates also make what was never generated: a design opened from a file has none.
+    assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
     run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
     assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
     let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
