@@ -81,6 +81,7 @@ fn save(app: &mut SolveApp) {
     let params = serde_json::json!({ "folder": folder, "defaults": page.edit, "base": page.sha256 });
     match app.session.execute("cam.shop_defaults.save", &params) {
         Ok(_) => {
+            crate::manufacture_window::forget_shop_defaults();
             app.prefs_window.cam_defaults.read_from = None;
             refresh(app);
         }
@@ -137,7 +138,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.clearance_above", "cam_clearance_above", |d| &mut d.clearance_above);
                     length_row(ui, app, "prefs.manufacture.retract_above", "cam_retract_above", |d| &mut d.retract_above);
-                    length_row(ui, app, "prefs.manufacture.lead_radius", "cam_lead_radius", |d| &mut d.lead_radius);
+                    percent_row(ui, app, "prefs.manufacture.lead_share", "cam_lead_share", |d| &mut d.lead_radius_of_diameter, 5.0..=100.0);
                     number_row(ui, app, "prefs.manufacture.ramp_angle", "cam_ramp_angle", |d| &mut d.ramp_angle, ("deg", 0.1..=90.0));
                 });
             });
@@ -178,6 +179,13 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     length_row(ui, app, "prefs.manufacture.engrave_clearance", "cam_engrave_clearance", |d| &mut d.engrave_clearance);
                     feed_row(ui, app, "prefs.manufacture.engrave_feed", "cam_engrave_feed", |d| &mut d.engrave_feed);
                     feed_row(ui, app, "prefs.manufacture.engrave_plunge", "cam_engrave_plunge", |d| &mut d.engrave_plunge);
+                });
+            });
+            ui_kit::settings_section(ui, "cam_stock", tr!(app, "prefs.manufacture.stock"), |ui| {
+                ui_kit::settings_form(ui, labels, |ui| {
+                    length_row(ui, app, "prefs.manufacture.stock_round_to", "cam_stock_round_to", |d| &mut d.stock_round_to);
+                    length_row(ui, app, "prefs.manufacture.tenon_height", "cam_tenon_height", |d| &mut d.tenon_height);
+                    length_row(ui, app, "prefs.manufacture.parallels_height", "cam_parallels_height", |d| &mut d.parallels_height);
                 });
             });
             let page = &app.prefs_window.cam_defaults;
@@ -249,6 +257,28 @@ fn feed_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
         ui_kit::text(ui, &suffix, ui_kit::Text::Inline);
+    });
+}
+
+/// A share shown as a percent: `range` in percent, the value kept as a fraction.
+fn percent_row(
+    ui: &mut egui::Ui,
+    app: &mut SolveApp,
+    label: &str,
+    key: &str,
+    field: fn(&mut ShopDefaults) -> &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+) {
+    let tip = help(app, label);
+    let text = app.tr_by_id(label).to_string();
+    ui_kit::settings_row_help(ui, &text, &tip, |ui| {
+        let mut shown = *field(&mut app.prefs_window.cam_defaults.edit) * 100.0;
+        let response = ui_kit::settings_number(ui, &mut shown, range, 0.5);
+        if response.changed() && shown.is_finite() {
+            *field(&mut app.prefs_window.cam_defaults.edit) = shown / 100.0;
+        }
+        crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
+        ui_kit::text(ui, "%", ui_kit::Text::Inline);
     });
 }
 

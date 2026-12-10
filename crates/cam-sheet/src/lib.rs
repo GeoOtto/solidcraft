@@ -651,6 +651,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::HolderLimited { lift } => {
+            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
+        }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;
             let why = match why {
@@ -689,6 +692,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -725,18 +729,31 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("{lines} typed NC lines posted as typed, not checked or simulated")
             },
         ),
-        FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
         FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
-        FindingKind::ImportNotCompared => ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string()),
+        FindingKind::ImportNotCompared => {
+            ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string())
+        }
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
-        FindingKind::ImportCutsDeeper { by, cell, at_least } => {
-            ("import_cuts_deeper", format!("Cuts {} {} deeper or wider than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
-        }
-        FindingKind::ImportLeavesMore { by, cell, at_least } => {
-            ("import_leaves_more", format!("Leaves {} {} more than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
-        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least } => (
+            "import_cuts_deeper",
+            format!(
+                "Cuts {} {} deeper or wider than the original imported toolpath ({} grid)",
+                if *at_least { "at least" } else { "up to" },
+                length(*by, units, true),
+                length(*cell, units, true)
+            ),
+        ),
+        FindingKind::ImportLeavesMore { by, cell, at_least } => (
+            "import_leaves_more",
+            format!(
+                "Leaves {} {} more than the original imported toolpath ({} grid)",
+                if *at_least { "at least" } else { "up to" },
+                length(*by, units, true),
+                length(*cell, units, true)
+            ),
+        ),
         FindingKind::ImportCompareCoarse { cell } => (
             "import_compare_coarse",
             format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
@@ -872,6 +889,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
+        Strategy::SteepShallow3d { .. } => "Steep and shallow",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",

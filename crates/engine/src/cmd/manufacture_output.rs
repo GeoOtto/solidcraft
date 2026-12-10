@@ -458,7 +458,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
                 }
-                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
+                FindingKind::NotMade { why, lengths } => {
+                    format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {

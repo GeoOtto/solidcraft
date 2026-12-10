@@ -29,7 +29,8 @@ pub struct ShopDefaults {
     pub clearance_above: f64,
     /// Retract height above the top of the cut (0.2 in); never above the clearance.
     pub retract_above: f64,
-    /// Lead-in and lead-out arc radius.
+    /// Lead-in and lead-out arc radius, mm. Read and kept, but seeds nothing: a new operation's
+    /// lead follows its tool ([`Self::lead_radius_of_diameter`], Verify Vera on #462).
     pub lead_radius: f64,
     /// The ramp angle when Ramp is ticked (ramping stays off by default, George 2026-12-08).
     pub ramp_angle: f64,
@@ -61,6 +62,15 @@ pub struct ShopDefaults {
     pub engrave_feed: f64,
     /// Engraving plunge feed (10 in/min).
     pub engrave_plunge: f64,
+    /// A new setup's relative stock sizes are rounded up to a whole this; 0: not rounded.
+    pub stock_round_to: f64,
+    /// A new dovetail stock's tenon height (0.080 in, George 2026-12-06).
+    pub tenon_height: f64,
+    /// Parallels' height when they are ticked on a vise; 0: left for the person to type.
+    pub parallels_height: f64,
+    /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
+    /// quarter, as the forms always did).
+    pub lead_radius_of_diameter: f64,
 }
 
 impl Default for ShopDefaults {
@@ -85,6 +95,10 @@ impl Default for ShopDefaults {
             engrave_clearance: 2.54,
             engrave_feed: 381.0,
             engrave_plunge: 254.0,
+            stock_round_to: 0.0,
+            tenon_height: 0.080 * 25.4,
+            parallels_height: 0.0,
+            lead_radius_of_diameter: 0.25,
         }
     }
 }
@@ -141,6 +155,10 @@ impl ShopDefaults {
         check("engrave_clearance", self.engrave_clearance, 0.0, true, MAX_LENGTH);
         check("engrave_feed", self.engrave_feed, 0.0, true, MAX_FEED);
         check("engrave_plunge", self.engrave_plunge, 0.0, true, MAX_FEED);
+        check("stock_round_to", self.stock_round_to, 0.0, false, MAX_LENGTH);
+        check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
+        check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
+        check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -194,7 +212,11 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         engrave_depth,
         engrave_clearance,
         engrave_feed,
-        engrave_plunge
+        engrave_plunge,
+        stock_round_to,
+        tenon_height,
+        parallels_height,
+        lead_radius_of_diameter
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -242,7 +264,11 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         engrave_depth,
         engrave_clearance,
         engrave_feed,
-        engrave_plunge
+        engrave_plunge,
+        stock_round_to,
+        tenon_height,
+        parallels_height,
+        lead_radius_of_diameter
     );
 }
 
@@ -258,6 +284,26 @@ pub fn write(d: &ShopDefaults) -> Result<String, String> {
     let mut map = Map::new();
     map.insert("format".into(), Value::from(format!("{FORMAT}/{VERSION}")));
     map.extend(fields);
+    serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())
+}
+
+/// [`write`], keeping every value the file `current` holds that this build does not know: a
+/// later build may have added values to the same format, and a save from this one must not drop
+/// them for the whole shop (Verify Vera, #459). A `current` that is not a JSON object keeps
+/// nothing.
+pub fn write_keeping(d: &ShopDefaults, current: Option<&[u8]>) -> Result<String, String> {
+    let text = write(d)?;
+    let kept = current.and_then(|b| serde_json::from_slice::<Value>(b).ok()).and_then(|v| match v {
+        Value::Object(m) => Some(m),
+        _ => None,
+    });
+    let Some(kept) = kept else { return Ok(text) };
+    let Value::Object(mut map) = serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())? else {
+        return Err("the defaults are not an object".into());
+    };
+    for (k, v) in kept {
+        map.entry(k).or_insert(v);
+    }
     serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())
 }
 

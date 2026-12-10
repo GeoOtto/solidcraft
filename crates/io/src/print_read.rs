@@ -41,6 +41,8 @@ const MAX_PAGES: usize = 200;
 const MAX_OPERATIONS: usize = 4_000_000;
 /// The deepest nesting of forms followed.
 const MAX_FORM_DEPTH: usize = 8;
+/// The most pictures one page's placements are kept for.
+const MAX_PICTURES: usize = 1_000;
 /// The most glyphs kept on one page.
 const MAX_GLYPHS: usize = 500_000;
 /// A gap along the baseline this many ems or more starts a new span.
@@ -55,7 +57,7 @@ const SAME_DIRECTION_DEG: f64 = 2.0;
 const SAME_SIZE_SHARE: f64 = 0.15;
 /// The part of an em above and below the baseline a span's box covers.
 const ASCENT_EMS: f64 = 0.8;
-const DESCENT_EMS: f64 = 0.2;
+pub(crate) const DESCENT_EMS: f64 = 0.2;
 
 /// A print's text, page by page.
 #[derive(Clone, Debug, Serialize)]
@@ -99,6 +101,11 @@ pub struct TextSpan {
     pub length: f64,
     /// The span's box: baseline start below, baseline end below, end above, start above.
     pub corners: [[f64; 2]; 4],
+    /// The callout a scan's reader put this span in, when it said: spans with one number are
+    /// read as one callout and never joined with others. `None` on a text layer, where callouts
+    /// are found by nearness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
 }
 
 /// Read the text of every page of a PDF.
@@ -395,6 +402,8 @@ struct PageReader<'a> {
     doc: &'a Document,
     glyphs: Vec<Glyph>,
     images: usize,
+    /// Each picture drawn by reference: its placement (image space to page points) and its object.
+    pictures: Vec<(Matrix, lopdf::ObjectId)>,
     operations: usize,
     skipped: Vec<String>,
     /// Content inflated so far in the whole print, bytes.
@@ -539,6 +548,11 @@ impl<'a> PageReader<'a> {
                     let subtype = stream.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()).unwrap_or(b"");
                     if subtype == b"Image" {
                         self.images += 1;
+                        if let Object::Reference(id) = object
+                            && self.pictures.len() < MAX_PICTURES
+                        {
+                            self.pictures.push((ctm, *id));
+                        }
                     } else if subtype == b"Form" {
                         if depth >= MAX_FORM_DEPTH {
                             self.skip("forms nest too deep; the deepest were not read".to_owned());
@@ -576,19 +590,51 @@ impl<'a> PageReader<'a> {
     }
 }
 
+/// A page's sheet: its box in points and its turn, to take points to millimetres as viewed.
+struct Sheet {
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    rotate: i64,
+}
+
+impl Sheet {
+    fn of(doc: &Document, page: Option<&Dictionary>) -> Sheet {
+        let media = page
+            .and_then(|p| inherited(doc, p, b"CropBox").or_else(|| inherited(doc, p, b"MediaBox")))
+            .and_then(|o| o.as_array().ok())
+            .map(|a| a.iter().filter_map(|o| deref(doc, o).and_then(number)).collect::<Vec<_>>())
+            .filter(|v| v.len() == 4)
+            .unwrap_or_else(|| vec![0.0, 0.0, 612.0, 792.0]);
+        let rotate = page.and_then(|p| inherited(doc, p, b"Rotate")).and_then(number).map_or(0, |r| (r as i64).rem_euclid(360) / 90 * 90);
+        Sheet { x0: media[0].min(media[2]), y0: media[1].min(media[3]), w: (media[2] - media[0]).abs(), h: (media[3] - media[1]).abs(), rotate }
+    }
+
+    /// A point before rotation to millimetres as viewed.
+    fn view(&self, p: [f64; 2]) -> [f64; 2] {
+        let (x, y) = (p[0] - self.x0, p[1] - self.y0);
+        let v = match self.rotate {
+            90 => [y, self.w - x],
+            180 => [self.w - x, self.h - y],
+            270 => [self.h - y, x],
+            _ => [x, y],
+        };
+        [v[0] * MM_PER_PT, v[1] * MM_PER_PT]
+    }
+
+    /// The sheet's size as viewed, millimetres.
+    fn size_mm(&self) -> (f64, f64) {
+        if self.rotate % 180 == 90 { (self.h * MM_PER_PT, self.w * MM_PER_PT) } else { (self.w * MM_PER_PT, self.h * MM_PER_PT) }
+    }
+}
+
 fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId, inflated: &mut usize) -> PrintPage {
     let page = doc.get_dictionary(id).ok();
-    let media = page
-        .and_then(|p| inherited(doc, p, b"CropBox").or_else(|| inherited(doc, p, b"MediaBox")))
-        .and_then(|o| o.as_array().ok())
-        .map(|a| a.iter().filter_map(|o| deref(doc, o).and_then(number)).collect::<Vec<_>>())
-        .filter(|v| v.len() == 4)
-        .unwrap_or_else(|| vec![0.0, 0.0, 612.0, 792.0]);
-    let (x0, y0) = (media[0].min(media[2]), media[1].min(media[3]));
-    let (w, h) = ((media[2] - media[0]).abs(), (media[3] - media[1]).abs());
-    let rotate = page.and_then(|p| inherited(doc, p, b"Rotate")).and_then(number).map_or(0, |r| (r as i64).rem_euclid(360) / 90 * 90);
+    let sheet = Sheet::of(doc, page);
+    let rotate = sheet.rotate;
     let resources = page.and_then(|p| inherited(doc, p, b"Resources")).and_then(|o| dict_of(doc, o));
-    let mut reader = PageReader { doc, glyphs: Vec::new(), images: 0, operations: 0, skipped: Vec::new(), inflated: *inflated };
+    let mut reader = PageReader { doc, glyphs: Vec::new(), images: 0, pictures: Vec::new(), operations: 0, skipped: Vec::new(), inflated: *inflated };
     match doc.get_page_content_with_limit(id, MAX_STREAM_BYTES) {
         Ok(content) => {
             reader.inflated = reader.inflated.saturating_add(content.len());
@@ -597,17 +643,7 @@ fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId, inflated: &m
         Err(e) => reader.skip(format!("the page's content would not open: {e}")),
     }
     *inflated = reader.inflated;
-    // Points before rotation to millimetres as viewed.
-    let view = |p: [f64; 2]| -> [f64; 2] {
-        let (x, y) = (p[0] - x0, p[1] - y0);
-        let v = match rotate {
-            90 => [y, w - x],
-            180 => [w - x, h - y],
-            270 => [h - y, x],
-            _ => [x, y],
-        };
-        [v[0] * MM_PER_PT, v[1] * MM_PER_PT]
-    };
+    let view = |p: [f64; 2]| sheet.view(p);
     let glyphs: Vec<Glyph> = reader
         .glyphs
         .iter()
@@ -617,14 +653,159 @@ fn read_page(doc: &Document, page_number: u32, id: lopdf::ObjectId, inflated: &m
             Glyph { text: g.text.clone(), start, end: view(g.end), up: [up_end[0] - start[0], up_end[1] - start[1]] }
         })
         .collect();
-    let (width_mm, height_mm) = if rotate % 180 == 90 { (h * MM_PER_PT, w * MM_PER_PT) } else { (w * MM_PER_PT, h * MM_PER_PT) };
+    let (width_mm, height_mm) = sheet.size_mm();
     PrintPage { number: page_number, width_mm, height_mm, rotate, spans: spans_of(&glyphs), images: reader.images, skipped: reader.skipped }
+}
+
+/// A scan page's picture, as [`page_picture`] takes it out of the print.
+#[derive(Clone, Debug, Serialize)]
+pub struct PagePicture {
+    /// The page's number, from 1.
+    pub page: u32,
+    /// The picture's number on its page, from 1, biggest on the sheet first.
+    pub picture: u32,
+    /// `"jpg"` (the stored JPEG, passed through) or `"png"` (decoded and written again).
+    pub format: &'static str,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+    pub width_px: u32,
+    pub height_px: u32,
+    /// Pixel to sheet: a pixel's `[x, y]` from the picture's top-left corner (y down) goes to
+    /// millimetres from the sheet's lower-left corner as viewed by `[a b c d e f]`:
+    /// `x' = a x + c y + e`, `y' = b x + d y + f`.
+    pub to_sheet_mm: [f64; 6],
+    /// The sheet's size as viewed, millimetres.
+    pub width_mm: f64,
+    pub height_mm: f64,
+    /// Rows the stored picture stopped short of (a cut-short fax scan), left white: the bottom of
+    /// the picture is missing, not blank.
+    pub short_rows: u32,
+}
+
+/// The most pictures written from one page; a page with more is refused by name.
+const MAX_PAGE_PICTURES: usize = 16;
+
+/// Every picture a page draws, biggest on the sheet first, for reading a scan: the stored JPEG as
+/// it is, other pictures decoded and written as PNG (Flate or no filter, gray or RGB at 1 or 8
+/// bits; CCITT Group 4 fax), each with where its pixels sit on the sheet and the rows a cut-short
+/// fax stopped short of. A page that draws no picture, more than [`MAX_PAGE_PICTURES`], or one in
+/// a form this does not read (JBIG2, JPEG 2000, Group 3 fax, a negative or CMYK JPEG) is an error
+/// that names the page and the picture: a page is never read in part.
+///
+/// Hostile input, guarded as [`read_print_text`] is.
+pub fn page_pictures(bytes: &[u8], page: u32) -> Result<Vec<PagePicture>> {
+    let unreadable = || IoError::Invalid("this PDF could not be read".to_owned());
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("print-picture".to_owned())
+            .stack_size(READ_STACK_BYTES)
+            .spawn_scoped(scope, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pictures_unguarded(bytes, page))));
+        match worker {
+            Ok(handle) => match handle.join() {
+                Ok(Ok(read)) => read,
+                _ => Err(unreadable()),
+            },
+            Err(e) => Err(IoError::Invalid(format!("this PDF could not be read: {e}"))),
+        }
+    })
+}
+
+fn pictures_unguarded(bytes: &[u8], page_number: u32) -> Result<Vec<PagePicture>> {
+    let options = LoadOptions::with_max_decompressed_size(MAX_STREAM_BYTES);
+    let doc = Document::load_mem_with_options(bytes, options).map_err(|e| IoError::Invalid(format!("this PDF could not be read: {e}")))?;
+    let Some(&id) = doc.get_pages().get(&page_number) else {
+        return Err(IoError::Invalid(format!("the print has no page {page_number}")));
+    };
+    let page = doc.get_dictionary(id).ok();
+    let sheet = Sheet::of(&doc, page);
+    let resources = page.and_then(|p| inherited(&doc, p, b"Resources")).and_then(|o| dict_of(&doc, o));
+    let mut reader = PageReader { doc: &doc, glyphs: Vec::new(), images: 0, pictures: Vec::new(), operations: 0, skipped: Vec::new(), inflated: 0 };
+    let content = doc
+        .get_page_content_with_limit(id, MAX_STREAM_BYTES)
+        .map_err(|e| IoError::Invalid(format!("page {page_number}'s content would not open: {e}")))?;
+    reader.run(&content, resources, IDENTITY, 0);
+    if reader.images == 0 {
+        return Err(IoError::Invalid(format!("page {page_number} draws no picture")));
+    }
+    if reader.images > reader.pictures.len() {
+        return Err(IoError::Invalid(format!(
+            "page {page_number} draws a picture this does not read (one inside its content, or past the first {MAX_PICTURES})"
+        )));
+    }
+    if reader.pictures.len() > MAX_PAGE_PICTURES {
+        return Err(IoError::Invalid(format!("page {page_number} draws {} pictures, more than the {MAX_PAGE_PICTURES} read", reader.pictures.len())));
+    }
+    let area = |m: &Matrix| (m[0] * m[3] - m[1] * m[2]).abs();
+    let mut placed = reader.pictures.clone();
+    placed.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+    let (width_mm, height_mm) = sheet.size_mm();
+    let mut out = Vec::new();
+    let mut pixels = 0u64;
+    for (k, (at_matrix, picture_id)) in placed.into_iter().enumerate() {
+        let name = format!("page {page_number}'s picture {}", k + 1);
+        let Ok(Object::Stream(stream)) = doc.get_object(picture_id) else {
+            return Err(IoError::Invalid(format!("{name} could not be read")));
+        };
+        let decoded = crate::print_picture::decode(&doc, stream).map_err(|e| IoError::Invalid(format!("{name}: {e}")))?;
+        pixels = pixels.saturating_add(u64::from(decoded.width) * u64::from(decoded.height));
+        if pixels > crate::print_picture::MAX_PIXELS {
+            return Err(IoError::Invalid(format!(
+                "page {page_number}'s pictures pass {} million pixels together",
+                crate::print_picture::MAX_PIXELS / 1_000_000
+            )));
+        }
+        // Image space is the unit square, its first row at the top: pixel (x, y) is at (x/W, 1 - y/H),
+        // then through the full placement, the page's box origin and its turn.
+        let (wp, hp) = (f64::from(decoded.width), f64::from(decoded.height));
+        let at = |x: f64, y: f64| sheet.view(apply(&at_matrix, [x / wp, 1.0 - y / hp]));
+        let (o, ex, ey) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        out.push(PagePicture {
+            page: page_number,
+            picture: k as u32 + 1,
+            format: decoded.format,
+            bytes: decoded.bytes,
+            width_px: decoded.width,
+            height_px: decoded.height,
+            to_sheet_mm: [ex[0] - o[0], ex[1] - o[1], ey[0] - o[0], ey[1] - o[1], o[0], o[1]],
+            width_mm,
+            height_mm,
+            short_rows: decoded.short_rows,
+        });
+    }
+    Ok(out)
 }
 
 /// A sheet vector's length, through the kernel.
 fn length(v: [f64; 2]) -> f64 {
     let v3 = [v[0], v[1], 0.0];
     solidcraft_kernel::affine::unit_axis_direction(v3, 0.0).map_or(0.0, |unit| solidcraft_kernel::affine::distance_along([0.0; 3], unit, v3).abs())
+}
+
+/// A span from its text and its baseline's two ends, reading along unit `dir`, of em `size`, all on
+/// the sheet in millimetres; its box runs a descent below the baseline and an ascent above.
+pub(crate) fn baseline_span(text: &str, start: [f64; 2], end: [f64; 2], dir: [f64; 2], size: f64) -> Option<TextSpan> {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    let normal = [-dir[1], dir[0]];
+    let below = [normal[0] * -DESCENT_EMS * size, normal[1] * -DESCENT_EMS * size];
+    let above = [normal[0] * ASCENT_EMS * size, normal[1] * ASCENT_EMS * size];
+    let corner = |p: [f64; 2], off: [f64; 2]| [p[0] + off[0], p[1] + off[1]];
+    Some(TextSpan {
+        text,
+        at: start,
+        angle: solidcraft_kernel::affine::signed_unit_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [dir[0], dir[1], 0.0]).unwrap_or(0.0).to_degrees(),
+        size,
+        length: length([end[0] - start[0], end[1] - start[1]]),
+        corners: [corner(start, below), corner(end, below), corner(end, above), corner(start, above)],
+        group: None,
+    })
+}
+
+/// A sheet vector's length, through the kernel, for the scan reader.
+pub(crate) fn sheet_length(v: [f64; 2]) -> f64 {
+    length(v)
 }
 
 /// Join glyphs that follow on along one baseline into spans.
@@ -638,25 +819,8 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         up: [f64; 2],
     }
     fn close(open: Open) -> Option<TextSpan> {
-        let text = open.text.trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        let normal = [-open.dir[1], open.dir[0]];
-        let below = [normal[0] * -DESCENT_EMS * open.size, normal[1] * -DESCENT_EMS * open.size];
-        let above = [normal[0] * ASCENT_EMS * open.size, normal[1] * ASCENT_EMS * open.size];
-        let corner = |p: [f64; 2], off: [f64; 2]| [p[0] + off[0], p[1] + off[1]];
         let _ = open.up;
-        Some(TextSpan {
-            text,
-            at: open.start,
-            angle: solidcraft_kernel::affine::signed_unit_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [open.dir[0], open.dir[1], 0.0])
-                .unwrap_or(0.0)
-                .to_degrees(),
-            size: open.size,
-            length: length([open.end[0] - open.start[0], open.end[1] - open.start[1]]),
-            corners: [corner(open.start, below), corner(open.end, below), corner(open.end, above), corner(open.start, above)],
-        })
+        baseline_span(&open.text, open.start, open.end, open.dir, open.size)
     }
     let mut out = Vec::new();
     let mut open: Option<Open> = None;

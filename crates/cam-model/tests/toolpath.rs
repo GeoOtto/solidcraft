@@ -21,10 +21,12 @@ fn findings_round_trip_with_their_kind_beside_the_point() {
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [5.0, 8.0, -9.0], kind: FindingKind::HolderLimited { lift: 3.5 } },
     ]);
     let json = serde_json::to_string(&t).unwrap();
     assert!(json.contains(r#""at":[1.0,2.0,-3.0],"kind":"corner_engagement","angle":1.5"#), "{json}");
     assert!(json.contains(r#"{"at":[5.0,5.0,-3.0],"kind":"unreached"}"#), "{json}");
+    assert!(json.contains(r#"{"at":[5.0,8.0,-9.0],"kind":"holder_limited","lift":3.5}"#), "{json}");
     assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
 }
 
@@ -89,9 +91,11 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedMovesMissing,
         // The whole operation cut nothing (Verify Vera on #324).
         FindingKind::NotMade { why: "Nothing to cut: nothing is picked".into(), lengths: Vec::new() },
+        // A pick left out: the hole, face or edge named was not cut (Verify Vera on #283).
+        FindingKind::PickLeftOut { pick: "Part::Edge4".into(), why: "it is not round".into() },
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
-        // The operation cuts nothing at all.
-        FindingKind::NotGenerated { why: "its tool \"T9\" is not in the program".into() },
+        // The operation cuts nothing at all, with no lengths in its words.
+        FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() },
         // Rebuilt from an imported job: nothing yet says it cuts what the source cut.
         FindingKind::ImportGap { text: "2 of 5 picked edges are not on this model".into() },
         FindingKind::ImportNotCompared,
@@ -147,4 +151,15 @@ fn an_engraving_left_out_finding_saves_as_plain_json() {
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
     let FindingKind::EngraveCharsLeftOut { cut, left_out } = &f.kind else { unreachable!() };
     assert_eq!(engrave_left_out_text(cut, left_out), "Engraving \"A-123\" (left out: \\ (character 5); the engraving cycle can't cut it).");
+}
+
+#[test]
+fn a_finding_saved_as_not_generated_reads_as_not_made() {
+    // One kind for an operation that cuts nothing (Verify Vera on #329/#324): files saved before
+    // the fold still read.
+    let f: Finding =
+        serde_json::from_value(serde_json::json!({"at": [0.0, 0.0, 0.0], "kind": "not_generated", "why": "its tool \"T9\" is not in the program"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(f.kind, FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() });
+    assert_eq!(serde_json::to_value(&f).unwrap_or_default()["kind"], "not_made");
 }

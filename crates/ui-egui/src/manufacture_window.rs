@@ -136,7 +136,8 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let mut form = new_setup_form(app, &p, n);
+            let shop = shop_defaults(app);
+            let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -178,7 +179,7 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
 /// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
 pub(crate) fn new_operation_form(
-    app: &SolveApp,
+    app: &mut SolveApp,
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
@@ -195,7 +196,52 @@ pub(crate) fn new_operation_form(
         return Err(tr!("ui.cam.no_tools").to_string());
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
-    Ok(crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy))
+    let shop = shop_defaults(app);
+    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
+    Ok(form.seeded(&app.session.doc, program, shop))
+}
+
+/// How long a read of the shop's file serves the forms before it is read again: the file sits on
+/// the shared drive, which can be slow to answer on the window thread (Bench Ben, #459).
+const SHOP_DEFAULTS_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+type ShopRead = (String, web_time::Instant, Option<solidcraft_cam_library::shop_defaults::ShopDefaults>);
+
+thread_local! {
+    /// The last read of the shop's file: the folder, when, and what it gave.
+    static SHOP_DEFAULTS: std::cell::RefCell<Option<ShopRead>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Forget the last read of the shop's file, so the next form reads it again (after a save on
+/// Preferences > Manufacture).
+pub(crate) fn forget_shop_defaults() {
+    SHOP_DEFAULTS.with(|c| *c.borrow_mut() = None);
+}
+
+/// The shop's starting values for a new operation or setup (`shop-defaults.json` in the tool
+/// library folder), read at most once a minute for the same folder; `None` when there is no
+/// folder, no file, or a file that can't be read (the forms' built-in values are then the same
+/// numbers).
+pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    if folder.is_empty() {
+        return None;
+    }
+    let cached = SHOP_DEFAULTS
+        .with(|c| c.borrow().as_ref().filter(|(f, at, _)| *f == folder && at.elapsed() < SHOP_DEFAULTS_FRESH).map(|(_, _, d)| d.clone()));
+    if let Some(d) = cached {
+        return d;
+    }
+    let read = (|| {
+        let answer = app.session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
+        let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
+        if answer["found"] != true || broken {
+            return None;
+        }
+        serde_json::from_value(answer["defaults"].clone()).ok()
+    })();
+    SHOP_DEFAULTS.with(|c| *c.borrow_mut() = Some((folder, web_time::Instant::now(), read.clone())));
+    read
 }
 
 fn import_tools(app: &mut SolveApp) {
@@ -373,6 +419,31 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
 }
 
 impl SetupForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture): a new
+    /// setup's stock round-to and dovetail tenon height, and on any setup the parallels height
+    /// filled in when parallels are ticked. `None`: the shop has no file, and the form keeps its
+    /// built-in values (the same numbers). The form sends what it shows, so a saved setup never
+    /// depends on the file.
+    pub(crate) fn seeded(
+        mut self,
+        doc: &solidcraft_engine::doc::Document,
+        shop: Option<solidcraft_cam_library::shop_defaults::ShopDefaults>,
+    ) -> Self {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| crate::length_input::shown(doc, mm);
+        if self.editing.is_none() {
+            if d.stock_round_to > 0.0 {
+                self.stock.round_to = len(d.stock_round_to);
+            }
+            // Never 0: the file's limits refuse it (a bad value stands back to 0.080 in).
+            if d.tenon_height > 0.0 {
+                self.stock.tenon_height = len(d.tenon_height);
+            }
+        }
+        self.workholding.parallels_height = if d.parallels_height > 0.0 { len(d.parallels_height) } else { String::new() };
+        self
+    }
+
     /// A setup whose stock is what an earlier one left puts zero on the part's box (the same
     /// corner), since that stock has no box yet.
     fn with_origin_on_the_part_after_earlier_setups(mut self) -> Self {
@@ -579,7 +650,21 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| form_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+}
+
+/// A refusal as the Manufacture panels show it: what went wrong, without the engine's
+/// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
+/// never command text).
+pub(crate) fn shop_error(error: &str) -> &str {
+    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text)
+}
+
+/// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
+/// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
+fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -592,7 +677,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
         if let Some(e) = &w.error {
-            ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
         }
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
@@ -629,7 +714,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    in_shop_unit(app, |app| panel_content_in_unit(app, ui))
+    side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -644,7 +729,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if w.form.is_none()
         && let Some(e) = &w.error
     {
-        ui_kit::text(ui, e, ui_kit::Text::Error("cam_error"));
+        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
     program_view(app, ui, &program, &mut w, &mut run, &mut import);
     let ctx = ui.ctx().clone();
@@ -662,6 +747,11 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
     }
+    // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
+    let result = match result {
+        Err(e) if e.contains("nothing to change") => Ok(Value::Null),
+        other => other,
+    };
     match result {
         Ok(v) => {
             w.error = None;
@@ -793,12 +883,13 @@ fn row_menu(response: &egui::Response, menu: Vec<(ui_kit::Item, RowAction)>) -> 
 }
 
 /// Do what a row asked for: open a form, or leave a command in `run`.
-pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
+pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
     match action {
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s))));
+                let shop = shop_defaults(app);
+                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {
@@ -806,12 +897,14 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
             if program["tools"].as_array().is_none_or(Vec::is_empty) {
                 w.error = Some(tr!("ui.cam.no_tools").to_string());
             } else {
+                let shop = shop_defaults(app);
                 let form = crate::manufacture_operation_form::OperationForm::new(
                     &app.session.doc,
                     program,
                     &setup,
                     crate::manufacture_operation_form::StrategyChoice::Face,
-                );
+                )
+                .seeded(&app.session.doc, program, shop);
                 w.form = Some(Form::Operation(Box::new(form)));
             }
         }

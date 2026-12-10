@@ -486,7 +486,27 @@ fn made<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        Strategy::Drill { cycle, .. } => {
+        Strategy::Drill { cycle, chamfer, .. } => {
+            // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
+            let chamfered;
+            let geometry_holes: &[drill::Hole] = match chamfer {
+                Some(c) => {
+                    if matches!(cycle, solidcraft_cam_model::DrillCycle::Tap { .. }) {
+                        return Err(ToolpathError::Unsupported("a hole chamfer in a tapping cycle"));
+                    }
+                    let (holes, found) = drill::chamfer_holes(&geometry.holes, tool, *c)?;
+                    findings.extend(found);
+                    chamfered = holes;
+                    if chamfered.is_empty() && !geometry.holes.is_empty() {
+                        // Every hole named: an empty operation with its findings.
+                        &[]
+                    } else {
+                        &chamfered
+                    }
+                }
+                None => &geometry.holes,
+            };
+            let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
@@ -495,10 +515,11 @@ fn made<K: Regions>(
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, &geometry.holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && !geometry.holes.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                    let kept = holes_clear_of(kernel, geometry_holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    if kept.is_empty() && (all_left_out || !geometry_holes.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
-                None => drill(&geometry.holes, clearance)?,
+                None if all_left_out => Vec::new(),
+                None => drill(geometry_holes, clearance)?,
             }
         }
         Strategy::Slot { passes, .. } => match fixtures {
@@ -763,8 +784,9 @@ fn made<K: Regions>(
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
-        | Strategy::Contour3d { .. } => {
-            return Err(ToolpathError::Unsupported("3D strategies"));
+        | Strategy::Contour3d { .. }
+        | Strategy::SteepShallow3d { .. } => {
+            return Err(ToolpathError::Unsupported("3D strategies here (cam-surface makes them)"));
         }
     };
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place

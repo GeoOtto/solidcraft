@@ -208,15 +208,14 @@ pub fn bore(
         if edges.len() > MAX_RINGS {
             return Err(ToolpathError::TooManyPasses);
         }
-        // What is open before the first ring: the drilled hole (inside), the stock's outline
-        // (outside), or nothing (from solid: the first ring is a full-width cut).
-        let mut open = if spec.internal {
-            pilot.filter(|s| *s < wall - stock)
-        } else {
-            Some(hole.start_diameter.map_or(wall + stock, |s| (s / 2.0).max(wall + stock)))
-        };
+        // What is open before the first ring: the drilled hole (inside; one already as wide as
+        // the ring leaves it nothing to cut, Verify Vera on #468), the stock's outline (outside),
+        // or nothing (from solid: the first ring is a full-width cut).
+        let mut open = if spec.internal { pilot } else { Some(hole.start_diameter.map_or(wall + stock, |s| (s / 2.0).max(wall + stock))) };
         for edge in &edges {
-            let width = open.map_or(d, |o| (edge - o).abs());
+            // Only the stock the ring takes away counts: inside, from what is open out to its
+            // edge; outside, from its edge out to what is open.
+            let width = open.map_or(d, |o| (if spec.internal { edge - o } else { o - edge }).max(0.0));
             if width > ae_limit + 1e-9 {
                 let rc = if spec.internal { edge - r } else { edge + r };
                 findings.push(Finding {
