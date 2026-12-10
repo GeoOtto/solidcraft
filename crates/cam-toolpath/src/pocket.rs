@@ -67,6 +67,12 @@ pub fn pocket_with<K: Regions>(
     let mut path = Path::new(*feeds);
     let mut log = CompLog::default();
     let wall = CentreLoops { loops: Vec::new(), keep: Some((allowed.clone(), RegionPlace::Inside)), entry: None };
+    // Inside the wall ring the next ring in leaves one stepover uncut at the wall: the lead's
+    // straight reaches past it, so the tool comes down where the rings inside have cut (Bench
+    // Ben on #406).
+    let strip = if plan.rings.len() > 1 { plan.stepover_used } else { 0.0 };
+    let comp = comp.map(|c| Comp { straight: c.straight.max(strip + TOL), ..*c });
+    let comp = comp.as_ref();
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         let note = match plan.stepover_used {
@@ -89,20 +95,26 @@ pub fn pocket_with<K: Regions>(
                                 (Some(h), Some(zq)) if (zq - z).abs() <= TOL => link_inside(kernel, &allowed, h, leads.start)?,
                                 _ => false,
                             };
-                            if there {
-                                path.line(v3(leads.start, z), feeds.cutting);
+                            // Coming down at the lead's start: only on cut stock, unless it
+                            // ramps down along the straight.
+                            if !there && passes.ramp_angle.is_none() && dist_to_loop(lp, leads.start) < strip - TOL {
+                                log.missed(&wall, lp, z);
+                            } else {
+                                if there {
+                                    path.line(v3(leads.start, z), feeds.cutting);
+                                }
+                                comp::cut(
+                                    &mut path,
+                                    &segs,
+                                    &leads,
+                                    z_above,
+                                    z,
+                                    passes.ramp_angle,
+                                    (passes.retract_height, passes.clearance_height),
+                                    there,
+                                )?;
+                                continue;
                             }
-                            comp::cut(
-                                &mut path,
-                                &segs,
-                                &leads,
-                                z_above,
-                                z,
-                                passes.ramp_angle,
-                                (passes.retract_height, passes.clearance_height),
-                                there,
-                            )?;
-                            continue;
                         }
                         None => log.missed(&wall, lp, z),
                     }
@@ -327,4 +339,9 @@ pub(crate) fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, 
         }
     }
     Ok(true)
+}
+
+/// How far `q` is from the nearest point of `lp`.
+fn dist_to_loop(lp: &Loop2, q: Vec2) -> f64 {
+    lp.segs.iter().map(|seg| seg.point_at(seg.closest_param(q)).dist(q)).fold(f64::INFINITY, f64::min)
 }
