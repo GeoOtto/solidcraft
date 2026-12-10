@@ -2,9 +2,10 @@
 //! posted program"): each program the post wrote is read back (`cam_post::haas::read_back`) and
 //! replayed on the setup's machine (`cam_sim::machine::check_posted`).
 //!
-//! The work offsets' places are not known yet (the shop probes them at the machine), so the check
-//! gives the rotaries' travel exactly and, for each offset and linear axis, the range the probed
-//! offset must fall in. Under George's go-through rule (2026-12-08) nothing here holds the post:
+//! When the setup says where its work offset sits on the machine (`Setup.offset_place`, typed in
+//! the setup form), the whole program is checked on the machine. Otherwise (the shop probes the
+//! offset at the machine) the check gives the rotaries' travel exactly and, for each offset and
+//! linear axis, the range the probed offset must fall in. Under George's go-through rule (2026-12-08) nothing here holds the post:
 //! a rotary past its travel, or a program wider than an axis travels, is said in red; the ranges
 //! and what the check rests on are plain warnings; lines it could not follow are red "not
 //! checked" lines, never silent.
@@ -48,12 +49,15 @@ pub(crate) fn check_programs(
         out.unchecked.push(format!("the program was not checked on the {}: only Haas programs are read back so far", machine.name));
         return out;
     }
+    // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
+    // checked on the machine; else each offset's window.
+    let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
         let read = cam_post::haas::read_back(&p.text, machine, &names);
-        let report = match check_posted(&read, machine, &m.tools, &None, None, cancel) {
+        let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
             Ok(r) => r,
             Err(e) => {
                 out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name));
