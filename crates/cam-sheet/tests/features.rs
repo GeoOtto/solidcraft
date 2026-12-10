@@ -153,12 +153,18 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         op_number: None,
         machine: None,
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
         stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
+        material: None,
+        material_text: None,
+        findings: Vec::new(),
     };
     assert_eq!(FeatureOp::of(&s), FeatureOp { setup_id: "s9".into(), op_number: Some(60) });
     s.op_number = Some(70);
