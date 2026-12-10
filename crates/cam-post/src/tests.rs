@@ -398,6 +398,8 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
             "X1. Y0.",
             "G80",
             "M09",
+            // The spindle stops before Z goes home, as the shop's programs write it.
+            "M05",
             "G00 G53 Z0.",
             "(TAP)",
             "T3 M06",
@@ -489,13 +491,21 @@ fn smoothing_and_block_numbers_follow_the_options() {
         vec![section("Rough", false), rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0), section("Finish", true), line(p(2.0, 0.0, 0.1), 20.0)];
     let options = PostOptions {
         sequence_numbers: Some(10),
-        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
         ..PostOptions::default()
     };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["N10 G20", "N20 G00 G17 G40 G49 G80 G90 G94 G98", "(OP10 - TOP)", "N30 G00 G53 Z0.", "(FACE)", "N40 T1 M06"]);
     assert_block(&text, &["N50 G00 G90 G154 P3 X0. Y0. S5000 M03", "N60 G187 P2", "N70 G43 H1 Z0.1 M08"]);
     assert_block(&text, &["(FINISH)", "N90 G187 P3", "N100 X2."]);
+}
+
+#[test]
+fn inch_feeds_are_written_to_thousandths() {
+    // As the shop's programs write them (F38.197, F13.333).
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.5), 13.333), line(p(1.0, 0.0, 0.5), 38.197)];
+    let text = run(&vf2(), &[path("Face", "em", 5000.0, moves)]);
+    assert_block(&text, &["G01 Z0.5 F13.333", "X1. F38.197"]);
 }
 
 #[test]
@@ -604,7 +614,7 @@ fn a_serial_number_posts_g47_p1_with_one_hash_per_digit_and_sharp_corners_wrap_i
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187", "M09"]);
 
     // With smoothing on, the level the toolpath was at (rough, P2) comes back after the cycle.
-    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }), ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &[path("Serial", "em", 10_000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187 P2", "M09"]);
 }
@@ -1189,9 +1199,10 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(
         &text,
         &[
-            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
+            // By tool number, as the shop's programs list them.
             "(T1 D=0.5 CR=0. - ZMIN=1.5 - 1/2 FLAT EM)",
             "(T2 D=0.201 CR=0. TIP=135DEG - ZMIN=1.15 - #7 DRILL)",
+            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
         ],
     );
     assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
@@ -1344,7 +1355,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
                 && d.optional_stop
                 && d.prestage_next_tool
                 && d.park_at_end == ParkAtEnd::TableForward
-                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: Some(1) }),
             "{}: {d:?}",
             m.name
         );
@@ -1355,7 +1366,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
     let paths = [cut("Face", "em"), cut("Spot", "drill")];
     let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
-    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N60 M05", "N65 G00 G53 Z0.", "(SPOT)", "N70 M01", "N75 T2 M06"]);
     assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
     // An operation that only drills puts the control's own smoothing back first.
     let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
@@ -1399,6 +1410,54 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         imported: None,
         formulas: Vec::new(),
     }
+}
+
+/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
+/// left-out comment, while the warning keeps the id for the caller to name.
+#[test]
+fn the_program_calls_each_operation_by_its_name() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut s = setup(54);
+    let mut face = operation("op-8", Compensation::Computer);
+    face.name = "Face1".into();
+    let mut empty = operation("op-12", Compensation::Computer);
+    empty.name = "Bore1".into();
+    s.operations = vec![face, empty];
+    let paths = [path("op-8", "em", 5000.0, moves()), path("op-8", "em", 5000.0, moves()), path("op-12", "em", 5000.0, vec![])];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(FACE1)") && text.contains("(BORE1 LEFT OUT: BORE1 HAS NO MOVES)"), "{text}");
+    assert!(!text.to_lowercase().contains("op-"), "{text}");
+    assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
+}
+
+/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
+#[test]
+fn a_facing_operation_is_smoothed_at_the_face_level() {
+    let moves = |finish: bool| vec![section("Pass", finish), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut face = path("Face", "em", 5000.0, moves(false));
+    face.moves.extend([section("Last", true), line(p(2.0, 0.0, 1.0), 10.0)]);
+    let contour = path("Contour", "em", 5000.0, moves(false));
+    let mut s = setup(54);
+    s.operations = vec![operation("Face", Compensation::Computer)];
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone(), contour.clone()], shop.clone(), None).unwrap_or_default();
+    let blocks: Vec<&str> = text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b)).collect();
+    assert_eq!(blocks, ["G187 P1", "G187 P2"], "{text}");
+    // On a 3+2 plane it is still facing.
+    if let Some(op) = s.operations.first_mut()
+        && let OperationKind::ThreeAxis(strategy) = op.kind.clone()
+    {
+        op.kind = OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy };
+    }
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone()], shop.clone(), None).unwrap_or_default();
+    assert!(text.contains("G187 P1") && !text.contains("G187 P3"), "{text}");
+    // With no face level, facing is smoothed like any other operation.
+    let mut plain = shop;
+    plain.smoothing = plain.smoothing.map(|c| ControlSmoothing { face: None, ..c });
+    let text = run_setup(&vf2(), &s, &tools(), &[face], plain, None).unwrap_or_default();
+    assert!(!text.contains("G187 P1") && text.contains("G187 P2") && text.contains("G187 P3"), "{text}");
 }
 
 #[test]
@@ -1605,7 +1664,7 @@ fn optional_stop_comes_before_every_tool_change_but_the_first() {
     assert_eq!(on.matches("M01").count(), 2, "{on}");
     // The operation's name comes before the stop, so the operator reads what is next.
     assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "(ROUGH)", "T1 M06"]);
-    assert_block(&on, &["M09", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
+    assert_block(&on, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
     assert_block(&on, &["(TAP)", "M01", "T3 M06"]);
     // With it off, nothing else changes.
     assert_eq!(on.replace("M01\n", ""), off);
@@ -1636,6 +1695,8 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
         (r#"{"sequence_start":100000}"#, "sequence_start"),
         (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
         (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":0}}"#, "smoothing.face"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":4}}"#, "smoothing.face"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":0.0}}"#, "smoothing.tolerance"),
         (r#"{"max_arc_sweep":0.0}"#, "max_arc_sweep"),
@@ -1658,7 +1719,7 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     }
     // The edges are taken: step 1 and 1000, levels 1 and 3, a full turn, 1 mm.
     let ok: PostOptions = serde_json::from_str(
-        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
+        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127,"face":1},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
     )
     .unwrap_or_default();
     assert_eq!(ok.check(), Ok(()));
@@ -1803,11 +1864,11 @@ fn a_fast_tool_change_leaves_z_to_m06_but_a_hand_loaded_tool_still_retracts() {
     let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &paths, fast.clone(), None).unwrap_or_default();
     assert_block(&text, &["(OP10 - TOP)", "(ROUGH)", "T1 M06"]);
-    assert_block(&text, &["M09", "(SPOT)", "T2 M06"]);
+    assert_block(&text, &["M09", "M05", "(SPOT)", "T2 M06"]);
     // The end still sends Z home: M06 is not there to do it.
     assert_block(&text, &["M05", "G00 G53 Z0.", "M30"]);
     let slow = run_with(&vf2(), 54, &paths, PostOptions::default(), None).unwrap_or_default();
-    assert_block(&slow, &["M09", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+    assert_block(&slow, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
     // With it off, only those two retracts differ.
     assert_eq!(slow.matches("G00 G53 Z0.").count(), text.matches("G00 G53 Z0.").count() + 2, "{slow}\n---\n{text}");
 }
@@ -2112,6 +2173,29 @@ fn a_stop_between_two_operations_of_one_tool_ends_the_first_and_starts_the_secon
         ],
     );
     assert_eq!(text.matches("M06").count(), 1, "{text}");
+}
+
+/// Verify Vera on #484: after a stop, the next operation on the same tool starts the spindle
+/// again, so the tool change after it still stops the spindle before Z goes home.
+#[test]
+fn after_a_stop_and_a_cut_on_the_same_tool_the_next_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }), cut("Contour", "em"), cut("Spot", "drill")];
+    let text = run(&vf2(), &paths);
+    let after_stop: Vec<&str> = text.lines().skip_while(|l| *l != "M00").collect();
+    let joined = after_stop.join("\n");
+    assert_block(&joined, &["G01 X1. F10.", "M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+}
+
+/// Verify Vera on #484: typed lines may start the spindle, so the tool change after them writes M05.
+#[test]
+fn after_typed_lines_the_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec!["S500 M03".into()] };
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Spot", "drill")]);
+    let after: Vec<&str> = text.lines().skip_while(|l| *l != "S500 M03").collect();
+    let joined = after.join("\n");
+    assert_block(&joined, &["M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
 }
 
 #[test]

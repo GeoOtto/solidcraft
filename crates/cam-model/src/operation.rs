@@ -304,26 +304,95 @@ pub enum Strategy {
         #[serde(default)]
         chamfer: Option<TraceChamfer>,
     },
+    /// 3D strategies (made by cam-surface; `cam-plan/Plan - 3D milling toolpaths (2026-12-05).md`).
+    /// For each: `faces` are the faces to machine, and empty means every face of the setup's part
+    /// bodies; every other part face is still avoided, never cut into. `passes` gives the heights
+    /// (`top`, `bottom`), the stock to leave, the linking heights and the entry, and its
+    /// `stepover` and `stepdown` where the strategy steps. `tolerance` is how far the path may
+    /// stand from the exact one, never into the part (mm). Decided 2026-12-05 (integrator): no
+    /// saved file held a 3D operation before, so `passes` is required. `surfaces` sets faces apart
+    /// to cut with their own stock, to stay clear of, or to ride on ([`SurfaceGroup`]).
+    ///
+    /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
+    /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
         optimal_load: f64,
+        #[serde(default = "rough_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
     },
+    /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
+    /// counter-clockwise from +X seen from +Z), followed over the faces.
     Parallel3d {
         faces: Vec<String>,
-        stepover: f64,
+        passes: Passes,
         angle: f64,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
     },
+    /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
         faces: Vec<String>,
-        stepover: f64,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
     },
+    /// Pencil: along the inside corners where the tool touches two faces at once.
     Pencil3d {
         faces: Vec<String>,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
     },
+    /// Contour (waterline) finishing: closed passes at heights `passes.stepdown` apart.
     Contour3d {
         faces: Vec<String>,
-        stepdown: f64,
+        passes: Passes,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
+    /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
+    /// `slope` has no default until George names his usual one (integrator, 2026-12-05).
+    SteepShallow3d {
+        faces: Vec<String>,
+        passes: Passes,
+        slope: f64,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
@@ -389,6 +458,59 @@ pub enum Strategy {
     /// Its toolpath is [`crate::ManualNc::toolpath`]'s, not a strategy crate's. Decided
     /// 2026-12-08 (plan "Manual NC", Verify Vera).
     ManualNc(crate::manual::ManualNc),
+}
+
+/// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
+pub fn rough_tolerance() -> f64 {
+    0.1016
+}
+
+/// Default 3D finishing tolerance: 0.0004 in (George's pick, 2026-12-05).
+pub fn finish_tolerance() -> f64 {
+    0.01016
+}
+
+/// Where a 3D strategy may put the tool's centre, seen along the tool axis. Decided 2026-12-05
+/// (integrator).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "boundary", rename_all = "snake_case")]
+pub enum Boundary3d {
+    /// Within the setup's stock outline.
+    #[default]
+    Stock,
+    /// Within the silhouette of these design faces.
+    Faces { faces: Vec<String> },
+    /// Within these closed loops, exact as given (straight lines, no arcs: a screen that draws
+    /// curves splits them within the operation's tolerance), in the WCS's XY, or the work plane's
+    /// XY under `Positional`, in mm. Outer loops counter-clockwise, holes clockwise; the first
+    /// point is not repeated.
+    Region { loops: Vec<Vec<[f64; 2]>> },
+}
+
+/// Faces a 3D strategy treats their own way, instead of as `faces` and `passes` say (George,
+/// 2026-12-06: he keeps the tool off some surfaces and adds helper surfaces, such as caps over
+/// holes, for it to ride over). A face is in at most one group. Every part face not in a group
+/// is still avoided as `faces` says. `Avoid` and `Ride` groups can only lift the tool; a `Cut`
+/// group with less stock than the operation's lets the tool lower onto its own faces only, never
+/// onto any other face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceGroup {
+    /// Design faces (`<body>::<face>`), from the part bodies or, for `Ride`, any body.
+    pub faces: Vec<String>,
+    pub role: SurfaceRole,
+}
+
+/// What a [`SurfaceGroup`] is for (mm, never negative).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum SurfaceRole {
+    /// Machine these faces, leaving this stock on them instead of the operation's.
+    Cut { radial_stock_to_leave: f64, axial_stock_to_leave: f64 },
+    /// Do not machine these faces: the tool, holder included, stays at least `clearance` off them.
+    Avoid { clearance: f64 },
+    /// Helper faces, not part of the part: the tool rides on them as if they were solid, `offset`
+    /// above them (a cap over a hole keeps the tool from dropping in). Never cut.
+    Ride { offset: f64 },
 }
 
 fn one() -> u32 {

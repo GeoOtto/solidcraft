@@ -5,8 +5,10 @@
 //! sheet, the model's measured value and whether that is within the limits.
 //!
 //! Only the drawing's callouts become rows: the title block's default tolerances, border text and
-//! hole-table tags do not. Every row is read from the print's text (`source: text`) and waits for
-//! a person to accept it (`accepted_by_person: false`); a row the model agrees with exactly is
+//! hole-table tags do not. Every row is read from the print's text (`source: text`), or off a
+//! picture of a scanned page (`source: scan`, which `checked` keeps `needs_review` with no in or out
+//! of tolerance until a person accepts it), and waits for a person to accept it
+//! (`accepted_by_person: false`); a row the model agrees with exactly is
 //! `confirmed`, a near miss or a choice `needs_review`, and a callout with no size near it
 //! `unmatched`. Nothing is written to disk here: the caller saves the list.
 
@@ -17,7 +19,7 @@ use solidcraft_cam_sheet::features::{
 };
 
 use super::CommandSpec;
-use super::print_match::{MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -171,8 +173,10 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             "chamfer" => FeatureKind::Chamfer,
             "dimension" if c.diameter_sign => FeatureKind::Diameter,
             // A diameter sign drawn as lines leaves no text: the round size it is nearest tells.
+            // Not when a hole position fits too: then nothing says it is a diameter.
             "dimension"
                 if matches!(row.status.as_str(), "matched" | "several" | "outside")
+                    && !row.notes.iter().any(|n| n.starts_with(ALSO_POSITION))
                     && row.candidates.first().is_some_and(|k| matches!(k.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink")) =>
             {
                 FeatureKind::Diameter
@@ -197,13 +201,13 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             _ => (None, None),
         };
         number += 1;
-        let text = c.lines.join(" ");
+        let text = spec_text(&c.lines);
         let chosen = row.candidates.first();
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
-        // A size won, but a hole position fits too: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with("also a hole position"));
+        // A size won and a hole position fits too, or the other way: a person says which the print means.
+        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION) || n.starts_with(ALSO_ROUND));
         let (status, in_tolerance) = match row.status.as_str() {
             "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
@@ -226,6 +230,9 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             (true, Some(v), Some([lo, hi])) => Some([tidy((lo - v) / per), tidy((hi - v) / per)]),
             _ => None,
         };
+        if c.scan && default_applied {
+            list.warnings.push(format!("F{number}: its limits are the title block's defaults, read from a scan"));
+        }
         for n in &row.notes {
             list.warnings.push(format!("F{number}: {n}"));
         }
@@ -255,7 +262,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             model_value,
             in_tolerance,
             status,
-            source: FeatureSource::Text,
+            source: if c.scan { FeatureSource::Scan } else { FeatureSource::Text },
             accepted_by_person: false,
             operation: None,
             picture: None,
@@ -271,4 +278,10 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// The callout's lines as one line of print text, spaces tidied inside brackets.
+fn spec_text(lines: &[String]) -> String {
+    let words = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    words.replace("[ ", "[").replace(" ]", "]").replace("( ", "(").replace(" )", ")")
 }

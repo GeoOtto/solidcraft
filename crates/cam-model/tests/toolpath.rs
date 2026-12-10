@@ -21,10 +21,12 @@ fn findings_round_trip_with_their_kind_beside_the_point() {
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [5.0, 8.0, -9.0], kind: FindingKind::HolderLimited { lift: 3.5 } },
     ]);
     let json = serde_json::to_string(&t).unwrap();
     assert!(json.contains(r#""at":[1.0,2.0,-3.0],"kind":"corner_engagement","angle":1.5"#), "{json}");
     assert!(json.contains(r#"{"at":[5.0,5.0,-3.0],"kind":"unreached"}"#), "{json}");
+    assert!(json.contains(r#"{"at":[5.0,8.0,-9.0],"kind":"holder_limited","lift":3.5}"#), "{json}");
     assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
 }
 
@@ -89,6 +91,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedMovesMissing,
         // The whole operation cut nothing (Verify Vera on #324).
         FindingKind::NotMade { why: "Nothing to cut: nothing is picked".into(), lengths: Vec::new() },
+        // A pick left out: the hole, face or edge named was not cut (Verify Vera on #283).
+        FindingKind::PickLeftOut { pick: "Part::Edge4".into(), why: "it is not round".into() },
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // The operation cuts nothing at all, with no lengths in its words.
         FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() },

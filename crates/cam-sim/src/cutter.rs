@@ -213,6 +213,18 @@ pub struct Cutter {
     flute_length: f64,
 }
 
+impl Cutter {
+    /// A cylinder of `radius`, `length` long from its foot, counted as holder: the column the top
+    /// of tool `tool` sweeps when it climbs straight up.
+    pub(crate) fn column(tool: &str, radius: f64, length: f64) -> Cutter {
+        Cutter {
+            tool: tool.to_string(),
+            pieces: vec![(ToolPart::Holder, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
+            flute_length: 0.0,
+        }
+    }
+}
+
 /// Included tip angles used when a tool of a pointed kind carries none (general practice).
 fn default_tip_angle(kind: ToolKind) -> f64 {
     let degrees: f64 = match kind {
