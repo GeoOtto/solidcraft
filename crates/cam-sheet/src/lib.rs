@@ -133,6 +133,19 @@ pub struct FixtureGeometry {
     pub top_faces: Vec<f64>,
 }
 
+/// One fixture of the setup's workholding as the machinist fits it: which jaws go on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetFixture {
+    /// Its id in the setup.
+    pub id: String,
+    /// The library's name for it ("6 in Kurt").
+    pub name: String,
+    /// The jaw set fitted ("gripper", "dovetail", "soft"), whether the setup names it or it was
+    /// picked for the stock; `None` for the plain jaws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<String>,
+}
+
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetupExtras {
@@ -142,6 +155,11 @@ pub struct SetupExtras {
     pub stock_box: Option<BoxWcs>,
     pub part: Option<PartGeometry>,
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding placed, with the jaws each fixture takes (the caller places it).
+    pub workholding: Vec<SheetFixture>,
+    /// What placing the workholding found that the machinist must know before loading (jaws
+    /// picked for the stock, jaws wanted but missing); shown with the setup's own findings.
+    pub placement_findings: Vec<SetupFinding>,
 }
 
 /// One setup (one clamping of the part).
@@ -177,6 +195,9 @@ pub struct SheetSetup {
     pub part: Option<PartGeometry>,
     #[serde(default)]
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding in the setup's order, each with the jaws it takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding: Vec<SheetFixture>,
     /// Lowest and highest tool tip, mm, in this setup's WCS.
     pub min_z: Option<f64>,
     pub max_z: Option<f64>,
@@ -438,6 +459,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
         part: extras.part,
         fixtures: extras.fixtures,
+        workholding: extras.workholding,
         min_z: total.z_range.map(|r| r.0),
         max_z: total.z_range.map(|r| r.1),
         cutting_distance: total.cutting_distance,
@@ -450,7 +472,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         plan_picture: extras.plan_picture,
         tools,
         operations,
-        findings: setup.findings.iter().map(|f| setup_finding(f, input.display_units)).collect(),
+        findings: setup_findings(setup, &extras.placement_findings, input.display_units),
         before_loading: saw_steps(input, setup),
     }
 }
@@ -506,6 +528,18 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
 
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
+/// The setup's own findings, then what placing its workholding found, each said once.
+fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: DisplayUnits) -> Vec<SheetFinding> {
+    let mut out: Vec<SheetFinding> = Vec::new();
+    for f in setup.findings.iter().chain(placed) {
+        let line = setup_finding(f, units);
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
 pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
