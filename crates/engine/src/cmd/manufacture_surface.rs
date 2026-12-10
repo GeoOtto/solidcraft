@@ -128,10 +128,10 @@ fn make_3d(
     let (faces, passes, tolerance, boundary, surfaces) = match strategy {
         Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
-        Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
         _ => return Ok(None),
     };
     // Warnings about what was asked for and done another way.
@@ -323,7 +323,15 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, .. } => {
+        Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
+            // 3D Contour is Steep and shallow's steep side alone: no shallow passes, no Blend.
+            let (slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, shallow) = match strategy {
+                Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, .. } => {
+                    (slope, direction, cusp, *overlap, *shallow_angle, *edge_band, spiral, true)
+                }
+                Strategy::Contour3d { slope, direction, cusp, spiral, .. } => (slope, direction, cusp, None, None, 0.0, spiral, false),
+                _ => return Ok(None),
+            };
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -353,11 +361,12 @@ fn make_3d(
                 smoothing: Some(smoothing),
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
-                edge_band: (*edge_band > 0.0)
+                edge_band: (edge_band > 0.0)
                     .then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
                 spiral: *spiral,
             };
-            let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = if shallow { steep::steep_shallow(part, &stack, &region, &s, stop) } else { steep::contours(part, &stack, &region, &s, stop) }
+                .map_err(|e| e.to_string())?;
             let mut findings = got.findings;
             // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
             // tall as the round end) is named at the first cut.

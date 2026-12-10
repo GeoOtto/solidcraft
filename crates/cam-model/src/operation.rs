@@ -333,6 +333,19 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// Only walls steeper than this (radians from flat) are contoured; flatter areas are left
+        /// for another finish. Defaults to 30° from flat, as Steep and shallow.
+        #[serde(default = "steep_slope")]
+        slope: f64,
+        /// The scallop height to leave (mm): set, the stepdown is worked out from it at the
+        /// wall's slope for a round-ended tool, in place of `passes.stepdown`, as Steep and
+        /// shallow does. `None` uses `passes.stepdown`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        /// Go down each wall in one spiral instead of level by level where the levels close
+        /// round it, as Steep and shallow's `spiral`.
+        #[serde(default)]
+        spiral: bool,
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.

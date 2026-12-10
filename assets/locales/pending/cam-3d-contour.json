@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_name_contour3d": "3D Contour",
+    "ui.cam_op_strategy_contour3d": "3D Contour"
+  },
+  "ar": {
+    "ui.cam_op_name_contour3d": "كنتور ثلاثي الأبعاد",
+    "ui.cam_op_strategy_contour3d": "كنتور ثلاثي الأبعاد"
+  },
+  "de": {
+    "ui.cam_op_name_contour3d": "3D-Kontur",
+    "ui.cam_op_strategy_contour3d": "3D-Kontur"
+  },
+  "he": {
+    "ui.cam_op_name_contour3d": "קונטור תלת־ממדי",
+    "ui.cam_op_strategy_contour3d": "קונטור תלת־ממדי"
+  },
+  "ja": {
+    "ui.cam_op_name_contour3d": "3D等高線",
+    "ui.cam_op_strategy_contour3d": "3D等高線"
+  },
+  "ko": {
+    "ui.cam_op_name_contour3d": "3D 등고선",
+    "ui.cam_op_strategy_contour3d": "3D 등고선"
+  },
+  "vi": {
+    "ui.cam_op_name_contour3d": "Đường đồng mức 3D",
+    "ui.cam_op_strategy_contour3d": "Đường đồng mức 3D"
+  },
+  "zh": {
+    "ui.cam_op_name_contour3d": "3D 等高线",
+    "ui.cam_op_strategy_contour3d": "3D 等高线"
+  }
+}
