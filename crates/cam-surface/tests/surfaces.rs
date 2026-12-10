@@ -1113,3 +1113,46 @@ fn parallel_passes_a_level_and_the_last_check_are_the_same_on_one_core_and_on_ma
         assert_eq!((&many.loops, &many.unsettled, many.drops), (&one.loops, &one.unsettled, one.drops), "{cores} cores");
     }
 }
+
+#[test]
+fn parallel_passes_drop_into_a_pocket_that_lies_off_the_middle_of_the_pass() {
+    // A 60 x 40 plate, top at 20, with a 20 x 20 pocket 5 deep at (10..30, 10..30): the passes run
+    // the whole 64 mm across, so the pocket lies off their middle (32). A 10 mm flat end mill fits
+    // the pocket with its centre in (15..25, 15..25); every pass in there must go down to its floor.
+    // The passes at y 10 and 30 run along the pocket's rims, where the tool rolls over a sharp
+    // edge: they must be proved, not left unsure (the whole operation stopped there once).
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(60.0, 40.0, 20.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(10.0, 10.0, 15.0), Vec3::new(30.0, 30.0, 21.0)));
+    let body = ok(solidcraft_kernel::boolean(&plate, &pocket, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let square = vec![vec![[-2.0, -2.0], [62.0, -2.0], [62.0, 42.0], [-2.0, 42.0]]];
+    for (stack, smoothing) in [(flat(10.0), None), (flat(10.0), Some(TOL / 2.0)), (ball(10.0), None)] {
+        let set = Parallel {
+            stepover: 4.0,
+            angle: 0.0,
+            floor: 14.0,
+            tolerance: TOL / 2.0,
+            link_z: 26.0,
+            plunge_from: 2.0,
+            direction: CutDirection::Climb,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing,
+        };
+        let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
+        let pts = densely(&plan.moves);
+        for y in [18.0, 22.0] {
+            let low = pts.iter().filter(|p| (p[1] - y).abs() < 1e-6 && p[0] > 16.0 && p[0] < 24.0).map(|p| p[2]).fold(f64::INFINITY, f64::min);
+            assert!((low - 15.0).abs() < TOL, "pass at y {y} (smoothing {smoothing:?}) down to the floor at 15, got {low}");
+        }
+        for p in &pts {
+            let inside = p[0] >= 15.0 && p[0] <= 25.0 && p[1] >= 15.0 && p[1] <= 25.0;
+            let off_part = p[0] <= -5.0 || p[0] >= 65.0 || p[1] <= -5.0 || p[1] >= 45.0;
+            if !inside && !off_part {
+                assert!(p[2] >= 15.0 - 1e-9, "below the pocket floor at {p:?}");
+            }
+        }
+    }
+}
