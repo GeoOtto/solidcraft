@@ -97,7 +97,13 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
     // Per (offset, axis index): lowest reach and its line, highest reach and its line.
     let mut reach: Vec<(WorkOffset, usize, (f64, usize), (f64, usize))> = Vec::new();
     let mut turned: Vec<usize> = Vec::new();
-    for (s, from) in r.samples.iter().zip(&r.from) {
+    for (k, (s, from)) in r.samples.iter().zip(&r.from).enumerate() {
+        // A dogleg rapid's corner carries the joint sources from after the move, and every axis
+        // stays between the move's two ends, so the corner adds nothing and is skipped (an arc's
+        // samples stay: its far side reaches past its ends).
+        if s.rapid && s.straight && r.samples.get(k + 1).is_some_and(|n| n.line == s.line && n.rapid && n.straight && !n.starts_run) {
+            continue;
+        }
         for (i, a) in all.iter().enumerate() {
             let v = s.joints[i];
             let from = from.get(i).copied();
@@ -394,5 +400,16 @@ mod tests {
             vec![mv(1, work(G54), 0.0, 0.0, 50.0, None), g53_z0(2), xy(3, 10.0, 10.0), mv(4, work(G54), 10.0, 10.0, -10.0, None)],
         );
         assert_eq!(window(&f, G54, 'Z').low_line, 4);
+    }
+
+    #[test]
+    fn a_dogleg_corner_from_home_z_does_not_narrow_the_z_window() {
+        // From G53 Z0 a rapid moves X, Y and Z together in G54: its corner, where Z is still on
+        // its way down from home, is not counted as G54 reach (every axis stays between the ends).
+        let mut down = mv(3, work(G54), 100.0, 20.0, 50.0, None);
+        down.kind = NcMotionKind::Rapid;
+        let f = run(&machine(false), vec![mv(1, work(G54), 0.0, 0.0, 50.0, None), g53_z0(2), down]);
+        let z = window(&f, G54, 'Z');
+        assert!(near(z, -508.0 - 150.0 + 0.01, -150.01), "{z:?}");
     }
 }
