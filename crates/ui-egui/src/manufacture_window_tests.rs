@@ -633,3 +633,26 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }
+
+#[test]
+fn a_long_forms_scroll_bar_runs_in_the_side_room_not_over_its_fields() {
+    // A form taller than the panel, drawn with its side room as the docked panel draws it.
+    let ctx = egui::Context::default();
+    let (mut field_right, mut room_right, mut panel_right) = (0.0, 0.0, 0.0);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+        panel_right = ui.max_rect().right();
+        side_room(ui, |ui| {
+            room_right = ui.max_rect().right();
+            with_pinned_buttons(ui, "cam_test_form", |ui| {
+                for k in 0..40 {
+                    let r = ui.add(egui::TextEdit::singleline(&mut format!("field {k}")).desired_width(f32::INFINITY));
+                    field_right = f32::max(field_right, r.rect.right());
+                }
+            });
+        });
+    });
+    out.textures_delta.clear();
+    // The fields end where the side room starts, as before; the scroll bar has the side room.
+    assert!((field_right - room_right).abs() < 0.5, "fields end at {field_right}, room at {room_right}");
+    assert!(panel_right - field_right >= side_space() - 0.5, "panel {panel_right}, fields {field_right}");
+}

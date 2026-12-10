@@ -663,8 +663,13 @@ pub(crate) fn shop_error(error: &str) -> &str {
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
 fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+    let side = side_space() as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
+}
+
+/// The room [`side_room`] leaves on each side of a Manufacture panel's content.
+fn side_space() -> f32 {
+    solidcraft_theme::Tokens::get().space_8
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1364,7 +1369,17 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnc
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    // The scroll bar runs down the panel's own edge, in the side room right of the fields, so it
+    // never lies over a box (George, 2026-12-10: "just move the scroll bar"). The fields stay
+    // where they were: the area reaches into the side room and its content stops short of it.
+    let side = side_space();
+    let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), (full.bottom() - height).max(full.top())));
+    let area = fields.with_max_x(fields.right() + side);
+    let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(*ui.layout()));
+    egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]).show(&mut scroll, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { right: side as i8, ..egui::Margin::ZERO }).show(ui, add);
+    });
+    ui.allocate_rect(fields, egui::Sense::hover());
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     let t = solidcraft_theme::Tokens::get();
     ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
