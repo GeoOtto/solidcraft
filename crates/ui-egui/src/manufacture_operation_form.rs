@@ -1447,6 +1447,8 @@ impl OperationForm {
             from_stock: self.from_stock,
             // The form doesn't show what the measurement updates yet: the work offset.
             update: Default::default(),
+            // Nor the angle settings: the default, check only.
+            angle: Default::default(),
         })
     }
 
