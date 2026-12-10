@@ -745,15 +745,27 @@ impl<'a> Haas<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
-        // Each tool's lowest tip Z over the program (the shop's programs list it, so the operator
-        // can check the stick-out): `None` once a toolpath of that tool has no plain work Z.
-        let mut lowest: Vec<(u32, Option<f64>)> = Vec::new();
-        for (tp, slot) in job.setups.iter().flat_map(|s| s.toolpaths.iter()).zip(order.iter()) {
+        // Each tool's lowest tip Z over the program, per work offset (the shop's programs list
+        // it, so the operator can check the stick-out): `None` once a toolpath of that tool on
+        // that offset has no plain work Z. Z in one offset says nothing of Z in another, so a
+        // tool used on several gets one per offset.
+        let mut lowest: Vec<(u32, Vec<(String, Option<f64>)>)> = Vec::new();
+        let paths = job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp)));
+        for ((s, tp), slot) in paths.zip(order.iter()) {
             if let Ok(Some(t)) = slot {
+                let at = work_offset(s.setup.wcs.offset).map(|w| w.join(" ")).unwrap_or_default();
                 let z = lowest_z(tp);
-                match lowest.iter_mut().find(|(n, _)| *n == t.number) {
+                let tool = match lowest.iter_mut().position(|(n, _)| *n == t.number) {
+                    Some(i) => &mut lowest[i].1,
+                    None => {
+                        lowest.push((t.number, Vec::new()));
+                        let last = lowest.len() - 1;
+                        &mut lowest[last].1
+                    }
+                };
+                match tool.iter_mut().find(|(o, _)| *o == at) {
                     Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
-                    None => lowest.push((t.number, z)),
+                    None => tool.push((at, z)),
                 }
             }
         }
@@ -765,8 +777,19 @@ impl<'a> Haas<'a> {
                 if let Some(a) = t.tip_angle.filter(|a| a.is_finite() && *a > 0.0) {
                     line.push_str(&format!(" TIP={}DEG", num(a.to_degrees(), 1).trim_end_matches('.')));
                 }
-                if let Some(z) = lowest.iter().find(|(n, _)| *n == t.number).and_then(|(_, z)| *z) {
-                    line.push_str(&format!(" - ZMIN={}", self.len(z)));
+                // Left out when any of the tool's offsets has no plain work Z: a part list would
+                // read as the whole.
+                let per: Option<Vec<(&str, f64)>> = lowest
+                    .iter()
+                    .find(|(n, _)| *n == t.number)
+                    .and_then(|(_, offsets)| offsets.iter().map(|(o, z)| z.map(|z| (o.as_str(), z))).collect());
+                match per.as_deref() {
+                    Some([(_, z)]) => line.push_str(&format!(" - ZMIN={}", self.len(*z))),
+                    Some(many @ [_, _, ..]) => {
+                        let each: Vec<String> = many.iter().map(|(o, z)| format!("{} {o}", self.len(*z))).collect();
+                        line.push_str(&format!(" - ZMIN={}", each.join(", ")));
+                    }
+                    _ => {}
                 }
                 line.push_str(&format!(" - {}", t.description));
                 self.w.comment(&line);

@@ -295,6 +295,38 @@ M30
 }
 
 #[test]
+fn a_tool_on_several_work_offsets_lists_its_lowest_z_in_each() {
+    // Z in G54 says nothing of Z in G55: one ZMIN per offset (Vera, #428).
+    let cut = |name: &str, z: f64| path(name, "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, z), 10.0), line(p(1.0, 0.0, z), 20.0)]);
+    let (a, b, c) = ([cut("Vise 1", -0.5)], [cut("Vise 2", -0.3)], [cut("Vise 2 finish", -0.35)]);
+    let (m, one, mut two) = (vf2(), setup(54), setup(55));
+    two.name = "Vise 2".into();
+    let mut three = setup(55);
+    three.name = "Vise 2 again".into();
+    let t = tools();
+    let job = |setups| PostJob {
+        program_number: 1,
+        comment: "ZMIN".into(),
+        machine: &m,
+        tools: &t,
+        setups,
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let text = post(&job(vec![
+        PostSetup { setup: &one, toolpaths: &a },
+        PostSetup { setup: &two, toolpaths: &b },
+        PostSetup { setup: &three, toolpaths: &c },
+    ]))
+    .unwrap_or_default();
+    assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.5 G54, -0.35 G55 - 1/2 FLAT EM)"]);
+    // One offset: as before.
+    let text = post(&job(vec![PostSetup { setup: &two, toolpaths: &b }, PostSetup { setup: &three, toolpaths: &c }])).unwrap_or_default();
+    assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.35 - 1/2 FLAT EM)"]);
+}
+
+#[test]
 fn air_through_the_tool_turns_on_and_off_where_flood_does() {
     // George, 2026-12-06: through-tool air blast is M73 on, M74 off on the shop's Haas mills.
     let mut blast = path("Blast", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
