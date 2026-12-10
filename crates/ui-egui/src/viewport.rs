@@ -8254,6 +8254,7 @@ fn highlighted_cow(app: &SolveApp) -> std::borrow::Cow<'_, [Sel]> {
         && app.viewport.text_drag.is_none()
         && crate::joint_handles::began_on(app).is_none()
         && crate::agent_chat::hovered_chip(app).is_empty()
+        && !crate::manufacture_inspect::lights(app)
     {
         std::borrow::Cow::Borrowed(&app.session.selection)
     } else {
@@ -11678,6 +11679,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
+    crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);

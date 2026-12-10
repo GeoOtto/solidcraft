@@ -664,9 +664,9 @@ fn a_setups_material_is_set_cleared_and_checked() {
 
 /// Bench Ben's case on #56: 1 in stock, zero on top, a pocket 0 to -0.200. Moving zero to the
 /// stock bottom keeps the pocket 0.200 below the top (one undo puts it back), and turning the
-/// setup while it has operations is refused.
+/// setup while it has operations goes through with a warning.
 #[test]
-fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_is_refused() {
+fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_goes_through_with_a_warning() {
     let mut s = session_with_part();
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
     let setup = run(
@@ -694,10 +694,17 @@ fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_is_refused() {
     run(&mut s, "edit.undo", json!({}));
     let h = heights(&mut s);
     assert!(close([h[0], h[1], h[2]], [0.0, -5.08, 15.0]), "one undo puts zero and the heights back: {h:?}");
-    let before = s.doc.manufacture.clone();
-    let e = s.execute("cam.setup.update", &json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}})).unwrap_err();
-    assert!(e.to_string().contains("make a new setup"), "{e}");
-    assert_eq!(s.doc.manufacture, before);
+    // A turn goes through (George, 2026-12-09): the operation keeps its numbers, and a warning
+    // names it until it is saved again, even with nothing changed.
+    let op = program(&mut s)["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    assert!(close([heights(&mut s)[0], heights(&mut s)[1], heights(&mut s)[2]], [0.0, -5.08, 15.0]));
+    let findings = program(&mut s)["setups"][0]["findings"].clone();
+    assert_eq!(findings[0]["kind"], json!("operations_not_followed"), "{findings}");
+    assert_eq!(findings[0]["operations"], json!([op]), "{findings}");
+    run(&mut s, "cam.operation.update", json!({"operation": op}));
+    assert_eq!(program(&mut s)["setups"][0]["findings"], Value::Null);
+    assert!(s.execute("cam.operation.update", &json!({"operation": op})).is_err(), "nothing to change once looked at");
 }
 
 /// An operation dragged to a setup with another zero keeps cutting the same place on the part
@@ -850,4 +857,36 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     shifted.wcs.origin[0] += 0.25;
     assert!(matches!(check_setup(&s, &shifted), ZeroCheck::Moved { by } if (by - 0.25).abs() < 1e-9));
     assert!(close(origin(&mut s, 0), stored));
+}
+
+/// Where the work offset sits on the machine (#433): typed on create or update, carried by a
+/// zero move, cleared with `null`, a value past the limit refused with nothing changed.
+#[test]
+fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
+    let place = |s: &mut Session| program(s)["setups"][0]["offset_place"].clone();
+    let mut s = session_with_part();
+    let id = run(&mut s, "cam.setup.create", json!({"offset_place": {"at": [-400.0, -200.0, -450.0]}}))["setup"].clone();
+    assert_eq!(place(&mut s), json!({"at": [-400.0, -200.0, -450.0], "from": {"kind": "typed"}}));
+
+    // Zero moves 10 mm in X and 20 mm up on the part: the register's values move the same way.
+    let o = origin(&mut s, 0);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [o[0] + 10.0, o[1], o[2] + 20.0]}}));
+    assert_eq!(place(&mut s)["at"], json!([-390.0, -200.0, -430.0]));
+
+    // A typed value in the same call wins over the carried one.
+    let o = origin(&mut s, 0);
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [o[0] + 5.0, o[1], o[2]]}, "offset_place": {"at": [1.0, 2.0, 3.0]}}));
+    assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+
+    // Past the limit or not a number: refused, nothing changes.
+    for at in [json!([0.0, 0.0, 1.0e6]), json!([0.0, "x", 0.0])] {
+        assert!(s.execute("cam.setup.update", &json!({"setup": id, "offset_place": {"at": at}})).is_err(), "{at}");
+        assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+    }
+
+    // Left out keeps it; null clears it, and then no key is written.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "name": "OP50"}));
+    assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
+    assert_eq!(place(&mut s), Value::Null);
 }

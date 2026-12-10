@@ -13,6 +13,16 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
+/// `cam.work_plane` for a plane the machine can't turn to: given anyway (George's go-through
+/// rule), with `reachable` false and why in the note. Returns the note.
+fn unreachable(s: &mut Session, params: Value) -> String {
+    let r = run(s, "cam.work_plane", params);
+    assert_eq!(r["reachable"], json!(false), "{r}");
+    assert!(r["rotary"].as_array().is_some_and(Vec::is_empty), "{r}");
+    assert!(r["z_axis"].as_array().is_some_and(|z| z.len() == 3), "the plane is still given: {r}");
+    r["note"].as_str().unwrap_or_default().to_string()
+}
+
 fn refused(s: &mut Session, id: &str, params: Value) -> String {
     match s.execute(id, &params) {
         Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
@@ -124,19 +134,19 @@ fn the_machine_decides_what_can_be_reached() {
     let (mut s, setup) = plate();
     let right = face_named(&s, plane_facing([1.0, 0.0, 0.0]));
     let bottom = face_named(&s, plane_facing([0.0, 0.0, -1.0]));
-    // No machine: a face pointing down is refused, a side face is not.
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    // No machine: a face pointing down is given with why it can't be reached; a side face is fine.
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("points down"), "{e}");
     // The UMC-750: B -35..+120, so the side is B90 and the bottom (B180) is out of reach.
     add_machine(&mut s, &setup, solidcraft_cam_kinematics::umc_750());
     let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
     let b = r["rotary"].as_array().unwrap().iter().find(|p| p["address"] == "B").expect("B");
     assert!((b["degrees"].as_f64().unwrap().abs() - 90.0).abs() < 1e-6, "{r}");
-    assert!(r.get("note").is_none(), "{r}");
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    assert!(r.get("note").is_none() && r["reachable"] == json!(true), "{r}");
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("can't reach") && e.contains("outside the rotary limits"), "{e}");
     // A machine the kinematics can't model (one rotary table axis): the limits go unchecked
-    // with a note, but a tool pointing down is still refused.
+    // with a note, and a tool pointing down is marked out of reach.
     let mut fourth = solidcraft_cam_kinematics::umc_750();
     fourth.id = "hmc".into();
     fourth.name = "4th axis".into();
@@ -144,20 +154,20 @@ fn the_machine_decides_what_can_be_reached() {
     add_machine(&mut s, &setup, fourth);
     let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
     assert!(r["note"].as_str().is_some_and(|n| n.contains("not checked")), "{r}");
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": bottom}));
+    let e = unreachable(&mut s, json!({"setup": setup, "face": bottom}));
     assert!(e.contains("points down"), "{e}");
-    // A three-axis machine takes only the WCS Z.
+    // A three-axis machine reaches only the WCS Z.
     let mut vertical = solidcraft_cam_kinematics::umc_750();
     vertical.id = "vf2".into();
     vertical.name = "VF-2SS".into();
     vertical.table_axes.clear();
     add_machine(&mut s, &setup, vertical);
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "face": right}));
+    let e = unreachable(&mut s, json!({"setup": setup, "face": right}));
     assert!(e.contains("no rotary axes"), "{e}");
     let top = face_named(&s, plane_facing([0.0, 0.0, 1.0]));
-    run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}));
-    // A given plane is checked the same way.
-    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}}));
+    assert_eq!(run(&mut s, "cam.work_plane", json!({"setup": setup, "face": top}))["reachable"], json!(true));
+    // A given plane is checked the same way; an unusable one is still refused.
+    let e = unreachable(&mut s, json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}}));
     assert!(e.contains("no rotary axes"), "{e}");
     let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "plane": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [1, 0, 0]}}));
     assert!(e.contains("right angles"), "{e}");

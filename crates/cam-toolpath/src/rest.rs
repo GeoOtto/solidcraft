@@ -191,10 +191,11 @@ impl Beside<'_> {
     /// How far off the stock's column the tool centre must come down to cut at `z`: the widest
     /// part of the tool that reaches down beside the stock (Verify Vera's #147 rule, every tool
     /// part): each band whose bottom is below the stock top at that depth, so a shank or holder
-    /// wider than the flutes keeps the descent off the stock wall as well.
+    /// wider than the flutes keeps the descent off the stock wall as well. A band whose bottom is
+    /// at that depth counts too, so a level at the stock top still keeps the flutes off it.
     pub fn reach(&self, z: f64) -> f64 {
         let depth = self.top - z;
-        self.column.bands.iter().filter(|b| b.low < depth).map(|b| b.radius).fold(0.0, f64::max)
+        self.column.bands.iter().filter(|b| b.low <= depth).map(|b| b.radius).fold(0.0, f64::max)
     }
 }
 
@@ -298,4 +299,22 @@ fn push_level(moves: &mut Vec<Move>, level: Vec<Move>, i: usize, n: usize) {
         }
         m
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Beside;
+    use crate::fixtures::{Band, Column};
+
+    #[test]
+    fn the_reach_at_the_stock_top_is_the_flutes() {
+        // Flutes radius 5 up to 10, a shank radius 8 above (Verify Vera on #387: a level at the
+        // stock top read no reach at all).
+        let column = Column { bands: vec![Band { low: 0.0, high: 10.0, radius: 5.0 }, Band { low: 10.0, high: 40.0, radius: 8.0 }], holder: false };
+        let beside = Beside { outline: &[], top: 1.0, column };
+        assert_eq!(beside.reach(1.0), 5.0);
+        assert_eq!(beside.reach(-5.0), 5.0);
+        assert_eq!(beside.reach(-9.0), 8.0);
+        assert_eq!(beside.reach(-20.0), 8.0);
+    }
 }
