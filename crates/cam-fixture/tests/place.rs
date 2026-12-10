@@ -229,6 +229,9 @@ fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
     let p = place(&[uses(dovetail(), on_parallels)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
     assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
     assert!(p.parallels.is_empty());
+    // Said, as a plain line: the parallels typed were left out.
+    assert!(p.findings.contains(&SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }), "{:?}", p.findings);
+    assert!(!SetupFinding::ParallelsLeftOut { fixture: "dovetail".into() }.is_red());
     // A tenon shorter than the jaws still has its step on the jaws' top (named as not matching):
     // the stock 1 mm lower than a 4 mm tenon's.
     let p = place(&[uses(dovetail(), config(QuarterTurn::R0, None))], &dovetail_stock(12.7, 3.0, 20.0, StockAxis::X), None).unwrap();
@@ -240,7 +243,7 @@ fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
     assert_frame(&p.fixtures[0].frame, [40.0, 23.65, -50.0], X);
     assert_eq!(p.fixtures[0].grip, Some(4.0));
     assert!(
-        p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { reason, .. } if reason.contains("2.000 mm above"))),
+        p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { reason, .. } if reason.contains("0.0787\" above"))),
         "{:?}",
         p.findings
     );

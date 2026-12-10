@@ -155,6 +155,9 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             u
         };
         let s = by_stock(held, &seat, set, stock, &b, &mut findings)?;
+        if u.config.parallels.is_some() && matches!(stock, Stock::Box { tenon: Some(_), .. }) {
+            findings.push(SetupFinding::ParallelsLeftOut { fixture: u.use_id().to_string() });
+        }
         placed[i] = Some(s.fixture);
         moving[i] = s.moving;
         fixed_jaw[i] = s.fixed_jaw;
@@ -384,9 +387,10 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
             findings.push(SetupFinding::TenonDoesNotFit {
                 fixture: id.to_string(),
                 reason: format!(
-                    "the tenon is {h:.3} mm high, taller than the jaws ({:.3} mm): it stands on their floor and the step is {:.3} mm above them",
-                    seat.jaw_height,
-                    h - seat.jaw_height
+                    "the tenon is {} high, taller than the jaws ({}): it stands on their floor and the step is {} above them",
+                    inch(h),
+                    inch(seat.jaw_height),
+                    inch(h - seat.jaw_height)
                 ),
             });
             (b.0[2], seat.jaw_height)
@@ -556,10 +560,10 @@ fn tenon_fit(id: &str, t: &Tenon, rule: &DovetailRule, s_dir: Vec3, findings: &m
         miss("the tenon runs across the jaws, not along them".into());
     }
     if t.width < rule.width_min || t.width > rule.width_max {
-        miss(format!("the tenon is {:.3} mm wide; the fixture grips {:.3} to {:.3} mm", t.width, rule.width_min, rule.width_max));
+        miss(format!("the tenon is {} wide; the fixture grips {} to {}", inch(t.width), inch(rule.width_min), inch(rule.width_max)));
     }
     if (t.height - rule.height).abs() > TENON_HEIGHT_TOL {
-        miss(format!("the tenon is {:.3} mm high; the fixture's is {:.3} mm", t.height, rule.height));
+        miss(format!("the tenon is {} high; the fixture's is {}", inch(t.height), inch(rule.height)));
     }
     if (t.angle - rule.angle).abs() > TENON_ANGLE_TOL {
         miss(format!("the tenon's flanks are at {:.2}°; the fixture's at {:.2}°", t.angle.to_degrees(), rule.angle.to_degrees()));
@@ -705,4 +709,10 @@ pub fn turn_about_z(t: QuarterTurn) -> Rigid3 {
 
 fn agree(a: &Rigid3, b: &Rigid3) -> bool {
     a.shift.dist(b.shift) <= AGREE_TOL && a.angle_to(b) <= AGREE_TOL
+}
+
+/// A length in a finding's words, in inches (the shop works in inches; the finding carries text,
+/// not numbers, so it is said once in the shop's unit), e.g. `0.0800"`.
+fn inch(mm: f64) -> String {
+    format!("{:.4}\"", mm / 25.4)
 }
