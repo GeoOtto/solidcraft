@@ -151,7 +151,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();
     let mut run = None;
-    row_action(&h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(s.clone()), &mut run);
     assert!(matches!(&w.form, Some(Form::Setup(f)) if f.editing.as_deref() == Some(s.as_str())));
     h.app.manufacture = Some(w);
     // Leaving the tab and closing the panel lets it go.

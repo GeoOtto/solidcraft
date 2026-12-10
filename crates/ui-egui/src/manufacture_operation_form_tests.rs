@@ -1696,3 +1696,67 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
 }
+
+/// The built-in shop defaults are the numbers a new form started with before the shop file
+/// existed, in an inch design, for every type: seeding from them changes nothing (Verify Vera on
+/// #416).
+#[test]
+fn the_built_in_shop_defaults_seed_the_same_form_as_before() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    for choice in StrategyChoice::ALL {
+        let plain = OperationForm::new(&app.session.doc, &p, &setup, *choice);
+        let mut seeded = plain.clone().seeded(&app.session.doc, &p, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
+        assert!(seeded.shop.is_some());
+        seeded.shop = None;
+        assert_eq!(format!("{seeded:?}"), format!("{plain:?}"), "{choice:?}");
+    }
+}
+
+/// A shop file's values show in a new form, are sent as the numbers shown, and a saved operation
+/// keeps them when the file changes.
+#[test]
+fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-op-shop-defaults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut app, setup) = job();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no folder: built-ins");
+    app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no file yet: built-ins");
+
+    let mut d = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
+    d.clearance_above = 15.0;
+    d.retract_above = 3.0;
+    d.ramp_angle = 2.0;
+    d.engrave_feed = 500.0;
+    let folder_text = app.preferences.cam_tool_library.clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null}));
+    let shop = crate::manufacture_window::shop_defaults(&mut app);
+    assert_eq!(shop.as_ref(), Some(&d));
+
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).seeded(&app.session.doc, &p, shop.clone());
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("36 mm", "24 mm"), "21 mm top + the shop's");
+    assert_eq!(form.ramp_angle, "2 deg");
+    let st = app.session.world_state().unwrap();
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.bottom = "12 mm".into();
+    form.ramp = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["passes"]["clearance_height"], 36.0, "{params}");
+    assert!((params["kind"]["passes"]["ramp_angle"].as_f64().unwrap() - 2f64.to_radians()).abs() < 1e-12);
+    run(&mut app, id, params);
+
+    let engrave = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave).seeded(&app.session.doc, &p, shop);
+    assert_eq!(engrave.cutting_feed, "500");
+
+    // Another file afterwards: the saved operation keeps what it was sent.
+    d.clearance_above = 40.0;
+    let base = run(&mut app, "cam.shop_defaults", json!({"folder": folder_text}))["sha256"].clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": base}));
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["passes"]["clearance_height"], 36.0);
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -178,7 +178,7 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
 /// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
 pub(crate) fn new_operation_form(
-    app: &SolveApp,
+    app: &mut SolveApp,
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
@@ -195,7 +195,24 @@ pub(crate) fn new_operation_form(
         return Err(tr!("ui.cam.no_tools").to_string());
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
-    Ok(crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy))
+    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
+    Ok(form.seeded(&app.session.doc, program, shop_defaults(app)))
+}
+
+/// The shop's starting values for a new operation (`shop-defaults.json` in the tool library
+/// folder), read each time a new operation's form opens; `None` when there is no folder, no file,
+/// or a file that can't be read (the form's built-in values are then the same numbers).
+pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    if folder.is_empty() {
+        return None;
+    }
+    let answer = app.session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
+    let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
+    if answer["found"] != true || broken {
+        return None;
+    }
+    serde_json::from_value(answer["defaults"].clone()).ok()
 }
 
 fn import_tools(app: &mut SolveApp) {
@@ -800,7 +817,7 @@ fn row_menu(response: &egui::Response, menu: Vec<(ui_kit::Item, RowAction)>) -> 
 }
 
 /// Do what a row asked for: open a form, or leave a command in `run`.
-pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
+pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
     match action {
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
@@ -813,12 +830,14 @@ pub(crate) fn row_action(app: &SolveApp, program: &Value, w: &mut ManufactureWin
             if program["tools"].as_array().is_none_or(Vec::is_empty) {
                 w.error = Some(tr!("ui.cam.no_tools").to_string());
             } else {
+                let shop = shop_defaults(app);
                 let form = crate::manufacture_operation_form::OperationForm::new(
                     &app.session.doc,
                     program,
                     &setup,
                     crate::manufacture_operation_form::StrategyChoice::Face,
-                );
+                )
+                .seeded(&app.session.doc, program, shop);
                 w.form = Some(Form::Operation(Box::new(form)));
             }
         }
