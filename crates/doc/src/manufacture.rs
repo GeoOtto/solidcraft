@@ -169,6 +169,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.material_text = None;
             dropped.push(format!("setup {:?}: material text cleared", setup.name));
         }
+        if let Some(why) = setup.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+            setup.offset_place = None;
+            dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -183,10 +187,36 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 /// never a path (no slashes, no `..`, no drive letter).
 pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
     let Some(n) = name else { return Ok(()) };
-    if !name_is_valid(n) || n.trim() != n || n.contains(['/', '\\', ':']) || n == "." || n.contains("..") || n.chars().any(char::is_control) {
+    if !name_is_valid(n)
+        || n.trim() != n
+        || n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || n == "."
+        || n.contains("..")
+        || n.ends_with('.')
+        || n.chars().any(char::is_control)
+        || windows_device(n)
+    {
         return Err("`tool_library` must be a plain library file name, not a path".into());
     }
     Ok(())
+}
+
+/// Whether `name` (with or without an extension) is one of Windows' reserved device names, which
+/// a write on a shared Windows folder would send to a device instead of a file.
+fn windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |kind: &str| {
+        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
+    };
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
+}
+
+/// Checks a setup's work offset place on the machine (`None` is fine: not known).
+pub fn check_offset_place(place: Option<&model::OffsetPlace>) -> Result<(), Refusal> {
+    match place.and_then(model::OffsetPlace::problem) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -318,27 +348,41 @@ pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
 }
 
 /// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
-/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
-/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+/// bottom `height`, `width` wide at its root (where it meets the stock) and widening away from it
+/// at `angle`; its far face ([`solidcraft_cam_model::Tenon::far_width`]) must fit across the box,
+/// so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
 fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
-    length("stock.tenon.width", t.width)?;
-    length("stock.tenon.height", t.height)?;
-    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
-        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
-    }
-    if t.width <= 1e-9 {
-        return Err("`stock.tenon.width` must be above 0".into());
-    }
-    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+    check_tenon_sizes("stock.tenon", t)?;
+    if t.height > max[2] - min[2] {
         return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
     }
     let across = match t.along {
         solidcraft_cam_model::StockAxis::X => max[1] - min[1],
         solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
     };
-    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    let foot = t.far_width();
     if !(foot.is_finite() && foot <= across) {
         return Err("the dovetail tenon is wider at its foot than the stock across it".into());
+    }
+    Ok(())
+}
+
+/// A tenon's own sizes, wherever it is (`name` is the field it is under): a width and height
+/// above 0 and an angle from 0 up to a right angle.
+fn check_tenon_sizes(name: &str, t: &solidcraft_cam_model::Tenon) -> Result<(), Refusal> {
+    length(&format!("{name}.width"), t.width)?;
+    length(&format!("{name}.height"), t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err(format!("`{name}.angle` must be from 0 up to a right angle (radians)"));
+    }
+    if t.width <= 1e-9 {
+        return Err(format!("`{name}.width` must be above 0"));
+    }
+    if t.height <= 1e-9 {
+        return Err(format!("`{name}.height` must be above 0"));
+    }
+    if !t.far_width().is_finite() || t.far_width() > MAX_LENGTH {
+        return Err(format!("`{name}` is wider at its far face than {MAX_LENGTH} mm"));
     }
     Ok(())
 }
@@ -431,7 +475,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
     check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
@@ -462,14 +506,59 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
+/// points that are finite and at most `MAX_TABS`.
+fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement};
+    non_negative_length("tabs.width", t.width)?;
+    non_negative_length("tabs.height", t.height)?;
+    if t.width <= 0.0 || t.height <= 0.0 {
+        return Err("`tabs.width` and `tabs.height` must be above 0".into());
+    }
+    match &t.placement {
+        TabPlacement::Even { count } if !(1..=MAX_TABS).contains(count) => Err(format!("`tabs.count` must be 1 to {MAX_TABS}")),
+        TabPlacement::At { points } if points.is_empty() || points.len() > MAX_TABS as usize => {
+            Err(format!("`tabs.points` must hold 1 to {MAX_TABS} points"))
+        }
+        TabPlacement::At { points } if points.iter().flatten().any(|v| !v.is_finite()) => Err("`tabs.points` must be finite".into()),
+        _ => Ok(()),
+    }
+}
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes } => check_passes(passes),
-        Strategy::Contour2d { edges, passes, .. } | Strategy::Slot { edges, passes } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            refs("edges", edges)?;
+            check_passes(passes)?;
+            if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
+                return Err(format!("`stepovers` must be 1 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *finish_passes > MAX_CONTOUR_PASSES {
+                return Err(format!("`finish_passes` must be 0 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *stepovers > 1 && passes.stepover <= 0.0 {
+                return Err("`stepover` must be above 0 for more than one roughing pass".into());
+            }
+            non_negative_length("finish_stepover", *finish_stepover)?;
+            if *finish_passes > 1 && *finish_stepover <= 0.0 {
+                return Err("`finish_stepover` must be above 0 for more than one finishing pass".into());
+            }
+            if let Some(t) = tabs {
+                check_tabs(t)?;
+            }
+            if let Some(p) = entry
+                && !p.iter().all(|v| v.is_finite())
+            {
+                return Err("`entry` must be a finite point".into());
+            }
+            Ok(())
+        }
+        Strategy::Slot { edges, passes } => {
             refs("edges", edges)?;
             check_passes(passes)
         }
-        Strategy::Pocket2d { faces, passes } => {
+        Strategy::Pocket2d { faces, passes, .. } => {
             refs("faces", faces)?;
             check_passes(passes)
         }
@@ -596,6 +685,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err("`feed` must be above zero".into());
             }
             p.update.check(p.probe)?;
+            p.angle.check()?;
             if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
                 non_negative_length("update.null_band", *null_band)?;
             }
@@ -607,6 +697,26 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err("`curves` must name at least one imported curve to scribe".into());
             }
             non_negative_length("depth", *depth)?;
+            check_passes(passes)
+        }
+        Strategy::DovetailFlanks { tenon, at, radial_stock, axial_stock, radial_passes, stepover, direction, passes } => {
+            check_tenon_sizes("tenon", tenon)?;
+            for v in at {
+                length("at", *v)?;
+            }
+            non_negative_length("radial_stock", *radial_stock)?;
+            non_negative_length("axial_stock", *axial_stock)?;
+            if *radial_passes == 0 || *radial_passes > 100 {
+                return Err("`radial_passes` must be from 1 to 100".into());
+            }
+            if *radial_passes > 1 {
+                positive_length("stepover", *stepover)?;
+            } else {
+                non_negative_length("stepover", *stepover)?;
+            }
+            if *direction == CutDirection::Both {
+                return Err("a dovetail flank is cut one way: `direction` is climb or conventional".into());
+            }
             check_passes(passes)
         }
         Strategy::Locked(l) => check_locked(l),
@@ -712,6 +822,9 @@ fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_
         (_, _) => Err("an imported toolpath under control or wear comp needs `comp_side` outside or inside".into()),
     }
 }
+
+/// Most roughing (or finishing) passes a 2D contour takes.
+pub const MAX_CONTOUR_PASSES: u32 = 50;
 
 /// Longest thread name (`1/2-13 UNC-2B`), characters.
 pub const MAX_THREAD_NAME_CHARS: usize = 64;
@@ -978,7 +1091,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
     Ok(())
 }
 
-/// Checks a tool's sizes and presets.
+/// Longest library in a job tool's link (a shared library's name or a design file's path).
+pub const MAX_TOOL_LIBRARY_LINK_CHARS: usize = 1024;
+
+/// Checks a tool's sizes and presets, and its library link.
 pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     if t.id.trim().is_empty() || t.id.chars().count() > MAX_NAME_CHARS {
         return Err("a tool needs an `id`".into());
@@ -1047,6 +1163,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             rate(name, v).map_err(|e| format!("tool {id}, preset {}: {e}", p.name))?;
         }
     }
+    if t.shaft.len() > 1000 {
+        return Err(format!("tool {id}: too many shaft segments"));
+    }
+    for s in &t.shaft {
+        for v in [s.height, s.lower_diameter, s.upper_diameter] {
+            non_negative_length("shaft segment", v).map_err(|e| format!("tool {id}: {e}"))?;
+        }
+    }
     if let Some(h) = &t.holder {
         if h.segments.len() > 1000 {
             return Err(format!("tool {id}: too many holder segments"));
@@ -1057,12 +1181,35 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             }
         }
     }
+    if let Some(src) = &t.source {
+        if src.library.trim().is_empty() || src.library.chars().count() > MAX_TOOL_LIBRARY_LINK_CHARS || src.library.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs a library of at most {MAX_TOOL_LIBRARY_LINK_CHARS} characters"));
+        }
+        if src.tool.trim().is_empty() || src.tool.chars().count() > MAX_NAME_CHARS || src.tool.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs the library tool's id"));
+        }
+        // The snapshot of the master is never linked itself, so links can't nest.
+        if src.synced.source.is_some() {
+            return Err(format!("tool {id}: its library link's copy of the master is linked itself"));
+        }
+        check_tool(&src.synced).map_err(|e| format!("tool {id}, library copy: {e}"))?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
+        for bad in ["NUL", "nul.json", "COM1", "lpt9", "CON.txt", "AUX", "PRN", "a*", "a?", "a\"", "a<", "a>", "a|", "lib.", "lib ", "../x", "a:b"] {
+            assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
+        }
+        for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
+            assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
+        }
+    }
 
     fn locked() -> solidcraft_cam_model::LockedToolpath {
         solidcraft_cam_model::LockedToolpath {
@@ -1133,7 +1280,16 @@ mod tests {
     fn a_probe_operation_needs_a_probe_and_positive_settings() {
         use solidcraft_cam_model::{Probe, ProbeKind, Tool};
         let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
-            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false, update: Default::default() })
+            Strategy::Probe(Probe {
+                probe: ProbeKind::SurfaceZ,
+                target: vec![target.into()],
+                overtravel,
+                feed,
+                clearance,
+                from_stock: false,
+                update: Default::default(),
+                angle: Default::default(),
+            })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
         for bad in [
@@ -1155,6 +1311,7 @@ mod tests {
                 clearance: 5.08,
                 from_stock: false,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -1228,12 +1385,19 @@ mod tests {
             strategy: Strategy::ManualNc(ManualNc { action: ManualAction::OptionalStop }),
         };
         assert!(check_operation(&mut tilted).is_err());
-        assert!(check_operation_tool(&stop(), &serde_json::from_value(serde_json::json!({
-            "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "",
-            "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null,
-            "flute_length": 10.0, "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0,
-            "shaft_diameter": 6.0, "flutes": 3, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
-        })).unwrap()).is_err());
+        assert!(
+            check_operation_tool(
+                &stop(),
+                &serde_json::from_value(serde_json::json!({
+                    "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "",
+                    "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null,
+                    "flute_length": 10.0, "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0,
+                    "shaft_diameter": 6.0, "flutes": 3, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1324,6 +1488,34 @@ mod tests {
     }
 
     #[test]
+    fn contour_tabs_need_a_size_and_1_to_100_places() {
+        use solidcraft_cam_model::{TabPlacement, Tabs};
+        let good = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.016, ramp: true };
+        assert_eq!(check_tabs(&good), Ok(()));
+        assert_eq!(check_tabs(&Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, ..good.clone() }), Ok(()));
+        for bad in [
+            Tabs { width: 0.0, ..good.clone() },
+            Tabs { height: -1.0, ..good.clone() },
+            Tabs { width: f64::NAN, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 0 }, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 101 }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![] }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![[f64::INFINITY, 0.0, 0.0]] }, ..good.clone() },
+        ] {
+            assert!(check_tabs(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_contour_entry_must_be_a_finite_point() {
+        let c = |entry| Strategy::Contour2d { edges: vec!["Part::e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry };
+        assert_eq!(check_strategy(&c(None)), Ok(()));
+        assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
+        assert!(check_strategy(&c(Some([f64::NAN, 0.0, 0.0]))).is_err());
+        assert!(check_strategy(&c(Some([0.0, f64::INFINITY, 0.0]))).is_err());
+    }
+
+    #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
         let r = |from: F, offset: f64| HeightRef { from, offset };
@@ -1384,6 +1576,57 @@ mod tests {
         let deep = check_strategy(&scribe(&["3::SCRIBE-1"], -0.1)).unwrap_err();
         assert!(deep.contains("depth"), "{deep}");
         assert!(check_strategy(&scribe(&["3::SCRIBE-1"], f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn a_dovetail_flanks_op_needs_a_tenon_one_direction_and_a_stepover_for_more_passes() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::Y };
+        let flanks = |tenon: Tenon, radial_passes: u32, stepover: f64, direction: CutDirection| Strategy::DovetailFlanks {
+            tenon,
+            at: [0.0, 0.0, -2.032],
+            radial_stock: 0.0,
+            axial_stock: 0.0,
+            radial_passes,
+            stepover,
+            direction,
+            passes: passes.clone(),
+        };
+        assert!(check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Climb)).is_ok());
+        assert!(check_strategy(&flanks(tenon, 3, 0.5, CutDirection::Conventional)).is_ok());
+        let both = check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Both)).unwrap_err();
+        assert!(both.contains("one way"), "{both}");
+        assert!(check_strategy(&flanks(tenon, 0, 0.0, CutDirection::Climb)).is_err());
+        assert!(check_strategy(&flanks(tenon, 2, 0.0, CutDirection::Climb)).is_err());
+        for bad in [
+            Tenon { width: 0.0, ..tenon },
+            Tenon { height: -1.0, ..tenon },
+            Tenon { angle: std::f64::consts::FRAC_PI_2, ..tenon },
+            Tenon { width: f64::NAN, ..tenon },
+        ] {
+            assert!(check_strategy(&flanks(bad, 1, 0.0, CutDirection::Climb)).is_err(), "{bad:?}");
+        }
+        let mut lost = flanks(tenon, 1, 0.0, CutDirection::Climb);
+        if let Strategy::DovetailFlanks { at, .. } = &mut lost {
+            at[0] = f64::INFINITY;
+        }
+        assert!(check_strategy(&lost).is_err());
     }
 
     #[test]
@@ -1659,5 +1902,27 @@ mod tests {
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
         assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_loaded_offset_place_past_the_limit_is_cleared_and_a_good_one_kept() {
+        let setup = |at: f64| {
+            serde_json::json!({"id": "s", "name": "OP50", "op_number": null, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "offset_place": {"at": [at, -200.0, -450.0], "from": {"kind": "typed"}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []})
+        };
+        let mut m: Manufacture = match serde_json::from_value(serde_json::json!({"setups": [setup(-400.0), setup(1.0e9)]})) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(m.setups[0].offset_place.as_ref().map(|p| p.at), Some([-400.0, -200.0, -450.0]));
+        assert_eq!(m.setups[1].offset_place, None);
+        assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
+        let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
+        assert!(check_offset_place(Some(&far)).is_err());
     }
 }

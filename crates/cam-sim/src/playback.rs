@@ -26,6 +26,8 @@ const LONGEST_SPAN: f64 = 86_400.0;
 
 /// How often the caller is asked whether to stop, in spans.
 const CANCEL_EVERY: usize = 64;
+/// How many spans the build cuts on every core at once between asking to stop.
+const CUT_BATCH: usize = 2048;
 
 /// How a [`Playback`] is built.
 #[derive(Clone, Debug, PartialEq)]
@@ -230,21 +232,31 @@ impl Playback {
         let mut stock = start.dexels;
         let mut keys = vec![(0usize, stock.clone())];
         let mut kept_bytes = 0usize;
+        // The spans between two places a copy may be kept are cut together on every core
+        // (`DexelStock::cut_spans`): the stock at each place is the one cutting them one by one
+        // gives, so the copies and the playback are the same on any number of cores.
+        // In batches of at most CUT_BATCH spans, so `cancel` (asked on this thread) is heard soon.
+        let never = || false;
         for op in &ops {
-            for k in op.first..op.last {
-                if k % CANCEL_EVERY == 0 && cancel() {
-                    return Ok(None);
+            let mut from = op.first;
+            let places = (op.first..op.last).filter(|&k| k > 0 && (k % every == 0 || (at_ops && k == op.first)));
+            for k in places.chain(std::iter::once(op.last)) {
+                for batch in all.get(from..k).unwrap_or(&[]).chunks(CUT_BATCH) {
+                    if cancel() {
+                        return Ok(None);
+                    }
+                    stock.cut_spans(&op.cutter, batch, &never);
                 }
-                let wanted = k > 0 && (k % every == 0 || (at_ops && k == op.first));
-                if wanted && keys.last().is_some_and(|(n, _)| *n < k) {
+                from = k;
+                if k == op.last {
+                    break;
+                }
+                if keys.last().is_some_and(|(n, _)| *n < k) {
                     let size = stock_bytes(&stock);
                     if kept_bytes.saturating_add(size) <= options.keyframe_bytes {
                         kept_bytes += size;
                         keys.push((k, stock.clone()));
                     }
-                }
-                if let Some(s) = all.get(k).filter(|s| !s.rapid) {
-                    stock.cut_span(&op.cutter, s);
                 }
             }
         }
