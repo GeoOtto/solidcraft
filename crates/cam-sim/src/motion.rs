@@ -149,6 +149,13 @@ pub fn spans_through(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f6
 /// [`spans`] in the toolpath's own frame (its work plane for a 3+2 toolpath).
 fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) -> Result<(Vec<Span>, Vec<MoveLeftOut>), SimError> {
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
+    // `moves` is always the tool-centre path, a Control toolpath's too (its posted profile rides
+    // in `control_profile`, which only the post reads); markers must still sit where the post
+    // would accept them, so a hand-edited toolpath is refused here as well.
+    solidcraft_cam_model::compensation_spans(&toolpath.moves).map_err(|why| SimError::Move { index: 0, why })?;
+    if let Some(profile) = &toolpath.control_profile {
+        solidcraft_cam_model::check_control_profile(&toolpath.moves, profile).map_err(|why| SimError::Move { index: 0, why })?;
+    }
     let mut out: Vec<Span> = Vec::new();
     let mut left_out: Vec<MoveLeftOut> = Vec::new();
     let mut at: Option<(Vec3, Vec3)> = match start {
@@ -157,7 +164,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
     };
     // Whether the move before could not be followed, so the tool's place is unknown.
     let mut lost = false;
-    let first_move = toolpath.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. }));
+    let first_move = toolpath.moves.iter().position(|m| !m.kind.is_marker());
     for (index, m) in toolpath.moves.iter().enumerate() {
         let mut spans = Vec::new();
         // A toolpath that begins with a cycle: the posts write `G43 Z<R>` there, so the cycle's
@@ -165,7 +172,7 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
         let first_cycle = first_move == Some(index) && matches!(m.kind, MoveKind::Cycle { .. });
         match follow(index, m, at, first_cycle, chord_tol, &mut spans) {
             Ok(next) => {
-                if lost && at.is_none() && !matches!(m.kind, MoveKind::Section { .. }) && next.is_some() {
+                if lost && at.is_none() && !m.kind.is_marker() && next.is_some() {
                     // The first move after a lost place only says where the tool is again.
                     left_out.push(MoveLeftOut {
                         move_index: index,
@@ -212,7 +219,7 @@ fn follow(
         }
         Ok(())
     };
-    if matches!(m.kind, MoveKind::Section { .. }) {
+    if m.kind.is_marker() {
         return Ok(at);
     }
     // A probe cycle runs as its expanded path (cam-model `Move::probe_path`): every move the
@@ -279,7 +286,11 @@ fn follow(
         feed: if rapid { 0.0 } else { feed },
     };
     match &m.kind {
-        MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+        MoveKind::Section { .. }
+        | MoveKind::Compensation { .. }
+        | MoveKind::TextEngrave { .. }
+        | MoveKind::Probe { .. }
+        | MoveKind::Manual { .. } => {}
         MoveKind::Rapid => push(out, span(from, to, axis_from, axis, true))?,
         // A protected probe move is a feed move the control stops on a touch.
         MoveKind::Linear | MoveKind::ProbeMove => push(out, span(from, to, axis_from, axis, false))?,

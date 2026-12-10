@@ -309,6 +309,7 @@ fn a_toolpath_is_drawn_in_the_design_through_the_wcs() {
         work_plane: None,
         moves: vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0]), mv(MoveKind::Linear, [10.0, 0.0, 5.0])],
         findings: vec![Finding { at: [2.0, 0.0, 5.0], kind: FindingKind::Unreached }],
+        control_profile: None,
     };
     let paths = display_paths(&wcs, &t);
     assert_eq!(paths.len(), 1);

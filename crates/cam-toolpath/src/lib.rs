@@ -257,6 +257,7 @@ pub fn generate_with<K: Regions>(
             work_plane,
             moves,
             findings,
+            control_profile: None,
         });
     }
     // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
@@ -671,6 +672,7 @@ pub fn generate_with<K: Regions>(
         work_plane,
         moves,
         findings: fixture_findings.into_iter().chain(findings).collect(),
+        control_profile: None,
     })
 }
 

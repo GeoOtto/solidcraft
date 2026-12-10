@@ -21,6 +21,37 @@ pub struct Toolpath {
     /// not know a finding's kind shows it as it is (its kind and point) rather than dropping it.
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// Only for an operation whose compensation is Control (cam-plan "Plan - Cutter
+    /// compensation"): the moves the post writes, one for one with `moves` (same count, kinds and
+    /// markers), with the compensated stretch on the part profile plus stock rather than the tool
+    /// centre. `moves` stays the nominal tool-centre path, so every check reads the path the
+    /// control will cut (George: "it should check as if it is using computer"). `None` otherwise.
+    /// Only the post reads it, after [`check_control_profile`].
+    #[serde(default)]
+    pub control_profile: Option<Vec<Move>>,
+}
+
+/// Whether `profile` can stand beside `moves` as a Control toolpath's posted moves: the same
+/// count, the same kind of move at each place (markers with the same side), and both lists'
+/// markers well placed ([`compensation_spans`]). Where the points sit is the post's to prove,
+/// since it knows the tool radius.
+pub fn check_control_profile(moves: &[Move], profile: &[Move]) -> Result<(), String> {
+    if moves.len() != profile.len() {
+        return Err(format!("the control profile has {} moves, the toolpath {}", profile.len(), moves.len()));
+    }
+    for (i, (a, b)) in moves.iter().zip(profile).enumerate() {
+        let same = match (&a.kind, &b.kind) {
+            (MoveKind::Compensation { side: x }, MoveKind::Compensation { side: y }) => x == y,
+            (MoveKind::Arc { ccw: x, .. }, MoveKind::Arc { ccw: y, .. }) => x == y,
+            (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+        };
+        if !same {
+            return Err(format!("move {}: the control profile's move is not the same kind as the toolpath's", i + 1));
+        }
+    }
+    compensation_spans(moves)?;
+    compensation_spans(profile)?;
+    Ok(())
 }
 
 /// Something a strategy reports about its own toolpath, at a point in the toolpath's frame.
@@ -355,6 +386,96 @@ pub enum MoveKind {
         name: String,
         finishing: bool,
     },
+    /// A cutter compensation marker (cam-plan "Plan - Cutter compensation"), like `Section` a
+    /// mark between moves whose `to`, `axis` and `feed` mean nothing. `Some(side)`: the next move
+    /// is the straight `Linear` lead-in on which the control turns compensation on (Haas G41 for
+    /// `Left`, G42 for `Right`). `None`: the next move is the straight `Linear` lead-out on which
+    /// it turns it off (G40). Placed only when the operation's compensation is not `Computer`;
+    /// [`compensation_spans`] is the one check of how markers may sit.
+    Compensation {
+        side: Option<CompSide>,
+    },
+}
+
+impl MoveKind {
+    /// A mark between moves rather than a move (`Section`, `Compensation`): its `to`, `axis` and
+    /// `feed` mean nothing, and a reader that follows the tool skips it.
+    pub fn is_marker(&self) -> bool {
+        matches!(self, MoveKind::Section { .. } | MoveKind::Compensation { .. })
+    }
+}
+
+/// Which side of the motion the tool sits on while the control compensates, seen along the
+/// motion from above the tool. With the spindle turning clockwise (M03), `Left` is climb
+/// milling, on an outside contour and on an inside wall alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompSide {
+    Left,
+    Right,
+}
+
+/// One compensated stretch of a toolpath's moves, by index into `moves`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompSpan {
+    pub side: CompSide,
+    /// The lead-in move, right after the `Some(side)` marker.
+    pub lead_in: usize,
+    /// The lead-out move, right after the `None` marker.
+    pub lead_out: usize,
+}
+
+/// The compensated stretches of `moves`, or why the markers are not where they may be: every
+/// `Some` marker is followed by a `Linear` lead-in and later by a `None` marker and a `Linear`
+/// lead-out; between them only `Linear`, `Arc` and `Section` moves; no marker outside a pair.
+/// Every reader of a toolpath (post, simulation, setup sheet) calls this before trusting one, so
+/// a hand-edited toolpath cannot carry a stretch the post would not have accepted. Lengths and
+/// planes are the post's to check.
+pub fn compensation_spans(moves: &[Move]) -> Result<Vec<CompSpan>, String> {
+    let mut spans = Vec::new();
+    let mut open: Option<(CompSide, usize)> = None;
+    let mut i = 0;
+    while i < moves.len() {
+        let Some(m) = moves.get(i) else { break };
+        let n = i + 1;
+        match (&m.kind, open) {
+            (MoveKind::Compensation { side: Some(side) }, None) => {
+                if !matches!(moves.get(n).map(|m| &m.kind), Some(MoveKind::Linear)) {
+                    return Err(format!("move {n}: compensation must turn on on a straight lead-in (a linear move)"));
+                }
+                open = Some((*side, n));
+                i = n + 1;
+                continue;
+            }
+            (MoveKind::Compensation { side: Some(_) }, Some(_)) => {
+                return Err(format!("move {n}: compensation is turned on again before it was turned off"));
+            }
+            (MoveKind::Compensation { side: None }, Some((side, lead_in))) => {
+                if !matches!(moves.get(n).map(|m| &m.kind), Some(MoveKind::Linear)) {
+                    return Err(format!("move {n}: compensation must turn off on a straight lead-out (a linear move)"));
+                }
+                spans.push(CompSpan { side, lead_in, lead_out: n });
+                open = None;
+                i = n + 1;
+                continue;
+            }
+            (MoveKind::Compensation { side: None }, None) => {
+                return Err(format!("move {n}: compensation is turned off where it was not on"));
+            }
+            (MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::Section { .. }, Some(_)) => {}
+            (MoveKind::Rapid, Some(_)) => return Err(format!("move {n}: a rapid move while compensation is on")),
+            (MoveKind::Cycle { .. }, Some(_)) => return Err(format!("move {n}: a drilling cycle while compensation is on")),
+            (MoveKind::TextEngrave { .. }, Some(_)) => return Err(format!("move {n}: engraving while compensation is on")),
+            (MoveKind::ProbeMove | MoveKind::Probe { .. }, Some(_)) => return Err(format!("move {n}: a probe move while compensation is on")),
+            (MoveKind::Manual { .. }, Some(_)) => return Err(format!("move {n}: a manual NC entry while compensation is on")),
+            (_, None) => {}
+        }
+        i = n;
+    }
+    if open.is_some() {
+        return Err("the toolpath ends with compensation still on".into());
+    }
+    Ok(spans)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

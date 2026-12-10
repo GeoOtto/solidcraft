@@ -993,7 +993,7 @@ impl<'a> Haas<'a> {
 
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
-        validate(tp).map_err(err)?;
+        validate(tp).and_then(|()| refuse_control_comp(tp)).map_err(err)?;
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
@@ -1017,7 +1017,7 @@ impl<'a> Haas<'a> {
             return Err(err("tool number 0 cannot be called with M06".into()));
         }
         coolant_codes(tp.coolant).map_err(err)?;
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", tp.operation));
             return Ok(());
         };
@@ -1071,11 +1071,7 @@ impl<'a> Haas<'a> {
             None => None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             if self.rotaries.is_empty() || !self.machine().tcpc {
                 return Err(err(format!(
@@ -1799,6 +1795,8 @@ impl<'a> Haas<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
+            // Refused for the whole toolpath before any move is written (`toolpath`).
+            MoveKind::Compensation { .. } => return Err(err(COMP_NOT_YET.into())),
             // Only in a probing toolpath, posted by `probe_toolpath`.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("a probe move outside a probing toolpath".into()));
@@ -2131,6 +2129,7 @@ impl<'a> Haas<'a> {
         match &m.kind {
             // Probe moves never reach here: a toolpath holding one is posted by `probe_toolpath`.
             MoveKind::Section { .. }
+            | MoveKind::Compensation { .. }
             | MoveKind::Cycle { .. }
             | MoveKind::TextEngrave { .. }
             | MoveKind::ProbeMove
@@ -2362,6 +2361,20 @@ pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.
+/// Until the post writes G41/G42 (cam-plan "Plan - Cutter compensation", next PR), a toolpath
+/// that asks for it is refused whole.
+const COMP_NOT_YET: &str = "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set the operation's compensation to Computer";
+
+/// A toolpath that asks the control for cutter compensation (a compensation span or a Control
+/// profile), refused by name: shared by both posts until each writes it.
+pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
+    let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
+    if !spans.is_empty() || tp.control_profile.is_some() {
+        return Err(COMP_NOT_YET.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
@@ -2385,7 +2398,7 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
         return Ok(());
     }
     for (i, m) in tp.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         if !finite(&m.to) || !finite(&m.axis) {

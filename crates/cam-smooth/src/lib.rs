@@ -12,7 +12,7 @@
 //! Arcs lie only in the toolpath frame's XY, XZ or YZ planes, which the post writes as G17, G18
 //! and G19. Their ends are original points and their centres are the same distance from both.
 
-use solidcraft_cam_model::{Move, MoveKind};
+use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 
 /// A point in the toolpath's frame (mm).
 pub type P = [f64; 3];
@@ -389,16 +389,28 @@ fn end_of(m: &Move, from: Option<P>) -> Option<P> {
     match m.kind {
         // A probe cycle ends back where it starts (cam-model `ProbeCycle::expanded`).
         MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => Some(m.to),
-        MoveKind::Section { .. } => from,
+        MoveKind::Section { .. } | MoveKind::Compensation { .. } => from,
         // After a Manual NC entry the post has sent Z home and forgotten where the tool is.
         MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::Manual { .. } => None,
     }
+}
+
+/// Whether a toolpath may be smoothed: not when it carries a `control_profile` (Control
+/// compensation posts that profile, so its centre path must stay as checked).
+pub fn may_smooth(t: &Toolpath) -> bool {
+    t.control_profile.is_none()
 }
 
 /// Smooths a strategy's moves. `start` is where the tool is before the first move (`None` when
 /// unknown, so a run can start only after a move that ends at a known point). `keep_apart(k)`
 /// says a run may not join move `k - 1` to move `k` (the strategy's passes, levels, leads and
 /// links). A run is consecutive feed lines with one feed and one tool axis, none along the axis.
+///
+/// Moves inside a cutter compensation span (from a `Compensation { side: Some(..) }` marker to
+/// the next `Compensation { side: None }`) are kept as they are: the control offsets them, and the
+/// lead-in and lead-out must stay the straight lines the contract asks for. A toolpath with a
+/// `control_profile` is not smoothed at all ([`may_smooth`]); its moves are only the checked
+/// centre path, and smoothing them would part them from the profile that is posted.
 pub fn smooth(
     moves: &[Move],
     start: Option<P>,
@@ -412,9 +424,13 @@ pub fn smooth(
     let (mut replaced, mut fitted) = (0, 0);
     let mut pos = start;
     let mut i = 0;
+    let mut in_comp = false;
     while i < moves.len() {
         let m = &moves[i];
-        let Some(from) = pos.filter(|p| finite(*p) && fits_in_run(m, *p)) else {
+        if let MoveKind::Compensation { side } = &m.kind {
+            in_comp = side.is_some();
+        }
+        let Some(from) = pos.filter(|p| !in_comp && finite(*p) && fits_in_run(m, *p)) else {
             out.push(m.clone());
             pos = end_of(m, pos);
             i += 1;
@@ -424,7 +440,12 @@ pub fn smooth(
         let mut pts = vec![from, m.to];
         while j < moves.len() && j - i < MAX_FIT_POINTS * 16 {
             let n = &moves[j];
-            if keep_apart(j) || n.feed != m.feed || n.axis != m.axis || !fits_in_run(n, moves[j - 1].to) {
+            if keep_apart(j)
+                || matches!(n.kind, MoveKind::Compensation { .. })
+                || n.feed != m.feed
+                || n.axis != m.axis
+                || !fits_in_run(n, moves[j - 1].to)
+            {
                 break;
             }
             pts.push(n.to);

@@ -624,6 +624,28 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
 }
 
 #[test]
+fn cutter_compensation_is_left_out_on_the_mazak_until_it_is_written() {
+    // A compensation span (marker before a straight lead-in, cancel after the lead-out).
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let moves = vec![
+        rapid(p(-0.5, 0.0, 0.1)),
+        line(p(-0.5, 0.0, -0.1), 10.0),
+        mk(Some(solidcraft_cam_model::CompSide::Left)),
+        line(p(0.0, 0.0, -0.1), 10.0),
+        line(p(1.0, 0.0, -0.1), 10.0),
+        mk(None),
+        line(p(1.0, -0.5, -0.1), 10.0),
+    ];
+    let why = left_out(&mill(), &[path("Finish", "em", 6000.0, moves)], PostOptions::default());
+    assert!(why.contains("G41/G42"), "{why}");
+    // A Control profile beside the centre path, with no markers: refused the same way.
+    let mut profiled = contour();
+    profiled.control_profile = Some(profiled.moves.clone());
+    let why = left_out(&mill(), &[profiled], PostOptions::default());
+    assert!(why.contains("G41/G42"), "{why}");
+}
+
+#[test]
 fn coolants_post_the_codes_in_mazaks_m_code_list() {
     // Operating manual M-code list (proshop-project #25): M132 through-spindle air, M50 air
     // blast, M07 mist, each on the G43 block; one M09 turns it off. No note in the program: M132

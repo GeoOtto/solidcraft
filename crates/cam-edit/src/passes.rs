@@ -225,7 +225,9 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 }
                 pos = mv.to;
             }
-            MoveKind::Section { .. } => match open.as_mut() {
+            // A compensation marker rides like a section (no edit applies to a compensated
+            // toolpath anyway).
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } => match open.as_mut() {
                 Some(p) => p.items.push(Item::Section(mv.clone())),
                 // A section between passes rides with the next pass's link.
                 None if seen_cut => link.push(mv.clone()),
@@ -308,7 +310,7 @@ pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
     for (i, mv) in t.moves.iter().enumerate() {
         match &mv.kind {
             MoveKind::Rapid => out.extend(open.take()),
-            MoveKind::Section { .. } => {
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } => {
                 if let Some(r) = open.as_mut() {
                     r.end = i + 1;
                 }

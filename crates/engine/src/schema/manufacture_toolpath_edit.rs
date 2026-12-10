@@ -131,7 +131,7 @@ pub struct InspectResult {
     pub tool_diameter: f64,
     #[serde(rename = "move")]
     pub index: usize,
-    /// `rapid`, `feed`, `arc`, `cycle`, `engrave`, `section`, `probe_move`, `probe` or `manual` (a Manual NC entry).
+    /// `rapid`, `feed`, `arc`, `cycle`, `engrave`, `section`, `probe_move`, `probe`, `manual` (a Manual NC entry) or `compensation`.
     pub kind: String,
     /// mm/min; 0 for a rapid.
     pub feed: f64,

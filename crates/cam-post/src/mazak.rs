@@ -89,7 +89,7 @@ use solidcraft_math::Vec3Geom;
 
 use crate::arc::Arc;
 use crate::format::{comment_text, int, num};
-use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, runs, same_dir, validate};
+use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, refuse_control_comp, runs, same_dir, validate};
 use crate::writer::Writer;
 use crate::{PostError, PostJob, PostWarning, Units};
 
@@ -545,7 +545,8 @@ impl<'a> Mazak<'a> {
 
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
-        validate(tp).map_err(err)?;
+        // Cutter compensation (G41/G42) is not written for the Mazak yet: refused by name.
+        validate(tp).and_then(|()| refuse_control_comp(tp)).map_err(err)?;
         // The Renishaw macro calls are written by the Haas post only; probing on this control
         // waits on its own sources (the Mazak's probe cycles are not cited yet).
         if let Some(i) = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. })) {
@@ -798,6 +799,12 @@ impl<'a> Mazak<'a> {
         let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
         let to = Vec3::from(m.to);
         match &m.kind {
+            // Refused for the whole toolpath before any move is written (`toolpath`).
+            MoveKind::Compensation { .. } => {
+                return Err(err(
+                    "cutter compensation (G41/G42) is not written for this machine yet; set the operation's compensation to Computer".into()
+                ));
+            }
             // Refused by `validate` before any line is written: the Mazak post does not write probing.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));

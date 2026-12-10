@@ -3,7 +3,16 @@
 use solidcraft_cam_model::{Coolant, Finding, FindingKind, Toolpath};
 
 fn path(findings: Vec<Finding>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 1000.0, coolant: Coolant::Flood, work_plane: None, moves: vec![], findings }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves: vec![],
+        findings,
+        control_profile: None,
+    }
 }
 
 #[test]
@@ -34,6 +43,85 @@ fn a_finding_of_a_kind_this_build_does_not_know_is_kept() {
         "findings":[{"at":[4.0,5.0,6.0],"kind":"something_new","detail":7}]}"#;
     let t: Toolpath = serde_json::from_str(json).unwrap();
     assert_eq!(t.findings, vec![Finding { at: [4.0, 5.0, 6.0], kind: FindingKind::Other }]);
+}
+
+mod compensation {
+    use solidcraft_cam_model::{CompSide, CompSpan, Move, MoveKind, Toolpath, check_control_profile, compensation_spans};
+
+    fn mv(kind: MoveKind) -> Move {
+        Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0 }
+    }
+    fn on(side: CompSide) -> Move {
+        mv(MoveKind::Compensation { side: Some(side) })
+    }
+    fn off() -> Move {
+        mv(MoveKind::Compensation { side: None })
+    }
+    fn line() -> Move {
+        mv(MoveKind::Linear)
+    }
+    fn rapid() -> Move {
+        mv(MoveKind::Rapid)
+    }
+    fn arc() -> Move {
+        mv(MoveKind::Arc { center: [0.0; 3], normal: [0.0, 0.0, 1.0], ccw: true })
+    }
+
+    #[test]
+    fn a_well_placed_span_is_found_by_its_lead_in_and_lead_out() {
+        let moves = vec![rapid(), on(CompSide::Left), line(), line(), arc(), off(), line(), rapid()];
+        assert_eq!(compensation_spans(&moves), Ok(vec![CompSpan { side: CompSide::Left, lead_in: 2, lead_out: 6 }]));
+        assert_eq!(compensation_spans(&[rapid(), line()]), Ok(vec![]));
+    }
+
+    #[test]
+    fn markers_out_of_place_are_refused() {
+        let refused = |moves: Vec<Move>| compensation_spans(&moves).is_err();
+        assert!(refused(vec![on(CompSide::Left), arc(), off(), line()]), "comp must turn on on a line");
+        assert!(refused(vec![on(CompSide::Left), line(), off(), arc()]), "comp must turn off on a line");
+        assert!(refused(vec![on(CompSide::Left), line(), off()]), "a lead-out marker with nothing after it");
+        assert!(refused(vec![on(CompSide::Left), line(), line()]), "ends with comp on");
+        assert!(refused(vec![off(), line()]), "off where it was not on");
+        assert!(refused(vec![on(CompSide::Left), line(), on(CompSide::Right), line()]), "on twice");
+        assert!(refused(vec![on(CompSide::Left), line(), rapid(), off(), line()]), "a rapid inside");
+        let cycle = mv(MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 1.0, retract: 1.0 });
+        assert!(refused(vec![on(CompSide::Left), line(), cycle, off(), line()]), "a cycle inside");
+        // A probe move inside a span: that toolpath is refused (its operation left out at Post).
+        assert!(refused(vec![on(CompSide::Left), line(), mv(MoveKind::ProbeMove), off(), line()]), "a protected probe move inside");
+        assert!(compensation_spans(&[rapid(), mv(MoveKind::ProbeMove), rapid()]).is_ok(), "probe moves outside any span are not this check's");
+    }
+
+    #[test]
+    fn a_control_profile_matches_its_moves_one_for_one() {
+        let moves = vec![rapid(), on(CompSide::Left), line(), arc(), off(), line()];
+        assert_eq!(check_control_profile(&moves, &moves), Ok(()));
+        let mut right = moves.clone();
+        right[1] = on(CompSide::Right);
+        assert!(check_control_profile(&moves, &right).is_err(), "a different side");
+        assert!(check_control_profile(&moves, &moves[..5]).is_err(), "a different count");
+        let mut kind = moves.clone();
+        kind[3] = line();
+        assert!(check_control_profile(&moves, &kind).is_err(), "a different kind");
+    }
+
+    #[test]
+    fn markers_and_control_profile_round_trip_and_older_files_read() {
+        let t = Toolpath {
+            operation: "op".into(),
+            tool: "t".into(),
+            spindle_rpm: 1000.0,
+            coolant: solidcraft_cam_model::Coolant::Flood,
+            work_plane: None,
+            moves: vec![on(CompSide::Left), line(), off(), line()],
+            findings: vec![],
+            control_profile: Some(vec![on(CompSide::Left), line(), off(), line()]),
+        };
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""kind":"compensation","side":"left""#), "{json}");
+        assert!(json.contains(r#""kind":"compensation","side":null"#), "{json}");
+        assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
+        assert!(MoveKind::Compensation { side: None }.is_marker() && !MoveKind::Linear.is_marker());
+    }
 }
 
 #[test]

@@ -180,7 +180,16 @@ fn section(name: &str, finishing: bool) -> Move {
     Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: rpm,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn run_with(
@@ -1547,6 +1556,26 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
 }
 
 #[test]
+fn compensation_markers_are_refused_until_the_post_writes_g41() {
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let moves = vec![
+        rapid(p(-0.5, 0.0, 0.1)),
+        line(p(-0.5, 0.0, -0.1), 10.0),
+        mk(Some(solidcraft_cam_model::CompSide::Left)),
+        line(p(0.0, 0.0, -0.1), 10.0),
+        line(p(1.0, 0.0, -0.1), 10.0),
+        mk(None),
+        line(p(1.0, -0.5, -0.1), 10.0),
+    ];
+    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("G41/G42")), "{e:?}");
+    // A marker out of place is refused for that, before anything is written.
+    let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
+    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);
+    assert!(matches!(&e, Err(PostError::Toolpath(_, why)) if why.contains("not on")), "{e:?}");
+}
+
+#[test]
 fn a_caller_can_number_and_name_each_program_of_a_split_job() {
     // The shop's rule numbers programs O + op x 100 + stage; the NC Program side counts the pieces
     // with plan_programs and gives each its own number and name.
@@ -2080,6 +2109,7 @@ fn manual_nc(op: &str, action: solidcraft_cam_model::ManualAction) -> Toolpath {
         work_plane: None,
         moves: vec![Move { kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
         findings: vec![],
+        control_profile: None,
     }
 }
 

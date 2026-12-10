@@ -58,6 +58,9 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
         return Edited { toolpath: t.clone(), added: Vec::new(), applied: Vec::new() };
     }
     let mut s = split(t);
+    // A compensated toolpath is not edited yet: an edit could split a compensation span or turn
+    // its straight lead-in, and a Control profile would no longer match its centre path.
+    let compensated = t.control_profile.is_some() || t.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. }));
     // Probing is never edited: a trim inside an expanded cycle would leave a touch the control
     // still makes (Verify Vera, #75), and no edit of a probe toolpath is planned yet. Nor is a
     // Manual NC entry (plan "Manual NC": it has nothing to trim, and `doc` refuses edits on it).
@@ -78,7 +81,7 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
             skip(*why, at, &mut findings);
             continue;
         }
-        if s.tilted || !sane || probing {
+        if s.tilted || !sane || compensated || probing {
             skip(SkipReason::NotEditableHere, at, &mut findings);
             continue;
         }
@@ -119,6 +122,11 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::Cycle { .. } => k.push(4),
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
+        MoveKind::Compensation { side } => k.push(match side {
+            None => 9,
+            Some(solidcraft_cam_model::CompSide::Left) => 10,
+            Some(solidcraft_cam_model::CompSide::Right) => 11,
+        }),
         MoveKind::ProbeMove => k.push(7),
         MoveKind::Probe { .. } => k.push(8),
         MoveKind::Manual { .. } => k.push(9),

@@ -63,7 +63,16 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 10000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -1528,6 +1537,20 @@ fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
     assert!(vol < 60_000.0 + 4.0 * 1000.0 + 2.0 * 1000.0, "{vol}");
     // The findings are still made, with the whole tool.
     assert!(cons.operation("op1", "b").unwrap().report.is_ok());
+}
+
+#[test]
+fn compensation_markers_are_skipped_but_must_be_well_placed() {
+    use solidcraft_cam_model::CompSide;
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let lin = |x: f64| Move { kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
+    // The markers' own points mean nothing: the spans are the lines alone.
+    let good = path(vec![lin(0.0), mk(Some(CompSide::Left)), lin(5.0), lin(10.0), mk(None), lin(15.0)]);
+    let s = motion::spans(&good, None, 0.01).unwrap();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s.iter().all(|s| s.from.y == 0.0 && s.to.y == 0.0), "{s:?}");
+    let lone = path(vec![lin(0.0), mk(None), lin(5.0)]);
+    assert!(motion::spans(&lone, None, 0.01).is_err());
 }
 
 /// The widest radius any piece of `c` has at height `h` (0 outside the tool).

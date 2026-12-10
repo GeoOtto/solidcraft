@@ -29,7 +29,16 @@ fn arc(to: Vec3, center: Vec3, ccw: bool) -> Move {
 }
 
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn ctx() -> Context {
@@ -592,6 +601,35 @@ fn a_later_edit_names_passes_as_the_edited_toolpath_shows_them() {
     let e = apply(&t, &[split, del], &ctx());
     assert!(skipped(&e).is_empty(), "{:?}", e.toolpath.findings);
     assert_eq!(pass_refs(&e.toolpath).len(), 2);
+}
+
+#[test]
+fn a_compensated_toolpath_is_not_edited() {
+    use solidcraft_cam_model::CompSide;
+    // A straight cut with a G41 span around it: an edit could split the span or bend its
+    // straight lead-in, so every edit is skipped, named, and the moves are left alone.
+    let marker = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let mut moves = vec![rapid([0.0, 0.0, RETRACT]), plunge([0.0, 0.0, -1.0]), marker(Some(CompSide::Left))];
+    moves.extend([line([10.0, 0.0, -1.0]), line([20.0, 0.0, -1.0])]);
+    moves.extend([marker(None), rapid([20.0, 0.0, RETRACT])]);
+    for profile in [None, Some(moves.clone())] {
+        let mut t = path(moves.clone());
+        t.control_profile = profile;
+        let refs = pass_refs(&t);
+        let e = apply(&t, &[edit("r", EditKind::Reverse { pass: refs[0].clone() })], &ctx());
+        assert_eq!(e.toolpath.moves, t.moves);
+        assert!(e.applied.is_empty());
+        assert!(
+            matches!(&e.toolpath.findings[..], [Finding { kind: FindingKind::EditSkipped { why: SkipReason::NotEditableHere, .. }, .. }]),
+            "{:?}",
+            e.toolpath.findings
+        );
+    }
+    // Without the markers the same reverse is applied.
+    let plain: Vec<Move> = moves.into_iter().filter(|m| !m.kind.is_marker()).collect();
+    let t = path(plain);
+    let refs = pass_refs(&t);
+    assert_eq!(apply(&t, &[edit("r", EditKind::Reverse { pass: refs[0].clone() })], &ctx()).applied, vec!["r".to_string()]);
 }
 
 #[test]

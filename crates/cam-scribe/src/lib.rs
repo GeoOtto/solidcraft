@@ -384,5 +384,14 @@ pub fn generate<K: Curves>(
         // Straight up from the cut's end: clear for the same reason.
         moves.push(rapid([end[0], end[1], if n + 1 == cuts.len() { clearance_z } else { retract_z }]));
     }
-    Ok(Toolpath { operation: op.id.clone(), tool: op.tool.clone(), spindle_rpm: op.spindle_rpm, coolant: op.coolant, work_plane, moves, findings })
+    Ok(Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves,
+        findings,
+        control_profile: None,
+    })
 }
