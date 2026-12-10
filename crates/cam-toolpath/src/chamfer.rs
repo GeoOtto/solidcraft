@@ -26,9 +26,9 @@
 //! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
 //! beside its edge (a lead-in arc is a later addition).
 
-use cad_values::Region2;
+use cad_values::{Region2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Tool};
-use solidcraft_kernel_api::regions::{RegionPlace, Regions};
+use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
@@ -39,6 +39,11 @@ use crate::{Feeds, Stop, ToolpathError};
 /// How much farther than the centre offset (mm) an edge may be from the tool's path before it
 /// counts as unreached: rounding, not geometry.
 const REACH_SLACK: f64 = 1e-6;
+
+/// How far `p` is from the nearest side of `regions` (infinite with none).
+fn distance_to_sides(regions: &[Region2], p: Vec2) -> f64 {
+    regions.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
+}
 
 /// Heights the chamfer uses (absolute Z).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,21 +147,21 @@ pub fn chamfer_around<K: Regions>(
     let mut findings = Vec::new();
     let mut first_unreached = None;
     if offset > REACH_SLACK {
-        // Every edge must have the tool centre within `d` of it: an edge point the region grown
-        // by `d` and shrunk by a little more than `d` still holds is farther than that from the
-        // tool's path (a hole or notch the growing closed). Each edge is judged at its middle;
-        // corners, which a round path never reaches exactly, are not.
-        let unreached = offset_regions_until(kernel, &centre, -(offset + REACH_SLACK), stop)?;
+        // Every edge must have the tool centre within `d` of it: an edge point farther than a
+        // little more than `d` from the tool's path (a hole or notch the growing closed) is not
+        // reached. Measured straight to the path's sides, which is what the region grown by `d`
+        // and shrunk by a little more than `d` held, without the booleans (Sam, 2026-12-10: that
+        // shrink was most of a chamfer's time). Each edge is judged at its middle; corners,
+        // which a round path never reaches exactly, are not.
         for region in regions {
             for lp in region.loops() {
-                'segs: for seg in &lp.segs {
+                for seg in &lp.segs {
+                    stop.check()?;
                     let at = seg.mid();
-                    for u in &unreached {
-                        if kernel.region_place(u, at).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
-                            findings.push(Finding { at: [at.x, at.y, top], kind: FindingKind::TooNarrow { needs: 2.0 * offset } });
-                            first_unreached.get_or_insert(ToolpathError::TooNarrow { x: at.x, y: at.y, needs: 2.0 * offset });
-                            break 'segs;
-                        }
+                    if distance_to_sides(&centre, at) > offset + REACH_SLACK {
+                        findings.push(Finding { at: [at.x, at.y, top], kind: FindingKind::TooNarrow { needs: 2.0 * offset } });
+                        first_unreached.get_or_insert(ToolpathError::TooNarrow { x: at.x, y: at.y, needs: 2.0 * offset });
+                        break;
                     }
                 }
             }
@@ -175,17 +180,11 @@ pub fn chamfer_around<K: Regions>(
             continue;
         }
         let shrunk = offset_regions_until(kernel, std::slice::from_ref(opening), -offset, stop)?;
-        let reach = if shrunk.is_empty() { Vec::new() } else { offset_regions_until(kernel, &shrunk, offset + REACH_SLACK, stop)? };
         for seg in &opening.outer.segs {
+            // On the opening's edge, so outside the shrunk opening: reached when within a little
+            // more than `d` of its sides (none when the tool does not fit).
             let at = seg.mid();
-            let mut reached = false;
-            for r in &reach {
-                if kernel.region_place(r, at).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                    reached = true;
-                    break;
-                }
-            }
-            if !reached {
+            if distance_to_sides(&shrunk, at) > offset + REACH_SLACK {
                 findings.push(Finding { at: [at.x, at.y, top], kind: FindingKind::TooNarrow { needs: 2.0 * offset } });
                 first_unreached.get_or_insert(ToolpathError::TooNarrow { x: at.x, y: at.y, needs: 2.0 * offset });
                 break;
