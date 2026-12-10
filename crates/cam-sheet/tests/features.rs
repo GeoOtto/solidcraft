@@ -1,0 +1,196 @@
+//! The print's feature list file: written, read back, kept safe to read, and named.
+
+use solidcraft_cam_model::{Setup, Stock, Wcs, WorkOffset};
+use solidcraft_cam_sheet::JobContext;
+use solidcraft_cam_sheet::features::{
+    FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION, Feature, FeatureKind, FeatureList, FeatureOp, FeatureSource, FeatureStatus, Gdt, PartId, PrintFile,
+    PrintPlace, PrintUnits, checked, file_name, from_json, picture_name, to_json,
+};
+
+fn feature(number: u32) -> Feature {
+    Feature {
+        number,
+        kind: FeatureKind::Diameter,
+        count: 4,
+        nominal_text: "4X Ø.250".into(),
+        tolerance_text: Some("+.002/-.000".into()),
+        nominal: Some(0.25),
+        places: Some(3),
+        upper: Some(0.002),
+        lower: Some(0.0),
+        default_applied: false,
+        gdt: None,
+        thread: None,
+        drawing_spec: "4X Ø.250 +.002/-.000 THRU".into(),
+        print: Some(PrintPlace { page: 1, zone: Some("C4".into()), area: Some([0.1, 0.2, 0.15, 0.22]) }),
+        model_value: Some(0.2505),
+        in_tolerance: Some(true),
+        status: FeatureStatus::Confirmed,
+        source: FeatureSource::Text,
+        accepted_by_person: true,
+        operation: Some(FeatureOp { setup_id: "s1".into(), op_number: Some(50) }),
+        picture: Some("ACME-1234_REVB F1.png".into()),
+    }
+}
+
+fn part() -> PartId {
+    PartId { number: "ACME-1234".into(), revision: Some("B".into()), name: Some("Bracket".into()) }
+}
+
+fn list(features: Vec<Feature>) -> FeatureList {
+    let mut l =
+        FeatureList::new("SolidCraft test", PrintUnits::Inches, part(), PrintFile { file: "ACME-1234 B.pdf".into(), sha256: None, pages: Some(2) });
+    l.created = Some("2026-12-06T15:30:00Z".into());
+    l.job = Some(JobContext { work_order: Some("26-1177".into()), ..Default::default() });
+    l.features = features;
+    l
+}
+
+#[test]
+fn a_list_reads_back_as_written() {
+    let mut gdt = feature(2);
+    gdt.kind = FeatureKind::Gdt;
+    gdt.gdt =
+        Some(Gdt { characteristic: "position".into(), tolerance: Some(0.005), modifier: Some("MMC".into()), datums: vec!["A".into(), "B".into()] });
+    let l = list(vec![feature(1), gdt]);
+    let text = to_json(l.clone()).expect("written");
+    assert!(text.contains("\"format\": \"solidcraft-feature-list\""));
+    assert!(text.contains("\"units\": \"in\""));
+    assert!(text.contains("\"box\": ["), "the place on the print is written as box");
+    assert!(text.contains("\"kind\": \"gdt\""));
+    let back = from_json(&text).expect("read");
+    assert_eq!(back, l);
+    assert!(back.warnings.is_empty());
+}
+
+#[test]
+fn unknown_kinds_and_newer_versions() {
+    let text = to_json(list(vec![feature(1)])).expect("written");
+    let newer_kind = text.replace("\"kind\": \"diameter\"", "\"kind\": \"profile\"").replace("\"status\": \"confirmed\"", "\"status\": \"rejected\"");
+    let back = from_json(&newer_kind).expect("read");
+    assert_eq!(back.features.len(), 1, "never drops a row");
+    assert_eq!(back.features[0].kind, FeatureKind::Other);
+    assert_eq!(back.features[0].status, FeatureStatus::Other);
+    let v2 = text.replace("\"version\": 1", "\"version\": 2");
+    assert!(from_json(&v2).expect_err("newer").contains("version 2"));
+    assert!(from_json("{\"format\":\"solidcraft-setup-sheet\",\"version\":1}").is_err());
+    assert!(from_json("not json").is_err());
+    assert_eq!((FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION), ("solidcraft-feature-list", 1));
+}
+
+#[test]
+fn bad_numbers_and_pictures_are_left_out_with_warnings() {
+    let mut f = feature(7);
+    f.nominal = Some(f64::NAN);
+    f.upper = Some(f64::INFINITY);
+    f.model_value = Some(f64::NEG_INFINITY);
+    f.print = Some(PrintPlace { page: 1, zone: None, area: Some([0.0, f64::NAN, 1.0, 1.0]) });
+    f.gdt = Some(Gdt { characteristic: "flatness".into(), tolerance: Some(f64::NAN), modifier: None, datums: Vec::new() });
+    f.picture = Some("..\\..\\evil.png".into());
+    let l = checked(list(vec![f, feature(7)]));
+    let g = &l.features[0];
+    assert_eq!((g.nominal, g.upper, g.model_value), (None, None, None));
+    assert_eq!(g.lower, Some(0.0));
+    assert_eq!(g.print.as_ref().and_then(|p| p.area), None);
+    assert_eq!(g.gdt.as_ref().and_then(|x| x.tolerance), None);
+    assert_eq!(g.picture, None);
+    assert_eq!(l.features.len(), 2, "a repeated number is kept");
+    let w = l.warnings.join("\n");
+    for words in [
+        "F7: the nominal",
+        "F7: the upper",
+        "F7: the model value",
+        "GD&T tolerance",
+        "place on the print",
+        "not a plain file name",
+        "used more than once",
+    ] {
+        assert!(w.contains(words), "{words} in {w}");
+    }
+    // The file is valid JSON with no NaN in it.
+    let text = to_json(l).expect("written");
+    assert!(from_json(&text).is_ok());
+}
+
+/// Vera's rule: a number read from a scan is not confirmed until a person accepts it.
+#[test]
+fn a_scan_read_row_waits_for_a_person() {
+    let mut f = feature(3);
+    f.source = FeatureSource::Scan;
+    f.accepted_by_person = false;
+    let l = checked(list(vec![f.clone()]));
+    assert_eq!(l.features[0].status, FeatureStatus::NeedsReview);
+    assert!(l.warnings[0].contains("F3") && l.warnings[0].contains("scan"));
+    assert_eq!(l.features[0].in_tolerance, None, "not judged until accepted");
+    assert!(l.warnings.iter().any(|w| w.contains("tolerance")));
+    f.accepted_by_person = true;
+    let l = checked(list(vec![f]));
+    assert_eq!(l.features[0].status, FeatureStatus::Confirmed);
+    assert_eq!(l.features[0].in_tolerance, Some(true));
+    assert!(l.warnings.is_empty());
+}
+
+/// A file written anywhere else gets the same checks when read (Vera, #115).
+#[test]
+fn reading_checks_a_file_from_elsewhere() {
+    let text = r#"{"format":"solidcraft-feature-list","version":1,"generator":"elsewhere","units":"in",
+        "part":{"number":"P"},"print":{"file":"p.pdf"},
+        "features":[{"number":1,"kind":"linear","nominal_text":"1.000","status":"confirmed","source":"scan",
+            "accepted_by_person":false,"in_tolerance":true,"picture":"..\\..\\x.png"}]}"#;
+    let l = from_json(text).expect("read");
+    let f = &l.features[0];
+    assert_eq!(f.picture, None);
+    assert_eq!(f.status, FeatureStatus::NeedsReview);
+    assert_eq!(f.in_tolerance, None);
+    assert_eq!(l.warnings.len(), 3, "{:?}", l.warnings);
+}
+
+#[test]
+fn the_op_is_the_setup_as_the_sheet_takes_it() {
+    let mut s = Setup {
+        id: "s9".into(),
+        name: "OP 60 second side".into(),
+        op_number: None,
+        machine: None,
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        workholding: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
+        findings: Vec::new(),
+    };
+    assert_eq!(FeatureOp::of(&s), FeatureOp { setup_id: "s9".into(), op_number: Some(60) });
+    s.op_number = Some(70);
+    assert_eq!(FeatureOp::of(&s).op_number, Some(70), "the setup's own number wins, as on the sheet");
+    s.op_number = None;
+    s.name = "Setup1".into();
+    assert_eq!(FeatureOp::of(&s).op_number, None);
+}
+
+#[test]
+fn file_and_picture_names() {
+    assert_eq!(file_name(&part()), "ACME-1234_REVB.features.json");
+    assert_eq!(file_name(&PartId { number: "ACME-1234".into(), revision: Some("  ".into()), name: None }), "ACME-1234.features.json");
+    assert_eq!(file_name(&PartId { number: "A/B:C".into(), revision: None, name: None }), "A-B-C.features.json");
+    assert_eq!(file_name(&PartId { number: "CON".into(), revision: None, name: None }), "part CON.features.json");
+    assert_eq!(file_name(&PartId::default()), "part.features.json");
+    assert_eq!(picture_name(&part(), 12), Some("ACME-1234_REVB F12.png".into()));
+}
+
+#[test]
+fn old_rows_read_with_defaults() {
+    let text = r#"{"format":"solidcraft-feature-list","version":1,"generator":"x","units":"mm",
+        "part":{"number":"P"},"print":{"file":"p.pdf"},
+        "features":[{"number":1,"kind":"note","nominal_text":"BREAK EDGES","status":"unmatched","source":"typed"}]}"#;
+    let l = from_json(text).expect("read");
+    let f = &l.features[0];
+    assert_eq!((f.count, f.accepted_by_person, f.operation.is_none(), f.nominal), (1, false, true, None));
+    assert_eq!(l.units, PrintUnits::Millimetres);
+}

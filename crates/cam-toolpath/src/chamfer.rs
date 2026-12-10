@@ -104,6 +104,27 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
+}
+
+/// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
+/// following): with `keep` (whose bands reach up to `heights.retract`, raised over the fixtures
+/// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
+/// down as every chamfer loop is, and each stretch left out is named by one
+/// [`FindingKind::FixtureBlocked`] with its length.
+#[allow(clippy::too_many_arguments)]
+pub fn chamfer_around<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    openings: &[Region2],
+    tool: &Tool,
+    width: f64,
+    tip_offset: f64,
+    heights: ChamferHeights,
+    keep: Option<&crate::fixtures::KeepOut>,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_regions(regions)?;
     check_regions(openings)?;
     if regions.is_empty() && openings.is_empty() {
@@ -176,29 +197,30 @@ pub fn chamfer_with_openings<K: Regions>(
         return Err(first_unreached.unwrap_or(ToolpathError::ToolDoesNotFit));
     }
     let z = top - depth;
+    let fence = match keep {
+        Some(k) => k.at(kernel, z)?,
+        None => Vec::new(),
+    };
+    let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
-    for region in &centre {
-        for lp in region.loops() {
-            stop.check()?;
-            // Climb: the part on the tool's right, so every loop of the grown region runs
-            // reversed (the outer one clockwise, each hole counter-clockwise).
-            let segs = split_full_circles(restart_loop(&lp.reversed(), 0, 0.0));
-            let Some(p) = segs.first().map(|s| s.start()) else { continue };
-            path.retract_and_enter(p, z, retract, clearance);
-            path.segs_at(&segs, z);
+    // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
+    // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
+    // outside the loop, so it runs as it is.
+    let loops = centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned()));
+    for lp in loops {
+        stop.check()?;
+        let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
+        if !fence.is_empty() {
+            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
+            continue;
         }
+        let Some(p) = segs.first().map(|s| s.start()) else { continue };
+        path.retract_and_enter(p, z, retract, clearance);
+        path.segs_at(&segs, z);
     }
-    for region in &inside {
-        for lp in region.loops() {
-            stop.check()?;
-            // Inside an opening the part is outside the loop: climb runs it as it is (the outer
-            // loop counter-clockwise, the part on the tool's right).
-            let segs = split_full_circles(restart_loop(lp, 0, 0.0));
-            let Some(p) = segs.first().map(|s| s.start()) else { continue };
-            path.retract_and_enter(p, z, retract, clearance);
-            path.segs_at(&segs, z);
-        }
+    for (fixture, length, p) in blocked {
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
     Ok((path.finish(clearance), findings))
 }

@@ -164,6 +164,7 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             clearance: 5.08,
             from_stock: false,
             update: ProbeUpdate::WorkOffset,
+            angle: Default::default(),
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));
@@ -307,4 +308,86 @@ fn the_update_is_left_out_of_the_file_when_it_is_the_work_offset() {
     assert_eq!(serde_json::to_string(&ProbeKind::CornerInternal).unwrap(), r#""corner_internal""#);
     let c: ProbeCycle = serde_json::from_str(r#"{"cycle":"corner","internal":false,"x":0.0,"y":0.0}"#).unwrap();
     assert_eq!(c, ProbeCycle::Corner { internal: false, x: 0.0, y: 0.0 });
+}
+
+/// Angle plan step 2: the angle cycle's moves, its settings' defaults and what it refuses.
+#[test]
+fn an_angle_cycle_touches_the_face_twice_and_returns() {
+    use solidcraft_cam_model::{AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE};
+    let set = AngleSettings::default();
+    assert_eq!((set.apply, set.tolerance_deg), (AngleUse::CheckOnly, DEFAULT_ANGLE_TOLERANCE));
+    assert_eq!(AngleSettings::for_machine(true).apply, AngleUse::TurnC);
+    assert_eq!(AngleSettings::for_machine(false).apply, AngleUse::Rotate);
+    let angle = |axis, target, nominal_deg| ProbeCycle::Angle { axis, target, spacing: 40.0, nominal_deg, angle: set };
+    // A face along Y (90 degrees from +X) at X 0, start 10 mm off it on -X, touches 40 mm apart.
+    let m = angle(ProbeAxis::X, 0.0, 90.0).expanded([-10.0, 5.0, -5.0], R, Q, RC, F).unwrap();
+    let to: Vec<[f64; 3]> = m.iter().map(|m| m.to).collect();
+    let touch = -R + Q;
+    assert_eq!(
+        to,
+        vec![
+            [-10.0, -15.0, -5.0],
+            [touch, -15.0, -5.0],
+            [-10.0, -15.0, -5.0],
+            [-10.0, 25.0, -5.0],
+            [touch, 25.0, -5.0],
+            [-10.0, 25.0, -5.0],
+            [-10.0, 5.0, -5.0],
+        ]
+    );
+    // A face along X turned 30 degrees counterclockwise, probed in Y from above: its place moves
+    // tan 30 per mm in X, and the ball's centre touches r / cos 30 above the face line.
+    let m = angle(ProbeAxis::Y, 0.0, 30.0).expanded([0.0, 30.0, -5.0], R, Q, RC, F).unwrap();
+    let (t, reach) = (20.0 * 30.0_f64.to_radians().tan(), R / 30.0_f64.to_radians().cos());
+    assert!((m[1].to[1] - (-t + reach - Q)).abs() < 1e-9 && (m[4].to[1] - (t + reach - Q)).abs() < 1e-9, "{m:?}");
+    // Refused: on Z, too close together, a face 45 degrees off square, a bad tolerance, and a
+    // start that straddles a turned face.
+    let bad = [
+        (angle(ProbeAxis::Z, 0.0, 90.0), [-10.0, 5.0, -5.0]),
+        (ProbeCycle::Angle { axis: ProbeAxis::X, target: 0.0, spacing: 2.0 * R, nominal_deg: 90.0, angle: set }, [-10.0, 5.0, -5.0]),
+        (angle(ProbeAxis::X, 0.0, 135.0), [-10.0, 5.0, -5.0]),
+        (angle(ProbeAxis::Y, 0.0, 45.0), [0.0, 30.0, -5.0]),
+        (
+            ProbeCycle::Angle {
+                axis: ProbeAxis::X,
+                target: 0.0,
+                spacing: 40.0,
+                nominal_deg: 90.0,
+                angle: AngleSettings { tolerance_deg: 0.0, ..set },
+            },
+            [-10.0, 5.0, -5.0],
+        ),
+        (angle(ProbeAxis::Y, 0.0, 30.0), [0.0, 0.0, -5.0]),
+    ];
+    for (c, start) in bad {
+        assert!(c.expanded(start, R, Q, RC, F).is_err(), "{c:?}");
+    }
+    // At 30 degrees a start 3.2 mm off the face line (more than r, less than r / cos 30 = 3.46)
+    // is refused; square to the axis, the same 3.2 mm is clear.
+    let near = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 30.0, angle: set };
+    assert!(near.expanded([0.0, 3.2 + 3.5 * 30.0_f64.to_radians().tan(), -5.0], R, Q, RC, F).is_err());
+    let square = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 0.0, angle: set };
+    assert!(square.expanded([0.0, 3.2, -5.0], R, Q, RC, F).is_ok());
+    // Round trip with the units in the names, and a probe saved before the angle settings existed
+    // reads as check only.
+    let json = serde_json::to_string(&ProbeCycle::Angle {
+        axis: ProbeAxis::X,
+        target: 1.0,
+        spacing: 30.0,
+        nominal_deg: 90.0,
+        angle: AngleSettings::for_machine(true),
+    })
+    .unwrap();
+    assert!(
+        json.contains("\"cycle\":\"angle\"")
+            && json.contains("\"use\":\"turn_c\"")
+            && json.contains("\"nominal_deg\":90.0")
+            && json.contains("\"tolerance_deg\":0.5"),
+        "{json}"
+    );
+    let back: ProbeCycle = serde_json::from_str(&json).unwrap();
+    assert!(matches!(back, ProbeCycle::Angle { angle: AngleSettings { apply: AngleUse::TurnC, .. }, .. }));
+    let old: Probe = serde_json::from_str(r#"{"probe":"angle_x","target":["part::east"]}"#).unwrap();
+    assert_eq!(old.angle, AngleSettings::default());
+    assert!(!serde_json::to_string(&old).unwrap().contains("angle\":{"));
 }
