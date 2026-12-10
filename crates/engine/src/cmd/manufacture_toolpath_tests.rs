@@ -984,6 +984,8 @@ fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
     // The worker's toolpath is of the old operation: the session does not take it.
     assert!(refused(&mut s, "cam.toolpath", json!({"operation": a})).contains("generate it first"));
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": a}))["generated"][0]["reused"], false);
+}
+
 /// A toolpath's import findings: gap lines, "not compared", and whether the original is also on.
 fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
     let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
