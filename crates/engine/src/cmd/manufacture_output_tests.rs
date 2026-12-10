@@ -1052,6 +1052,8 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     assert!(b.message.contains("(120.321°)") && b.message.ends_with(", 2.000° over"), "{}", b.message);
     let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
     assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
+}
+
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that
 /// makes or posts a toolpath reads `shop-defaults.json`, so changing every default leaves a saved
 /// job's toolpaths and G-code byte for byte the same.
