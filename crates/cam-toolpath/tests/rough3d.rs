@@ -276,7 +276,7 @@ struct Ring {
     bottom: f64,
     top: f64,
     skin: f64,
-    asked: std::cell::RefCell<Vec<(f64, f64)>>,
+    asked: std::sync::Mutex<Vec<(f64, f64)>>,
 }
 
 impl Ring {
@@ -287,7 +287,7 @@ impl Ring {
 
 impl Remaining for Ring {
     fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
-        self.asked.borrow_mut().push((low, high));
+        self.asked.lock().unwrap().push((low, high));
         if low > self.top || high < self.bottom {
             return Ok(Vec::new());
         }
@@ -337,7 +337,7 @@ fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
     let cuts = level_cuts(&got.moves);
     assert!(cuts.iter().any(|(_, q)| (q[2] - 8.0).abs() < 1e-9), "the ledge is cleared at 8");
     assert!(!cuts.iter().any(|(_, q)| q[2] < 8.0 - 1e-9), "nothing is left below 8 to cut");
-    let asked = ledge.asked.borrow();
+    let asked = ledge.asked.lock().unwrap();
     assert!(asked.contains(&(8.0, 12.0)), "the level at 8 reads up to 12: {asked:?}");
     assert!(asked.contains(&(4.0, 8.0)), "the level at 4 reads up to 8: {asked:?}");
 }
@@ -405,7 +405,7 @@ fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids
     assert!(!a.moves.is_empty());
     assert_eq!(a.moves, b.moves, "the skin changed the toolpath");
     // Only the bands moved up.
-    let (pa, pb) = (plain.asked.borrow(), skinned.asked.borrow());
+    let (pa, pb) = (plain.asked.lock().unwrap().clone(), skinned.asked.lock().unwrap().clone());
     assert_eq!(pa.len(), pb.len());
     for (x, y) in pa.iter().zip(pb.iter()) {
         assert!((y.0 - (x.0 + 0.2).min(x.1)).abs() < 1e-12 && y.1 == x.1, "{x:?} -> {y:?}");
@@ -427,7 +427,7 @@ fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
         panic!("{e}");
     }
     let cap = MAX_FLOOR_SKIN.min(0.25 * s.stepdown);
-    let asked = ring.asked.borrow();
+    let asked = ring.asked.lock().unwrap();
     assert!(!asked.is_empty());
     let zs = levels(s.top, s.bottom, s.stepdown).unwrap();
     for &(low, high) in asked.iter() {
