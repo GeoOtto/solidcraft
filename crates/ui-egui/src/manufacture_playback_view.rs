@@ -397,8 +397,8 @@ pub(crate) fn lanes(duration: f64, played: &[(f64, f64)], skipped: &[f64]) -> (V
     (played.iter().map(|&(a, b)| (part(a), part(b).max(part(a)))).collect(), skipped.iter().map(|&t| part(t)).collect())
 }
 
-/// The bar under the slider: one block for each played operation (every other one lighter, the
-/// one being played in the accent color) and a warning mark where an operation is skipped.
+/// The bar under the slider: one block for each played operation (the one being played in the
+/// accent color, the others in a lighter blue, every other one a shade apart) and a warning mark where an operation is skipped.
 /// Hovering a block names its operation; a click on it answers that operation's start.
 fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) -> Option<f64> {
     let t = Tokens::get();
@@ -416,7 +416,9 @@ fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) -> Opti
     for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
         // A hair's gap between blocks, so two operations never read as one.
         let block = egui::Rect::from_min_max(egui::pos2(x(a), bar.top() + 2.0), egui::pos2((x(b) - 1.0).max(x(a) + 1.0), bar.bottom()));
-        let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.text, 0.0, if k % 2 == 0 { 110 } else { 60 }) };
+        // The others in the same blue, lighter, every other one a shade apart: a near-black block
+        // read as "missing" (Bill's run, 2026-12-10).
+        let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.accent, 1.0, if k % 2 == 0 { 120 } else { 80 }) };
         painter.rect_filled(block, 1.0, colour);
         if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
             named = Some(tr!("help.cam.playback_operation", operation = &op.name, time = &clock(op.end - op.start)).to_string());
