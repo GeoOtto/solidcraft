@@ -44,8 +44,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool,
-    ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate,
+    Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -1317,6 +1317,11 @@ impl<'a> Haas<'a> {
                         self.protected(to, m.feed);
                     }
                     let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    if let ProbeCycle::Angle { angle, .. } = cycle
+                        && angle.apply != AngleUse::CheckOnly
+                    {
+                        self.warn_once(&tp.operation, ANGLE_NOT_APPLIED.into());
+                    }
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
                     self.w.block(&words);
                     self.after_macro();
@@ -1404,7 +1409,26 @@ impl<'a> Haas<'a> {
                     q,
                 ]);
             }
-            ProbeCycle::Angle { .. } => return Err(ANGLE_NOT_CITED.into()),
+            // P9843 X|Y<face at the middle of the touches> D<touch spacing> A<face direction from
+            // +X, degrees> B<tolerance, degrees>: an angle (manual p. 9-38). A and B are written
+            // whatever the units; the control flags the angle out of tolerance past B in every
+            // mode.
+            ProbeCycle::Angle { axis, target, spacing, nominal_deg, angle } => {
+                let t = target
+                    + match axis {
+                        ProbeAxis::X => shift.x,
+                        ProbeAxis::Y => shift.y,
+                        ProbeAxis::Z => return Err("an angle is probed in X or Y, not Z".into()),
+                    };
+                w.extend([
+                    "P9843".into(),
+                    format!("{}{}", letter(axis), self.len(t)),
+                    format!("D{}", self.len(spacing)),
+                    format!("A{}", num(nominal_deg, 3)),
+                    format!("B{}", num(angle.tolerance_deg, 3)),
+                    q,
+                ]);
+            }
         }
         w.extend(updates.iter().cloned());
         Ok(w)
@@ -1417,8 +1441,13 @@ impl<'a> Haas<'a> {
     /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
     /// diameter offset the control has.
     fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
+        // O9843 sets no offset of its own (manual p. 9-38: no S or T input); what is done with the
+        // angle is written after it.
         if matches!(cycle, ProbeCycle::Angle { .. }) {
-            return Err(ANGLE_NOT_CITED.into());
+            return match update {
+                ProbeUpdate::WorkOffset => Ok(Vec::new()),
+                ProbeUpdate::ToolOffset { .. } => Err("an angle probe does not update a tool offset".into()),
+            };
         }
         match update {
             ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
@@ -1869,9 +1898,10 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     })
 }
 
-/// Why an angle probe (P9843, manual p. 9-38) is left out: its macro call and what the post does
-/// with the measured angle come in angle plan steps 4 to 6.
-pub(crate) const ANGLE_NOT_CITED: &str = "the angle probe cycle (P9843) is not posted yet, so nothing on this part is turned by a measured angle";
+/// The warning on an angle probe set to rotate the program or turn C, until those are posted
+/// (angle plan steps 5 and 6): the angle is measured and checked against its tolerance only.
+pub(crate) const ANGLE_NOT_APPLIED: &str =
+    "measures the part's angle and stops the program past its tolerance, but does not turn the program or C by it yet";
 
 /// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1-S6 for G54-G59,
 /// S154.01-S154.99 for G154 P1-P99.

@@ -752,24 +752,49 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe corner" && why.contains("move 3")), "{r:?}");
 }
 
-/// Angle plan step 2: an angle probe can be programmed, but the post leaves it out by name (a red
-/// warning, the rest of the program posts) until the manual's P9843 page is cited.
+/// Angle plan step 4: an angle is P9843 X|Y D A B Q (manual p. 9-38), with no S: the cycle sets
+/// no offset. A Rotate or TurnC choice measures and checks only, with a warning, until steps 5
+/// and 6 post what turns the part.
 #[test]
-fn an_angle_probe_is_left_out_until_its_manual_page_is_cited() {
+fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
     use solidcraft_cam_model::{AngleSettings, AngleUse, ProbeAxis, ProbeCycle};
-    let angle = ProbeCycle::Angle {
+    // A face along Y at X 2 in, probed from X 1.5 in, touches 2 in apart, +-0.5 degree.
+    let angle = |apply| ProbeCycle::Angle {
         axis: ProbeAxis::X,
-        target: 0.0,
+        target: 2.0 * IN,
         spacing: 2.0 * IN,
         nominal_deg: 90.0,
-        angle: AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.5 },
+        angle: AngleSettings { apply, tolerance_deg: 0.5 },
     };
-    let moves = vec![rapid(p(-0.5, 0.0, 1.0)), guarded(p(-0.5, 0.0, -0.25)), probe_at(p(-0.5, 0.0, -0.25), angle), guarded(p(-0.5, 0.0, 1.0))];
+    let moves =
+        |apply| vec![rapid(p(1.5, 0.0, 1.0)), guarded(p(1.5, 0.0, -0.25)), probe_at(p(1.5, 0.0, -0.25), angle(apply)), guarded(p(1.5, 0.0, 1.0))];
     let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
-    let (text, warnings) =
-        run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves), face], PostOptions::default(), None).unwrap_or_default();
-    assert!(matches!(&warnings[..], [w] if w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("P9843")), "{warnings:?}");
-    assert!(!text.contains("G65 P9843") && !text.contains("G68") && text.contains("S5000 M03"), "{text}");
+    let (text, warnings) = run_warned(
+        &vf2(),
+        &setup(54),
+        &probe_tools(),
+        &[probe_path("Probe angle", moves(AngleUse::CheckOnly)), face.clone()],
+        PostOptions::default(),
+        None,
+    )
+    .unwrap_or_default();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_block(
+        &text,
+        &["G65 P9832", "G65 P9810 X1.5 Y0. Z-0.25 F40.", "G65 P9843 X2. D2. A90. B0.5 Q0.4", "G65 P9810 X1.5 Y0. Z1. F40.", "G65 P9833"],
+    );
+    assert!(!text.contains("G68") && text.contains("S5000 M03"), "{text}");
+    // Rotate (and TurnC) post the same check, with a warning that the part is not turned yet.
+    for apply in [AngleUse::Rotate, AngleUse::TurnC] {
+        let (text, warnings) =
+            run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves(apply)), face.clone()], PostOptions::default(), None)
+                .unwrap_or_default();
+        assert!(
+            matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("does not turn")),
+            "{warnings:?}"
+        );
+        assert!(text.contains("G65 P9843 X2. D2. A90. B0.5 Q0.4") && !text.contains("G68"), "{text}");
+    }
 }
 
 #[test]
