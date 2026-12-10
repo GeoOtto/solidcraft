@@ -832,8 +832,12 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     );
     let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), face("Face A"), bore, face("Face B")];
     let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    // The bore sets X and Y 2.236 in from the zero: a part turned by up to 0.5 deg moves its
+    // centre by up to 2.236 x tan 0.5 deg = 0.0195 in, past half a thousandth.
     assert!(
-        matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("single-block")),
+        matches!(&warnings[..], [w, b] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("single-block")
+            && !b.left_out && b.operation.as_deref() == Some("Bore check")
+            && b.text == "touches 2.236 in from the zero: a part turned by up to 0.5° sets X and Y off by up to 0.020 in; touch near the zero"),
         "{warnings:?}"
     );
     assert_block(&text, &["G65 P9843 X2. D2. A90. B0.5 Q0.4", "#520=[#189-90.]"]);
@@ -846,9 +850,27 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     let g69 = all("G69");
     assert_eq!((g68.len(), g69.len()), (2, 2), "{text}");
     assert!(at("#520=[#189-90.]") < at("(FACE A)") && at("(FACE A)") < g68[0], "{text}");
-    assert_eq!(lines.get(g68[0] - 1), Some(&"G90 G54"), "{text}");
+    // Every G68 is guarded against an angle past the probe's tolerance; one program, so no check
+    // for a vacant variable.
+    assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
+    assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
+    assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
     assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1") < g68[1], "{text}");
-    assert!(g68[1] < g69[1] && g69[1] < at("M30"), "{text}");
+    // After the setup's last operation the angle is cleared, so no later program turns by it.
+    assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
+    // A bore near the zero moves less than half a thousandth: no warning.
+    let near = probe_path(
+        "Bore check",
+        vec![
+            rapid(p(0.03, 0.02, 1.0)),
+            guarded(p(0.03, 0.02, -0.25)),
+            probe_at(p(0.03, 0.02, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+            guarded(p(0.03, 0.02, 1.0)),
+        ],
+    );
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), near, face("Face A")];
+    let (_, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.operation.as_deref() == Some("Probe angle")), "{warnings:?}");
     // Check only: no variable, no G68.
     let paths = [angle_probe("Probe angle", 2.0, AngleUse::CheckOnly), face("Face A")];
     let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
@@ -937,10 +959,16 @@ fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
     };
     let programs = post_programs(&job).unwrap_or_default();
     assert_eq!(programs.len(), 2);
+    // The setup goes on in the second program: the first keeps the angle.
     assert!(programs[0].text.contains("#520=[#189-90.]") && !programs[0].text.contains("G68"), "{}", programs[0].text);
-    // The second program states the offset, then turns, before the face mill's approach.
-    assert_block(&programs[1].text, &["G90 G54", "G68 X0. Y0. R#520"]);
-    assert!(programs[1].text.contains("G69"), "{}", programs[1].text);
+    assert!(!programs[0].text.contains("#520=#0"), "{}", programs[0].text);
+    // The second program states the offset, stops if no angle was measured or it is past the
+    // tolerance, then turns, before the face mill's approach; it clears the angle at the end.
+    assert_block(
+        &programs[1].text,
+        &["G90 G54", "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#520"],
+    );
+    assert_block(&programs[1].text, &["G69", "#520=#0"]);
 }
 
 #[test]
