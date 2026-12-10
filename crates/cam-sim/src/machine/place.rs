@@ -15,8 +15,11 @@
 
 use solidcraft_cam_model::{AxisKind, Machine, Vec3};
 
+use solidcraft_math::Rigid3;
+
+use super::chain::{MachineChain, PlacedBody, bodies_at};
 use super::replay::{Axes, axes};
-use crate::kinematics::RigidPose;
+use crate::kinematics::{MachineKinematics, RigidPose};
 
 /// How far off the axis may be from one a rotary can reach, as a cosine difference.
 const REACH_TOL: f64 = 1e-9;
@@ -69,6 +72,87 @@ pub fn pose_for_tip(machine: &Machine, offset: Vec3, length: f64, tip: Vec3, axi
     }
     let origin = sub(scale(mul(&rt, s), -1.0), offset);
     Ok(MachinePose { joints, to_wcs: RigidPose { origin, rotation: rt } })
+}
+
+/// The machine drawn around the part at one moment of playback.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachineAt {
+    /// The joints (head axes, then table axes; mm and radians): hand them back as `previous`
+    /// for the next moment.
+    pub joints: Vec<f64>,
+    /// The machine's bodies, each placed in the design's coordinates.
+    pub bodies: Vec<PlacedBody>,
+    /// Bodies that have no shape yet or sit on no known axis, by name.
+    pub left_out: Vec<String>,
+}
+
+/// The machine's bodies for a tool at `tip` with axis `axis`, both in the design's coordinates
+/// (as playback gives them), for a setup whose WCS is `wcs` (the WCS's motion into the design).
+/// See [`pose_for_tip`] for `offset`, `length` and `previous`.
+///
+/// # Errors
+/// As [`pose_for_tip`], and a machine whose bodies cannot be placed by its own axes.
+pub fn machine_at(
+    machine: &Machine,
+    wcs: &Rigid3,
+    offset: Vec3,
+    length: f64,
+    tip: solidcraft_math::Vec3,
+    axis: solidcraft_math::Vec3,
+    previous: Option<&[f64]>,
+) -> Result<MachineAt, String> {
+    let back = wcs.inverse();
+    let (t, a) = (back.point(tip), back.vector(axis));
+    let pose = pose_for_tip(machine, offset, length, [t.x, t.y, t.z], [a.x, a.y, a.z], previous)?;
+    let chain = MachineChain::new(machine).map_err(|e| e.to_string())?;
+    // Machine coordinates into the design: to_wcs, then the WCS's own motion.
+    let to_design = compose(&from_rigid(wcs), &pose.to_wcs);
+    let (placed, left_out) = bodies_at(machine, &chain as &dyn MachineKinematics, &pose.joints).map_err(|e| e.to_string())?;
+    let bodies = placed.into_iter().map(|b| PlacedBody { pose: compose(&to_design, &b.pose), ..b }).collect();
+    Ok(MachineAt { joints: pose.joints, bodies, left_out })
+}
+
+/// Where to draw the work offset when the setup does not say (`Setup.offset_place` unset): on
+/// a rotary table, where its rotaries' lines meet (the innermost's pivot); else the middle of
+/// each linear axis's travel. Only for the drawing; say that it is made up.
+#[must_use]
+pub fn nominal_offset(machine: &Machine) -> Vec3 {
+    if let Some(a) = machine.table_axes.iter().rev().find(|a| a.kind == AxisKind::Rotary) {
+        return a.pivot;
+    }
+    let mut at = [0.0; 3];
+    for a in machine.head_axes.iter().chain(&machine.table_axes).filter(|a| a.kind == AxisKind::Linear) {
+        let mid = match (a.limits.min, a.limits.max) {
+            (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() => 0.5 * (lo + hi),
+            _ => 0.0,
+        };
+        for (v, d) in at.iter_mut().zip(a.direction) {
+            *v += mid * d;
+        }
+    }
+    at
+}
+
+fn from_rigid(r: &Rigid3) -> RigidPose {
+    let c = [r.x, r.y, r.z];
+    let mut rotation = [[0.0; 3]; 3];
+    for (i, row) in rotation.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = [c[j].x, c[j].y, c[j].z][i];
+        }
+    }
+    RigidPose { origin: [r.shift.x, r.shift.y, r.shift.z], rotation }
+}
+
+/// `a ∘ b`: apply `b`, then `a`.
+fn compose(a: &RigidPose, b: &RigidPose) -> RigidPose {
+    let mut r = [[0.0; 3]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a.rotation[i][k] * b.rotation[k][j]).sum();
+        }
+    }
+    RigidPose { origin: add(mul(&a.rotation, b.origin), a.origin), rotation: r }
 }
 
 /// The rotary angles (base first) that turn `a` onto +Z.
@@ -352,6 +436,48 @@ mod tests {
             let on_c = chain.body_transforms(&p.joints).unwrap()[4];
             assert!(near(apply(&p.to_wcs, apply(&on_c, platter)), at_rest, 1e-7), "{a:?}");
         }
+    }
+
+    #[test]
+    fn the_machine_in_the_design_carries_the_platter_with_the_part_and_puts_the_nose_on_the_tool() {
+        use solidcraft_cam_model::{BodyMount, BodyRole, BodyShape, MachineBody, Primitive};
+        use solidcraft_math::Vec3 as V;
+        let mut m = umc();
+        let body = |id: &str, on: BodyMount, p: Primitive| MachineBody {
+            id: id.into(),
+            name: id.into(),
+            source: String::new(),
+            role: BodyRole::Table,
+            on,
+            shape: BodyShape::Primitives { shapes: vec![p] },
+            envelope: Vec::new(),
+        };
+        m.models = vec![
+            body("platter", BodyMount::Axis { address: 'C' }, Primitive::Box { min: [-310.0, -260.0, -500.0], max: [-290.0, -240.0, -490.0] }),
+            body("nose", BodyMount::Axis { address: 'Z' }, Primitive::Box { min: [-1.0, -1.0, 0.0], max: [1.0, 1.0, 2.0] }),
+        ];
+        // A WCS turned a quarter about Z and moved, as a setup's may be.
+        let wcs = Rigid3 { x: V::new(0.0, 1.0, 0.0), y: V::new(-1.0, 0.0, 0.0), z: V::new(0.0, 0.0, 1.0), shift: V::new(5.0, -7.0, 3.0) };
+        let point = |b: &PlacedBody, p: Vec3| apply(&b.pose, p);
+        let rest = machine_at(&m, &wcs, O, L, wcs.point(V::new(1.0, 2.0, 3.0)), wcs.vector(V::new(0.0, 0.0, 1.0)), None).unwrap();
+        let platter0 = point(&rest.bodies[0], [-300.0, -250.0, -495.0]);
+        for a in [unit([-1.0, 0.2, 0.5]), unit([0.3, -0.4, 0.8])] {
+            let tip = V::new(4.0, -3.0, 9.0);
+            let (td, ad) = (wcs.point(tip), wcs.vector(V::new(a[0], a[1], a[2])));
+            let at = machine_at(&m, &wcs, O, L, td, ad, None).unwrap();
+            assert!(at.left_out.is_empty());
+            assert!(near(point(&at.bodies[0], [-300.0, -250.0, -495.0]), platter0, 1e-7), "{a:?}");
+            // The nose's gauge-line point sits L up the tool axis from the tip, in the design.
+            let gauge = point(&at.bodies[1], [0.0, 0.0, 0.0]);
+            let want = [td.x + L * ad.x, td.y + L * ad.y, td.z + L * ad.z];
+            assert!(near(gauge, want, 1e-7), "{a:?}: {gauge:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn the_made_up_offset_is_the_tables_pivot_or_the_middle_of_travel() {
+        assert_eq!(nominal_offset(&umc()), P);
+        assert_eq!(nominal_offset(&vertical()), [-381.0, -254.0, -254.0]);
     }
 
     #[test]
