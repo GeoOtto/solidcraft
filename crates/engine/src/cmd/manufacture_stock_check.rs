@@ -24,6 +24,7 @@ use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
 use cam_sim::Obstacle;
 use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
 
+use super::manufacture_output::{display_units, length_words};
 use crate::Session;
 use crate::schema::manufacture_output::SimulationIssue;
 
@@ -180,19 +181,21 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
         };
         let edge = margin(record.after.dexels.cell());
+        let units = display_units(s);
         for e in &report.events {
-            let mut issue = super::manufacture_output::issue_of(op, &name, e);
+            let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
                 // the wall's height), not how far into real material: Bill read "3.000 mm deep
                 // (... 0.407 mm margin)" as a contradiction. Say what it is instead.
-                let deep = format!(", {:.3} mm deep", e.depth);
+                let deep = format!(", {} deep", length_words(e.depth, units));
                 let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
                 issue.message = format!(
-                    "{head} (may touch: it only reaches the thin layer (about {edge:.3} mm) that the stock check keeps along cuts already made)"
+                    "{head} (may touch: it only reaches the thin layer (about {}) that the stock check keeps along cuts already made)",
+                    length_words(edge, units)
                 );
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
-                issue.message = format!("{} (may touch: within the stock check's {edge:.3} mm margin)", issue.message);
+                issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
             }
             out.issues.push(issue);
         }
