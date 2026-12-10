@@ -423,6 +423,38 @@ fn a_flat_on_the_floor_beside_a_wall_is_cleared_whole_and_one_into_either_still_
 }
 
 #[test]
+fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() {
+    // Steep and Shallow, Parallel: a ball on a slope touches the part below its centre, so the
+    // search opened about a thousand cells a pose; one distance at the ball's centre clears it.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let dome = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::new(0.0, 0.0, 0.0), 30.0).unwrap()]).unwrap();
+    let facets = crate::FacetSolid::from_part(dome(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // Down the dome's side at `into` mm into it, through 40° of its slope.
+    let pass = |into: f64, degrees: u32| {
+        let at = |deg: f64| {
+            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+            [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
+        };
+        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
+        let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
+        moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    let r = check_part(&pass(0.0, 40), &ball, Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 3_000, "{} cells", r.cells_searched);
+    let t = pass(0.1, 2);
+    let on = check_part(&t, &ball, Some(&facets), None, &opts).unwrap();
+    let want = check_part(&t, &ball, Some(&dome()), None, &opts).unwrap();
+    let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+    assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{:?} vs {:?}", on.events, want.events);
+    let (a, b) = (on.first_gouge().unwrap().depth, want.first_gouge().unwrap().depth);
+    assert!((0.1 - opts.resolution..=0.1 + 0.01).contains(&a) && (a - b).abs() <= opts.resolution, "{a} {b}");
+}
+
+#[test]
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
@@ -466,6 +498,29 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     };
     for (name, moves) in [("contour round the boss on the floor", ring(20.0 + q, 18.0)), ("contour round the plate's outside", outside(0.0))] {
         time_one(name, moves, &quarter, &finish, &facets, &exact);
+    }
+    // 3D finishing with a 6 mm ball at no stock to leave over a dome (radius 30 about the plate's
+    // centre at its bottom) standing on the plate: every pose touches a slope.
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let dome_part = || {
+        let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+        let dome = solidcraft_kernel::build::sphere(Vec3::new(57.0, 56.0, 0.0), 30.0).unwrap();
+        PartSolid::new(vec![plate, dome]).unwrap()
+    };
+    let exact = dome_part();
+    let facets = crate::FacetSolid::from_part(dome_part(), finish.tolerance / 8.0, finish.tolerance).unwrap();
+    let tip = |x: f64, y: f64| {
+        let rho = (x - 57.0).hypot(y - 56.0);
+        let over_dome = if rho < 33.0 { (33.0f64 * 33.0 - rho * rho).sqrt() } else { 0.0 };
+        [x, y, over_dome.max(21.0) - 3.0]
+    };
+    let pass = |y: f64| {
+        let mut v = vec![m(MoveKind::Rapid, tip(20.0, y), 0.0)];
+        v.extend((1..=148).map(|i| m(MoveKind::Linear, tip(20.0 + 0.5 * f64::from(i), y), 1000.0)));
+        v
+    };
+    for (name, moves) in [("parallel over the dome's top", pass(58.0)), ("parallel down the dome's side", pass(76.0))] {
+        time_one(name, moves, &ball, &finish, &facets, &exact);
     }
 }
 
