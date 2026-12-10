@@ -19,8 +19,10 @@
 //!   one there, since Haas allows no rapid with G234 on.
 //!
 //! Not followed move by move, and said so in a finding: engraved text (`G47`, the control's own
-//! letters), and the Renishaw probing cycles (`G65 P9811`..`P9816`, which end where they started;
-//! the protected move `P9810` is read as a feed move). A block the reader does not know is a
+//! letters), the Renishaw probing cycles (`G65 P9811`..`P9816` and the angle cycle `P9843`,
+//! which end where they started; the protected move `P9810` is read as a feed move), the checks
+//! the control makes at the machine (`IF[...]#3000=n`, read as passing), and a turn by `G68`
+//! (read as no turn until `G69`: the post turns by the angle probed at the machine). A block the reader does not know is a
 //! finding with its line, never skipped silently; the blocks after it are still read.
 //!
 //! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
@@ -113,6 +115,9 @@ struct Reader {
     /// Whether `G20` or `G21` has been read, and whether a motion before it was named.
     units_stated: bool,
     units_named: bool,
+    /// The largest angle (degrees) a check before the turn lets through
+    /// (`IF[ABS[#520]GT<B>]#3000=...`), for the `G68` finding.
+    turn_limit: Option<f64>,
 }
 
 /// The words of one block, sorted out.
@@ -168,6 +173,7 @@ impl Reader {
             text: String::new(),
             units_stated: false,
             units_named: false,
+            turn_limit: None,
         }
     }
 
@@ -255,10 +261,18 @@ impl Reader {
         if raw.starts_with('O') && raw[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
+        // A check the control makes at the machine, `IF[...]#3000=n(MESSAGE)`: the post writes
+        // these before a turn by a probed angle. No motion; read as passing.
+        if without_sequence(raw).starts_with("IF[") {
+            return self.check(raw);
+        }
         let ws = match words(raw) {
             Ok(w) => w,
             Err(e) => return self.unread(raw, e),
         };
+        if ws.iter().any(|w| w.letter == 'G' && w.number == Some(68.0)) {
+            return self.turn(raw, &ws);
+        }
         self.text = raw.to_string();
         // P is a number, not a length or time, on these: `G154 P7`, `G65 P9810`, `G47 P0`, `G187 P3`.
         let p_counts = !ws.iter().any(|w| w.letter == 'G' && matches!(w.number, Some(n) if [154.0, 65.0, 47.0, 187.0].contains(&n)));
@@ -327,7 +341,8 @@ impl Reader {
                     self.units_stated = true;
                 }
                 28 => home = true,
-                40 | 94 => {}
+                // G69 ends a G68 turn, which is read as no turn (see `turn`).
+                40 | 69 | 94 => {}
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
                     self.h = Some(h);
@@ -662,6 +677,39 @@ impl Reader {
     }
 
     /// `G65 P<n>`: a Renishaw probing macro.
+    /// `IF[<condition>]#3000=n(MESSAGE)`: an alarm the control raises at the machine when the
+    /// condition holds. Read as not raised, and said so. The post's guard before a turn,
+    /// `IF[ABS[#520]GT<B>]`, also gives the largest turn the program can make.
+    fn check(&mut self, raw: &str) {
+        self.text = raw.to_string();
+        let limit = raw.split_once("]GT").and_then(|(_, rest)| rest.split(']').next()).and_then(|v| v.trim().parse::<f64>().ok());
+        if let Some(b) = limit.filter(|b| b.is_finite() && *b >= 0.0) {
+            self.turn_limit = Some(b);
+        }
+        self.out.findings.push(NcFinding::NotFollowed {
+            line: self.line,
+            what: "a check the control makes at the machine (IF ... #3000 alarm): read as passing".into(),
+        });
+    }
+
+    /// `G68 X Y R`: the control turns the moves after it about X Y by R until `G69`. The post
+    /// writes `R#520`, the angle probed at the machine, which the reader can't know: the moves
+    /// are read unturned, and said so with how far the turn may be.
+    fn turn(&mut self, raw: &str, ws: &[Word]) {
+        self.text = raw.to_string();
+        if let Some(w) = ws.iter().find(|w| !(matches!(w.letter, 'N' | 'X' | 'Y' | 'R') || (w.letter == 'G' && w.number == Some(68.0)))) {
+            return self.unread(raw, format!("a G68 block with {} in it is not a code this reader knows", w.letter));
+        }
+        let by = match (ws.iter().find(|w| w.letter == 'R').and_then(|w| w.number), self.turn_limit) {
+            (Some(r), _) => format!("by {r} degrees"),
+            (None, Some(b)) => format!("by the angle probed at the machine, up to {b} degrees (the check before it)"),
+            (None, None) => "by an angle set at the machine".into(),
+        };
+        self.out
+            .findings
+            .push(NcFinding::NotFollowed { line: self.line, what: format!("G68 turns the moves after it {by} until G69: they are read unturned") });
+    }
+
     fn macro_call(&mut self, b: &Block) -> Result<(), String> {
         let p = b.get('P').and_then(whole).ok_or("G65 with no program number")?;
         match p {
@@ -674,7 +722,7 @@ impl Reader {
                 }
                 self.move_to(NcMotionKind::Linear, to);
             }
-            9811..=9816 => {
+            9811..=9816 | 9843 => {
                 self.push_here(NcMotionKind::Probe { program: p });
                 self.out.findings.push(NcFinding::NotFollowed {
                     line: self.line,
@@ -684,6 +732,15 @@ impl Reader {
             _ => return Err(format!("G65 P{p} is not a macro this reader knows")),
         }
         Ok(())
+    }
+}
+
+/// `raw` without a leading sequence number (`N120 `).
+fn without_sequence(raw: &str) -> &str {
+    let t = raw.trim_start();
+    match t.strip_prefix('N') {
+        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start(),
+        _ => t,
     }
 }
 
