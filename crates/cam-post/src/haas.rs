@@ -376,6 +376,9 @@ struct Haas<'a> {
     /// A Manual NC stop or optional stop was the last thing written: a tool change right after
     /// it writes no second `M01`.
     stopped: bool,
+    /// `M05` was the last spindle word written (a stop, typed lines or the end): the tool
+    /// change before the next tool writes no second one.
+    spindle_off: bool,
     /// The next tool to stage, written after the new tool's `G43 H` (or `G234 H`) block, as the
     /// shop's programs do, so the changer finds it while the spindle is already cutting.
     stage: Option<u32>,
@@ -434,6 +437,7 @@ impl<'a> Haas<'a> {
             brakes_released: false,
             tools_seen: false,
             stopped: false,
+            spindle_off: true,
             rotate: false,
             g68: false,
             carry: Carry::default(),
@@ -461,7 +465,8 @@ impl<'a> Haas<'a> {
         let max = self.machine().max_feed;
         let f = if max.is_finite() && max > 0.0 { mm_per_min.min(max) } else { mm_per_min };
         match self.units {
-            Units::Inch => num(f / MM_PER_INCH, 2),
+            // Thousandths of an inch a minute, as the shop's programs write feeds (F38.197).
+            Units::Inch => num(f / MM_PER_INCH, 3),
             Units::Millimetre => num(f, 1),
         }
     }
@@ -770,7 +775,10 @@ impl<'a> Haas<'a> {
             }
         }
         let mut listed: Vec<u32> = Vec::new();
-        for t in order.iter().flatten().flatten() {
+        // By tool number, as the shop's programs list them.
+        let mut used: Vec<&Tool> = order.iter().flatten().flatten().copied().collect();
+        used.sort_by_key(|t| t.number);
+        for t in used {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let mut line = format!("T{} D={} CR={}", t.number, self.len(t.diameter), self.len(t.corner_radius));
@@ -952,6 +960,7 @@ impl<'a> Haas<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
+        self.spindle_off = true;
         self.rotation_off();
         if self.dwo {
             self.w.block(&["G255"]);
@@ -1155,6 +1164,12 @@ impl<'a> Haas<'a> {
     fn tool_change(&mut self, tool: &Tool, next: Option<u32>, operation: &str) {
         self.cancel_cycle();
         self.coolant_off();
+        // The spindle stops before Z goes home, as the shop's programs write it (M09, M05,
+        // G53 Z0.); M06 would stop it too, but not before the retract.
+        if !self.spindle_off {
+            self.w.block(&["M05"]);
+            self.spindle_off = true;
+        }
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;
@@ -1182,6 +1197,7 @@ impl<'a> Haas<'a> {
             }
             self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
             self.hand_loaded = Some(tool.number);
+            self.spindle_off = false;
             self.stage = None;
             self.tool = Some(tool.number);
             self.lin = [None, None, None];
@@ -1189,6 +1205,7 @@ impl<'a> Haas<'a> {
             return;
         }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
+        self.spindle_off = false;
         if fast {
             // Z is where M06 left it: a later retract states G53 Z0. again.
             self.retracted = false;
@@ -1218,6 +1235,7 @@ impl<'a> Haas<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
+        self.spindle_off = true;
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;

@@ -398,6 +398,8 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
             "X1. Y0.",
             "G80",
             "M09",
+            // The spindle stops before Z goes home, as the shop's programs write it.
+            "M05",
             "G00 G53 Z0.",
             "(TAP)",
             "T3 M06",
@@ -1189,9 +1191,10 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(
         &text,
         &[
-            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
+            // By tool number, as the shop's programs list them.
             "(T1 D=0.5 CR=0. - ZMIN=1.5 - 1/2 FLAT EM)",
             "(T2 D=0.201 CR=0. TIP=135DEG - ZMIN=1.15 - #7 DRILL)",
+            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
         ],
     );
     assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
@@ -1355,7 +1358,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
     let paths = [cut("Face", "em"), cut("Spot", "drill")];
     let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
-    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N60 M05", "N65 G00 G53 Z0.", "(SPOT)", "N70 M01", "N75 T2 M06"]);
     assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
     // An operation that only drills puts the control's own smoothing back first.
     let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
@@ -1604,7 +1607,7 @@ fn optional_stop_comes_before_every_tool_change_but_the_first() {
     assert_eq!(on.matches("M01").count(), 2, "{on}");
     // The operation's name comes before the stop, so the operator reads what is next.
     assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "(ROUGH)", "T1 M06"]);
-    assert_block(&on, &["M09", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
+    assert_block(&on, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
     assert_block(&on, &["(TAP)", "M01", "T3 M06"]);
     // With it off, nothing else changes.
     assert_eq!(on.replace("M01\n", ""), off);
@@ -1802,11 +1805,11 @@ fn a_fast_tool_change_leaves_z_to_m06_but_a_hand_loaded_tool_still_retracts() {
     let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &paths, fast.clone(), None).unwrap_or_default();
     assert_block(&text, &["(OP10 - TOP)", "(ROUGH)", "T1 M06"]);
-    assert_block(&text, &["M09", "(SPOT)", "T2 M06"]);
+    assert_block(&text, &["M09", "M05", "(SPOT)", "T2 M06"]);
     // The end still sends Z home: M06 is not there to do it.
     assert_block(&text, &["M05", "G00 G53 Z0.", "M30"]);
     let slow = run_with(&vf2(), 54, &paths, PostOptions::default(), None).unwrap_or_default();
-    assert_block(&slow, &["M09", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+    assert_block(&slow, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
     // With it off, only those two retracts differ.
     assert_eq!(slow.matches("G00 G53 Z0.").count(), text.matches("G00 G53 Z0.").count() + 2, "{slow}\n---\n{text}");
 }
