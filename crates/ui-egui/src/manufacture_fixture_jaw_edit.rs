@@ -76,7 +76,10 @@ impl Dims {
                     None
                 } else {
                     let w = mm(doc, tr!("ui.cam.fixlib_jaw_width"), &self.jaw_width)?;
-                    (w > 0.0).then_some(w)
+                    if w <= 0.0 {
+                        return Err(format!("{}: {}", tr!("ui.cam.fixlib_jaw_width"), tr!("ui.cam.fixlib_more_than_zero")));
+                    }
+                    Some(w)
                 };
             }
         }
@@ -111,6 +114,9 @@ pub struct JawEdit {
     pub at: [String; 3],
     /// The texts as first shown, to keep saved values exactly when unchanged.
     was: Vec<String>,
+    /// The vise's seat when the version was opened: when the vise's seat is measured again or
+    /// turned, a version whose rows were left alone follows it.
+    base_was: Option<Seat>,
 }
 
 fn grip_index(g: &JawGrip) -> usize {
@@ -166,6 +172,7 @@ impl JawEdit {
             bodies,
             at: at.map(|v| len(doc, v)),
             was: Vec::new(),
+            base_was: def.seat,
         };
         e.was = e.texts();
         e
@@ -245,10 +252,21 @@ impl JawEdit {
         };
         let own = self.own_seat || self.grip != 0;
         let seat_changed = (4..6).any(|i| self.changed(i, &now)) || self.changed(10, &now) || self.set.seat.is_none();
+        let base_moved = def.seat.map(|b| b.frame) != self.base_was.map(|b| b.frame);
         set.seat = if !own {
             None
-        } else if !seat_changed {
+        } else if !seat_changed && !base_moved {
             self.set.seat
+        } else if let (false, Some(saved), Some(was), Some(base)) = (seat_changed, self.set.seat, self.base_was, def.seat) {
+            // The rows were left alone but the vise's seat moved: the same height above the new
+            // floor, with the saved values exactly.
+            let d = [
+                saved.frame.origin[0] - was.frame.origin[0],
+                saved.frame.origin[1] - was.frame.origin[1],
+                saved.frame.origin[2] - was.frame.origin[2],
+            ];
+            let raise = d[0] * was.frame.z_axis[0] + d[1] * was.frame.z_axis[1] + d[2] * was.frame.z_axis[2];
+            Some(raised(&base, raise, saved.jaw_height))
         } else {
             let Some(base) = def.seat else { return Err(tr!("ui.cam.fixlib_need_vise_seat").to_string()) };
             let raise = mm(doc, tr!("ui.cam.fixlib_version_raise"), &self.raise)?;

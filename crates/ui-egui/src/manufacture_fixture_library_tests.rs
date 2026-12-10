@@ -202,6 +202,10 @@ fn rows_left_as_they_are_keep_the_saved_values_exactly() {
     let seat = made.seat.unwrap();
     assert!((seat.jaw_height - 38.1).abs() < 1e-9 && seat.jaw_width.is_none(), "{seat:?}");
     assert_eq!(made.slide.map(|s| s.centering), Some(true));
+    e.dims.jaw_width = "0 in".into();
+    let why = e.clone().fixture(&h.app).unwrap_err();
+    assert!(why.contains(tr!("ui.cam.fixlib_jaw_width")) && why.contains(tr!("ui.cam.fixlib_more_than_zero")), "{why}");
+    e.dims.jaw_width = String::new();
     e.dims.jaw_height = "-2 mm".into();
     assert!(e.fixture(&h.app).unwrap_err().contains(tr!("ui.cam.fixlib_more_than_zero")));
 }
@@ -247,6 +251,16 @@ fn a_jaw_version_from_its_own_file_is_named_told_its_grip_and_its_floor() {
     let again = Edit::of(&h.app, &made, Some("hash".into()), Some(true), false, &bodies);
     assert_eq!(again.jaws[0].grip, 2);
     assert_eq!(again.fixture(&h.app).unwrap().jaw_sets, made.jaw_sets);
+
+    // The vise turned (fixed jaw on the other side) or measured again: a version left alone
+    // follows it, the same height above the vise's floor.
+    let mut turned_vise = again.clone();
+    turned_vise.back = !turned_vise.back;
+    turned_vise.def.seat = turned_vise.def.seat.map(turned);
+    turned_vise.def.seat.as_mut().unwrap().frame.origin[2] = 60.0;
+    let followed = turned_vise.fixture(&h.app).unwrap().jaw_sets[0].seat.unwrap();
+    assert_eq!(followed.frame.x_axis, [-1.0, 0.0, 0.0]);
+    assert!((followed.frame.origin[2] - (60.0 + 6.35)).abs() < 1e-9 && (followed.jaw_height - 2.032).abs() < 1e-9, "{followed:?}");
 
     // Where the file sits; a nameless version is refused; Plain drops the seat it doesn't ask for.
     let mut e = again;
