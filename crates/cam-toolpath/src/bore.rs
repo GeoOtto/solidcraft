@@ -227,7 +227,9 @@ pub fn bore(
                     },
                 });
             }
-            open = Some(*edge);
+            // What is open only grows (inside) or shrinks (outside), whatever order the rings
+            // come in (Bench Ben on #468: exact, never over-warning).
+            open = Some(open.map_or(*edge, |o| if spec.internal { o.max(*edge) } else { o.min(*edge) }));
         }
         let mut edges = edges;
         if spec.spring_pass
