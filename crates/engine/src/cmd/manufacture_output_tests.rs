@@ -650,11 +650,11 @@ fn a_part_check_that_cannot_run_is_said_and_the_program_is_written() {
     let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     assert_eq!(posted["held"], json!(false), "{posted}");
     assert!(posted["part_hits"].as_array().unwrap().is_empty(), "{posted}");
-    assert!(posted["alerts"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{posted}");
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not fully checked: ")), "{posted}");
     assert!(path.is_file(), "written all the same");
     // Simulate lists the same, in its own `unchecked`.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("is not fully checked: ")), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

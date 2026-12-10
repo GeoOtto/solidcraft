@@ -187,7 +187,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let mut seen = std::collections::BTreeSet::new();
     for (op, why) in check.unchecked {
         if seen.insert((op.clone(), why.clone())) {
-            unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+            unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }
     }
     if check.cancelled {

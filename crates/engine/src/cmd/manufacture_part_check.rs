@@ -241,7 +241,9 @@ fn check_inner(
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
     if !su.workholding.is_empty() {
-        notes.push("the setup's library fixtures are not checked yet".to_string());
+        // Said as what WAS checked, so it never reads as the part going unchecked (Sully on
+        // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
+        notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
     }
     // A template's fixture the library did not have: the setup was made without it, so nothing
     // stands where it would be. Said on every operation until the finding is cleared.
