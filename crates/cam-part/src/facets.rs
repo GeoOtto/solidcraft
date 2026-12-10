@@ -398,6 +398,102 @@ impl Facets {
         .unwrap_or_default();
         if (p - q).dot(normal) < 0.0 { -best } else { best }
     }
+
+    /// Whether no triangle comes within `radius` of the line through `base` along unit `axis`
+    /// between heights `h0` and `h1` along it (the triangle cut to that slab, seen down the axis,
+    /// stays further than `radius` from it).
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> bool {
+        let (e1, e2) = across(axis);
+        // The cylinder's box: its two end discs, each `radius` × √(1 − axisᵢ²) wide along axis i.
+        let (p0, p1) = (base + axis * h0, base + axis * h1);
+        let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
+        let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
+        let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
+        let overlaps = |a: Vec3, b: Vec3| a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y && a.z <= hi.z && b.z >= lo.z;
+        let mut stack: Vec<u32> = vec![0];
+        while let Some(at) = stack.pop() {
+            let Some(node) = self.tree.get(at as usize) else { continue };
+            if !overlaps(node.lo, node.hi) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.first);
+                stack.push(node.first + 1);
+                continue;
+            }
+            let first = node.first as usize;
+            for &t in self.order.get(first..first + node.count as usize).unwrap_or(&[]) {
+                let c = self.corners(t as usize);
+                let local = c.map(|q| {
+                    let d = q - base;
+                    [d.dot(axis), d.dot(e1), d.dot(e2)]
+                });
+                if slab_reach(&local, h0, h1) <= radius {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Two unit vectors square to unit `axis` and to each other.
+fn across(axis: Vec3) -> (Vec3, Vec3) {
+    // The world axis least along `axis`, made square to it.
+    let pick = if axis.x.abs() <= axis.y.abs() && axis.x.abs() <= axis.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if axis.y.abs() <= axis.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let e1 = (pick - axis * pick.dot(axis)).normalized().unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+    (e1, axis.cross(e1))
+}
+
+/// The least distance from the axis of the part of a triangle between heights `h0` and `h1`,
+/// its corners given as (height, across, across); infinite when none of it is between them.
+fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
+    // Cut the triangle by h ≥ h0, then by h ≤ h1 (Sutherland–Hodgman): at most five corners.
+    let cut = |poly: &[[f64; 3]], keep: &dyn Fn(f64) -> f64| -> Vec<[f64; 3]> {
+        let mut out = Vec::with_capacity(poly.len() + 2);
+        for (i, &a) in poly.iter().enumerate() {
+            let b = poly.get((i + 1) % poly.len()).copied().unwrap_or(a);
+            let (ka, kb) = (keep(a[0]), keep(b[0]));
+            if ka >= 0.0 {
+                out.push(a);
+            }
+            if (ka >= 0.0) != (kb >= 0.0) {
+                let s = ka / (ka - kb);
+                out.push([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]);
+            }
+        }
+        out
+    };
+    let poly = cut(corners, &|h| h - h0);
+    let poly = cut(&poly, &|h| h1 - h);
+    if poly.is_empty() {
+        return f64::INFINITY;
+    }
+    // Seen down the axis: a convex polygon; 0 when it holds the axis, else its nearest edge.
+    let pts: Vec<(f64, f64)> = poly.iter().map(|q| (q[1], q[2])).collect();
+    let n = pts.len();
+    let edge = |i: usize| (pts.get(i).copied().unwrap_or((0.0, 0.0)), pts.get((i + 1) % n).copied().unwrap_or((0.0, 0.0)));
+    let (mut pos, mut neg) = (false, false);
+    let mut best = f64::INFINITY;
+    for i in 0..n {
+        let ((ax, ay), (bx, by)) = edge(i);
+        let cross = ax * by - ay * bx;
+        pos |= cross > 0.0;
+        neg |= cross < 0.0;
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let s = if len2 > 0.0 { (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min((ax + dx * s).hypot(ay + dy * s));
+    }
+    // Every edge turning the same way about the axis (none against): the axis is inside. A
+    // polygon seen edge-on has no inside, and its edges give the distance.
+    if pos != neg { 0.0 } else { best }
 }
 
 /// The chord the mesher actually keeps to when asked for `chord` on a body of size `size` (as
@@ -495,6 +591,23 @@ impl Obstacle for FacetSolid {
         self.exact.bounds()
     }
 
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        let axis = axis.normalized()?;
+        if !(base.is_finite() && h0.is_finite() && h1.is_finite() && radius.is_finite() && h0 <= h1 && radius >= 0.0) {
+            return None;
+        }
+        // The true surface is within `slack` of the mesh: no triangle within `slack` of the
+        // cylinder (the cylinder grown by it, wider and longer, is missed) means no surface in it.
+        for b in &self.bodies {
+            if !b.misses_cylinder(base, axis, h0 - b.slack, h1 + b.slack, radius + b.slack) {
+                return Some(Ok(false));
+            }
+        }
+        // So each body holds all of it or none: one point on its axis says which (it is more
+        // than `slack` from every mesh, so its value is the mesh's, exact in sign).
+        Some(self.signed_distance(base + axis * ((h0 + h1) / 2.0)).map(|d| d > 0.0))
+    }
+
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         if !(min.is_finite() && max.is_finite()) {
             return None;
@@ -553,6 +666,49 @@ mod facet_tests {
             let got = f.signed(p);
             assert!((got - want).abs() < 1e-9, "{p:?}: {got} not {want}");
         }
+    }
+
+    #[test]
+    fn a_cylinder_clear_of_a_box_of_facets_misses_it_and_one_reaching_it_does_not() {
+        let (pts, tris) = cube(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
+        let f = Facets::closed(&pts, &tris, 0.0).unwrap();
+        let (up, along_y) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0));
+        let tilted = Vec3::new(1.0, 0.0, -1.0).normalized().unwrap();
+        let cases = [
+            // Beside a wall, standing on nothing: clear just short of it.
+            (Vec3::new(15.0, 5.0, 0.0), up, 0.0, 10.0, 4.9, true),
+            (Vec3::new(15.0, 5.0, 0.0), up, 0.0, 10.0, 5.1, false),
+            // Over the top: clear above it, not when it reaches down into it.
+            (Vec3::new(5.0, 5.0, 10.0), up, 0.1, 5.0, 3.0, true),
+            (Vec3::new(5.0, 5.0, 10.0), up, -0.1, 5.0, 3.0, false),
+            // Lying along Y beside the wall, and over a corner from the side.
+            (Vec3::new(15.0, 0.0, 5.0), along_y, -5.0, 15.0, 4.9, true),
+            (Vec3::new(15.0, 0.0, 5.0), along_y, -5.0, 15.0, 5.1, false),
+            // Tilted 45° across the top edge at x = 10, z = 10, 2 out from it.
+            (Vec3::new(10.0 + 2f64.sqrt(), 5.0, 10.0 + 2f64.sqrt()), tilted, -3.0, 3.0, 1.9, true),
+            (Vec3::new(10.0 + 2f64.sqrt(), 5.0, 10.0 + 2f64.sqrt()), tilted, -3.0, 3.0, 2.1, false),
+            // Wholly inside: no facet comes near (whether it is in or out is the solid's to say).
+            (Vec3::new(5.0, 5.0, 2.0), up, 0.0, 5.0, 2.0, true),
+        ];
+        for (base, axis, h0, h1, r, want) in cases {
+            assert_eq!(f.misses_cylinder(base, axis, h0, h1, r), want, "{base:?} {axis:?} {h0}..{h1} r {r}");
+        }
+    }
+
+    #[test]
+    fn a_triangle_cut_to_a_slab_reaches_the_axis_where_it_comes_nearest() {
+        // Corners as (height, across, across).
+        // Its near edge runs out from 1 at h = 0 to 5 at h = 10.
+        let t = [[0.0, 1.0, 0.0], [10.0, 5.0, 0.0], [0.0, 5.0, 0.0]];
+        assert!((slab_reach(&t, 0.0, 10.0) - 1.0).abs() < 1e-12);
+        assert!((slab_reach(&t, 2.0, 4.0) - 1.8).abs() < 1e-12);
+        assert!((slab_reach(&t, 8.0, 12.0) - 4.2).abs() < 1e-12);
+        assert_eq!(slab_reach(&t, 11.0, 12.0), f64::INFINITY);
+        // Round the axis it is 0; seen edge-on, its nearest edge.
+        let round = [[1.0, -1.0, -1.0], [1.0, 2.0, -1.0], [1.0, -1.0, 2.0]];
+        assert_eq!(slab_reach(&round, 0.0, 2.0), 0.0);
+        let edge_on = [[0.0, 2.0, 0.0], [5.0, 2.0, 0.0], [0.0, 4.0, 0.0]];
+        assert!((slab_reach(&edge_on, 1.0, 2.0) - 2.0).abs() < 1e-12);
     }
 
     #[test]
