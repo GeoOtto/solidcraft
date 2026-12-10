@@ -412,6 +412,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: Default::default(),
+        home_centre: None,
         proshop_resources: vec![],
         tool_library: None,
     }

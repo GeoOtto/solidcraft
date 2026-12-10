@@ -70,6 +70,8 @@ pub struct ManufactureWindow {
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
     /// "moving an operation up in the setup should just be dragging").
     pub drag: Option<Vec<String>>,
+    /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
+    pub folded: Vec<String>,
 }
 
 impl ManufactureWindow {
@@ -106,6 +108,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        folded: Vec::new(),
     });
 }
 
@@ -767,7 +770,20 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, indent);
+        // The arrow before a setup folds its operations away and back.
+        let open = !w.folded.contains(&id);
+        let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
+        let label = tr!("ui.cam.fold_setup");
+        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, label)).inner;
+        solidcraft_ui_registry::publish_handle(&format!("cam:fold:{id}"), arrow.rect.center());
+        if arrow.clicked() {
+            if open {
+                w.folded.push(id.clone());
+            } else {
+                w.folded.retain(|f| *f != id);
+            }
+        }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
             w.also.clear();
@@ -784,12 +800,17 @@ fn program_view(
             Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
             None => (si, 0),
         };
+        if !open {
+            // A folded setup takes a drop at its end.
+            drops.push((row.rect, above, (si, op_count(s))));
+            continue;
+        }
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
+            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0);
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
@@ -816,7 +837,7 @@ fn program_view(
             // A toolpath's findings show as a badge under its operation.
             if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
+                    ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }
