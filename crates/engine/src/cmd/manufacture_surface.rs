@@ -670,7 +670,15 @@ impl StockTops<'_> {
     /// when it can't be told.
     fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
-            StockTops::Left(s) => s.top_near(x, y, r).ok(),
+            // The conservative copy shows a wall the finishing tool touches (the part's own, or
+            // one cut to it) up to its wall skin closer than it is: read inside that, or every
+            // pass that starts on a wall feeds down from the wall's top.
+            // The conservative copy shows a wall the finishing tool touches (the part's own, or
+            // one roughed to it) closer than it is: by its wall skin, and by what the roughing's
+            // fitted outline leaves (up to ~3 roughing tolerances). Read inside both, or every
+            // pass that starts on a wall feeds down from the wall's top (Bill, 2026-12-10: 102936
+            // Steep and shallow, all 1,524 plunges fed from the stock's top, 25 min).
+            StockTops::Left(s) => s.top_near(x, y, (r - s.wall_skin() - WALL_LEFT).max(0.0)).ok(),
             StockTops::Raw(top) => Some(Some(*top)),
             StockTops::Unknown => None,
             #[cfg(test)]
@@ -678,6 +686,12 @@ impl StockTops<'_> {
         }
     }
 }
+
+/// How much (mm) a roughed wall may stand proud of the part, past the conservative skin, and
+/// still not count as stock for a finishing tool touching it: 3 × the 0.1 mm roughing
+/// tolerance (the fitted outline's most), and a hundredth for rounding. Thicker leftovers, and
+/// any stock to leave, are read.
+pub(crate) const WALL_LEFT: f64 = 0.31;
 
 /// The most points a sideways rapid is read at for stock under it.
 const MAX_RAPID_SAMPLES: usize = 2000;
