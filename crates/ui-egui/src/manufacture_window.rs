@@ -28,6 +28,12 @@ pub struct SetupForm {
     pub name: String,
     pub op_number: String,
     pub offset: String,
+    /// Where the work offset sits on the machine, "X Y Z" in the shop's unit; blank when not
+    /// known (the travel check then gives the window it must sit in).
+    pub offset_place: String,
+    /// `offset_place` as the form opened, so an unchanged row sends nothing (the shown text is
+    /// rounded, the saved value is not).
+    pub offset_place_was: String,
     /// The part bodies, which way the part sits, and where zero is.
     pub place: crate::manufacture_setup::Placement,
     pub stock: crate::manufacture_stock::StockFields,
@@ -70,6 +76,8 @@ pub struct ManufactureWindow {
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
     /// "moving an operation up in the setup should just be dragging").
     pub drag: Option<Vec<String>>,
+    /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
+    pub folded: Vec<String>,
 }
 
 impl ManufactureWindow {
@@ -106,6 +114,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        folded: Vec::new(),
     });
 }
 
@@ -346,6 +355,8 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
+        offset_place: String::new(),
+        offset_place_was: String::new(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         preview: None,
         place,
@@ -382,6 +393,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
+        offset_place: offset_place_text(&app.session.doc, &s["offset_place"]),
+        offset_place_was: offset_place_text(&app.session.doc, &s["offset_place"]),
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
@@ -431,7 +444,40 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
         p.insert("fixture_bodies".into(), bodies);
     }
     f.material.params(&mut p);
+    if f.offset_place.trim() != f.offset_place_was.trim() {
+        p.insert("offset_place".into(), json!({ "at": offset_place_at(doc, &f.offset_place)? }));
+    }
     Ok(Value::Object(p))
+}
+
+/// A setup's `offset_place` as the form shows it: "X, Y, Z" in the design's unit (the unit
+/// left off), blank when not known.
+pub(crate) fn offset_place_text(doc: &solidcraft_engine::doc::Document, place: &Value) -> String {
+    let Some(at) = place["at"].as_array().filter(|a| a.len() == 3) else { return String::new() };
+    let number = |v: &Value| {
+        let shown = length_input::shown(doc, v.as_f64().unwrap_or(0.0));
+        shown.split_once(' ').map(|(n, _)| n.to_string()).unwrap_or(shown)
+    };
+    at.iter().map(number).collect::<Vec<_>>().join(", ")
+}
+
+/// The machine X Y Z (mm) typed in the offset place row, `null` when it is blank: three lengths
+/// split by commas (or by spaces when there is no comma), each in the design's unit unless it
+/// names its own.
+pub(crate) fn offset_place_at(doc: &solidcraft_engine::doc::Document, text: &str) -> Result<Value, String> {
+    let split: Vec<&str> = if text.contains([',', ';']) { text.split([',', ';']).collect() } else { text.split_whitespace().collect() };
+    let parts: Vec<&str> = split.into_iter().map(str::trim).filter(|t| !t.is_empty()).collect();
+    if parts.is_empty() {
+        return Ok(Value::Null);
+    }
+    if parts.len() != 3 {
+        return Err(tr!("ui.cam.offset_place_bad").to_string());
+    }
+    let mut at = Vec::with_capacity(3);
+    for t in parts {
+        at.push(length_input::eval(doc, t, solidcraft_engine::doc::expr::Kind::Length).map_err(|_| tr!("ui.cam.offset_place_bad").to_string())?);
+    }
+    Ok(json!(at))
 }
 
 /// Once per frame: open the tree when the MANUFACTURE tab is entered, and drop a pick the program
@@ -465,6 +511,21 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         w.pick = None;
     }
     app.manufacture = Some(w);
+}
+
+/// The setup Simulate, Post and the part checks act on: the picked setup, or the setup of the
+/// picked operation; with one setup and nothing picked, that one; else none. `setups` is the
+/// program's `setups` list.
+pub(crate) fn target_setup(w: &ManufactureWindow, setups: &[Value]) -> Option<String> {
+    match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(op)) => setups
+            .iter()
+            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
+            .map(|s| text(&s["id"]).to_string()),
+        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
+        None => None,
+    }
 }
 
 /// The ribbon tab the workspace's commands are on.
@@ -786,7 +847,20 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, 0.0);
+        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, indent);
+        // The arrow before a setup folds its operations away and back.
+        let open = !w.folded.contains(&id);
+        let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
+        let label = tr!("ui.cam.fold_setup");
+        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, label)).inner;
+        solidcraft_ui_registry::publish_handle(&format!("cam:fold:{id}"), arrow.rect.center());
+        if arrow.clicked() {
+            if open {
+                w.folded.push(id.clone());
+            } else {
+                w.folded.retain(|f| *f != id);
+            }
+        }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
             w.also.clear();
@@ -803,12 +877,17 @@ fn program_view(
             Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
             None => (si, 0),
         };
+        if !open {
+            // A folded setup takes a drop at its end.
+            drops.push((row.rect, above, (si, op_count(s))));
+            continue;
+        }
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent);
+            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0);
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
@@ -835,7 +914,7 @@ fn program_view(
             // A toolpath's findings show as a badge under its operation.
             if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
+                    ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }
@@ -867,17 +946,7 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
-    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
-    // setup and nothing picked, on that one.
-    let target = match &w.pick {
-        Some(Pick::Setup(id)) => Some(id.clone()),
-        Some(Pick::Operation(op)) => setups
-            .iter()
-            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
-            .map(|s| text(&s["id"]).to_string()),
-        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
-        None => None,
-    };
+    let target = target_setup(w, &setups);
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);
     }
@@ -1129,6 +1198,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
+    ui_kit::text_row(ui, tr!("ui.cam.offset_place"), &mut f.offset_place, tr!("ui.cam.offset_place_hint"));
     if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()

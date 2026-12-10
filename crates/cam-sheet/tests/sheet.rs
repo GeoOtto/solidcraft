@@ -328,6 +328,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         fixture_bodies: Vec::new(),
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -355,6 +356,7 @@ fn machine() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
     }

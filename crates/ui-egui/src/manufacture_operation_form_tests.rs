@@ -734,12 +734,14 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((again.orientation, again.work_plane), (1, form.work_plane));
 
-    // The bottom faces down: with no machine to tilt that far, refused and the plane kept.
+    // The bottom faces down: with no machine to tilt that far, the plane is still taken (the
+    // programmer decides, George 2026-12-08), with why in red.
     app.session.selection = vec![bottom];
-    let kept = form.work_plane;
     pick_plane(&mut app, &mut form, PlaneChange::Face);
-    assert!(form.plane_note.as_deref().is_some_and(|n| n.contains("points down")), "{:?}", form.plane_note);
-    assert_eq!(form.work_plane, kept);
+    assert!(form.plane_out_of_reach, "{:?}", form.plane_info);
+    assert!(form.plane_info.as_deref().is_some_and(|n| n.contains("points down")), "{:?}", form.plane_info);
+    assert!(form.work_plane.is_some_and(|p| p.2[2] < -0.99), "{:?}", form.work_plane);
+    assert!(form.plane_note.is_none());
 
     // Back to the setup's WCS: the plane and the picks made for it go.
     form.take_plane(&app.session.doc, 0, None);

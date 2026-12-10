@@ -37,8 +37,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::bound::{SurfaceBound, box_gap};
+pub use crate::facets::FacetSolid;
 
 mod bound;
+mod facets;
 #[cfg(test)]
 mod tests;
 
