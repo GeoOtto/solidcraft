@@ -671,6 +671,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        proshop: None,
         datums: vec![],
     };
     let config = FixtureConfig {
@@ -681,6 +682,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        gripper: false,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
