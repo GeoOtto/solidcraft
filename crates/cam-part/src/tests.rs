@@ -421,6 +421,115 @@ fn a_flat_on_the_floor_beside_a_wall_is_cleared_whole_and_one_into_either_still_
     }
 }
 
+/// [`plate_with_a_boss`] as an imported STEP stating 0.01 mm gives it: every body, edge and
+/// vertex said to be good to 0.01 only, the geometry as exact as before.
+fn imported_plate_with_a_boss() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let boss = cylinder(Vec3::new(57.0, 56.0, 18.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 12.0).unwrap();
+    let part = PartSolid::new(vec![through_step(&plate, "0.01"), through_step(&boss, "0.01")]).unwrap();
+    assert!(part.members.iter().all(|m| (m.tolerance - 0.01).abs() < 1e-12));
+    part
+}
+
+#[test]
+fn a_flat_beside_a_wall_of_an_imported_part_is_cleared_whole_too() {
+    // George's 102936 (a STEP stating 0.01 mm): the facets' slack (twice the chord and the
+    // body's tolerance) is then above anything the tool may be shrunk by at a 0.01 check, so
+    // the facets alone clear no pose standing on a wall (197 s, 6.26 M cells for 37 moves; this
+    // lap 2.6 M). The faces' own surfaces clear it, the edges measured as near them as they are.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let facets = crate::FacetSolid::from_part(imported_plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = flat(6.35);
+    for z in [18.0, 22.0] {
+        let r = check_part(&round_the_boss(z, 0.0, 90.0), &tool, Some(&facets), None, &opts).unwrap();
+        assert!(r.events.is_empty(), "{:?}", r.events);
+        // The few poses passing the boss's seam (an edge of one face, kept at the file's 0.01)
+        // are still searched.
+        assert!(r.cells_searched < 8_000, "{z}: {} cells", r.cells_searched);
+    }
+    // 0.1 into the floor, or into the wall, the same gouges as the exact part finds.
+    let exact = imported_plate_with_a_boss();
+    for (z, into) in [(17.9, 0.0), (18.0, 0.1)] {
+        let t = round_the_boss(z, into, 6.0);
+        let on = check_part(&t, &tool, Some(&facets), None, &opts).unwrap();
+        let want = check_part(&t, &tool, Some(&exact), None, &opts).unwrap();
+        let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+        assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{z} {into}: {:?} vs {:?}", on.events, want.events);
+    }
+}
+
+#[test]
+fn a_cylinder_is_cleared_by_the_faces_own_surfaces_only_clear_of_their_edges() {
+    use solidcraft_cam_sim::Obstacle;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let (chord, gate) = (0.00125, 0.01);
+    let imported = crate::FacetSolid::from_part(imported_plate_with_a_boss(), chord, gate).unwrap();
+    // Faces that really meet only to within 0.01 at their edges (the same solid, said so).
+    let loose = crate::FacetSolid::from_part(plate_with_a_boss().with_body_tolerance(0.01), chord, gate).unwrap();
+    let says = |part: &crate::FacetSolid, base: Vec3, h0: f64, h1: f64, r: f64| part.misses_cylinder(base, up, h0, h1, r).unwrap().unwrap();
+    // On the floor beside the boss, 0.004 up and 0.009 off the wall, reaching above the boss's
+    // top (whose plane goes through it, its face not): the imported part's own surfaces clear
+    // it; where the faces meet loosely the boss's edges are too near.
+    let beside = Vec3::new(57.0 + 20.0 + 3.175, 56.0, 18.0);
+    assert!(says(&imported, beside, 0.004, 20.0, 3.175 - 0.009));
+    assert!(!says(&loose, beside, 0.004, 20.0, 3.175 - 0.009));
+    // Vera's: a tool 0.005 over the plate's top edge at x = 0 touches neither the top nor the
+    // side, and may be 0.005 into the gap between them where they meet to within 0.01.
+    let over = Vec3::new(1.0, 56.0, 18.0);
+    assert!(says(&imported, over, 0.005, 10.0, 3.0));
+    assert!(!says(&loose, over, 0.005, 10.0, 3.0));
+    // Through the boss's top from inside it, into its wall, or wholly inside the plate: never.
+    for part in [&imported, &loose] {
+        assert!(!says(part, Vec3::new(57.0 + 10.0, 56.0, 18.0), 6.0, 20.0, 3.0));
+        assert!(!says(part, Vec3::new(57.0 + 20.0 + 3.0, 56.0, 18.0), 1.0, 20.0, 3.175));
+        assert!(!says(part, Vec3::new(30.0, 30.0, 0.0), 5.0, 10.0, 3.0));
+        // Well clear of everything: said by both.
+        assert!(says(part, Vec3::new(20.0, 20.0, 18.0), 1.0, 20.0, 3.0));
+    }
+}
+
+/// A 114 x 113 x 18 box whose edge between its top and its y = 0 side stands `by` off both
+/// (its line moved out and up), as two faces that meet only to within that.
+fn box_with_an_edge_off(by: f64) -> solidcraft_kernel::Body {
+    use solidcraft_kernel::api::record::brep::Curve;
+    let plain = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let mut record = plain.record().clone();
+    let mut moved = 0;
+    for e in &mut record.edges {
+        if let Curve::Line { start, end } = &mut e.curve
+            && [start[1], end[1]] == [0.0, 0.0]
+            && [start[2], end[2]] == [18.0, 18.0]
+        {
+            for p in [start, end] {
+                p[1] -= by;
+                p[2] += by;
+            }
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 1);
+    solidcraft_kernel::Body::from_record(record).unwrap()
+}
+
+#[test]
+fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
+    // A tool over the edge, its flat end `gap` above the edge's line: it touches neither the
+    // top nor the side, and is cleared only further from the line than the faces' boundaries
+    // may be (how far the line is off them, and the walk's chord twice).
+    let over = |by: f64, h0: f64| {
+        let part = PartSolid::new(vec![box_with_an_edge_off(by)]).unwrap();
+        let c = crate::whole::Cylinder::new(Vec3::new(50.0, 1.0, 18.0), Vec3::new(0.0, 0.0, 1.0), h0, 10.0, 3.0);
+        part.member_misses_cylinder(0, &c).is_some()
+    };
+    // Faces that meet exactly: to the walk alone.
+    assert!(over(0.0, 0.0025) && !over(0.0, 0.0015));
+    // A real gap of 0.004 is held to 0.004 and the walk, not to 0 and not to more.
+    assert!(!over(0.004, 0.004 + 0.005) && over(0.004, 0.004 + 0.007));
+    // Vera's: two planes 0.01 apart at the edge, the tool 0.005 into the gap, or just above it.
+    assert!(!over(0.01, 0.005) && !over(0.01, 0.01 + 0.011) && over(0.01, 0.01 + 0.013));
+}
+
 #[test]
 fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() {
     // Steep and Shallow, Parallel: a ball on a slope touches the part below its centre, so the
@@ -623,4 +732,16 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
             assert!((mesh - exact).abs() <= s / 2.0, "{p:?}: mesh {mesh}, exact {exact}, slack {s}");
         }
     }
+}
+
+/// `body` written to STEP and read back as a file stating `uncertainty` mm would give it.
+fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str) -> solidcraft_kernel::Body {
+    let text = solidcraft_kernel::step_export(&[body], "test").unwrap();
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let i = text.find(key).unwrap() + key.len();
+    let j = i + text[i..].find(')').unwrap();
+    let loose = format!("{}{uncertainty}{}", &text[..i], &text[j..]);
+    let mut read = solidcraft_kernel::step_import(&loose).unwrap();
+    assert_eq!(read.bodies.len(), 1);
+    read.bodies.remove(0).body
 }
