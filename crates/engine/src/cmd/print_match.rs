@@ -75,7 +75,7 @@ const ACROSS: f64 = 1e-6;
 const SAME_MM: f64 = 1e-6;
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 
 /// A size of the model.
 #[derive(Clone)]
@@ -99,7 +99,7 @@ fn cosine(a: [f64; 3], b: [f64; 3]) -> f64 {
     affine::distance_along([0.0; 3], b, a)
 }
 
-fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "print.match";
     let params: PrintMatchParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.callouts.len() > MAX_CALLOUTS {
@@ -530,7 +530,7 @@ fn major_mm(thread: &str) -> Option<f64> {
 }
 
 /// The unit one callout is in: the print's, unless its own words name the other ("Ø5.0 MM").
-fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
+pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
     let words: Vec<String> = c
         .lines
         .iter()

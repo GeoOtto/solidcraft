@@ -58,9 +58,11 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     // A round corner's chord stands inside the exact growth by d (1 - cos(sweep / 2)).
     let on = 2e-7 * d + 1e-9;
     let mut curves: Vec<Seg2> = Vec::with_capacity(2 * sides.len());
+    let mut tangent: Vec<[usize; 2]> = Vec::with_capacity(2 * sides.len());
     for lp in &loops {
-        curves_of(lp, d, &mut curves)?;
+        curves_of(lp, d, &mut curves, &mut tangent)?;
     }
+    tangent.resize(curves.len(), [usize::MAX; 2]);
     let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
     let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
 
@@ -73,6 +75,11 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
         let mut cuts = vec![0.0, 1.0];
         for (j, other) in curves.iter().enumerate() {
             let (a, b) = (&boxes[k], &boxes[j]);
+            // A round corner and the moved side it joins only touch, at the joint: no cut there
+            // (the crossing a touch is found as lies a hair along one of them).
+            if tangent.get(k).is_some_and(|t| t.contains(&j)) {
+                continue;
+            }
             if j == k || a.min.x > b.max.x + JOINT || b.min.x > a.max.x + JOINT || a.min.y > b.max.y + JOINT || b.min.y > a.max.y + JOINT {
                 continue;
             }
@@ -114,17 +121,42 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
             }
         }
     }
-    regions_of(join(kept)?)
+    let grown = regions_of(join(kept)?)?;
+    // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
+    // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
+    let held: Vec<(&Loop2, _)> = grown.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
+    let holds = |p: Vec2| {
+        let around: i64 = held
+            .iter()
+            .filter(|(_, b)| b.is_some_and(|(lo, hi): (Vec2, Vec2)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y))
+            .map(|(l, _)| crate::grow::winding(l, p))
+            .sum();
+        around != 0
+    };
+    sides.iter().all(|s| holds(s.mid())).then_some(grown)
+}
+
+/// The box round a loop's sides.
+fn bounds_of(lp: &Loop2) -> Option<(Vec2, Vec2)> {
+    lp.segs
+        .iter()
+        .map(|s| s.bounds())
+        .map(|b| (b.min, b.max))
+        .reduce(|(lo, hi), (a, b)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y))))
 }
 
 /// The curves the grown boundary of `lp` is made of: each side moved `d` to its right, and a
 /// round corner at each joint that turns left. `None` for a joint that doubles back.
-fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>) -> Option<()> {
+fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 2]>) -> Option<()> {
     let n = lp.segs.len();
+    // Where each side's moved curve and each joint's round corner are in `out`, if made.
+    let mut moved_at = vec![usize::MAX; n];
+    let mut corner_at = vec![usize::MAX; n];
     for (i, s) in lp.segs.iter().enumerate() {
         match *s {
             Seg2::Line { a, b } => {
                 let right = -(b - a).normalized()?.perp() * d;
+                moved_at[i] = out.len();
                 out.push(Seg2::Line { a: a + right, b: b + right });
             }
             Seg2::Arc { center, radius, start, sweep } => {
@@ -132,6 +164,7 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>) -> Option<()> {
                 // An arc turning right with a radius under the distance closes up: nothing of it
                 // is left on the boundary.
                 if moved > JOINT {
+                    moved_at[i] = out.len();
                     out.push(Seg2::Arc { center, radius: moved, start, sweep });
                 }
                 if sweep.abs() >= std::f64::consts::TAU - 1e-12 && n == 1 {
@@ -157,7 +190,32 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>) -> Option<()> {
                 out.push(Seg2::Line { a, b });
             }
         } else {
+            corner_at[i] = out.len();
             out.push(Seg2::Arc { center: corner, radius: d, start: from, sweep: turn });
+        }
+    }
+    // A round corner leaves the moved side before it, and meets the one after it, going the same
+    // way: the two touch there and nowhere else (a line or circle touching a circle has one
+    // point in common with it).
+    tangent.resize(out.len(), [usize::MAX; 2]);
+    for i in 0..n {
+        let c = corner_at[i];
+        if c == usize::MAX {
+            continue;
+        }
+        for (slot, side) in [moved_at[i], moved_at[(i + 1) % n]].into_iter().enumerate() {
+            if side != usize::MAX
+                && let (Some(a), Some(b)) = (tangent.get_mut(c), Some(side))
+            {
+                a[slot] = b;
+            }
+        }
+        for side in [moved_at[i], moved_at[(i + 1) % n]] {
+            if let Some(t) = tangent.get_mut(side)
+                && let Some(free) = t.iter_mut().find(|v| **v == usize::MAX)
+            {
+                *free = c;
+            }
         }
     }
     Some(())
@@ -262,6 +320,45 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    /// How many of `n` points spread over the growth's box `got` places wrongly: in it when
+    /// further than `d` from `regions`, or out of it when nearer (points within a millionth of
+    /// the boundary are not counted).
+    fn sampled_wrong(regions: &[Region2], got: &[Region2], d: f64, n: usize) -> usize {
+        let sides: Vec<&Seg2> = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).collect();
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for b in sides.iter().map(|s| s.bounds()) {
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut wrong = 0;
+        for k in 0..n {
+            // Half the points anywhere in the box, half within two distances of a side.
+            let p = if k % 2 == 0 {
+                Vec2::new(lo.x - 2.0 * d + (hi.x - lo.x + 4.0 * d) * rnd(), lo.y - 2.0 * d + (hi.y - lo.y + 4.0 * d) * rnd())
+            } else {
+                let s = sides[(rnd() * sides.len() as f64) as usize % sides.len()];
+                s.mid() + Vec2::from_angle(std::f64::consts::TAU * rnd()) * (2.0 * d * rnd())
+            };
+            let near = sides.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+            let inside: i64 = regions.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, p)).sum();
+            if inside == 0 && (near - d).abs() < 1e-6 {
+                continue;
+            }
+            let have: i64 = got.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, p)).sum();
+            if (have != 0) != (inside != 0 || near < d) {
+                wrong += 1;
+            }
+        }
+        wrong
     }
 
     /// The same region as the booleans' offset: neither holds area the other lacks.
@@ -382,6 +479,7 @@ mod tests {
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
         let mut grown_ones = 0;
+        let mut against_booleans = 0;
         for shape in 0..40 {
             // A ring of stair steps round the middle, with one or two square islands apart.
             let steps = 24 + shape % 17;
@@ -410,6 +508,17 @@ mod tests {
             for d in [0.635, 1.5875, 3.175, 6.35] {
                 let Some(got) = grow_any(&regions, d) else { continue };
                 grown_ones += 1;
+                // One shape in four is also held against the booleans' growth, area for area.
+                if shape % 4 == 0 && d < 4.0 {
+                    let k = Solidcore;
+                    if let Ok(slow) = offset_regions(&k, &regions, d) {
+                        for (a, b, what) in [(&got, &slow, "more"), (&slow, &got, "less")] {
+                            let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
+                            assert!(area(&extra) < 1e-6, "shape {shape} d {d}: {what} than the booleans by {} mm2", area(&extra));
+                        }
+                        against_booleans += 1;
+                    }
+                }
                 let sides: Vec<&Seg2> = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).collect();
                 for _ in 0..600 {
                     let p = Vec2::new(-40.0 + 80.0 * rnd(), -30.0 + 60.0 * rnd());
@@ -430,6 +539,68 @@ mod tests {
             }
         }
         assert!(grown_ones >= 100, "only {grown_ones} grown without booleans");
+        assert!(against_booleans >= 20, "only {against_booleans} held against the booleans");
+    }
+
+    /// A thin strip of material left along a wall (from a rest roughing level of a plate): where
+    /// a short side joins two long ones, each round corner touches the moved side it joins, and
+    /// that touch is no crossing. The booleans refuse this one, so it is held to the distance.
+    #[test]
+    fn a_round_corner_touching_its_side_is_not_cut_there() {
+        // (arc?, then a line's two ends, or an arc's centre, radius, start and sweep).
+        let rows: [(bool, f64, f64, f64, f64, f64); 35] = [
+            (true, 145.77672821505564, 79.29792672314458, 124.13145348028547, std::f64::consts::PI, 0.0013528140503984432),
+            (false, 21.645388321602738, 79.13000000000066, 153.03216103688553, 79.13, 0.0),
+            (false, 153.03216103688553, 79.13, 153.89199524226262, 78.87204973838686, 0.0),
+            (true, 153.04834657338392, 76.05988750879112, 2.9359835629760753, 1.279339532317037, -0.18696078375370503),
+            (false, 154.40000000000003, 78.66623217064661, 154.40000000000003, 103.6, 0.0),
+            (false, 154.40000000000003, 103.6, 4.417953995975296, 103.6, 0.0),
+            (true, 150.51541595458988, 99.71553484398646, 146.14909325855265, 3.115010739419601, 0.03958263771577242),
+            (true, 6.86934173369184, 97.84792672314465, 2.4908787382239552, -3.1285919300442133, 0.16599420496328587),
+            (true, 6.256647762713543, 97.73707116589452, 1.8682369016546545, -2.9625977250809274, 0.069697624795793),
+            (true, 5.653110882324835, 97.58380316001008, 1.245542877580931, -2.8929001002851344, 0.2849404658218839),
+            (true, 5.116948708785738, 97.26703443302739, 0.6227971006154007, -2.6079596344632505, 0.015533129243785472),
+            (true, 2.3771610368855134, 99.22292672314458, 3.175, -0.8015255563237853, 0.03488842451612706),
+            (true, 3.3771610368855134, 99.92292672314458, 3.175, -1.1535035930037125, 0.21508231911450612),
+            (true, 3.8771610368855134, 100.22292672314458, 3.175, -1.1223323791594286, 0.1398526465560543),
+            (true, 5.177161036885513, 100.72292672314458, 3.175, -1.4247652533499815, 0.2921808919922862),
+            (false, 6.524380395416261, 97.84792672314458, 145.82994167835528, 97.84792672314435, 0.0),
+            (true, 147.17716103688554, 100.72292672314458, 3.175, -2.0090082922319263, 0.29218089199210645),
+            (true, 148.47716103688552, 100.22292672314458, 3.175, -2.159112920986412, 0.13985264655604793),
+            (true, 148.97716103688552, 99.92292672314458, 3.175, -2.2031713797005894, 0.22289439852795143),
+            (true, 149.77716103688553, 99.42292672314458, 3.175, -2.2785143031042696, 0.03390664018934206),
+            (true, 150.27716103688553, 98.92292672314458, 3.175, -2.467781317469768, 0.033906640189354006),
+            (true, 150.77716103688553, 98.12292672314459, 3.175, -2.732111999212046, 0.22289439852792217),
+            (true, 151.0771610368855, 97.62292672314459, 3.175, -2.69312870595435, 0.13985264655608443),
+            (true, 151.5771610368855, 96.32292672314459, 3.175, -2.995561580144869, 0.292180891992278),
+            (false, 148.7021610368855, 94.97570736461384, 148.7021610368855, 82.17014608167534, 0.0),
+            (true, 151.5771610368855, 80.82292672314459, 3.175, 2.703380688152591, 0.2921808919922926),
+            (true, 151.0771610368855, 79.52292672314458, 3.175, 2.553276059398274, 0.13985264655607169),
+            (true, 150.77716103688553, 79.02292672314458, 3.175, 2.5092176006841203, 0.10118333878162389),
+            (true, 150.5771610368855, 78.72292672314458, 3.175, 2.49677916061863, 0.15314486897552493),
+            (true, 149.27716103688553, 77.42292672314458, 3.175, 2.062464950790549, 0.1531448689754698),
+            (true, 148.97716103688552, 77.22292672314458, 3.175, 2.1019880409188896, 0.10118333878169963),
+            (true, 148.47716103688552, 76.92292672314458, 3.175, 2.0192602744303643, 0.016950158903197638),
+            (true, 147.97716103688552, 76.72292672314458, 3.175, 1.8663949744809696, 0.1981325930088534),
+            (true, 147.17716103688554, 76.42292672314458, 3.175, 1.7946064266411261, 0.21440186559096852),
+            (false, 145.8299416783548, 79.29792672314458, 21.64527473477017, 79.2979267231446, 0.0),
+        ];
+        let segs = rows
+            .iter()
+            .map(|&(arc, a, b, c, d, e)| {
+                if arc {
+                    Seg2::Arc { center: Vec2::new(a, b), radius: c, start: d, sweep: e }
+                } else {
+                    Seg2::Line { a: Vec2::new(a, b), b: Vec2::new(c, d) }
+                }
+            })
+            .collect();
+        let strip = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
+        assert!(crate::geom2::check_regions(&strip).is_ok());
+        for d in [0.6228480003062771, 0.3, 1.0] {
+            let got = grow_any(&strip, d).expect("grown without booleans");
+            assert_eq!(sampled_wrong(&strip, &got, d, 20_000), 0, "at d {d}");
+        }
     }
 
     /// What is not regions of lines and arcs the right way round, or no distance, is left alone.

@@ -470,6 +470,21 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     app.manufacture = Some(w);
 }
 
+/// The setup Simulate, Post and the part checks act on: the picked setup, or the setup of the
+/// picked operation; with one setup and nothing picked, that one; else none. `setups` is the
+/// program's `setups` list.
+pub(crate) fn target_setup(w: &ManufactureWindow, setups: &[Value]) -> Option<String> {
+    match &w.pick {
+        Some(Pick::Setup(id)) => Some(id.clone()),
+        Some(Pick::Operation(op)) => setups
+            .iter()
+            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
+            .map(|s| text(&s["id"]).to_string()),
+        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
+        None => None,
+    }
+}
+
 /// The ribbon tab the workspace's commands are on.
 pub const TAB: &str = "MANUFACTURE";
 
@@ -869,17 +884,7 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
-    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
-    // setup and nothing picked, on that one.
-    let target = match &w.pick {
-        Some(Pick::Setup(id)) => Some(id.clone()),
-        Some(Pick::Operation(op)) => setups
-            .iter()
-            .find(|s| s["operations"].as_array().into_iter().flatten().any(|o| o["id"].as_str() == Some(op.as_str())))
-            .map(|s| text(&s["id"]).to_string()),
-        None if setups.len() == 1 => setups.first().map(|s| text(&s["id"]).to_string()),
-        None => None,
-    };
+    let target = target_setup(w, &setups);
     if let Some(setup) = &target {
         crate::manufacture_actions::show(app, ui, setup);
     }
