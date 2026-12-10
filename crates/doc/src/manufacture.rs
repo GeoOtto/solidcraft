@@ -468,7 +468,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
     check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
@@ -500,6 +500,14 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
 }
 
 /// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
+/// A widest opening to ride over, when one is given: a width above 0.
+fn check_cap(cap: Option<f64>) -> Result<(), String> {
+    match cap {
+        Some(w) if !(w.is_finite() && w > 0.0) => Err("`cap_openings` must be a width above 0".into()),
+        _ => Ok(()),
+    }
+}
+
 /// points that are finite and at most `MAX_TABS`.
 fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     use solidcraft_cam_model::{MAX_TABS, TabPlacement};
@@ -560,8 +568,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _ } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
+            if let Some(f) = fine_stepdown {
+                positive_length("fine_stepdown", *f)?;
+            }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
@@ -622,14 +633,26 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, cap_openings, .. } => {
             finite("angle", *angle)?;
+            check_cap(*cap_openings)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
-        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, .. } => {
+        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces } => check_3d(faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, cusp, .. } => {
+            if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
+                return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
+        }
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, cap_openings, .. } => {
+            check_cap(*cap_openings)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
@@ -696,6 +719,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 return Err("`feed` must be above zero".into());
             }
             p.update.check(p.probe)?;
+            p.angle.check()?;
             if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
                 non_negative_length("update.null_band", *null_band)?;
             }
@@ -1354,6 +1378,7 @@ mod tests {
                 clearance,
                 from_stock: false,
                 update: Default::default(),
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1376,6 +1401,7 @@ mod tests {
                 clearance: 5.08,
                 from_stock: false,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                angle: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -1858,6 +1884,8 @@ mod tests {
             overlap: None,
             shallow_angle: None,
             edge_band: 0.0,
+            cap_openings: None,
+            spiral: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -1884,6 +1912,8 @@ mod tests {
                 overlap,
                 shallow_angle,
                 edge_band: 0.0,
+                cap_openings: None,
+                spiral: false,
             },
             other => other,
         };
@@ -1905,6 +1935,8 @@ mod tests {
                 overlap: None,
                 shallow_angle: None,
                 edge_band: band,
+                cap_openings: None,
+                spiral: false,
             },
             other => other,
         };
@@ -1921,8 +1953,24 @@ mod tests {
             boundary: Boundary3d::Stock,
             surfaces: vec![],
             rest: true,
+            fine_stepdown: None,
+            flats: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
+        let stepped = |f: f64| Strategy::Adaptive3d {
+            faces: vec![],
+            passes: passes(),
+            optimal_load: 1.0,
+            tolerance: 0.1016,
+            boundary: Boundary3d::Stock,
+            surfaces: vec![],
+            rest: true,
+            fine_stepdown: Some(f),
+            flats: true,
+        };
+        assert!(check_strategy(&stepped(0.5)).is_ok());
+        assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");
+        assert!(check_strategy(&stepped(f64::NAN)).is_err());
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
             faces: vec![],
             passes: passes(),

@@ -231,18 +231,20 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         }
         Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
     };
-    let mut state = State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
+    let mut state =
+        State { last: None, check_after: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))) };
     tick(&mut state);
     assert!(state.running.is_none());
     let last = state.last.unwrap();
     assert!(last.held, "a stopped post says nothing was written");
-    let mut state = State { last: None, running: Some(running(None)) };
+    let mut state = State { last: None, check_after: None, running: Some(running(None)) };
     tick(&mut state);
     assert_eq!(state.last.unwrap().tone, Tone::Error);
     // Still running: nothing changes.
     let (_tx, rx) = std::sync::mpsc::channel();
     let mut state = State {
         last: None,
+        check_after: None,
         running: Some(Running {
             setup: "s".into(),
             command: "cam.simulate".into(),
@@ -285,7 +287,7 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     crate::i18n::install();
     let (r, _tx) = waiting("cam.simulate");
     let stop = r.stop.clone();
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, check_after: None, running: Some(r) };
     stop_pressed(&mut state);
     assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
     assert!(state.running.is_none(), "the window is free at once");
@@ -295,7 +297,7 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
     // line names the check it waits on.
     let (r, tx) = waiting("cam.post");
     *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
-    let mut state = State { last: None, running: Some(r) };
+    let mut state = State { last: None, check_after: None, running: Some(r) };
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
     assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));

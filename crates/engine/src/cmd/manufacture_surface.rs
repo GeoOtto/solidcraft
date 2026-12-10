@@ -128,14 +128,16 @@ fn make_3d(
     let (faces, passes, tolerance, boundary, surfaces) = match strategy {
         Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
-        Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
         _ => return Ok(None),
     };
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
+    // The same, with lengths written in the reader's units (`{}` in the text).
+    let mut measured: Vec<(String, Vec<f64>)> = Vec::new();
     if !faces.is_empty() {
         asked.push(
             "Choosing faces to machine is not built yet: the whole part was machined. Use surface groups to keep the tool off faces".to_string(),
@@ -149,11 +151,31 @@ fn make_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    // Openings to ride over (George, 2026-12-09: "avoid holes if i want"): capped among the
+    // facets, in a group of their own that is ridden on.
+    let cap = match strategy {
+        Strategy::Parallel3d { cap_openings, .. } | Strategy::SteepShallow3d { cap_openings, .. } => *cap_openings,
+        _ => None,
+    };
+    let mut with_caps = surfaces.clone();
+    if cap.is_some() {
+        with_caps.push(SurfaceGroup { faces: Vec::new(), role: SurfaceRole::Ride { offset: 0.0 } });
+    }
+    let surfaces = &with_caps;
+    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance, cap.map(|w| (w, surfaces.len())))?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named)) => {
+        Ok((mixed, bare, named, capped)) => {
+            if let Some(w) = cap {
+                measured.push((
+                    match capped {
+                        0 => "No closed openings up to {} wide were found to ride over".to_string(),
+                        n => format!("Rode over {n} opening(s) up to {{}} wide instead of dropping in"),
+                    },
+                    vec![w],
+                ));
+            }
             if *bare > 0 {
                 asked.push(format!(
                     "{bare} face(s) of the part got no facets and were read the slower exact way ({named}); the rest ({} facets) ran fast",
@@ -164,6 +186,9 @@ fn make_3d(
         }
         Err(why) => {
             asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            if cap.is_some() {
+                asked.push("Openings could not be capped without facets: the tool drops into them".to_string());
+            }
             &exact
         }
     };
@@ -228,8 +253,10 @@ fn make_3d(
     };
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
+            // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
+            let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
             let s = Rough3d {
                 top: passes.top,
@@ -242,6 +269,8 @@ fn make_3d(
                 retract_height: passes.retract_height,
                 clearance_height: passes.clearance_height,
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                fine_stepdown: *fine_stepdown,
+                flats,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -294,7 +323,15 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
+        Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
+            // 3D Contour is Steep and shallow's steep side alone: no shallow passes, no Blend.
+            let (slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, shallow) = match strategy {
+                Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, .. } => {
+                    (slope, direction, cusp, *overlap, *shallow_angle, *edge_band, spiral, true)
+                }
+                Strategy::Contour3d { slope, direction, cusp, spiral, .. } => (slope, direction, cusp, None, None, 0.0, spiral, false),
+                _ => return Ok(None),
+            };
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -324,10 +361,12 @@ fn make_3d(
                 smoothing: Some(smoothing),
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
-                edge_band: (*edge_band > 0.0)
+                edge_band: (edge_band > 0.0)
                     .then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                spiral: *spiral,
             };
-            let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = if shallow { steep::steep_shallow(part, &stack, &region, &s, stop) } else { steep::contours(part, &stack, &region, &s, stop) }
+                .map_err(|e| e.to_string())?;
             let mut findings = got.findings;
             // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
             // tall as the round end) is named at the first cut.
@@ -346,6 +385,7 @@ fn make_3d(
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
+    findings.extend(measured.into_iter().map(|(text, lengths)| Finding { at, kind: FindingKind::note(text, &lengths) }));
     let toolpath = Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),
@@ -372,7 +412,8 @@ fn read_part(
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
-) -> Result<(Part3d, Result<(Mixed, usize, String), String>, Vec<String>), String> {
+    cap: Option<(f64, usize)>,
+) -> Result<(Part3d, Result<(Mixed, usize, String, usize), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -425,7 +466,7 @@ fn read_part(
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
     // The faces with no facets stay exact beside the facets: only they cost the slow search.
-    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare)| {
+    let fast = facets_of(&records, &surface_frame, bound, cap).map(|(facets, bare, capped)| {
         let mut rest = part.clone();
         rest.patches.retain(|p| bare.contains(&p.face));
         rest.unread.retain(|u| bare.contains(&u.face));
@@ -447,7 +488,7 @@ fn read_part(
                 format!("face {f} ({kind}{size})")
             })
             .collect();
-        (Mixed { facets, rest }, bare.len(), named.join("; "))
+        (Mixed { facets, rest }, bare.len(), named.join("; "), capped)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
@@ -459,7 +500,14 @@ const FACET_SHARE: f64 = 0.125;
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
 /// when a body could not be meshed at all.
-fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>), String> {
+/// With `cap` (the widest opening, its group), caps over the part's openings join the facets in
+/// that group (see [`solidcraft_cam_surface::caps`]), and how many openings were capped.
+fn facets_of(
+    bodies: &[(&solidcraft_kernel::Body, Vec<usize>)],
+    frame: &SurfaceFrame,
+    bound: f64,
+    cap: Option<(f64, usize)>,
+) -> Result<(Facets, Vec<usize>, usize), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -489,7 +537,14 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare))
+    let mut capped = 0;
+    if let Some((width, group)) = cap {
+        let part: Vec<[[f64; 3]; 3]> = triangles.iter().map(|(t, _)| *t).collect();
+        let (caps, n) = solidcraft_cam_surface::caps::openings_counted(&part, width, 0.05 * bound);
+        capped = n;
+        triangles.extend(caps.into_iter().map(|t| (t, group)));
+    }
+    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare, capped))
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.

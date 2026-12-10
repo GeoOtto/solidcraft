@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam_op_cap_holes": "Ride over holes and openings",
+    "ui.cam_op_cap_width": "Widest opening",
+    "ui.cam_op_tip_cap_holes": "Finishing passes ride over closed openings in the part's top (holes, pockets, odd-shaped openings) no wider than this, on a cap that follows the surface around them, instead of dropping in."
+  },
+  "ar": {
+    "ui.cam_op_cap_holes": "المرور فوق الثقوب والفتحات",
+    "ui.cam_op_cap_width": "أوسع فتحة",
+    "ui.cam_op_tip_cap_holes": "تمر مسارات التشطيب فوق الفتحات المغلقة في أعلى القطعة (الثقوب والجيوب والفتحات غير المنتظمة) التي لا يزيد عرضها عن هذا، على غطاء يتبع السطح حولها، بدلاً من النزول فيها."
+  },
+  "de": {
+    "ui.cam_op_cap_holes": "Über Bohrungen und Öffnungen fahren",
+    "ui.cam_op_cap_width": "Breiteste Öffnung",
+    "ui.cam_op_tip_cap_holes": "Schlichtbahnen fahren über geschlossene Öffnungen in der Bauteiloberseite (Bohrungen, Taschen, unregelmäßige Öffnungen) bis zu dieser Breite, auf einer Abdeckung, die der umgebenden Fläche folgt, statt hineinzufallen."
+  },
+  "he": {
+    "ui.cam_op_cap_holes": "מעבר מעל חורים ופתחים",
+    "ui.cam_op_cap_width": "הפתח הרחב ביותר",
+    "ui.cam_op_tip_cap_holes": "מעברי הגימור עוברים מעל פתחים סגורים בחלק העליון של החלק (חורים, כיסים, פתחים בצורה לא רגילה) שאינם רחבים מזה, על מכסה שעוקב אחר המשטח סביבם, במקום לרדת לתוכם."
+  },
+  "ja": {
+    "ui.cam_op_cap_holes": "穴や開口部の上を通過",
+    "ui.cam_op_cap_width": "最大開口幅",
+    "ui.cam_op_tip_cap_holes": "仕上げパスは、部品上面の閉じた開口部（穴、ポケット、不定形の開口）のうちこの幅以下のものを、周囲の面に沿ったふたの上を通り、中に落ち込みません。"
+  },
+  "ko": {
+    "ui.cam_op_cap_holes": "구멍과 개구부 위로 지나가기",
+    "ui.cam_op_cap_width": "가장 넓은 개구부",
+    "ui.cam_op_tip_cap_holes": "정삭 패스가 부품 윗면의 닫힌 개구부(구멍, 포켓, 불규칙한 개구부) 중 이 폭 이하인 것 위를, 주변 면을 따르는 덮개 위로 지나가며 안으로 떨어지지 않습니다."
+  },
+  "vi": {
+    "ui.cam_op_cap_holes": "Đi qua trên lỗ và khe hở",
+    "ui.cam_op_cap_width": "Khe hở rộng nhất",
+    "ui.cam_op_tip_cap_holes": "Các đường gia công tinh đi qua trên các khe hở kín ở mặt trên chi tiết (lỗ, hốc, khe hở hình dạng bất kỳ) không rộng hơn giá trị này, trên một nắp bám theo bề mặt xung quanh, thay vì rơi xuống."
+  },
+  "zh": {
+    "ui.cam_op_cap_holes": "越过孔和开口",
+    "ui.cam_op_cap_width": "最大开口宽度",
+    "ui.cam_op_tip_cap_holes": "精加工刀路越过零件顶面上不宽于此值的封闭开口（孔、型腔、异形开口），沿着贴合周围曲面的盖面走，而不是掉进去。"
+  }
+}

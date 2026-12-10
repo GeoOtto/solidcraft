@@ -26,6 +26,8 @@ use crate::{SolveApp, tr, ui_kit};
 pub(crate) struct State {
     pub(crate) last: Option<Outcome>,
     pub(crate) running: Option<Running>,
+    /// The setup whose check Simulate starts once its playback is read.
+    pub(crate) check_after: Option<String>,
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -416,17 +418,31 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     tick(&mut app.manufacture_actions);
-    let busy = app.manufacture_actions.running.is_some();
+    // Simulate's check starts once the playback is read, so the playback isn't starved of cores.
+    if app.manufacture_actions.running.is_none()
+        && crate::manufacture_playback_view::check_may_start(ui.ctx())
+        && let Some(id) = app.manufacture_actions.check_after.take()
+    {
+        simulate(app, &id);
+    }
+    let busy = app.manufacture_actions.running.is_some() || app.manufacture_actions.check_after.is_some();
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations && !busy));
+        // One Simulate (George, 2026-12-08): the playback opens and plays at once, and the gouge
+        // and collision check runs behind it, its findings coming in under the buttons. While a
+        // check is still running, Simulate only plays again.
+        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations));
+        crate::scenario::publish_target("cam:simulate", simulate_button.rect);
         if let Some(why) = &pick_first {
             simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
         }
         if let Some(id) = setup
             && simulate_button.clicked()
         {
-            simulate(app, id);
+            crate::manufacture_playback_view::start(ui.ctx(), id);
+            if !busy {
+                app.manufacture_actions.check_after = Some(id.to_string());
+            }
         }
         let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
         if let Some(why) = &pick_first {

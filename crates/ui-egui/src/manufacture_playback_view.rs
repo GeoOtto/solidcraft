@@ -54,6 +54,9 @@ struct Cutting {
 struct State {
     /// Whether the playback is open.
     on: bool,
+    /// The setup Simulate asked for while toolpaths were still generating: read once they are
+    /// done, so the playback and the generate don't each make the same toolpaths.
+    waiting: Option<String>,
     building: Option<Building>,
     player: Option<(Key, Arc<Player>)>,
     failed: Option<String>,
@@ -238,19 +241,33 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     }
 }
 
-/// The playback's part of the Manufacture panel: the button that opens it for `setup` (the
-/// picked setup or the picked operation's), and once open its controls.
-pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+/// Opens the playback of `setup` and plays it as soon as it is read: what Simulate does
+/// (George, 2026-12-08: one Simulate button, "watch the playback"; the check runs behind it).
+pub(crate) fn start(ctx: &egui::Context, setup: &str) {
+    let shared = state(ctx);
+    if let Ok(mut st) = shared.lock() {
+        close(&mut st);
+        st.on = true;
+        st.waiting = Some(setup.to_string());
+    }
+}
+
+/// Whether the gouge and collision check Simulate starts may run now: once the playback is read
+/// (or failed, or closed). Run together, the check took every core and the playback sat on
+/// "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+pub(crate) fn check_may_start(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| !st.on || (st.waiting.is_none() && st.building.is_none()))
+}
+
+/// The playback's part of the Manufacture panel once Simulate has opened it: its controls.
+pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     let shared = state(ui.ctx());
     let Ok(mut st) = shared.lock() else { return };
     if !st.on {
-        let play = ui_kit::icon_label_button(ui, tr!("ui.cam.play_simulation"), "play", setup.is_some(), false);
-        crate::scenario::publish_target("cam:play-simulation", play.rect);
-        let play = play.on_hover_text(if setup.is_some() { tr!("help.cam.play_simulation") } else { tr!("help.cam.play_simulation_pick") });
-        if let (true, Some(setup)) = (play.clicked(), setup) {
-            open(app, ui.ctx(), &mut st, setup);
-        }
         return;
+    }
+    if !generating && let Some(setup) = st.waiting.take() {
+        open(app, ui.ctx(), &mut st, &setup);
     }
     tick(app, ui.ctx(), &mut st);
     if !st.on {
@@ -260,6 +277,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((_, player)) = st.player.clone() {
         controls(ui, &mut st, &player);
+    } else if st.waiting.is_some() {
+        ui_kit::text(ui, tr!("ui.cam.playback_waiting_generate"), ui_kit::Text::Note("cam_playback_waiting_generate"));
     } else {
         ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
     }
@@ -303,8 +322,8 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
-    // Nothing here looks for trouble, and the panel says so where it is read, not only on hover.
-    ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
+    // The playback looks for nothing itself: Simulate's check runs beside it and says what it
+    // finds under the buttons.
     if !player.skipped().is_empty() {
         let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
         ui_kit::text(ui, &tr!("ui.cam.playback_skipped", names = &names), ui_kit::Text::Report("cam_playback_skipped", true));

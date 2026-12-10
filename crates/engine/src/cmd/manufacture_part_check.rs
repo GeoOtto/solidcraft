@@ -106,6 +106,10 @@ impl Obstacle for Framed<'_> {
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<std::result::Result<f64, ObstacleError>> {
         self.inner.min_over_disc(v(self.frame.point_out(a(center))), v(self.frame.dir_out(a(normal))), radius)
     }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
@@ -157,6 +161,26 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
         }
         SurfaceRole::Avoid { .. } | SurfaceRole::Ride { .. } => (r, a),
     })
+}
+
+/// How far an operation's toolpath may stand off the part by its own settings, mm: a 3D
+/// strategy's tolerance (its chords and fitted arcs keep within it); 0 for one without, whose
+/// moves follow the part's curves exactly or are cut by the check's own chord tolerance.
+pub(crate) fn path_tolerance(op: &Operation) -> f64 {
+    let st = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
+        OperationKind::MultiAxis(_) => return 0.0,
+    };
+    let t = match st {
+        Strategy::Adaptive3d { tolerance, .. }
+        | Strategy::Parallel3d { tolerance, .. }
+        | Strategy::Scallop3d { tolerance, .. }
+        | Strategy::Pencil3d { tolerance, .. }
+        | Strategy::Contour3d { tolerance, .. }
+        | Strategy::SteepShallow3d { tolerance, .. } => *tolerance,
+        _ => 0.0,
+    };
+    if t.is_finite() && t > 0.0 { t } else { 0.0 }
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
@@ -296,7 +320,18 @@ fn check_inner(
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
         let (radial, axial) = stock_to_leave(op);
-        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
+        // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
+        // far into a curved face), so only a depth past that and the check's own is a gouge:
+        // 102936's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
+        // 0.01 mm, each one sent to the slow exact search.
+        let allowed = base.tolerance + path_tolerance(op);
+        let options = PartCheckOptions {
+            radial_stock_to_leave: radial,
+            axial_stock_to_leave: axial,
+            tolerance: allowed,
+            clearance_limit: base.clearance_limit.max(allowed),
+            ..base.clone()
+        };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         match check_part_on_cores(
             t,

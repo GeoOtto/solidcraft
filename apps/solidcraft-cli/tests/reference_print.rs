@@ -195,3 +195,53 @@ fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
     let plain = report(&print(&model, &["--out", &scratch.path("Plain.pdf"), "--no-hole-sizes"]));
     assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0, "table": null}));
 }
+
+/// A print made here reads back as numbered callouts with their values in both units: the reader
+/// of customers' prints (print-callouts) tried on a print whose every callout is known.
+#[test]
+fn a_reference_print_reads_back_as_numbered_callouts() {
+    let scratch = Scratch::new();
+    let through = |x: f64| ("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let model = scratch.design("Drilled.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20})), through(15.0), through(45.0)]);
+    let pdf = scratch.path("Drilled.pdf");
+    report(&print(&model, &["--out", &pdf]));
+    let read = report(&Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("print-callouts").arg(&pdf).output().unwrap());
+    assert_eq!(read["pages"][0]["scan"], false, "{read}");
+    let callouts = read["callouts"].as_array().unwrap();
+    let numbers: Vec<u64> = callouts.iter().map(|c| c["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (1..=callouts.len() as u64).collect::<Vec<_>>());
+    let hole = callouts.iter().find(|c| c["kind"] == "hole").unwrap_or_else(|| panic!("{read}"));
+    assert_eq!(hole["count"], 2, "{hole}");
+    assert_eq!(hole["value"], 0.394);
+    assert_eq!(hole["bracketed"], 10.0);
+    assert_eq!(hole["thru"], true);
+    assert_eq!(hole["diameter_sign"], true);
+    // The overall sizes are dimensions in both units.
+    let dims: Vec<(f64, f64)> = callouts
+        .iter()
+        .filter(|c| c["kind"] == "dimension" && c["bracketed"].is_number())
+        .map(|c| (c["value"].as_f64().unwrap(), c["bracketed"].as_f64().unwrap()))
+        .collect();
+    for (inch, mm) in [(2.362, 60.0), (1.575, 40.0), (0.787, 20.0)] {
+        assert!(dims.contains(&(inch, mm)), "{inch} [{mm}] not read: {read}");
+    }
+
+    // With the model, each one is matched to the size it calls out, in the unit the brackets tell.
+    let matched =
+        report(&Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("print-callouts").arg(&pdf).args(["--model", &model]).output().unwrap());
+    assert_eq!(matched["match"]["units"], "in", "{matched}");
+    assert_eq!(matched["match"]["units_from"], "bracketed");
+    let status = |number: &Value| matched["match"]["rows"].as_array().unwrap().iter().find(|r| r["number"] == *number).unwrap()["status"].clone();
+    assert_eq!(status(&hole["number"]), "matched", "{matched}");
+    // The overall sizes; the hole table's X and Y are places, not sizes of the part.
+    for c in callouts.iter().filter(|c| {
+        c["kind"] == "dimension" && c["lines"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().is_some_and(|t| t.matches('[').count() == 1))
+    }) {
+        assert_eq!(status(&c["number"]), "matched", "{c}: {matched}");
+    }
+    // Nothing from the border or the title block is taken as a size.
+    for c in callouts.iter().filter(|c| c["place"] != "drawing") {
+        assert_eq!(status(&c["number"]), "not_a_size", "{c}: {matched}");
+    }
+    assert!(callouts.iter().all(|c| !(c["kind"] == "dimension" && c["value"] == 1.0)), "a hole tag read as a size: {read}");
+}

@@ -29,6 +29,7 @@ use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
+use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
@@ -792,10 +793,12 @@ fn geometry(
             if holes.is_empty() {
                 return Err("pick the holes".into());
             }
+            // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
+            // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.holes.push(hole(frame, b, i, reference)?.0);
-                used.push(b.name.clone());
+                let (h, diameter, body) = drill_hole(st, bodies, frame, reference, false)?;
+                g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                used.push(body);
             }
         }
         Strategy::Bore { holes, internal, .. } => {
@@ -1992,6 +1995,24 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
             }
         }
         if made_once && !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// The operations live toolpath updates make: every live operation whose toolpath is not
+/// current, those never generated in this session included. A design opened from a file keeps no
+/// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
+/// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
+/// on making them).
+pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e));
+        if !now {
             out.push(op.id.clone());
         }
     }

@@ -527,8 +527,101 @@ fn the_around_boundary_takes_the_tool_round_every_side_of_the_stock() {
             hi[k] = hi[k].max(p[k]);
         }
     }
-    // Radius 5: the centre reaches at least -7 and 47 on both axes (less a tolerance).
+    // The tool's centre passes well outside the stock (-2..42) on every side, so no side is left.
+    // (A lap wholly in the air beside the stock cuts nothing and is left out since Theo's
+    // out-of-air ring, so the centre need not reach a whole radius out.)
     for k in 0..2 {
-        assert!(lo[k] <= -7.0 + 0.2 && hi[k] >= 47.0 - 0.2, "the cuts span {lo:?}..{hi:?}");
+        assert!(lo[k] <= -4.0 && hi[k] >= 44.0, "the cuts span {lo:?}..{hi:?}");
     }
+}
+
+/// Riding over openings (George, 2026-12-09: "id like to be able to have the 3d toolpaths avoid
+/// holes if i want"): a 14 mm square hole through a 40 mm plate. Without the option the 10 mm
+/// tool drops into it; with openings up to 20 mm capped no cut goes below the plate's top over
+/// it, and the toolpath says one opening was ridden over.
+#[test]
+fn finishing_rides_over_a_capped_hole_instead_of_dropping_in() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 14, "width": 14, "height": 10, "corner": [13, 13, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = |cap: Value| {
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.1, "surfaces": [],
+               "boundary": {"boundary": "stock"}, "cap_openings": cap,
+               "passes": {"top": 11.0, "bottom": 0.0, "stepdown": 2.0, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                          "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let in_hole = |t: &Toolpath| {
+        t.moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Linear && (16.0..24.0).contains(&m.to[0]) && (16.0..24.0).contains(&m.to[1]))
+            .map(|m| m.to[2])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let open = add_op(&mut s, &setup, op(Value::Null));
+    let (t, _) = made(&s, &open).unwrap().expect("a 3D strategy");
+    assert!(in_hole(&t) < 9.0, "without caps the tool goes into the hole: lowest {}", in_hole(&t));
+    let capped = add_op(&mut s, &setup, op(json!(20.0)));
+    let (t, _) = made(&s, &capped).unwrap().expect("a 3D strategy");
+    assert!(in_hole(&t) >= 10.0 - 1e-6, "capped, nothing goes below the top over the hole: lowest {}", in_hole(&t));
+    let said = t.findings.iter().any(|f| format!("{:?}", f.kind).contains("Rode over 1 opening"));
+    assert!(said, "{:?}", t.findings);
+}
+
+/// Flats (George, 2026-12-10: "I also want it to detect where flats are"): the boss's top at 20
+/// lies between the stock's top (21) and the first level (18.5). With flats on, a level just
+/// above it clears over the boss; the plate's top (10) is below the bottom and adds nothing.
+#[test]
+fn adaptive_with_flats_clears_just_above_the_boss_top() {
+    let (mut s, setup) = boss();
+    let over_boss = |t: &Toolpath| {
+        t.moves
+            .iter()
+            .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && off_boss(m.to) == 0.0)
+            .map(|m| m.to[2])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let plain = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &plain).unwrap().expect("a 3D strategy");
+    assert!(over_boss(&t) > 21.0 - 1e-9, "without flats nothing is cut over the boss: {}", over_boss(&t));
+    let mut op = adaptive(json!([]));
+    op["flats"] = json!(true);
+    op["fine_stepdown"] = json!(0.5);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let z = over_boss(&t);
+    assert!((20.0..=20.0 + 2.0 * 0.1 + 1e-6).contains(&z), "a level just above the boss top: {z}");
+    assert!(!t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9), "nothing below the bottom");
+}
+
+/// 3D Contour round the boss: Steep and shallow's contours on the boss's sides, a radius off
+/// them, and nothing on the flat plate or the boss's top (those are left for another finish).
+#[test]
+fn contour3d_cuts_only_the_boss_sides() {
+    let (mut s, setup) = boss();
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let tol = 0.0004 * 25.4;
+    let mut contour = 0;
+    for m in &t.moves {
+        if !matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) {
+            continue;
+        }
+        let d = off_boss(m.to);
+        assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol + 1e-6, "{:?} at {:?} is {d} off the boss: only its sides are contoured", m.kind, m.to);
+        contour += 1;
+    }
+    assert!(contour > 8, "only {contour} contour moves");
+    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    let both = add_op(&mut s, &setup, steep_shallow());
+    let (ss, _) = made(&s, &both).unwrap().expect("a 3D strategy");
+    let cuts = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
+    assert!(cuts(&ss) > cuts(&t), "steep and shallow {} vs contour {}", cuts(&ss), cuts(&t));
 }

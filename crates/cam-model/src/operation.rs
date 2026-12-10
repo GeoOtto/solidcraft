@@ -265,6 +265,16 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         rest: bool,
+        /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): after the levels,
+        /// each space between two levels is cut again from the bottom up in steps of at most this
+        /// (mm), only where the part's slope left steps. `None` (saved files): off.
+        #[serde(default)]
+        fine_stepdown: Option<f64>,
+        /// Flats (George, 2026-12-10: "I also want it to detect where flats are"): a level is added
+        /// just above every flat face facing up, so each flat is cleared to its stock to leave.
+        /// Saved files read off.
+        #[serde(default)]
+        flats: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -280,6 +290,12 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// Ride over every closed opening in the part's top (a hole's or a pocket's mouth,
+        /// whatever faces its rim runs over) no wider than this (mm), on a cap that follows the
+        /// surface round it, instead of dropping in (George, 2026-12-09: "avoid holes if i
+        /// want", "stitch weird holes and go over those"). `None` drops into them.
+        #[serde(default)]
+        cap_openings: Option<f64>,
     },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
@@ -317,6 +333,19 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// Only walls steeper than this (radians from flat) are contoured; flatter areas are left
+        /// for another finish. Defaults to 30° from flat, as Steep and shallow.
+        #[serde(default = "steep_slope")]
+        slope: f64,
+        /// The scallop height to leave (mm): set, the stepdown is worked out from it at the
+        /// wall's slope for a round-ended tool, in place of `passes.stepdown`, as Steep and
+        /// shallow does. `None` uses `passes.stepdown`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        /// Go down each wall in one spiral instead of level by level where the levels close
+        /// round it, as Steep and shallow's `spiral`.
+        #[serde(default)]
+        spiral: bool,
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
@@ -356,6 +385,17 @@ pub enum Strategy {
         /// only. At most [`MAX_EDGE_BAND`].
         #[serde(default)]
         edge_band: f64,
+        /// Ride over every closed opening in the part's top (a hole's or a pocket's mouth,
+        /// whatever faces its rim runs over) no wider than this (mm), on a cap that follows the
+        /// surface round it, instead of dropping in (George, 2026-12-09: "avoid holes if i
+        /// want", "stitch weird holes and go over those"). `None` drops into them.
+        #[serde(default)]
+        cap_openings: Option<f64>,
+        /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
+        /// steel): where one closed contour has one below it, the tool goes down to it over one
+        /// lap instead of stepping down; one way round. Saved files read off.
+        #[serde(default)]
+        spiral: bool,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
