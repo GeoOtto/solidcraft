@@ -414,7 +414,13 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::LockedHolderUnproved { reason } => {
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
-                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
+                FindingKind::NotMade { why, lengths } => {
+                    let length = |mm: f64| match units {
+                        DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
+                        DisplayUnits::Millimetres => format!("{mm:.3} mm"),
+                    };
+                    format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, length))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {
