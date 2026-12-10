@@ -8,7 +8,7 @@
 //! `cam-plan/INTERFACES.md`). It reads no other CAM product's format, and nothing it reads decides
 //! anything by a source program's name: the `source` texts are shown, never parsed.
 //!
-//! What the folder holds, for exporter authors:
+//! The full format, for exporter authors, is `FORMAT.md` beside this crate. In short:
 //!
 //! - `units`: `"inch"` or `"mm"`, for every length, point and feed in `job.json` and the moves
 //!   files. Tools are the exception: `tools` lists each tool exactly as a
