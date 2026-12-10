@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
@@ -209,12 +209,20 @@ fn check_inner(
     // Every named body that is not in the design is said, never skipped quietly: an operation
     // checked against fewer bodies than the setup names must not read as clear.
     let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
-    let solid = |names: &[String]| -> std::result::Result<Option<PartSolid>, String> {
+    // Measured on facets within a small share of the check's tolerance (George, 2026-12-08:
+    // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
+    // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
+    // Bodies whose facets do not close are measured exactly, as before.
+    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
-        PartSolid::new(bodies).map(Some).map_err(|e| e.to_string())
+        let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
+            Ok(f) => Box::new(f),
+            Err((exact, _why)) => exact,
+        }))
     };
     let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
         (Ok(p), Ok(f)) => (p, f),
@@ -270,8 +278,8 @@ fn check_inner(
         };
         out.unchecked.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
         let frame = toolpath_frame(&wcs, t);
-        let placed = Framed { inner: &part, frame };
-        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
+        let placed = Framed { inner: part.as_ref(), frame };
+        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
@@ -313,6 +321,11 @@ fn check_inner(
     }
     Ok(out)
 }
+
+/// The share of the check's tolerance the part's facets may stand off its faces: a value on the
+/// facets is at most 2 × (this × tolerance + the body's tolerance) below the true one, so a
+/// wall touched at the stock to leave stays clear of the tolerance and needs no exact measure.
+const FACET_SHARE: f64 = 0.125;
 
 /// The most moves left out that are each named; the rest are counted.
 const LEFT_OUT_NAMED: usize = 10;
