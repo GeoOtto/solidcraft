@@ -568,11 +568,21 @@ fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slac
     }
 }
 
+/// The most axis points [`PartPlan::cleared_whole`] asks at one pose before it leaves the pose
+/// to the surface search.
+const WHOLE_POSE_POINTS: usize = 256;
+
+/// The shortest run of heights [`PartPlan::cleared_whole`] splits down to, mm.
+const WHOLE_POSE_STEP: f64 = 0.02;
+
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
 /// How many cells' centres are asked of the solid at once.
 const BATCH: usize = 32;
+
+/// How many batches one pose's search measures between asking whether to stop.
+const CANCEL_EVERY_BATCHES: usize = 8;
 
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
@@ -590,8 +600,10 @@ fn least_distance(
     touch: f64,
     limit: f64,
     cells: &mut u64,
-) -> Result<f64, SimError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<f64>, SimError> {
     let mut best = limit;
+    let mut batches = 0usize;
     // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
     let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
@@ -637,6 +649,12 @@ fn least_distance(
             }
             if batch.is_empty() {
                 break;
+            }
+            // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
+            // a stop is heard inside it, not only between poses.
+            batches += 1;
+            if batches.is_multiple_of(CANCEL_EVERY_BATCHES) && cancel() {
+                return Ok(None);
             }
             // The points asked: each cell's centre, then its probes (a flat of the tool on a flat
             // of the part is bounded far closer from a point off the cell), all in one batch.
@@ -747,7 +765,7 @@ fn least_distance(
             }
         }
     }
-    Ok(best)
+    Ok(Some(best))
 }
 
 /// The range of `cos` over `[a, b]`.
@@ -852,8 +870,9 @@ pub fn check_part(
 /// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
 pub const CANCEL_EVERY_POSES: usize = 16;
 
-/// [`check_part`], asking `cancel` before the first pose and every [`CANCEL_EVERY_POSES`] poses
-/// after it; once it answers true the check stops and the report says
+/// [`check_part`], asking `cancel` before the first pose, every [`CANCEL_EVERY_POSES`] poses
+/// after it and every few batches of cells inside one pose's search (a pose along a wall can
+/// open many); once it answers true the check stops and the report says
 /// [`PartReport::cancelled`].
 ///
 /// # Errors
@@ -881,7 +900,7 @@ const POSES_PER_PIECE: usize = 256;
 /// cut into pieces in path order, each piece is checked on its own, and what they found is put
 /// together in path order, so the report is the one a single core gives, whatever the number of
 /// cores. `cancel` is asked on the calling thread between the pieces it takes itself; once it
-/// answers true no piece starts and the pieces running stop within [`CANCEL_EVERY_POSES`] poses.
+/// answers true no piece starts and the pieces running stop within a few batches of cells.
 ///
 /// # Errors
 /// As [`check_part`].
@@ -911,13 +930,16 @@ pub(crate) fn check_part_in_pieces(
     let pieces = plan.pieces(per_piece.max(1));
     let stop = AtomicBool::new(cancel());
     let stopped = || stop.load(Ordering::Relaxed);
-    let found = solidcraft_cam_par::try_map_watched(
+    // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
+    // for minutes, so a stop asked while every piece is out must still reach them (George,
+    // 2026-12-09: the check went on for minutes after Stop).
+    let found = solidcraft_cam_par::try_map_polled(
         pieces.len(),
         |k| {
             let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
             Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
-        &mut |_| {
+        &mut || {
             if !stopped() && cancel() {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -975,6 +997,67 @@ impl PartPlan {
         Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, spans, left_out })
     }
 
+    /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
+    /// than the tolerance into `obstacle` from its distances at points on the tool's axis alone.
+    ///
+    /// The solid is no nearer to an axis point `q` than its distance `d` (it may be less, never
+    /// more), so no point of it lies in the ball of that radius. If those balls cover the grown
+    /// flutes shrunk by `e` = tolerance / √2 (every height `h` out to its radius less `e`), a
+    /// point `p` of the flutes' surface cannot lie deeper than the tolerance in the solid: the
+    /// ball of that depth round `p` lies in the solid, and the flutes being convex (they never
+    /// narrow going up), it holds a point at least `e` inside them (at a sharp corner, depth / √2
+    /// from both faces), which is in a ball and so not in the solid. Heights are split in two
+    /// until each is covered by the ball at its middle; one that will not be (the solid within
+    /// the flutes' reach on the axis, a floor under the tool) gives up, and the surface is
+    /// searched as before. Along a wall at the stock to leave this clears a pose in a few dozen
+    /// distances instead of thousands of surface cells. Each distance asked is counted in `cells`.
+    fn cleared_whole(&self, obstacle: &dyn Obstacle, frame: &Frame, radial: f64, axial: f64, cells: &mut u64) -> bool {
+        // Only for flutes that never narrow going up (not a lollipop's ball or a dovetail).
+        if !self.cutter.flutes_widen() {
+            return false;
+        }
+        let e = self.tol / std::f64::consts::SQRT_2;
+        let g = radial.abs().max(axial.abs());
+        let length = self.cutter.flute_length();
+        // The grown flutes' radius at heights `a..b`, less `e`, never under it: a grown point at
+        // height `h` came from a point of the flutes within `g` of it, at most `radial` further out.
+        // (The flutes widen going up, so the most is at the top of the reach.)
+        let reach = |hi: f64| self.cutter.flute_radius_at((hi + g).clamp(0.0, length)) + radial.max(0.0) - e;
+        // From `e` above the lowest the grown tip can be to the top of the grown flutes (the
+        // shank goes on above, so a point of the side there is `e` inside at its own height).
+        let (h0, h1) = (e - axial.abs(), length + g);
+        if !(h1 > h0) {
+            return false;
+        }
+        // Up the axis: each point's ball covers the heights within `c` of it; the next point is
+        // placed as far up as the last one covered, closer when it leaves a gap.
+        let (mut low, mut step) = (h0, (h1 - h0) / 2.0);
+        let mut asked = 0usize;
+        while low < h1 {
+            if step < WHOLE_POSE_STEP || asked >= WHOLE_POSE_POINTS {
+                return false;
+            }
+            let m = low + step;
+            asked += 1;
+            // Each point asked counted as a cell searched.
+            *cells += 1;
+            let Ok(d) = obstacle.signed_distance(frame.tip + frame.axis * m) else { return false };
+            if !(d.is_finite() && d > 0.0) {
+                return false;
+            }
+            // A ball reaches no higher than `d` above its centre.
+            let r = reach(m + d).max(0.0);
+            let c = if d > r { (d * d - r * r).sqrt() } else { 0.0 };
+            if m - c > low {
+                step = c.min(step / 2.0);
+                continue;
+            }
+            low = m + c;
+            step = c;
+        }
+        true
+    }
+
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
     fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
         let mut out = Vec::new();
@@ -1015,10 +1098,24 @@ impl PartPlan {
                     if let Some(obstacle) = part {
                         let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
-                        let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                        let d = if near {
-                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells) {
-                                Ok(d) => d,
+                        // The whole tool's box (grown by the stock to leave) held at least
+                        // `limit` off the solid: the search could only answer `limit`.
+                        let g = Vec3::new(grown, grown, grown);
+                        let clear = || matches!(obstacle.box_bounds(bounds.0 - g, bounds.1 + g), Some(Ok((low, _))) if low >= limit);
+                        let near = overlaps(bounds, obstacle.bounds(), limit + grown) && !clear();
+                        // Gouges only (Simulate's check): a pose whose flutes are cleared whole
+                        // from a few points on the axis (along a wall at the stock to leave) needs
+                        // no search of the tool's surface.
+                        let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
+                        let d = if whole {
+                            -tol
+                        } else if near {
+                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
+                                Ok(Some(d)) => d,
+                                Ok(None) => {
+                                    found.cancelled = true;
+                                    return found;
+                                }
                                 Err(e) => {
                                     found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
                                     continue;
@@ -1039,8 +1136,12 @@ impl PartPlan {
                     if let Some(obstacle) = fixtures
                         && overlaps(bounds, obstacle.bounds(), tol)
                     {
-                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells) {
-                            Ok(d) => d,
+                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells, cancel) {
+                            Ok(Some(d)) => d,
+                            Ok(None) => {
+                                found.cancelled = true;
+                                return found;
+                            }
                             Err(e) => {
                                 found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
                                 continue;
