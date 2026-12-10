@@ -3,7 +3,8 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::io::print_callouts::print_callouts;
-use solidcraft_engine::io::print_read::{page_pictures, read_print_text};
+use solidcraft_engine::io::print_read::{PagePicture, PrintPage, page_pictures, read_print_text};
+use solidcraft_engine::io::print_scan::{parse_scan_spans, scan_page};
 
 /// The largest print read.
 const MAX_PRINT_BYTES: u64 = 256 << 20;
@@ -17,7 +18,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     crate::known_args(
         "print-callouts",
         args,
-        &["--json-out", "--model", "--units", "--features-out", "--part", "--rev", "--name", "--picture-out", "--page"],
+        &["--json-out", "--model", "--units", "--features-out", "--part", "--rev", "--name", "--picture-out", "--page", "--scan-spans"],
         &[SPANS],
         true,
     )?;
@@ -31,7 +32,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("print-callouts: {path} is larger than {} MB", MAX_PRINT_BYTES >> 20));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("print-callouts: {path}: {e}"))?;
-    let text = read_print_text(&bytes).map_err(|e| format!("print-callouts: {path}: {e}"))?;
+    let mut text = read_print_text(&bytes).map_err(|e| format!("print-callouts: {path}: {e}"))?;
+    // Spans read off a scan's pictures stand in for the text those pages lack.
+    let mut scanned: Vec<(u32, Vec<PagePicture>)> = Vec::new();
+    if let Some(file) = crate::flag(args, "--scan-spans") {
+        let raw = std::fs::read_to_string(file).map_err(|e| format!("print-callouts: {file}: {e}"))?;
+        let spans = parse_scan_spans(&raw).map_err(|e| format!("print-callouts: {file}: {e}"))?;
+        let mut numbers: Vec<u32> = spans.spans.iter().map(|s| s.page).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let Some(slot) = text.pages.iter_mut().find(|p| p.number == number) else {
+                return Err(format!("print-callouts: {file}: the print has no page {number}"));
+            };
+            if !slot.spans.is_empty() {
+                return Err(format!("print-callouts: {file}: page {number} has text of its own; spans are for a scan page"));
+            }
+            let pictures = page_pictures(&bytes, number).map_err(|e| format!("print-callouts: {path}: {e}"))?;
+            let page: PrintPage = scan_page(number, &pictures, &spans.spans).map_err(|e| format!("print-callouts: {file}: {e}"))?;
+            *slot = page;
+            scanned.push((number, pictures));
+        }
+    }
     if let Some(out) = crate::flag(args, "--picture-out") {
         let page = match crate::flag(args, "--page") {
             Some(n) => n.parse::<u32>().map_err(|_| format!("print-callouts: --page {n} is not a page number"))?,
@@ -54,6 +76,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 "images": p.images,
                 "skipped": p.skipped,
                 "scan": p.spans.is_empty() && p.images > 0,
+                "read_from_scan": scanned.iter().any(|(n, _)| *n == p.number),
             });
             if with_spans {
                 page["spans"] = json!(p.spans);
@@ -61,7 +84,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             page
         })
         .collect();
-    let callouts = print_callouts(&text.pages);
+    let mut callouts = print_callouts(&text.pages);
+    for c in callouts.iter_mut() {
+        c.scan = scanned.iter().any(|(n, _)| *n == c.page);
+    }
     let mut report = json!({
         "print": path,
         "pages": pages,
@@ -79,7 +105,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         report["model"] = json!(model);
         report["match"] = s.execute("print.match", &p).map_err(|e| format!("print-callouts: print.match: {e}"))?;
         if let Some(out) = crate::flag(args, "--features-out") {
-            report["features"] = save_features(&mut s, args, path, &bytes, &report, out)?;
+            report["features"] = save_features(&mut s, args, path, &bytes, &report, out, &scanned)?;
         }
     }
     crate::print_json(&report, json_out)
@@ -123,7 +149,15 @@ fn part_from_file(file: &str) -> (String, Option<String>) {
 }
 
 /// Make the numbered feature list (`print.features`) and save it, never over an existing file.
-fn save_features(s: &mut solidcraft_engine::Session, args: &[String], path: &str, bytes: &[u8], report: &Value, out: &str) -> Result<Value, String> {
+fn save_features(
+    s: &mut solidcraft_engine::Session,
+    args: &[String],
+    path: &str,
+    bytes: &[u8],
+    report: &Value,
+    out: &str,
+    scanned: &[(u32, Vec<PagePicture>)],
+) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let file = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned());
     let (number, revision) = part_from_file(&file);
@@ -133,7 +167,7 @@ fn save_features(s: &mut solidcraft_engine::Session, args: &[String], path: &str
     let mut p = json!({
         "callouts": report["callouts"].clone(),
         "pages": report["pages"].as_array().into_iter().flatten().map(|pg| json!({
-            "number": pg["number"], "width_mm": pg["width_mm"], "height_mm": pg["height_mm"], "scan": pg["scan"],
+            "number": pg["number"], "width_mm": pg["width_mm"], "height_mm": pg["height_mm"], "scan": pg["scan"] == true && pg["read_from_scan"] != true,
         })).collect::<Vec<_>>(),
         "part": {"number": number, "revision": revision, "name": crate::flag(args, "--name")},
         "print": {"file": file, "sha256": sha},
@@ -141,7 +175,11 @@ fn save_features(s: &mut solidcraft_engine::Session, args: &[String], path: &str
     if let Some(units) = crate::flag(args, "--units") {
         p["units"] = json!(units);
     }
-    let made = s.execute("print.features", &p).map_err(|e| format!("print-callouts: print.features: {e}"))?;
+    let mut made = s.execute("print.features", &p).map_err(|e| format!("print-callouts: print.features: {e}"))?;
+    if std::path::Path::new(out).exists() {
+        return Err(format!("print-callouts: {out}: it exists (the feature list is never written over an existing file)"));
+    }
+    let crops = crop_scan_rows(&mut made["list"], scanned, out)?;
     let text = serde_json::to_string_pretty(&made["list"]).map_err(|e| format!("print-callouts: {e}"))?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -155,7 +193,78 @@ fn save_features(s: &mut solidcraft_engine::Session, args: &[String], path: &str
         "rows": made["rows"],
         "needs_review": made["needs_review"],
         "unmatched": made["unmatched"],
+        "crops": crops,
     }))
+}
+
+/// Room round a scan row's box in its crop, millimetres on the sheet.
+const CROP_MARGIN_MM: f64 = 3.0;
+
+/// Each scan row's crop of its page's picture, written beside the list as
+/// `scan-p<page>-F<row>.png` (named from numbers only) and named in the row's `picture`, so the
+/// person accepting it compares the number with the print, not with the reading of it.
+fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &str) -> Result<Vec<String>, String> {
+    let folder = std::path::Path::new(out).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let mut written = Vec::new();
+    let mut decoded: Vec<(u32, image::DynamicImage)> = Vec::new();
+    for f in list["features"].as_array_mut().into_iter().flatten() {
+        if f["source"] != "scan" {
+            continue;
+        }
+        let (Some(page), Some(number)) = (f["print"]["page"].as_u64(), f["number"].as_u64()) else { continue };
+        let Some(area) = f["print"]["box"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).filter(|a| a.len() == 4) else {
+            continue;
+        };
+        let Some((_, pictures)) = scanned.iter().find(|(n, _)| u64::from(*n) == page) else { continue };
+        let Some(pic) = pictures.first() else { continue };
+        if !decoded.iter().any(|(n, _)| u64::from(*n) == page) {
+            let img = image::load_from_memory(&pic.bytes).map_err(|e| format!("print-callouts: page {page}'s picture: {e}"))?;
+            decoded.push((pic.page, img));
+        }
+        let Some((_, img)) = decoded.iter().find(|(n, _)| u64::from(*n) == page) else { continue };
+        // The row's box: page fractions from the top-left, to sheet mm from the lower-left, to pixels.
+        let (w, h) = (pic.width_mm, pic.height_mm);
+        let corners = [
+            [area[0] * w - CROP_MARGIN_MM, (1.0 - area[3]) * h - CROP_MARGIN_MM],
+            [area[2] * w + CROP_MARGIN_MM, (1.0 - area[1]) * h + CROP_MARGIN_MM],
+        ];
+        let m = pic.to_sheet_mm;
+        let det = m[0] * m[3] - m[1] * m[2];
+        if !(det.abs() > 1e-12) {
+            continue;
+        }
+        let to_px = |p: [f64; 2]| {
+            let (x, y) = (p[0] - m[4], p[1] - m[5]);
+            [(m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det]
+        };
+        let px: Vec<[f64; 2]> =
+            [[corners[0][0], corners[0][1]], [corners[1][0], corners[0][1]], [corners[1][0], corners[1][1]], [corners[0][0], corners[1][1]]]
+                .into_iter()
+                .map(to_px)
+                .collect();
+        let clamp = |v: f64, hi: u32| v.clamp(0.0, f64::from(hi)) as u32;
+        let x0 = clamp(px.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).floor(), img.width());
+        let x1 = clamp(px.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).ceil(), img.width());
+        let y0 = clamp(px.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).floor(), img.height());
+        let y1 = clamp(px.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).ceil(), img.height());
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let name = format!("scan-p{page}-F{number}.png");
+        let file = folder.join(&name);
+        let crop = img.crop_imm(x0, y0, x1 - x0, y1 - y0);
+        let mut png = std::io::Cursor::new(Vec::new());
+        crop.write_to(&mut png, image::ImageFormat::Png).map_err(|e| format!("print-callouts: {}: {e}", file.display()))?;
+        let mut fh = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .map_err(|e| format!("print-callouts: {}: {e} (a crop is never written over a file)", file.display()))?;
+        std::io::Write::write_all(&mut fh, png.get_ref()).map_err(|e| format!("print-callouts: {}: {e}", file.display()))?;
+        f["picture"] = json!(name);
+        written.push(name);
+    }
+    Ok(written)
 }
 
 #[cfg(test)]

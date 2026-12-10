@@ -321,3 +321,82 @@ fn a_prints_picture_comes_out_for_reading() {
             .success()
     );
 }
+
+/// A one-page 200 x 100 pt PDF with no text that draws one 8-bit gray picture over the page: a
+/// scan as the reader sees one. Built by hand, its cross-reference table counted here.
+fn scan_pdf(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    let content = b"q 200 0 0 100 0 0 cm /Im1 Do Q";
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+    ];
+    let mut stream = |dict: String, data: &[u8]| {
+        let mut o = format!("{dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        objects.push(o);
+    };
+    stream("<<".to_owned(), content);
+    stream(format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8"), pixels);
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", k + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// A scan's spans, as the assistant reads them off its picture, become callouts and feature
+/// rows marked as read from a scan, each with a crop of the picture beside the list.
+#[test]
+fn a_scans_spans_become_scan_rows_with_their_crops() {
+    let scratch = Scratch::new();
+    let through = |x: f64| ("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let model = scratch.design("Drilled.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20})), through(15.0), through(45.0)]);
+    // 400 x 200 pixels over 200 x 100 pt: 2 pixels a point.
+    let pdf = scratch.path("Scan_Rev_A.pdf");
+    std::fs::write(&pdf, scan_pdf(400, 200, &vec![200u8; 400 * 200])).unwrap();
+    let spans = scratch.path("spans.json");
+    let span = |text: &str, x: f64, y: f64| json!({"page": 1, "text": text, "box_px": [[x, y], [x + 80.0, y + 14.0]]});
+    std::fs::write(&spans, json!({"spans": [span("2X \u{00D8}.394 THRU", 40.0, 40.0), span("2.362", 220.0, 120.0)]}).to_string()).unwrap();
+    let list = scratch.path("list.json");
+    let cli = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_solidcraft-cli"))
+            .arg("print-callouts")
+            .arg(&pdf)
+            .args(["--scan-spans", &spans])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let read = report(&cli(&["--model", &model, "--features-out", &list]));
+    assert_eq!(read["pages"][0]["read_from_scan"], true, "{read}");
+    assert!(read["callouts"].as_array().unwrap().iter().all(|c| c["scan"] == true), "{read}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    let rows = saved["features"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{saved}");
+    for row in rows {
+        assert_eq!((row["source"].as_str(), row["status"].as_str()), (Some("scan"), Some("needs_review")), "{row}");
+        let name = row["picture"].as_str().unwrap_or_else(|| panic!("{row}"));
+        assert_eq!(name, format!("scan-p1-F{}.png", row["number"]));
+        let crop = image::open(scratch.path(name)).unwrap();
+        assert!(crop.width() > 0 && crop.width() < 400 && crop.height() < 200, "{name}: {}x{}", crop.width(), crop.height());
+    }
+    assert!(
+        !saved["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("picture of the print with no text"))),
+        "{saved}"
+    );
+    // A spans file for a page with text of its own, or with a span off the picture, is refused.
+    std::fs::write(&spans, json!({"spans": [{"page": 1, "text": "1.0", "box_px": [[390.0, 190.0], [460.0, 210.0]]}]}).to_string()).unwrap();
+    assert!(!cli(&[]).status.success());
+}
