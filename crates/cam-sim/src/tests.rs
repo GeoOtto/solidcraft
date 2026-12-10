@@ -2799,3 +2799,26 @@ fn a_flare_under_the_flute_length_cuts_and_above_it_collides() {
     assert!(near(s.column(200, 2).last().unwrap().1, 10.0, 0.0), "{:?}", s.column(200, 2));
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
 }
+
+#[test]
+fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_still_gouges() {
+    // A 6 mm flat at 0.5 stock to leave down the block's x = 50 wall, gouges only (Simulate's):
+    // touching at the stock to leave, each pose is cleared from points on the tool's axis
+    // instead of a search of its side; 0.02 into the stock to leave (past the 0.01 tolerance) it
+    // still gouges, as the full search finds it.
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    let along = |x: f64| path(vec![rapid([x, -10.0, 40.0]), rapid([x, -5.0, 5.0]), line([x, 35.0, 5.0]), rapid([x, 35.0, 40.0])]);
+    let measured = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+    let touching = check_part(&along(53.5), &mill, Some(&part), None, &gouges_only).unwrap();
+    assert!(touching.events.is_empty(), "{:?}", touching.events);
+    let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
+    assert!(full.events.is_empty(), "{:?}", full.events);
+    eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
+    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
+    let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
+    assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
+    assert_eq!(into.events, into_full.events);
+}
