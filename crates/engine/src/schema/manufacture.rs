@@ -294,6 +294,11 @@ pub struct OperationCreateParams {
     /// Insert before this operation of the same setup; at the end when left out.
     #[serde(default)]
     pub before: Option<String>,
+    /// What was typed into the operation's length boxes, kept so the boxes are worked out again
+    /// when the tool changes: `[{field, text, unit: "mm"|"inch"}]` (as `cam.operation.update`).
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub formulas: Option<Value>,
 }
 
 /// Change an operation. Only the fields given change.
@@ -328,6 +333,13 @@ pub struct OperationUpdateParams {
     /// their red findings go. Only lines it holds can be taken off; none can be added.
     #[serde(default)]
     pub clear_import_gaps: Vec<String>,
+    /// What was typed into the operation's length boxes, kept so the boxes are worked out again
+    /// when the tool changes: `[{field, text, unit: "mm"|"inch"}]`, replacing the operation's
+    /// list (`[]` clears it). Each is worked out now; one that can't be, or whose answer is
+    /// refused, keeps its box's number and is named in a setup warning.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Value>>")]
+    pub formulas: Option<Value>,
 }
 
 /// Name one operation.

@@ -970,13 +970,30 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
-        formulas: Vec::new(),
+        formulas: match &r.formulas {
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`formulas`: {e}")))?,
+            None => Vec::new(),
+        },
     };
+    model::check_formulas(&op).map_err(|e| bad(cmd, e))?;
+    let mut formula_findings = Vec::new();
+    if !op.formulas.is_empty() {
+        let r = super::manufacture_formulas::reworked(&s.doc, &op);
+        op = if r.heights { super::manufacture_formulas::settle_heights(s, si, r.op)? } else { r.op };
+        formula_findings = r.findings;
+    }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
+    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
+    for f in &mut formula_findings {
+        if let model::SetupFinding::FormulaNotUsed { operation, .. } = f {
+            operation.clone_from(&id);
+        }
+    }
     manufacture(s).setups[si].operations.insert(at, op);
+    super::manufacture_formulas::set_findings(s, si, &id, formula_findings);
     Ok(json!({ "operation": id }))
 }
 
@@ -1037,6 +1054,18 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
             imported.gaps.remove(at);
         }
     }
+    if let Some(v) = &r.formulas {
+        op.formulas = serde_json::from_value(v.clone()).map_err(|e| bad(CMD, format!("`formulas`: {e}")))?;
+        model::check_formulas(&op).map_err(|e| bad(CMD, e))?;
+    }
+    // The kept formulas are worked out again with the operation's (maybe new) tool and values.
+    let formula_findings = if op.formulas.is_empty() {
+        Vec::new()
+    } else {
+        let r = super::manufacture_formulas::reworked(&s.doc, &op);
+        op = if r.heights { super::manufacture_formulas::settle_heights(s, si, r.op)? } else { r.op };
+        r.findings
+    };
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
@@ -1052,6 +1081,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     let setup = &mut manufacture(s).setups[si];
     setup.operations[oi] = op;
     setup.operation_checked(&id);
+    super::manufacture_formulas::set_findings(s, si, &id, formula_findings);
     Ok(json!({ "operation": id }))
 }
 
@@ -1062,6 +1092,7 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let setup = &mut manufacture(s).setups[si];
     let gone = setup.operations.remove(oi);
     setup.operation_checked(&gone.id);
+    super::manufacture_formulas::set_findings(s, si, &gone.id, Vec::new());
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -1170,6 +1201,7 @@ fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
         return Err(bad(cmd, "too many tools in the program"));
     }
     let added = tools.len() - replaced;
+    let ids: Vec<String> = tools.iter().map(|t| t.id.clone()).collect();
     let m = manufacture(s);
     for t in tools {
         match m.tools.iter_mut().find(|x| x.id == t.id) {
@@ -1177,6 +1209,8 @@ fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
             None => m.tools.push(t),
         }
     }
+    // A tool changed in place: the formulas of the operations using it are worked out again.
+    super::manufacture_formulas::rework_tool_users(s, &ids);
     Ok(json!({ "added": added, "replaced": replaced }))
 }
 
