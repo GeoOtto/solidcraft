@@ -1315,7 +1315,7 @@ impl<'a> Haas<'a> {
                         self.protected(to, m.feed);
                     }
                     let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
-                    let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates);
+                    let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
                     self.w.block(&words);
                     self.after_macro();
                     // Every cycle ends back at its start (the manual's cycles return to it).
@@ -1356,7 +1356,7 @@ impl<'a> Haas<'a> {
 
     /// One cycle's macro call (manual chapter 7). Q is the overtravel; R, the clearance outside an
     /// external feature (p. 3-3), is written for webs and bosses only; S names the offset.
-    fn probe_cycle_words(&self, cycle: &ProbeCycle, overtravel: f64, clearance: f64, shift: Vec3, updates: &[String]) -> Vec<String> {
+    fn probe_cycle_words(&self, cycle: &ProbeCycle, overtravel: f64, clearance: f64, shift: Vec3, updates: &[String]) -> Result<Vec<String>, String> {
         let q = format!("Q{}", self.len(overtravel));
         let r = format!("R{}", self.len(clearance));
         let letter = |a: ProbeAxis| match a {
@@ -1402,9 +1402,10 @@ impl<'a> Haas<'a> {
                     q,
                 ]);
             }
+            ProbeCycle::Angle { .. } => return Err(ANGLE_NOT_CITED.into()),
         }
         w.extend(updates.iter().cloned());
-        w
+        Ok(w)
     }
 
     /// The words that say what a cycle's result updates: `S` for the setup's work offset, or
@@ -1414,6 +1415,9 @@ impl<'a> Haas<'a> {
     /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
     /// diameter offset the control has.
     fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
+        if matches!(cycle, ProbeCycle::Angle { .. }) {
+            return Err(ANGLE_NOT_CITED.into());
+        }
         match update {
             ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
             ProbeUpdate::ToolOffset { tool, null_band } => {
@@ -1865,6 +1869,12 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
 
 /// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1-S6 for G54-G59,
 /// S154.01-S154.99 for G154 P1-P99.
+/// Why an angle probe (P9843) is left out: the Renishaw manual's page for it (H-2000-6222,
+/// p. 9-38) is not cited yet, so its words, the angle's sign and its variable are unknown
+/// (angle plan, step 4).
+pub(crate) const ANGLE_NOT_CITED: &str =
+    "the angle probe cycle (P9843) is not posted yet: its Renishaw manual page is not cited, so nothing on this part is turned by a measured angle";
+
 fn probe_offset_word(offset: &[String]) -> Result<String, String> {
     match offset {
         [g] => g

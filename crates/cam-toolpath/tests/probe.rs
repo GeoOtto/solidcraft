@@ -26,7 +26,16 @@ fn ball() -> [ToolBand; 1] {
 }
 
 fn settings(kind: ProbeKind) -> Probe {
-    Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false, update: Default::default() }
+    Probe {
+        probe: kind,
+        target: vec![],
+        overtravel: Q,
+        feed: FEED,
+        clearance: RC,
+        from_stock: false,
+        update: Default::default(),
+        angle: Default::default(),
+    }
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
