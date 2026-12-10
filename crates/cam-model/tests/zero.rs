@@ -174,6 +174,7 @@ fn picks_and_datums_are_written_and_read_by_name() {
         kind: DatumKind::Plane,
         frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: X, z_axis: Y },
         moves_with_jaw: false,
+        on_fixed_jaw: false,
     };
     let text = serde_json::to_string(&datum).unwrap();
     assert!(text.contains(r#""kind":"plane""#) && !text.contains("moves_with_jaw"), "{text}");

@@ -265,6 +265,7 @@ mod manufacture_fixtures;
 mod manufacture_heights;
 mod manufacture_import_compare;
 pub mod manufacture_inspect;
+pub mod manufacture_jaw_versions;
 mod manufacture_job_import;
 mod manufacture_machine_check;
 mod manufacture_machines;

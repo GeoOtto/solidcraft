@@ -1440,6 +1440,18 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         f.preview = None;
         return;
     };
+    // A fixture added to stand on the table gets its place from the setup the rest makes.
+    if f.workholding.uses.iter().any(|u| u.place_beside.is_some()) {
+        crate::manufacture_workholding::settle_places(app, &mut f.workholding, &params);
+    }
+    // The stock moved into another vise: the table stays as it stood.
+    if f.workholding.hold.is_some() {
+        crate::manufacture_workholding::settle_holder(app, &mut f.workholding, &params);
+    }
+    // The setup runs in the work offset of the vise holding the stock (as the engine makes it).
+    if let Some(offset) = crate::manufacture_workholding::followed_offset(&mut f.workholding) {
+        f.offset = offset;
+    }
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }

@@ -5,7 +5,8 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
-    FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, QuarterTurn, Seat, Setup, Slide, Stock,
+    FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, Setup, Slide,
+    Stock,
 };
 
 use super::*;
@@ -168,7 +169,7 @@ fn vise_def() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -180,8 +181,8 @@ fn vise_def() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
-        datums: vec![],
         proshop: Some("https://example.com/fixtures/FX-1".into()),
+        datums: vec![],
     }
 }
 
@@ -287,9 +288,18 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     run(&mut s, "cam.setup.create", json!({}));
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
-    let config =
-        FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
-    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
+    let config = FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+    };
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None }];
     setup
 }
 
@@ -535,4 +545,88 @@ fn each_save_has_its_own_temp_file_and_old_ones_are_cleared() {
     }
     remove_stale_temps(&file, "saving");
     assert!(a.exists() && !old.exists() && other.exists());
+}
+
+#[test]
+fn every_save_keeps_a_dated_copy_of_the_library_it_replaced() {
+    let dir = folder();
+    write_vise(dir.path(), "vise.step");
+    let mut s = Session::default();
+    let first = run(&mut s, "cam.fixtures.save", save_params(&dir, &vise_def(), None));
+    // The very first save had no library before it: nothing to keep.
+    assert!(!dir.path().join(BACKUPS_FOLDER).exists());
+    let before = std::fs::read(dir.path().join("library.json")).unwrap();
+    let mut changed = vise_def();
+    changed.name = "6 in Kurt".into();
+    let second = run(&mut s, "cam.fixtures.save", save_params(&dir, &changed, first["entry"].as_str()));
+    changed.name = "6 in Kurt, old".into();
+    run(&mut s, "cam.fixtures.save", save_params(&dir, &changed, second["entry"].as_str()));
+    let mut kept: Vec<_> = std::fs::read_dir(dir.path().join(BACKUPS_FOLDER)).unwrap().flatten().map(|e| e.path()).collect();
+    kept.sort();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("library ") && name.ends_with(".json"), "{name}");
+    // Two saves in the same second keep both (the second gets a number); the first is the
+    // library as it was before the second save.
+    assert!(kept.iter().any(|p| std::fs::read(p).unwrap() == before));
+    assert_eq!(temps(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_newest_dated_copies_are_kept() {
+    let dir = folder();
+    let library = dir.path().join("library.json");
+    let backups = dir.path().join(BACKUPS_FOLDER);
+    std::fs::create_dir_all(&backups).unwrap();
+    for n in 0..BACKUPS_KEPT + 3 {
+        std::fs::write(backups.join(format!("library 2000-01-01 {n:06}.json")), b"{}").unwrap();
+    }
+    std::fs::write(backups.join("notes.txt"), b"mine").unwrap();
+    keep_dated(&library, b"old").unwrap();
+    let names: Vec<String> = std::fs::read_dir(&backups).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.iter().filter(|n| n.starts_with("library ")).count(), BACKUPS_KEPT);
+    // The oldest went; the new one and a file of someone else's stay.
+    assert!(!names.contains(&"library 2000-01-01 000000.json".to_string()));
+    assert!(names.contains(&"notes.txt".to_string()));
+    assert!(names.iter().any(|n| !n.starts_with("library 2000") && n.starts_with("library ")));
+}
+
+#[test]
+fn the_stamp_is_the_utc_date_and_time() {
+    assert_eq!(utc_stamp(0), "1970-01-01 000000");
+    assert_eq!(utc_stamp(1_765_324_800), "2025-12-10 000000");
+    assert_eq!(utc_stamp(951_782_400 + 3661), "2000-02-29 010101");
+    assert_eq!(utc_stamp(4_102_444_799), "2099-12-31 235959");
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_is_checked_and_its_file_recorded() {
+    let dir = folder();
+    write_vise(dir.path(), "vise.step");
+    // Soft jaws drawn in their own file, in the vise model's place.
+    write_boxes(&dir.path().join("soft.step"), &[("Soft 1", [-60, -20, 50], [120, 20, 50]), ("Soft 2", [-60, 50, 50], [120, 20, 50])]);
+    let mut s = Session::default();
+    let mut def = vise_def();
+    def.jaw_sets = vec![JawSet {
+        name: "Soft jaws".into(),
+        fixed_bodies: vec!["Soft 1".into()],
+        moving_bodies: vec!["Soft 2".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "soft.step".into(), sha256: String::new() }),
+        frame: None,
+        replaces: vec!["Fixed".into(), "Moving".into()],
+    }];
+    run(&mut s, "cam.fixtures.save", save_params(&dir, &def, None));
+    let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
+    let sha = listed["fixtures"][0]["jaw_sets"][0]["model"]["sha256"].as_str().unwrap().to_string();
+    assert_eq!(sha.len(), 64, "the save records the jaw file's hash: {sha}");
+    // A body the jaw file lacks is refused with the version's name; so is a missing file.
+    def.id = "other".into();
+    def.jaw_sets[0].moving_bodies = vec!["Moving".into()];
+    let why = refused(&mut s, "cam.fixtures.save", save_params(&dir, &def, None));
+    assert!(why.contains("Soft jaws") && why.contains("no body named"), "{why}");
+    def.jaw_sets[0].moving_bodies = vec!["Soft 2".into()];
+    def.jaw_sets[0].model = Some(ModelRef { path: "gone.step".into(), sha256: String::new() });
+    assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &def, None)).contains("Soft jaws"));
 }

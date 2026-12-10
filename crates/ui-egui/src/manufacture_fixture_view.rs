@@ -11,7 +11,7 @@
 //! changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,14 +25,14 @@ use crate::SolveApp;
 use crate::gpu::GpuScene;
 use crate::manufacture_window::{Form, Pick};
 
-/// How solid the fixtures are drawn, in percent (100 opaque). Kept while the program runs.
-static OPACITY: AtomicU8 = AtomicU8::new(DEFAULT_OPACITY);
-
 /// The fixtures' opacity at the start, in percent: the part reads through them.
 pub(crate) const DEFAULT_OPACITY: u8 = 35;
 
-/// The see-through opacity the Solid button goes back to.
-static SEE_THROUGH: AtomicU8 = AtomicU8::new(DEFAULT_OPACITY);
+/// How solid the fixtures are drawn, in percent (100 opaque): kept in Preferences
+/// (`cam_fixture_opacity`), so it comes back on the next start.
+pub(crate) fn opacity(app: &SolveApp) -> u8 {
+    app.preferences.cam_fixture_opacity.clamp(LEAST_OPACITY, 100)
+}
 
 /// The least opacity the slider gives, so a fixture never disappears without the eye.
 const LEAST_OPACITY: u8 = 10;
@@ -216,7 +216,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8) {
     if hidden {
         return (true, 0, 0);
     }
-    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), OPACITY.load(Ordering::Acquire))
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app))
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
@@ -231,7 +231,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let tk = Tokens::get();
     // The body colour darkened: a muted grey of the model's own hue that reads behind the part.
     let dim = |c: u8| (f32::from(c) * 0.55) as u8;
-    let opacity = OPACITY.load(Ordering::Acquire);
+    let opacity = opacity(app);
     let (face_alpha, edge_alpha) = alphas(opacity);
     let solid = opacity >= 100;
     let fill = sc.color([dim(tk.body.r()), dim(tk.body.g()), dim(tk.body.b()), face_alpha]);
@@ -290,7 +290,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
 /// that shows or hides them and, in words, what of them is not drawn: a fixture whose model
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
 /// "no vise".
-pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
     if crate::manufacture_fixture_library::model_alone(app) {
         return;
     }
@@ -311,15 +311,15 @@ pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
     }
     let mut notes_at = eye.right_bottom() + egui::vec2(8.0, 0.0);
     if !hidden {
-        let mut opacity = OPACITY.load(Ordering::Acquire);
+        let mut opacity = opacity(app);
         let slider = egui::Rect::from_min_size(eye.right_top() + egui::vec2(8.0, 2.0), egui::vec2(140.0, 20.0));
         let moved = ui
             .put(slider, egui::Slider::new(&mut opacity, LEAST_OPACITY..=100).suffix("%").show_value(true))
             .on_hover_text(tr!("ui.cam.fix_view_opacity"));
         if moved.changed() {
-            OPACITY.store(opacity, Ordering::Release);
+            app.preferences.cam_fixture_opacity = opacity;
             if opacity < 100 {
-                SEE_THROUGH.store(opacity, Ordering::Release);
+                app.preferences.cam_fixture_see_through = opacity;
             }
             ui.ctx().request_repaint();
         }
@@ -328,7 +328,8 @@ pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
         let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, 20.0));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
         if ui.put(button, egui::Button::new(label)).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
-            OPACITY.store(if solid { SEE_THROUGH.load(Ordering::Acquire) } else { 100 }, Ordering::Release);
+            let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);
+            app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();
         }
         notes_at = button.right_bottom() + egui::vec2(8.0, -2.0);

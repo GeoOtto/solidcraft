@@ -301,7 +301,8 @@ pub const MAX_FIXTURE_USE_ID: usize = 64;
 
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
-/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, each work
+/// offset a register that exists and given to one fixture at most, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
 /// opening past the jaws' range, a tenon that does not fit) are not refusals.
@@ -316,6 +317,14 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         }
         if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
             return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
+        }
+        if let Some(o) = u.offset {
+            if !o.is_valid() {
+                return Err(format!("`workholding[{i}].offset` must be G54 to G59 or an extended offset P1 to P99"));
+            }
+            if workholding[..i].iter().any(|w| w.offset == Some(o)) {
+                return Err(format!("`workholding[{i}].offset`: two fixtures in a setup can not run in the same work offset"));
+            }
         }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
@@ -1836,7 +1845,7 @@ mod tests {
     #[test]
     fn workholding_is_checked_against_its_stock() {
         use solidcraft_cam_model::{
-            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide, WorkOffset,
         };
         let vise = FixtureDef {
             proshop: None,
@@ -1849,7 +1858,7 @@ mod tests {
                 FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
                 FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
             ],
-            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
             jaw_sets: vec![],
             seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
@@ -1861,18 +1870,30 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None,
+            jaw_set: None, plain_jaws: false,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: Default::default(),
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None }], &stock).is_ok());
+        // Three vises, one per work offset (a VF-2SS table).
+        let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (number, at))| FixtureUse {
+                id: if i == 0 { String::new() } else { format!("{}-{}", vise.id, i + 1) },
+                offset: Some(WorkOffset::Standard { number }),
+                ..held(plain(), at.map(|origin| Frame { origin, ..Frame::IDENTITY })).remove(0)
+            })
+            .collect();
+        assert!(check_workholding(&three, &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -1883,10 +1904,15 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None }],
+            vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
+            vec![
+                FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
+                FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
+            ],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
