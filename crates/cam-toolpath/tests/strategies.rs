@@ -490,7 +490,7 @@ fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
             }
             run.push(m.clone());
             let end = v(m.to[0], m.to[1]);
-            let back = (0..run.len().saturating_sub(3)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6);
+            let back = (0..run.len().saturating_sub(2)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6);
             if let Some(k) = back {
                 let mut lp = run.split_off(k);
                 lp[0].kind = MoveKind::Rapid;
