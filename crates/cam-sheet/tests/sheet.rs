@@ -62,6 +62,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
     }
 }
 

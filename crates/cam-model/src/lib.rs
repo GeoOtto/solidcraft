@@ -19,6 +19,7 @@
 
 pub mod edit;
 pub mod fixture;
+pub mod formula;
 pub mod machine;
 pub mod manual;
 pub mod nc;
@@ -35,6 +36,10 @@ pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, S
 pub use fixture::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, Opening,
     Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
+};
+pub use formula::{
+    FORMULA_FIELDS, FORMULA_TEXT_MAX, Formula, FormulaUnit, MAX_FORMULAS, check_formulas, drop_stale_formulas, formula_fields, formula_value,
+    set_formula_value,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};

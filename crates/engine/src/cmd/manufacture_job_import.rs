@@ -367,6 +367,7 @@ fn rebuilt_op(
         suppressed: false,
         edits: Vec::new(),
         feeds_source: model::FeedsSource::Typed,
+        formulas: Vec::new(),
         imported: Some(model::ImportedFrom {
             source: words.chars().take(model::ImportedFrom::MAX_TEXT_CHARS).collect(),
             original: Some(locked.id.clone()),
