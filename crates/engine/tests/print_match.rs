@@ -124,3 +124,42 @@ fn limit_dimensions_match_and_title_block_text_is_left_alone() {
         assert!(r["candidates"].as_array().is_none_or(Vec::is_empty), "{r}");
     }
 }
+
+#[test]
+fn hole_positions_ordinates_and_bolt_circles_are_measured() {
+    let mut s = drilled_block();
+    // A 8 mm bore through the middle: the two 10 mm holes sit on a 30 mm circle round it.
+    run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 20, "base": [30, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let callouts = json!([
+        // An ordinate: the first hole 15 mm (.591 in) from the left face.
+        {"number": 1, "kind": "dimension", "value": 0.591, "places": 3},
+        // The two holes 30 mm (1.181 in) apart.
+        {"number": 2, "kind": "dimension", "value": 1.181, "places": 3},
+        // "Ø1.181 B.C."
+        {"number": 3, "kind": "dimension", "value": 1.181, "places": 3, "diameter_sign": true},
+        // The ordinates' zero.
+        {"number": 4, "kind": "dimension", "value": 0.0, "places": 3},
+        // Nothing on the part is 0.5 in from anything.
+        {"number": 5, "kind": "dimension", "value": 0.5, "places": 3},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    assert!(reply["measured"]["positions"].as_u64().unwrap() > 0, "{reply}");
+
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_to_face", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 15.0).abs() < 1e-6);
+
+    let r = row(&reply, 2);
+    assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_spacing" && c["within"] == true), "{r}");
+
+    let r = row(&reply, 3);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "bolt_circle", "{r}");
+    assert_eq!(r["candidates"][0]["count"], 2, "{r}");
+
+    let r = row(&reply, 4);
+    assert_eq!(r["status"], "not_a_size", "{r}");
+
+    assert_ne!(row(&reply, 5)["status"], "matched");
+}
