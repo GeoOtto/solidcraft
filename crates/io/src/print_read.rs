@@ -672,6 +672,9 @@ pub struct PagePicture {
     /// The sheet's size as viewed, millimetres.
     pub width_mm: f64,
     pub height_mm: f64,
+    /// Rows the stored picture stopped short of (a cut-short fax scan), left white: the bottom of
+    /// the picture is missing, not blank.
+    pub short_rows: u32,
 }
 
 /// The most pictures written from one page; a page with more is refused by name.
@@ -679,9 +682,10 @@ const MAX_PAGE_PICTURES: usize = 16;
 
 /// Every picture a page draws, biggest on the sheet first, for reading a scan: the stored JPEG as
 /// it is, other pictures decoded and written as PNG (Flate or no filter, gray or RGB at 1 or 8
-/// bits; CCITT fax), each with where its pixels sit on the sheet. A page that draws no picture,
-/// more than [`MAX_PAGE_PICTURES`], or one in a form this does not read (JBIG2, JPEG 2000) is an
-/// error that names the page and the picture: a page is never read in part.
+/// bits; CCITT Group 4 fax), each with where its pixels sit on the sheet and the rows a cut-short
+/// fax stopped short of. A page that draws no picture, more than [`MAX_PAGE_PICTURES`], or one in
+/// a form this does not read (JBIG2, JPEG 2000, Group 3 fax, a negative or CMYK JPEG) is an error
+/// that names the page and the picture: a page is never read in part.
 ///
 /// Hostile input, guarded as [`read_print_text`] is.
 pub fn page_pictures(bytes: &[u8], page: u32) -> Result<Vec<PagePicture>> {
@@ -760,6 +764,7 @@ fn pictures_unguarded(bytes: &[u8], page_number: u32) -> Result<Vec<PagePicture>
             to_sheet_mm: [ex[0] - o[0], ex[1] - o[1], ey[0] - o[0], ey[1] - o[1], o[0], o[1]],
             width_mm,
             height_mm,
+            short_rows: decoded.short_rows,
         });
     }
     Ok(out)
