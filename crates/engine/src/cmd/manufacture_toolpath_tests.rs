@@ -912,7 +912,6 @@ fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
     assert!(shown_draft(&s, &setup, &new).is_none());
 }
 
-
 /// Two pockets on the plate, at different depths.
 fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
     let floor = floor_face(s);
@@ -988,6 +987,8 @@ fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
 
 /// A toolpath's import findings: gap lines, "not compared", and whether the original is also on.
 fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
+    // `cam.toolpath` shows only a current toolpath: generate (or reuse) it first.
+    run(s, "cam.operation.generate", json!({"operation": op}));
     let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
     t.findings
         .into_iter()

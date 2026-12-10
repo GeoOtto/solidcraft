@@ -907,7 +907,12 @@ fn stopped(stop: Option<&AtomicBool>) -> bool {
 }
 
 /// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
-fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Option<&AtomicBool>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+fn toolpath_with(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
     Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
 }
@@ -937,7 +942,8 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
     else {
         return toolpath;
     };
-    let original = op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    let original =
+        op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
     match original {
         Some(o) if !op.suppressed && !o.suppressed => {
             let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
@@ -969,7 +975,12 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 /// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
 /// other until what it depends on changes. Only an operation that isn't in the program, or a
 /// stop, is an error.
-fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Option<&AtomicBool>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+fn made_toolpath(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
     }
@@ -1319,7 +1330,9 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, prog
             return Outcome::Stopped;
         }
         let out = match toolpath_with(s, st, op, stop) {
-            Ok((t, stats, reused)) => Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() }),
+            Ok((t, stats, reused)) => {
+                Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() })
+            }
             Err(_) if stopped(stop) => return Outcome::Stopped,
             Err(error) => Outcome::Failed(GenerateFailure { operation: op.clone(), error }),
         };
