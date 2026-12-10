@@ -66,14 +66,41 @@ pub enum Strategy {
     Face {
         passes: Passes,
     },
+    /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
+    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
+    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
+    /// on the edge at every depth, as before.
+    /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
+    /// button to select the position"): a point in design coordinates, mm, so it stays put when
+    /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
+    /// operation after projecting the pick along the tool axis. `None` (older files and the
+    /// default): the strategy picks a corner where a lead fits. Decided 2026-12-07 (integrator).
     Contour2d {
         edges: Vec<String>,
         passes: Passes,
         side: Side,
+        #[serde(default = "one")]
+        stepovers: u32,
+        #[serde(default)]
+        finish_passes: u32,
+        #[serde(default)]
+        finish_stepover: f64,
+        /// Holding tabs left standing on each closed loop, `None` for none. Decided 2026-12-06
+        /// (George: every tab setting is the programmer's choice per job; integrator).
+        #[serde(default)]
+        tabs: Option<Tabs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Vec3>,
     },
     Pocket2d {
         faces: Vec<String>,
         passes: Passes,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     /// `from_outside`: enter from outside the stock (the setup's `Stock`) at full depth where the
     /// tool fits there, instead of helixing down inside the part. Decided 2026-12-05 (integrator).
@@ -88,6 +115,11 @@ pub enum Strategy {
         from_outside: bool,
         #[serde(default)]
         heavy_bite: HeavyBite,
+        /// Rest machining: clear, at each depth, only where the operations before this one
+        /// left material (read from the conservative in-process stock). Off in a file without
+        /// it.
+        #[serde(default)]
+        rest: bool,
     },
     Slot {
         edges: Vec<String>,
@@ -324,6 +356,44 @@ pub enum Strategy {
     Scribe {
         curves: Vec<String>,
         depth: f64,
+        passes: Passes,
+    },
+    /// The two flanks of a dovetail tenon, cut with a [`crate::ToolKind::DovetailMill`] in the
+    /// pre-op that makes the tenon (OP 40, tenon up). Decided 2026-12-09 (Verify Vera, plan
+    /// "Dovetail pre-op OP 40"); the rules a toolpath follows:
+    ///
+    /// - `tenon` is the op's own copy, in this setup's frame (tenon pointing up, +Z), running along
+    ///   `tenon.along`; `at` is the middle of its root (where it meets the stock, `width` wide) on
+    ///   the step floor, in WCS coordinates, so the far face is `tenon.height` above it. The button
+    ///   puts `at` under the WCS on the stock's middle line. It is never read from another
+    ///   setup's stock; a tenon that differs from the held setup's is a finding, never a refusal.
+    /// - Angles: `tenon.angle` is from vertical (the tool axis), the same convention as the
+    ///   tool's `taper_angle` (half angle from the axis), so a 45° tenon wants a 45° cutter. More
+    ///   than 0.1° apart is a finding; the cut follows the cutter.
+    /// - The tip, at the tool's `diameter`, runs on the step floor plus `axial_stock`, its centre
+    ///   `width / 2 + diameter / 2 + radial_stock` from the tenon's middle line (a corner radius
+    ///   leaves its fillet at the root). The whole height is cut at one depth.
+    /// - `radial_passes` come in from outside, `stepover` apart (read when more than one); each
+    ///   flank is its own run, cut in `direction` (climb or conventional; both-ways is refused).
+    /// - Entry and exit run along the tenon from beyond the stock's ends, with no plunge and no
+    ///   lift while the tool is under the overhang; links between runs go the same way.
+    /// - From `passes` only `clearance_height` and `retract_height` are read (as Scribe).
+    /// - A tool that is not a dovetail mill gives an empty toolpath with a finding; reach shorter
+    ///   than the tenon or a neck that would touch the far edge are findings (that flank left
+    ///   out), never a refusal. Computer compensation only.
+    DovetailFlanks {
+        tenon: crate::Tenon,
+        at: Vec3,
+        #[serde(default)]
+        radial_stock: f64,
+        #[serde(default)]
+        axial_stock: f64,
+        #[serde(default = "one_pass")]
+        radial_passes: u32,
+        #[serde(default)]
+        stepover: f64,
+        #[serde(default)]
+        direction: CutDirection,
         passes: Passes,
     },
     /// A toolpath brought in from another program and never regenerated ([`LockedToolpath`]).
@@ -752,6 +822,45 @@ impl HeightRefs {
         })
     }
 }
+
+/// Holding tabs on a 2D contour: short stretches of each closed loop where the passes below
+/// `height` above the operation's bottom step up and over, so the part stays joined to the stock.
+/// Open chains get no tabs (a strategy names that with a note).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub placement: TabPlacement,
+    /// The tab's width along the path (mm), measured at the tool's edge: the uncut tab is
+    /// exactly this wide. Above 0.
+    pub width: f64,
+    /// How tall the tab stands above the operation's bottom (mm). Above 0.
+    pub height: f64,
+    /// Ramp up and over each tab at 45° (at feed, up and back down) instead of a straight lift
+    /// and drop; a straight drop needs a centre-cutting tool.
+    #[serde(default = "yes")]
+    pub ramp: bool,
+}
+
+/// Where the tabs go on each closed loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabPlacement {
+    /// `count` tabs spaced evenly along each closed loop (1 to `MAX_TABS`).
+    Even { count: u32 },
+    /// One tab at the point of each loop nearest each picked point (design coordinates, mm: a
+    /// picked spot stays on the part when the WCS or a 3+2 plane moves; the caller maps them
+    /// into the operation's frame).
+    At { points: Vec<[f64; 3]> },
+}
+
+impl Default for TabPlacement {
+    fn default() -> Self {
+        TabPlacement::Even { count: 4 }
+    }
+}
+
+/// Most tabs on one loop.
+pub const MAX_TABS: u32 = 100;
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path

@@ -378,7 +378,16 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(at(200.0), Some((1, 0)), "below the tree: after the last row");
     assert_eq!(drop_slot(&rows, 65.0).map(|(_, _, y)| y), Some(60.0), "the line is drawn where it lands");
     assert_eq!(drop_slot(&[], 5.0), None);
-    let mut w = ManufactureWindow { document: String::new(), pick: None, form: None, error: None, feed_colours: false, also: Vec::new(), drag: None };
+    let mut w = ManufactureWindow {
+        document: String::new(),
+        pick: None,
+        form: None,
+        error: None,
+        feed_colours: false,
+        also: Vec::new(),
+        drag: None,
+        folded: Vec::new(),
+    };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
     pick_operation(&mut w, "c", PickHow::Toggle, &order);
@@ -440,4 +449,41 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     // Back on the design tabs the ring is the modelling one.
     h.app.ui.tab = "MODEL".into();
     assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
+}
+
+/// The arrow before a setup in the tree folds its operations away and back (George, 2026-12-09:
+/// "i should be able to fold the setup in the panel").
+#[test]
+fn a_setups_arrow_folds_its_operations_away_and_back() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    let op = h
+        .app
+        .run("cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}}))
+        .unwrap()["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let shown = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        solidcraft_ui_registry::handle_at(&format!("cam:{op}")).is_some()
+    };
+    assert!(shown(&mut h), "an open setup shows its operations");
+    h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
+    assert!(!shown(&mut h), "folded, they are hidden");
+    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, std::slice::from_ref(&setup));
+    h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
+    assert!(shown(&mut h), "unfolded, they are back");
 }
