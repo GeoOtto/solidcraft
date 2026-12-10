@@ -3580,6 +3580,11 @@ fn first_places<T: Copy + Eq + std::hash::Hash>(list: &[T]) -> std::collections:
     at
 }
 
+/// [`Body::face_principal_curvatures_at_many`]'s answers: a read, never a refusal of the batch.
+struct Many(Vec<Result<Option<crate::continuity::Principal>>>);
+
+impl Answer for Many {}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -5324,8 +5329,3 @@ pub(crate) mod tests {
         );
     }
 }
-
-/// [`Body::face_principal_curvatures_at_many`]'s answers: a read, never a refusal of the batch.
-struct Many(Vec<Result<Option<crate::continuity::Principal>>>);
-
-impl Answer for Many {}
