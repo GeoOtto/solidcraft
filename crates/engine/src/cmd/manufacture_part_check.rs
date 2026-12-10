@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -152,6 +152,33 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
 }
 
+/// What every operation of setup `su` carries as not checked for its fixtures, beyond the
+/// library fixtures themselves: a template's fixture the library did not have or named twice
+/// (said until the finding is cleared), and a second fixture placed on the same stock as
+/// another (it stands somewhere on the table that nothing has checked).
+pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
+    let mut notes = Vec::new();
+    for f in &su.findings {
+        match f {
+            SetupFinding::FixtureMissing { fixture } => {
+                notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"))
+            }
+            SetupFinding::FixtureTwiceInTemplate { fixture } => {
+                notes.push(format!("the setup's template named fixture {fixture} twice; the second was left out, so nothing checks against it"))
+            }
+            _ => {}
+        }
+    }
+    if let Ok(placed) = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None) {
+        for f in &placed.findings {
+            if let SetupFinding::StockHeldTwice { fixture, first } = f {
+                notes.push(format!("fixture {fixture} is placed on the same stock as {first}: give it its place on the table, so it can be checked"));
+            }
+        }
+    }
+    notes
+}
+
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
 /// operation and often while one is checked; once it says true the operation it stopped in and
@@ -253,13 +280,7 @@ fn check_inner(
         // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
         notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
     }
-    // A template's fixture the library did not have: the setup was made without it, so nothing
-    // stands where it would be. Said on every operation until the finding is cleared.
-    for f in &su.findings {
-        if let SetupFinding::FixtureMissing { fixture } = f {
-            notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"));
-        }
-    }
+    notes.extend(workholding_notes(su));
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
         Err(e) => {

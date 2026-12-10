@@ -17,14 +17,14 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn folder() -> tempfile::TempDir {
+pub(crate) fn folder() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("solidcraft-fixture-solids-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// A vise of three boxes, written as `vise.step` in `dir`: the base below the jaw floor (z 50), the
 /// fixed jaw behind y = 0, the moving jaw from y 50 (the drawn opening), jaws 40 high, 120 long.
 /// Returns the file's hash.
-fn write_vise(dir: &std::path::Path) -> String {
+pub(crate) fn write_vise(dir: &std::path::Path) -> String {
     let mut s = Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
@@ -40,7 +40,7 @@ fn write_vise(dir: &std::path::Path) -> String {
     sha256_hex(&std::fs::read(&path).unwrap())
 }
 
-fn vise(sha256: &str) -> FixtureDef {
+pub(crate) fn vise(sha256: &str) -> FixtureDef {
     FixtureDef {
         proshop: None,
         id: "vise".into(),
@@ -69,12 +69,12 @@ fn vise(sha256: &str) -> FixtureDef {
     }
 }
 
-fn plain() -> FixtureConfig {
+pub(crate) fn plain() -> FixtureConfig {
     FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
-fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
+pub(crate) fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
     run(&mut s, "cam.setup.create", json!({}));
@@ -337,4 +337,58 @@ fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
     std::fs::write(&file, text).unwrap();
     let changed = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
     assert!(changed.unchecked.iter().any(|u| u.reason.contains("changed")), "{:?}", changed.unchecked);
+}
+
+#[test]
+fn three_of_one_vise_are_three_obstacles_each_named_by_its_use() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    // The job is in the first; the other two stand idle on the table, 240 and 480 mm along X.
+    let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    for (id, x) in [("vise-2", 240.0), ("vise-3", 480.0)] {
+        st.workholding.push(FixtureUse { id: id.into(), def: vise(&hash), config: plain(), at: idle(x) });
+    }
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
+    assert_eq!(solids.solids.len(), 9);
+    for id in ["vise", "vise-2", "vise-3"] {
+        assert_eq!(solids.solids.iter().filter(|s| s.fixture == id).count(), 3, "{id}");
+    }
+    // The second stands as its model is drawn, moved to its place.
+    let second = solids.solids.iter().find(|s| s.fixture == "vise-2" && s.body == "Fixed").unwrap().solid.exact_bounds().unwrap();
+    assert!(near(second.min, [180.0, -20.0, -50.0]) && near(second.max, [300.0, 0.0, -10.0]), "{second:?}");
+    let obstacles = fixture_obstacles(&solids).unwrap();
+    assert_eq!(obstacles.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    assert!(obstacles[1].1.signed_distance(Vec3::new(240.0, -10.0, -30.0)).unwrap() < 0.0);
+    assert!(obstacles[0].1.signed_distance(Vec3::new(240.0, -10.0, -30.0)).unwrap() > 0.0);
+    // Only the first holds the stock.
+    let zones = held_zones(&st, None).unwrap();
+    assert_eq!(zones.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["vise"]);
+
+    // A model that changed leaves every use of it unchecked, each by its own name.
+    for u in &mut st.workholding {
+        u.def.model.sha256 = "0".repeat(64);
+    }
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(solids.unchecked.iter().map(|u| u.fixture.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    assert!(solids.findings.contains(&SetupFinding::ModelChanged { fixture: "vise-2".into(), path: "vise.step".into() }));
+}
+
+#[test]
+fn a_second_vise_on_the_first_ones_stock_is_unchecked_by_name_until_it_has_its_place() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: None });
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(solids.unchecked.len(), 1, "{:?}", solids.unchecked);
+    assert_eq!(solids.unchecked[0].fixture, "vise-2");
+    assert!(solids.unchecked[0].reason.contains("same stock as vise"), "{}", solids.unchecked[0].reason);
+    assert!(solids.solids.iter().all(|s| s.fixture == "vise"), "the first is checked as ever");
+    assert!(solids.findings.contains(&SetupFinding::StockHeldTwice { fixture: "vise-2".into(), first: "vise".into() }));
+    // Given its place, it is checked.
+    st.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty() && solids.findings.is_empty(), "{:?} {:?}", solids.unchecked, solids.findings);
 }

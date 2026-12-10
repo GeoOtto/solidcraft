@@ -44,7 +44,7 @@ fn vise() -> FixtureDef {
 #[test]
 fn parallels_and_an_opening_are_sent_in_millimetres() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!((u.config, u.turn), (1, 1), "a new fixture comes in its first saved setup");
     u.parallels = true;
     u.parallel_height = "1".into();
@@ -70,7 +70,7 @@ fn parallels_and_an_opening_are_sent_in_millimetres() {
 #[test]
 fn a_saved_setup_keeps_its_name_only_while_left_as_saved() {
     let doc = inch_doc();
-    let u = fresh_use(&doc, &vise());
+    let u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!(config_of(&doc, &u).unwrap().name, "Turned");
     let turned_back = UseFields { turn: 0, ..u.clone() };
     assert_eq!(config_of(&doc, &turned_back).unwrap().name, "");
@@ -83,7 +83,7 @@ fn an_edit_sends_the_workholding_only_when_it_changed() {
     let doc = inch_doc();
     let fresh = WorkholdingFields::default();
     assert_eq!(workholding_param(&doc, &fresh).unwrap(), None, "a new setup with no fixture sends none");
-    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise())], ..Default::default() };
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
     let sent = workholding_param(&doc, &f).unwrap().unwrap();
     let back: Vec<FixtureUse> = serde_json::from_value(sent.clone()).unwrap();
     assert_eq!((back.len(), back[0].def.id.as_str(), back[0].config.name.as_str()), (1, "kurt6", "Turned"));
@@ -200,7 +200,7 @@ fn a_folder_of_models_with_no_library_list_says_so() {
 #[test]
 fn ticking_parallels_fills_in_the_shops_height() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     u.parallels = false;
     u.parallel_height.clear();
     tick_parallels(&mut u, "1.5");
@@ -210,7 +210,7 @@ fn ticking_parallels_fills_in_the_shops_height() {
     tick_parallels(&mut u, "1.5");
     tick_parallels(&mut u, "1.5");
     assert_eq!(u.parallel_height, "2");
-    let mut none = fresh_use(&doc, &vise());
+    let mut none = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     none.parallels = false;
     none.parallel_height.clear();
     tick_parallels(&mut none, "");

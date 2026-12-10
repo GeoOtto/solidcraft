@@ -367,6 +367,30 @@ fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions(
 }
 
 #[test]
+fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_is_gone() {
+    let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let def = vise();
+    let config = def.configs[0].clone();
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None };
+    let mut s = setup(stock, vec![one.clone()]);
+    let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
+    s.findings = vec![twice.clone()];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(&format!(r#"{{"kind":"fixture_twice_in_template","fixture":"{}"}}"#, def.id)), "{out}");
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![twice.clone()], "the first alone is what the template left");
+    // A second of the same fixture added: settled.
+    let mut two = s.clone();
+    two.workholding.push(FixtureUse { id: format!("{}-2", def.id), ..one.clone() });
+    two.clear_settled_findings();
+    assert!(two.findings.is_empty());
+    // The fixture taken out: settled.
+    s.workholding.clear();
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
+}
+
+#[test]
 fn a_tenons_far_face_is_its_root_widened_by_both_flanks() {
     let t = solidcraft_cam_model::Tenon { width: 10.0, height: 2.0, angle: std::f64::consts::FRAC_PI_4, along: solidcraft_cam_model::StockAxis::X };
     assert!((t.far_width() - 14.0).abs() < 1e-9);

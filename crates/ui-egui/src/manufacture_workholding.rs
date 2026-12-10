@@ -27,6 +27,8 @@ const TURN_NAMES: [&str; 4] = ["0°", "90°", "180°", "270°"];
 /// One fixture in the setup, as typed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UseFields {
+    /// The use's own id in the setup, kept as it was made; empty: the fixture's id.
+    pub id: String,
     /// The setup's copy of the fixture's definition.
     pub def: FixtureDef,
     /// Where a fixture with no seat stands, kept as it was made.
@@ -81,6 +83,8 @@ pub struct WorkholdingFields {
     pub design: Vec<String>,
     /// What they were when the form opened, so an edit sends them only when changed.
     pub design_was: Option<Vec<String>>,
+    /// Ids fixtures taken out of this form were known by: not given to another fixture.
+    pub retired: Vec<String>,
     /// The shop's parallels height as shown, filled in when parallels are ticked with no height
     /// yet; empty: left for the person to type.
     pub parallels_height: String,
@@ -102,6 +106,7 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
     let jaw_set = config.jaw_set.as_ref().and_then(|n| def.jaw_sets.iter().position(|j| &j.name == n)).map_or(0, |i| i + 1);
     let p = config.parallels;
     UseFields {
+        id: String::new(),
         at,
         config: saved,
         jaw_set,
@@ -126,9 +131,19 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
 }
 
 /// A library fixture as a new setup takes it: in its first saved setup, else plain.
-fn fresh_use(doc: &Document, def: &FixtureDef) -> UseFields {
+fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields) -> UseFields {
     let config = def.configs.first().cloned().unwrap_or_else(plain_config);
-    use_fields(doc, def.clone(), &config, None)
+    let taken: Vec<&str> = f.uses.iter().map(UseFields::use_id).chain(f.retired.iter().map(String::as_str)).collect();
+    let id = FixtureUse::next_id(&def.id, &taken);
+    // The first use of a fixture is known by the fixture's id, as in every file so far.
+    UseFields { id: if id == def.id { String::new() } else { id }, ..use_fields(doc, def.clone(), &config, None) }
+}
+
+impl UseFields {
+    /// What the setup knows this fixture by (`FixtureUse::use_id`).
+    pub fn use_id(&self) -> &str {
+        if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
 }
 
 /// What a fixture's typed fields make, or why they can't.
@@ -211,7 +226,7 @@ pub fn new_fields() -> WorkholdingFields {
 pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     let mut f = WorkholdingFields::default();
     let uses: Vec<FixtureUse> = serde_json::from_value(s["workholding"].clone()).unwrap_or_default();
-    f.uses = uses.into_iter().map(|u| use_fields(doc, u.def, &u.config, u.at)).collect();
+    f.uses = uses.into_iter().map(|u| UseFields { id: u.id, ..use_fields(doc, u.def, &u.config, u.at) }).collect();
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
@@ -229,7 +244,7 @@ pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields
             if config.parallels.is_some() {
                 config.grip = None;
             }
-            use_fields(doc, u.def.clone(), &config, u.at)
+            UseFields { id: u.id.clone(), ..use_fields(doc, u.def.clone(), &config, u.at) }
         })
         .collect();
     WorkholdingFields { uses, ..WorkholdingFields::default() }
@@ -286,7 +301,8 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
         && f.uses.is_empty()
         && let Some(def) = f.default_fixture.as_ref().and_then(|d| f.library.iter().find(|x| &x.id == d))
     {
-        f.uses.push(fresh_use(&app.session.doc, def));
+        let first = fresh_use(&app.session.doc, def, f);
+        f.uses.push(first);
     }
 }
 
@@ -294,7 +310,7 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
     let mut out = Vec::with_capacity(f.uses.len());
     for u in &f.uses {
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { id: String::new(), def: u.def.clone(), config, at: u.at };
+        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at: u.at };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))
@@ -377,7 +393,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         .iter()
         .enumerate()
         .filter(|(k, o)| *k != i && !o.def.stations.is_empty())
-        .map(|(_, o)| (o.def.id.clone(), o.def.name.clone()))
+        .map(|(_, o)| (o.use_id().to_string(), o.def.name.clone()))
         .collect();
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
     let Some(u) = f.uses.get_mut(i) else { return false };
@@ -496,7 +512,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         });
     }
     if let Some(i) = remove {
-        let gone = f.uses.remove(i).def.id;
+        let gone = f.uses.remove(i).use_id().to_string();
+        f.retired.push(gone.clone());
         // What stood on it now stands on the table.
         for u in &mut f.uses {
             if u.on.as_deref() == Some(gone.as_str()) {
@@ -514,7 +531,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "", true, false).clicked()
             && let Some(def) = free.get(f.add).map(|d| (*d).clone())
         {
-            f.uses.push(fresh_use(&app.session.doc, &def));
+            let added = fresh_use(&app.session.doc, &def, f);
+            f.uses.push(added);
             f.add = 0;
         }
     }
