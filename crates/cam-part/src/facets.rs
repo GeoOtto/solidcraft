@@ -31,6 +31,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::PartSolid;
 use crate::bound::box_gap;
+use crate::whole::Cylinder;
 
 /// The most triangles a part is measured on; a finer mesh than this is not made, and the exact
 /// part is used.
@@ -599,15 +600,25 @@ impl Obstacle for FacetSolid {
         if !(base.is_finite() && h0.is_finite() && h1.is_finite() && radius.is_finite() && h0 <= h1 && radius >= 0.0) {
             return None;
         }
-        // The true surface is within `slack` of the mesh: no triangle within `slack` of the
-        // cylinder (the cylinder grown by it, wider and longer, is missed) means no surface in it.
-        for b in &self.bodies {
+        // A body whose faces' own surfaces say it holds none of them is not asked on facets
+        // (their slack, with an imported part's tolerance in it, would refuse a tool standing
+        // on a wall): each point given, on a surface the cylinder crosses, must be off the body,
+        // further from its facets than the true surface ever is. Else the true surface is
+        // within `slack` of the mesh: no triangle within `slack` of the cylinder (the cylinder
+        // grown by it, wider and longer, is missed) means no surface in it.
+        let whole = Cylinder::new(base, axis, h0, h1, radius);
+        for (i, b) in self.bodies.iter().enumerate() {
+            if let Some(ask) = self.exact.member_misses_cylinder(i, &whole)
+                && ask.iter().all(|&p| b.signed(p).abs() > b.slack)
+            {
+                continue;
+            }
             if !b.misses_cylinder(base, axis, h0 - b.slack, h1 + b.slack, radius + b.slack) {
                 return Some(Ok(false));
             }
         }
-        // So each body holds all of it or none: one point on its axis says which (it is more
-        // than `slack` from every mesh, so its value is the mesh's, exact in sign).
+        // So each body holds all of it or none: one point on its axis says which (above zero
+        // on the facets, whose value is never above the true one, it is outside every body).
         Some(self.signed_distance(base + axis * ((h0 + h1) / 2.0)).map(|d| d > 0.0))
     }
 
