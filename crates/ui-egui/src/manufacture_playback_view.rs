@@ -57,6 +57,8 @@ struct State {
     /// The setup Simulate asked for while toolpaths were still generating: read once they are
     /// done, so the playback and the generate don't each make the same toolpaths.
     waiting: Option<String>,
+    /// When Simulate opened it (egui's clock, s): the wait before it plays is counted on screen.
+    opened: f64,
     building: Option<Building>,
     player: Option<(Key, Arc<Player>)>,
     failed: Option<String>,
@@ -257,6 +259,7 @@ pub(crate) fn start(ctx: &egui::Context, setup: &str) {
         close(&mut st);
         st.on = true;
         st.waiting = Some(setup.to_string());
+        st.opened = ctx.input(|i| i.time);
     }
 }
 
@@ -301,10 +304,14 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((_, player)) = st.player.clone() {
         controls(ui, &mut st, &player);
-    } else if st.waiting.is_some() {
-        ui_kit::text(ui, tr!("ui.cam.playback_waiting_generate"), ui_kit::Text::Note("cam_playback_waiting_generate"));
     } else {
-        ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
+        // Until it plays, the time since Simulate was pressed counts up, so a long first read
+        // (toolpaths still generating, the stock being cut) is seen to be working (Bill's run on
+        // 102936, 2026-12-10: nine quiet seconds).
+        let words = if st.waiting.is_some() { tr!("ui.cam.playback_waiting_generate") } else { tr!("ui.cam.playback_getting_ready") };
+        let waited = clock((ui.input(|i| i.time) - st.opened).max(0.0));
+        ui_kit::text(ui, &format!("{words} {waited}"), ui_kit::Text::Note("cam_playback_getting_ready"));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
     if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "close", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
         || ui.input(|i| i.key_pressed(egui::Key::Escape))
