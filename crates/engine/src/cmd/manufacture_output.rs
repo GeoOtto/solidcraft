@@ -201,9 +201,17 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         unchecked.push("the part check was stopped before every operation was checked".into());
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
+    // Named with the tolerance it was made to, so the shop knows what it trusts (Verify Vera).
     for op in &check.made_against_part {
+        let tolerance = setup
+            .operations
+            .iter()
+            .find(|o| o.id == *op)
+            .map(super::manufacture_part_check::path_tolerance)
+            .filter(|t| *t > 0.0)
+            .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, display_units(s))));
         warnings.push(format!(
-            "{} was made against the part, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
+            "{} was made against the part{tolerance}, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
             name_of(op)
         ));
     }
