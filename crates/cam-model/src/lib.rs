@@ -41,8 +41,9 @@ pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
-    HeightRefs, HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes,
-    ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
+    HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation,
+    OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer,
+    UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
