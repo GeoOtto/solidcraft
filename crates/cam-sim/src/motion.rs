@@ -286,7 +286,11 @@ fn follow(
         feed: if rapid { 0.0 } else { feed },
     };
     match &m.kind {
-        MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+        MoveKind::Section { .. }
+        | MoveKind::Compensation { .. }
+        | MoveKind::TextEngrave { .. }
+        | MoveKind::Probe { .. }
+        | MoveKind::Manual { .. } => {}
         MoveKind::Rapid => push(out, span(from, to, axis_from, axis, true))?,
         // A protected probe move is a feed move the control stops on a touch.
         MoveKind::Linear | MoveKind::ProbeMove => push(out, span(from, to, axis_from, axis, false))?,

@@ -151,7 +151,11 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+            MoveKind::Section { .. }
+            | MoveKind::Compensation { .. }
+            | MoveKind::TextEngrave { .. }
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
             MoveKind::Linear | MoveKind::ProbeMove => {
                 let l = len(sub(m.to, from));
