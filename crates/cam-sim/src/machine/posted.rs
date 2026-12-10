@@ -17,7 +17,7 @@ use solidcraft_cam_model::{Machine, NcMode, NcReadBack, Tool, Vec3, WorkOffset};
 use super::chain::MachineChain;
 use super::fit::{PostedFit, WINDOWS_ASSUME, fit};
 use super::replay::{NotChecked, ReplayOptions, replay};
-use super::scene::{MachineCheck, SceneOptions, check_path};
+use super::scene::{MachineCheck, SceneOptions, WorkBody, check_path, check_path_with};
 use crate::kinematics::{KinematicsError, MachineKinematics, RigidPose};
 
 /// Where each work offset sits on the machine (mm, machine coordinates, probed at B0 C0), as the
@@ -88,7 +88,7 @@ impl MachineKinematics for JointsOnly {
 }
 
 /// Checks `program` (read back from what was posted) on `machine` with the job's `tools`.
-/// `kinematics` places the machine's bodies; `None` checks travel only.
+/// `kinematics` places the machine's bodies; `None` places them by the machine's own axes.
 ///
 /// # Errors
 /// A machine the replay cannot model, or a check that was stopped.
@@ -98,6 +98,24 @@ pub fn check_posted(
     tools: &[Tool],
     offsets: &PostedOffsets,
     kinematics: Option<&dyn MachineKinematics>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PostedReport, String> {
+    check_posted_with(program, machine, tools, offsets, kinematics, &[], cancel)
+}
+
+/// [`check_posted`] with the job's stock, fixtures and part on the table (`work`, placed in the
+/// same machine coordinates as `offsets`). With no offsets given they cannot be placed, and a
+/// note says they were not checked against the machine.
+///
+/// # Errors
+/// As [`check_posted`].
+pub fn check_posted_with(
+    program: &NcReadBack,
+    machine: &Machine,
+    tools: &[Tool],
+    offsets: &PostedOffsets,
+    kinematics: Option<&dyn MachineKinematics>,
+    work: &[WorkBody],
     cancel: &dyn Fn() -> bool,
 ) -> Result<PostedReport, String> {
     let (lengths, clashes) = tool_lengths(tools);
@@ -115,21 +133,25 @@ pub fn check_posted(
     let Some(given) = given else {
         let options = ReplayOptions { tool_lengths: lengths, ..ReplayOptions::default() };
         notes.push(WINDOWS_ASSUME.to_owned());
+        if !work.is_empty() {
+            notes.push("The stock, fixtures and part are not checked against the machine: the work offsets are not set.".to_owned());
+        }
         return Ok(PostedReport { check: PostedCheck::Windows(fit(program, machine, &options, cancel)?), notes });
     };
     let options = ReplayOptions { offsets: given.clone(), tool_lengths: lengths, ..ReplayOptions::default() };
     notes.push("Work offsets are taken as the setup places them, probed with the table at B0 C0.".to_owned());
     let r = replay(program, machine, &options, cancel)?;
     let check = match kinematics {
-        Some(k) => check_path(machine, k, &r.samples, None, SceneOptions::default(), cancel),
+        Some(k) => check_path_with(machine, k, &r.samples, None, work, SceneOptions::default(), cancel),
         // The machine's own axes place its bodies.
         None => match MachineChain::new(machine) {
-            Ok(k) => check_path(machine, &k, &r.samples, None, SceneOptions::default(), cancel),
+            Ok(k) => check_path_with(machine, &k, &r.samples, None, work, SceneOptions::default(), cancel),
             Err(e) => {
                 // Bodies with nothing to place them: travel alone, and every body named.
                 let bare = Machine { models: Vec::new(), ..machine.clone() };
                 check_path(&bare, &JointsOnly, &r.samples, None, SceneOptions::default(), cancel).map(|mut c| {
                     c.not_checked.extend(machine.models.iter().map(|b| format!("{} ({}): not placed ({e})", b.id, b.name)));
+                    c.not_checked.extend(work.iter().map(|w| format!("{}: not placed ({e})", w.name)));
                     c
                 })
             }
@@ -250,6 +272,14 @@ mod tests {
         let z = f.windows.iter().find(|w| w.axis == 'Z').unwrap();
         assert!((z.highest - (-105.01)).abs() < 1e-9, "{z:?}");
         assert!(r.notes.iter().any(|n| n == WINDOWS_ASSUME));
+        // The job's bodies cannot be placed with no offsets: said so.
+        let vise = [crate::machine::WorkBody {
+            name: "vise".into(),
+            kind: crate::machine::WorkKind::Fixture,
+            shapes: vec![solidcraft_cam_model::Primitive::Box { min: [0.0; 3], max: [1.0; 3] }],
+        }];
+        let r = check_posted_with(&p, &vertical(), &tools, &None, None, &vise, &|| false).unwrap();
+        assert!(r.notes.iter().any(|n| n.starts_with("The stock, fixtures and part are not checked")), "{:?}", r.notes);
         // Placed, but not the offset the program uses: the windows too.
         let other = Some(vec![(WorkOffset::Standard { number: 55 }, [0.0; 3])]);
         assert!(matches!(check_posted(&p, &vertical(), &tools, &other, None, &|| false).unwrap().check, PostedCheck::Windows(_)));
