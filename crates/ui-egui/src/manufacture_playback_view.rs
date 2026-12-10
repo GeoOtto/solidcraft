@@ -147,13 +147,6 @@ pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks:
     ctx.request_repaint();
 }
 
-/// Opens the playback of `setup`, as its own button does (for a Simulate button elsewhere).
-pub(crate) fn open_for(app: &SolveApp, ctx: &egui::Context, setup: &str) {
-    if let Ok(mut st) = state(ctx).lock() {
-        open(app, ctx, &mut st, setup);
-    }
-}
-
 /// The marks that hold for the playback of `setup` on the design at `revision`; marks found on
 /// another revision are dropped.
 fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option<&'a [PlayMark]> {
