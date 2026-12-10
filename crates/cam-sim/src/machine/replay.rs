@@ -128,16 +128,21 @@ pub(super) struct Axes {
 pub(super) fn axes(m: &Machine) -> Result<Axes, String> {
     let all: Vec<&solidcraft_cam_model::Axis> = m.head_axes.iter().chain(m.table_axes.iter()).collect();
     let heads = m.head_axes.len();
+    let rotary_table = m.table_axes.iter().any(|a| a.kind == AxisKind::Rotary);
     let mut linear = Vec::new();
     let mut rotary = Vec::new();
     for (i, a) in all.iter().enumerate() {
         match (a.kind, i < heads) {
-            (AxisKind::Linear, true) => {
+            // A linear table axis (a vertical's X and Y) is replayed like a head one: its joint is
+            // still the machine coordinate of the tool over the table, and only MachineChain
+            // places the table the other way. Not under a rotary table yet: there the rotaries'
+            // pivots would move with it.
+            (AxisKind::Linear, head) if head || !rotary_table => {
                 let d = a.direction;
                 let ones = d.iter().filter(|v| (v.abs() - 1.0).abs() < 1e-12).count();
                 let zeros = d.iter().filter(|v| v.abs() < 1e-12).count();
                 if ones != 1 || zeros != 2 {
-                    return Err(format!("{}: head axis {} is not along a machine axis", m.name, a.address));
+                    return Err(format!("{}: linear axis {} is not along a machine axis", m.name, a.address));
                 }
                 linear.push((i, a.address, d));
             }
@@ -148,14 +153,16 @@ pub(super) fn axes(m: &Machine) -> Result<Axes, String> {
                 }
                 rotary.push((i, a.address, a.pivot, scale(a.direction, 1.0 / n)));
             }
-            (AxisKind::Linear, false) => return Err(format!("{}: a linear table axis ({}) is not replayed yet", m.name, a.address)),
+            (AxisKind::Linear, _) => {
+                return Err(format!("{}: a linear table axis ({}) under a rotary table is not replayed yet", m.name, a.address));
+            }
             (AxisKind::Rotary, true) => return Err(format!("{}: a rotary head axis ({}) is not replayed yet", m.name, a.address)),
         }
     }
     let mut seen = std::collections::BTreeSet::new();
     for (_, l, _) in &linear {
         if !matches!(l, 'X' | 'Y' | 'Z') || !seen.insert(*l) {
-            return Err(format!("{}: head axes must be X, Y and Z once each", m.name));
+            return Err(format!("{}: linear axes must be X, Y and Z once each", m.name));
         }
     }
     for (_, l, ..) in &rotary {
@@ -230,8 +237,8 @@ enum Arrive {
 /// Replays `program` on `machine`: the joint values along it, and every stretch it could not.
 ///
 /// # Errors
-/// A machine the replay cannot model (a rotary head, a head axis not along X, Y or Z, a linear
-/// table axis), or bad options. `cancel` is asked before each motion; a cancelled replay returns
+/// A machine the replay cannot model (a rotary head, a linear axis not along X, Y or Z, a linear
+/// table axis under a rotary table), or bad options. `cancel` is asked before each motion; a cancelled replay returns
 /// what it has, with the rest of the program listed as not checked.
 pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, cancel: &dyn Fn() -> bool) -> Result<Replay, String> {
     let ax = axes(machine)?;
@@ -713,6 +720,15 @@ mod tests {
         assert!(r.samples[0].rapid && r.samples[0].line == 2);
         assert_eq!(r.not_checked, vec![NotChecked { from: 1, to: 1, why: "not every axis has been placed yet".into() }]);
         assert!(!r.complete());
+        // A Haas vertical as built: Z on the head, the saddle Y and the table X on the table. The
+        // joints are the same machine coordinates, in the same order.
+        let mut table_xy = vertical();
+        let x = table_xy.head_axes.pop().unwrap();
+        let y = table_xy.head_axes.pop().unwrap();
+        table_xy.table_axes = vec![y, x];
+        let t = run(&p, &table_xy, &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
+        assert_eq!(t.samples, r.samples);
+        assert_eq!(t.not_checked, r.not_checked);
     }
 
     #[test]
@@ -950,6 +966,11 @@ mod tests {
         let mut m = vertical();
         m.head_axes[1].direction = [0.6, 0.8, 0.0];
         assert!(replay(&program(Vec::new()), &m, &ReplayOptions::default(), &|| false).is_err());
+        // A linear table axis under a rotary table: its pivots would move with it.
+        let mut m = umc();
+        let x = m.head_axes.pop().unwrap();
+        m.table_axes.insert(0, x);
+        assert!(replay(&program(Vec::new()), &m, &ReplayOptions::default(), &|| false).unwrap_err().contains("under a rotary table"));
         let bad = ReplayOptions { chord_tol: 0.0, ..ReplayOptions::default() };
         assert!(replay(&program(Vec::new()), &vertical(), &bad, &|| false).is_err());
         // Hostile words never panic: they are named.
