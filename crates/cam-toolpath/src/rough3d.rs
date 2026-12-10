@@ -595,6 +595,35 @@ struct Beside {
 }
 
 /// The area of `regions` (mm2).
+/// `rest` less its small pieces (each under [`SKIN_PIECE_TOOLS`] of the cutter's disc) where all
+/// the material of `section` the cutter reaches from the piece is thinner than `skin` across:
+/// nothing of it is left once it is shrunk by half the skin. A piece that can't be measured is
+/// kept. `skin` 0 keeps every piece.
+fn thick_enough<K: Regions>(kernel: &K, rest: Vec<Region2>, section: &[Region2], radius: f64, skin: f64) -> Vec<Region2> {
+    use solidcraft_math::Region2Geom;
+    if !(skin > 0.0 && radius > 0.0) {
+        return rest;
+    }
+    let small = SKIN_PIECE_TOOLS * std::f64::consts::PI * radius * radius;
+    rest.into_iter()
+        .filter(|piece| {
+            if piece.area() >= small {
+                return true;
+            }
+            let Some(reach) = crate::remaining::grown_quick(std::slice::from_ref(piece), radius) else { return true };
+            let Ok(material) = crate::remaining::meet(kernel, section, &reach) else { return true };
+            if material.is_empty() {
+                return true;
+            }
+            offset_regions(kernel, &material, -0.5 * skin).map_or(true, |core| !core.is_empty())
+        })
+        .collect()
+}
+
+/// How big a piece of a rest level's area [`thick_enough`] measures, in the cutter's discs: a
+/// larger one is kept as it is.
+const SKIN_PIECE_TOOLS: f64 = 4.0;
+
 fn area_of(regions: &[Region2]) -> f64 {
     use solidcraft_math::Region2Geom;
     regions.iter().map(|r| r.area()).sum()
@@ -710,6 +739,12 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let wall = wall_skin_allowed(wall, spread);
                 let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
                 let rest = to_clear(kernel, boundary, &section, reach)?;
+                // A small piece whose material is all thinner than that skin is the stock's skin
+                // alone, not material to cut (Sam, 2026-12-10: a 26 mm2 sliver on his plate's top
+                // level ran the air step in full and ended "no room for an entry helix", an
+                // Unreached on a level with nothing real to cut). Left out quietly, as the skin
+                // on a wall is.
+                let rest = thick_enough(kernel, rest, &section, cutter.radius, wall);
                 // What the whole radius would have reached, for the note below.
                 if reach < cutter.radius {
                     skinned = Some((
