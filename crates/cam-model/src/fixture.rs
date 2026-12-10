@@ -286,7 +286,10 @@ pub enum Opening {
     /// Closed on the stock: the stock's width along the slide, after the turn.
     #[default]
     ToStock,
-    /// A typed opening, mm.
+    /// A typed opening, mm. On a centering vise (`Slide::centering`) it may go below 0: the jaws
+    /// past closed, which is how the shop draws jaws flipped 180° to grip small stock (George,
+    /// 2026-12-09); their grip on the stock is then the programmer's, not checked. Decided
+    /// 2026-12-09 (fixtures thread, with Verify Vera).
     Value { mm: f64 },
 }
 
