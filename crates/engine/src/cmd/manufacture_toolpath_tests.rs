@@ -213,7 +213,7 @@ fn measure_gives_heights_in_the_setup_wcs() {
 }
 
 /// Why `op` got no toolpath: Generate never refuses an operation, it gives an empty toolpath
-/// carrying a [`FindingKind::NotGenerated`] (George, 2026-12-08).
+/// carrying a [`FindingKind::NotMade`] (George, 2026-12-08).
 pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
     let made = run(s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(made["failed"], json!([]), "{made}");
@@ -223,10 +223,10 @@ pub(crate) fn not_generated(s: &mut Session, op: &str) -> String {
     t.findings
         .iter()
         .find_map(|f| match &f.kind {
-            FindingKind::NotGenerated { why } => Some(why.clone()),
+            FindingKind::NotMade { why, .. } => Some(why.clone()),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no NotGenerated finding in {:?}", t.findings))
+        .unwrap_or_else(|| panic!("no NotMade finding in {:?}", t.findings))
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert_eq!(g["failed"], json!([]), "{g}");
     assert_eq!(g["generated"][0]["operation"], json!(bad));
-    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_generated", "{g}");
+    assert_eq!(g["generated"][0]["findings"][0]["kind"], "not_made", "{g}");
     assert_eq!(g["generated"][1]["operation"], json!(face));
     // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
@@ -255,7 +255,7 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     let shown = shown_toolpaths(&s);
     assert_eq!(shown.len(), 2);
     let empty = shown.iter().find(|t| t.operation == bad).unwrap();
-    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotGenerated { .. }));
+    assert!(empty.paths.is_empty() && matches!(empty.findings[0].kind, FindingKind::NotMade { .. }));
     let faced = shown.iter().find(|t| t.operation == face).unwrap();
     assert!(faced.paths.iter().any(|p| p.rapid) && faced.paths.iter().any(|p| !p.rapid));
     // A tool taken out of the program: still a toolpath, saying so.
@@ -839,4 +839,70 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), true), Ok(vec![(15.0, 10.0)]));
     assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
+}
+
+/// A toolpath's import findings: gap lines, "not compared", and whether the original is also on.
+fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
+    let t: Toolpath = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    t.findings
+        .into_iter()
+        .map(|f| f.kind)
+        .filter(|k| matches!(k, FindingKind::ImportGap { .. } | FindingKind::ImportNotCompared | FindingKind::ImportOriginalActive { .. }))
+        .collect()
+}
+
+#[test]
+fn a_rebuilt_operation_is_red_until_compared_and_while_its_original_is_also_on() {
+    let (mut s, setup) = plate();
+    let rebuilt = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let original = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let original_name = {
+        let (si, oi) = s.doc.manufacture.find_operation(&original).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].name.clone()
+    };
+    let (si, oi) = s.doc.manufacture.find_operation(&rebuilt).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].imported = Some(solidcraft_doc::manufacture::model::ImportedFrom {
+        source: "test exporter: Face".into(),
+        original: Some(original.clone()),
+        gaps: vec!["the source's cusp height has no Millmold setting".into()],
+        compared: None,
+    });
+    let gap = FindingKind::ImportGap { text: "the source's cusp height has no Millmold setting".into() };
+    let both_on = FindingKind::ImportOriginalActive { original: original_name };
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap.clone(), FindingKind::ImportNotCompared, both_on]);
+    // Every one shows red and still posts.
+    let all = setup_toolpaths(&mut s, &setup).unwrap();
+    assert!(all[0].1.findings.iter().filter(|f| matches!(f.kind, FindingKind::ImportNotCompared)).all(|f| f.kind.holds_post()));
+    assert!(!all[0].1.moves.is_empty());
+    // The original suppressed: only the rebuilt op cuts, so that finding goes; the rest stay.
+    let (si, oi) = s.doc.manufacture.find_operation(&original).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].suppressed = true;
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap.clone(), FindingKind::ImportNotCompared]);
+    // The original deleted: nothing to compare with any more is not an error.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations.retain(|o| o.id != original);
+    assert_eq!(import_kinds(&mut s, &rebuilt), vec![gap, FindingKind::ImportNotCompared]);
+    // An operation made here has none.
+    let made_here = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(import_kinds(&mut s, &made_here).is_empty());
+}
+
+#[test]
+fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
+    let (mut s, setup) = plate();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].imported = Some(solidcraft_doc::manufacture::model::ImportedFrom {
+        source: "test exporter: Face".into(),
+        original: None,
+        gaps: vec!["first gap".into(), "second gap".into()],
+        compared: None,
+    });
+    let gap = |text: &str| FindingKind::ImportGap { text: text.into() };
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), gap("second gap"), FindingKind::ImportNotCompared]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["second gap"]}));
+    assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), FindingKind::ImportNotCompared]);
+    // Only a line it holds; never on an operation made here.
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["no such gap"]})).contains("no import gap"));
+    let other = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    assert!(refused(&mut s, "cam.operation.update", json!({"operation": other, "clear_import_gaps": ["first gap"]})).contains("not rebuilt"));
 }

@@ -87,7 +87,7 @@ fn save(_s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.shop_defaults.save";
     let r: ShopDefaultsSaveParams = crate::schema::read(CMD, p)?;
     let d: ShopDefaults = serde_json::from_value(r.defaults).map_err(|e| bad(CMD, format!("defaults: {e}")))?;
-    let text = shop_defaults::write(&d).map_err(|e| bad(CMD, e))?;
+    shop_defaults::write(&d).map_err(|e| bad(CMD, e))?;
     let path = file_path(CMD, &r.folder)?;
     let changed = |now: &Option<Vec<u8>>| now.as_deref().map(sha) != r.base;
     let now = bytes_now(CMD, &path)?;
@@ -99,6 +99,8 @@ fn save(_s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad(CMD, format!("{FILE} was saved by a newer SolidCraft; saving here would drop what it added")));
     }
+    // Values a later build added to the same format are kept, never dropped for the whole shop.
+    let text = shop_defaults::write_keeping(&d, now.as_deref()).map_err(|e| bad(CMD, e))?;
     let tmp = path.with_extension("json.saving");
     let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
     if let Err(e) = written {
