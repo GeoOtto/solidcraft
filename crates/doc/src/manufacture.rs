@@ -1626,7 +1626,7 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None,
+            jaw_set: None, plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,

@@ -624,6 +624,7 @@ fn caller_extras_are_checked() {
                 FixtureGeometry { name: "vise".into(), bounds: good, top_faces: vec![1.0, f64::INFINITY] },
                 FixtureGeometry { name: "riser".into(), bounds: bad, top_faces: vec![] },
             ],
+            ..SetupExtras::default()
         },
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
@@ -1007,4 +1008,59 @@ fn saw_cuts_print_as_steps_before_loading() {
         tool_pictures: &pictures,
     });
     assert!(alone.setups[0].before_loading[0].contains("(design coordinates)"), "{:?}", alone.setups[0].before_loading);
+}
+
+#[test]
+fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
+    use solidcraft_cam_sheet::SheetFixture;
+    let (mut setups, tools, paths, machines) = sample();
+    let build_with = |setups: &[Setup], extras: &BTreeMap<String, SetupExtras>| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras,
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    setups[0].findings = vec![SetupFinding::FixtureMissing { fixture: "riser".into() }];
+    let extras = BTreeMap::from([(
+        "s1".to_string(),
+        SetupExtras {
+            workholding: vec![
+                SheetFixture { id: "kurt".into(), name: "6 in Kurt".into(), jaws: Some("gripper".into()) },
+                SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None },
+            ],
+            placement_findings: vec![
+                SetupFinding::JawSetPicked { fixture: "kurt".into(), set: "gripper".into() },
+                SetupFinding::FixtureMissing { fixture: "riser".into() },
+            ],
+            ..SetupExtras::default()
+        },
+    )]);
+    let sheet = build_with(&setups, &extras);
+    let s = &sheet.setups[0];
+    assert_eq!(s.workholding.len(), 2);
+    assert_eq!(s.workholding[0].jaws.as_deref(), Some("gripper"));
+    // The setup's own finding, then the jaws picked; one said twice is shown once.
+    let kinds: Vec<_> = s.findings.iter().map(|f| f.kind.as_str()).collect();
+    assert_eq!(kinds, ["fixture_missing", "jaw_set_picked"]);
+    assert!(s.findings[1].text.contains("gripper"), "{:?}", s.findings[1]);
+    let json = solidcraft_cam_sheet::to_json(&sheet).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["setups"][0]["workholding"],
+        serde_json::json!([{"id": "kurt", "name": "6 in Kurt", "jaws": "gripper"}, {"id": "kurt-2", "name": "6 in Kurt"}])
+    );
+    // No workholding: the field is left out.
+    let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();
+    assert!(!bare.contains("workholding"), "{bare}");
 }

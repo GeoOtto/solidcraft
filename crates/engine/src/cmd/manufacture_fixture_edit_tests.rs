@@ -288,7 +288,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let config =
-        FixtureConfig { name: String::new(), jaw_set: None, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
+        FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
     setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
     setup
 }
