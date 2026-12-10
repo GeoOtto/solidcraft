@@ -168,8 +168,15 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             "hole" => FeatureKind::Diameter,
             "radius" => FeatureKind::Radius,
             "angle" => FeatureKind::Angle,
-            "chamfer" => FeatureKind::Linear,
+            "chamfer" => FeatureKind::Chamfer,
             "dimension" if c.diameter_sign => FeatureKind::Diameter,
+            // A diameter sign drawn as lines leaves no text: the round size it is nearest tells.
+            "dimension"
+                if matches!(row.status.as_str(), "matched" | "several" | "outside")
+                    && row.candidates.first().is_some_and(|k| matches!(k.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink")) =>
+            {
+                FeatureKind::Diameter
+            }
             "dimension" => FeatureKind::Linear,
             "note" => FeatureKind::Note,
             _ => FeatureKind::Other,
@@ -238,6 +245,9 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             default_applied,
             default_upper: default_limits.map(|[_, u]| u),
             default_lower: default_limits.map(|[l, _]| l),
+            angle: if kind == FeatureKind::Chamfer { c.degrees } else { None },
+            angle_upper: None,
+            angle_lower: None,
             gdt: None,
             thread: c.thread.clone(),
             drawing_spec: text,

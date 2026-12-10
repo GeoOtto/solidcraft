@@ -21,6 +21,9 @@ fn feature(number: u32) -> Feature {
         default_applied: false,
         default_upper: None,
         default_lower: None,
+        angle: None,
+        angle_upper: None,
+        angle_lower: None,
         gdt: None,
         thread: None,
         drawing_spec: "4X Ø.250 +.002/-.000 THRU".into(),
@@ -223,4 +226,26 @@ fn default_limits_ride_on_a_default_row() {
     }
     // A file without them reads as before, and a row without them writes no keys.
     assert!(!text.contains("\"default_upper\": null"));
+}
+
+/// A chamfer row: its leg in `nominal`, its angle beside it, a bad angle left out.
+#[test]
+fn a_chamfer_carries_its_angle() {
+    let mut c = feature(1);
+    (c.kind, c.count, c.nominal, c.angle) = (FeatureKind::Chamfer, 4, Some(0.125), Some(45.0));
+    let mut flat = feature(2);
+    (flat.kind, flat.angle, flat.angle_upper) = (FeatureKind::Chamfer, Some(120.0), Some(1.0));
+    let mut nan = feature(3);
+    (nan.kind, nan.angle) = (FeatureKind::Chamfer, Some(f64::NAN));
+    let text = to_json(list(vec![c, flat, nan])).expect("written");
+    assert!(text.contains("\"kind\": \"chamfer\""), "{text}");
+    let l = from_json(&text).expect("read");
+    assert_eq!((l.features[0].kind, l.features[0].angle, l.features[0].count), (FeatureKind::Chamfer, Some(45.0), 4));
+    assert_eq!((l.features[1].angle, l.features[1].angle_upper), (None, None));
+    assert_eq!(l.features[2].angle, None);
+    let w = l.warnings.join("\n");
+    assert!(w.contains("F2: the chamfer angle 120"), "{w}");
+    assert!(w.contains("F3: the angle is not a number"), "{w}");
+    // A row with no angle writes no angle keys.
+    assert!(!text.contains("\"angle\": null"));
 }
