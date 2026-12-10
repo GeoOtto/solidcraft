@@ -17,7 +17,7 @@ use solidcraft_cam_sheet::features::{
 };
 
 use super::CommandSpec;
-use super::print_match::{ALSO_POSITION, MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -204,8 +204,8 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
-        // A size won, but a hole position fits too: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION));
+        // A size won and a hole position fits too, or the other way: a person says which the print means.
+        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION) || n.starts_with(ALSO_ROUND));
         let (status, in_tolerance) = match row.status.as_str() {
             "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
