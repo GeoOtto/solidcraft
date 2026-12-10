@@ -82,6 +82,44 @@ pub fn read_back_probed(text: &str, machine: &Machine, operations: &[&str], prob
     r.out
 }
 
+/// The probed variables a program turns by (`G68 ... R#v` after its check
+/// `IF[ABS[#v]GT<B>]#3000=...`), each once with the largest `B` it is turned under, in the order
+/// they first turn: what [`read_back_probed`] can be given, and how far each may go before the
+/// control stops at its check. A `G68` by an unchecked variable or a typed angle is not listed
+/// ([`read_back`] reads those as unknown).
+#[must_use]
+pub fn probed_turns(text: &str) -> Vec<(u32, f64)> {
+    let mut guards: Vec<(u32, f64)> = Vec::new();
+    let mut turns: Vec<(u32, f64)> = Vec::new();
+    for raw in text.lines() {
+        let t = without_sequence(raw.trim());
+        if t.starts_with("IF[") {
+            if let Some((condition, then)) = if_parts(t)
+                && then.trim_start().starts_with("#3000=")
+                && let Some(g) = guard(condition)
+            {
+                guards.retain(|(v, _)| *v != g.0);
+                guards.push(g);
+            }
+            continue;
+        }
+        if let Some(v) = assigned_variable(t) {
+            guards.retain(|(g, _)| *g != v);
+            continue;
+        }
+        let Ok(ws) = words(raw) else { continue };
+        if !ws.iter().any(|w| w.letter == 'G' && w.number == Some(68.0)) {
+            continue;
+        }
+        let Some((v, b)) = r_variable(raw).and_then(|v| guards.iter().find(|(g, _)| *g == v).copied()) else { continue };
+        match turns.iter_mut().find(|(t, _)| *t == v) {
+            Some(t) => t.1 = t.1.max(b),
+            None => turns.push((v, b)),
+        }
+    }
+    turns
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Motion {
     Rapid,
