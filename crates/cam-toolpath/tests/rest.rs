@@ -109,8 +109,7 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
     // the right half the tool can reach (the floor grown back from its tool-centre region).
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
-    let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+    let (moves, findings) = adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
     assert!(findings.iter().all(|f| !matches!(f.kind, solidcraft_cam_model::FindingKind::NoEntry { .. })), "{findings:?}");
     let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
     let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
@@ -136,8 +135,7 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
 fn rest_with_nothing_left_makes_no_moves() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER)
-            .unwrap();
+        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER).unwrap();
     assert!(moves.is_empty() && findings.is_empty());
 }
 
@@ -147,9 +145,7 @@ fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
     // none, the band of the level at -6 (from -6 up to -3) holds it all.
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
-    let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &ledge, Stop::NEVER)
-            .unwrap();
+    let (moves, _) = adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &ledge, Stop::NEVER).unwrap();
     assert!(cut_points_at(&moves, -3.0).is_empty());
     assert!(cut_points_at(&moves, -6.0).len() > 50);
 }
@@ -165,8 +161,7 @@ fn corners_left_by_a_bigger_tool_are_cut_near_the_corners_only() {
     assert_eq!(corners.len(), 4);
     let left = Block { shape: corners.clone(), low: -6.0, high: 0.0 };
     let r = 2.0;
-    let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &passes(), 0.5, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+    let (moves, _) = adaptive_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &passes(), 0.5, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
     for z in [-3.0, -6.0] {
