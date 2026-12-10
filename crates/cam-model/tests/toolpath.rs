@@ -92,6 +92,13 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
         // The operation cuts nothing at all, with no lengths in its words.
         FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() },
+        // Rebuilt from an imported job: nothing yet says it cuts what the source cut.
+        FindingKind::ImportGap { text: "2 of 5 picked edges are not on this model".into() },
+        FindingKind::ImportNotCompared,
+        FindingKind::ImportOriginalActive { original: "EM .5 Pocket (SurfCAM original)".into() },
+        FindingKind::ImportCutsDeeper { by: 0.2, cell: 0.05, at_least: false },
+        FindingKind::ImportLeavesMore { by: 0.2, cell: 0.05, at_least: true },
+        FindingKind::ImportCompareCoarse { cell: 0.1 },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
@@ -146,8 +153,9 @@ fn an_engraving_left_out_finding_saves_as_plain_json() {
 fn a_finding_saved_as_not_generated_reads_as_not_made() {
     // One kind for an operation that cuts nothing (Verify Vera on #329/#324): files saved before
     // the fold still read.
-    let f: Finding = serde_json::from_value(serde_json::json!({"at": [0.0, 0.0, 0.0], "kind": "not_generated", "why": "its tool \"T9\" is not in the program"}))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let f: Finding =
+        serde_json::from_value(serde_json::json!({"at": [0.0, 0.0, 0.0], "kind": "not_generated", "why": "its tool \"T9\" is not in the program"}))
+            .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(f.kind, FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() });
     assert_eq!(serde_json::to_value(&f).unwrap_or_default()["kind"], "not_made");
 }
