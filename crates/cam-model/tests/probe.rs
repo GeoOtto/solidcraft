@@ -439,4 +439,29 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
     // A suppressed angle probe runs nothing, so nothing is said about it.
     s.operations[1].suppressed = true;
     assert_eq!(angle_probe_not_first(&s, "b"), None);
+    // A Manual NC note, stop, optional stop or dwell before it measures and cuts nothing: the
+    // angle probe still runs first (Verify Vera on #494). Typed lines can move the machine: they count.
+    let manual = |id: &str, action: serde_json::Value| -> Operation {
+        let mut kind = serde_json::json!({"kind": "three_axis", "strategy": "manual_nc"});
+        for (k, v) in action.as_object().unwrap() {
+            kind[k] = v.clone();
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Manual {id}"), "tool": "", "spindle_rpm": 0.0, "cutting_feed": 0.0,
+            "plunge_feed": 0.0, "coolant": "off", "suppressed": false, "kind": kind
+        }))
+        .unwrap()
+    };
+    let quiet = [
+        serde_json::json!({"action": "comment", "text": "LOAD PART"}),
+        serde_json::json!({"action": "stop", "text": "LOAD PART"}),
+        serde_json::json!({"action": "optional_stop"}),
+        serde_json::json!({"action": "dwell", "seconds": 2.0}),
+    ];
+    for (i, a) in quiet.into_iter().enumerate() {
+        s.operations = vec![manual(&format!("m{i}"), a), op("b", "angle_y"), op("z", "surface_z")];
+        assert_eq!(angle_probe_not_first(&s, "b"), None, "{:?}", s.operations[0].kind);
+    }
+    s.operations = vec![manual("t", serde_json::json!({"action": "pass_through", "lines": ["G00 G91 G28 Z0."]})), op("b", "angle_y")];
+    assert_eq!(angle_probe_not_first(&s, "b").as_deref(), Some("Manual t"));
 }
