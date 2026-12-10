@@ -264,6 +264,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
         // The strategy's own sentence for an operation that cut nothing.
         FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length),
+        FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
@@ -281,7 +282,6 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.manual_pass_through_moves", lines = &lines.to_string()).to_string()
         }
         FindingKind::ManualPassThrough { lines, moves: false } => tr!("ui.cam.finding.manual_pass_through", lines = &lines.to_string()).to_string(),
-        FindingKind::NotGenerated { why } => tr!("ui.cam.finding.not_generated", why = why).to_string(),
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),

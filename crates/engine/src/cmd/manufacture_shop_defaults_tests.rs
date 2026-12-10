@@ -70,3 +70,22 @@ fn bad_values_are_refused_on_save_and_named_on_read() {
         assert_eq!(again["bad"], json!([]), "{broken}");
     }
 }
+
+/// A save keeps what a later build added to the file (Verify Vera, #459): another PC on this
+/// build saving the shop's file never drops the newer values for everyone.
+#[test]
+fn a_save_keeps_the_values_a_later_build_added() {
+    let dir = folder();
+    let path = dir.path().to_string_lossy().into_owned();
+    let file = dir.path().join("shop-defaults.json");
+    std::fs::write(&file, r#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 30.0, "retract_above": 5.0, "added_later": 7.5}"#).unwrap();
+    let mut s = Session::default();
+    let read = s.execute("cam.shop_defaults", &json!({"folder": path})).unwrap();
+    assert_eq!(read["bad"], json!([]), "an unknown value is not bad");
+    let mut d = read["defaults"].clone();
+    d["clearance_above"] = json!(20.0);
+    s.execute("cam.shop_defaults.save", &json!({"folder": path, "defaults": d, "base": read["sha256"]})).unwrap();
+    let text: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(text["added_later"], json!(7.5));
+    assert_eq!(text["clearance_above"], json!(20.0));
+}
