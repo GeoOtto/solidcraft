@@ -261,3 +261,66 @@ fn pocket_rest_cuts_every_corner_a_bigger_tool_left_and_nothing_else() {
         }
     }
 }
+
+fn ring(x0: f64, y0: f64, x1: f64, y1: f64, holes: &[[f64; 4]]) -> Region2 {
+    let mut r = rect(x0, y0, x1, y1);
+    r.holes = holes.iter().map(|h| rect(h[0], h[1], h[2], h[3]).outer.reversed()).collect();
+    r
+}
+
+fn disc(x: f64, y: f64, r: f64) -> Region2 {
+    let half = |start: f64| Seg2::Arc { center: v(x, y), radius: r, start, sweep: std::f64::consts::PI };
+    Region2 { outer: Loop2 { segs: vec![half(0.0), half(std::f64::consts::PI)] }, holes: vec![] }
+}
+
+/// What two sets of regions share is read off without the kernel only where their boundaries
+/// stay apart, and is then the kernel's answer: the same area, and the same places inside.
+#[test]
+fn regions_whose_boundaries_stay_apart_share_what_the_kernel_says_they_share() {
+    use solidcraft_cam_toolpath::remaining::{meet, meet_apart};
+    let area = |rs: &[Region2]| rs.iter().map(|r| r.area()).sum::<f64>();
+    let frame = ring(0.0, 0.0, 100.0, 80.0, &[[40.0, 30.0, 60.0, 50.0]]);
+    let cases: Vec<(&str, Vec<Region2>, Vec<Region2>, Option<f64>)> = vec![
+        ("side by side", vec![rect(0.0, 0.0, 10.0, 10.0)], vec![rect(20.0, 0.0, 30.0, 10.0), disc(50.0, 50.0, 5.0)], Some(0.0)),
+        (
+            "one inside the other",
+            vec![rect(0.0, 0.0, 100.0, 80.0)],
+            vec![rect(10.0, 10.0, 20.0, 20.0), disc(50.0, 50.0, 5.0)],
+            Some(100.0 + std::f64::consts::PI * 25.0),
+        ),
+        ("the other way round", vec![disc(50.0, 50.0, 5.0)], vec![rect(0.0, 0.0, 100.0, 80.0)], Some(std::f64::consts::PI * 25.0)),
+        ("inside a hole", vec![frame.clone()], vec![rect(45.0, 35.0, 55.0, 45.0)], Some(0.0)),
+        ("beside a hole", vec![frame.clone()], vec![rect(5.0, 5.0, 30.0, 70.0)], Some(25.0 * 65.0)),
+        ("around a hole", vec![frame.clone()], vec![rect(30.0, 20.0, 70.0, 60.0)], Some(40.0 * 40.0 - 20.0 * 20.0)),
+        ("a hole in a hole's place", vec![frame.clone()], vec![ring(30.0, 20.0, 70.0, 60.0, &[[45.0, 35.0, 55.0, 45.0]])], None),
+        (
+            "a hole around a hole",
+            vec![frame.clone()],
+            vec![ring(20.0, 10.0, 80.0, 70.0, &[[35.0, 25.0, 65.0, 55.0]])],
+            Some(60.0 * 60.0 - 30.0 * 30.0),
+        ),
+        ("crossing", vec![rect(0.0, 0.0, 10.0, 10.0)], vec![rect(5.0, 5.0, 30.0, 30.0)], None),
+        ("touching", vec![rect(0.0, 0.0, 10.0, 10.0)], vec![rect(10.0, 0.0, 30.0, 10.0)], None),
+        ("a hair apart", vec![rect(0.0, 0.0, 10.0, 10.0)], vec![rect(10.005, 0.0, 30.0, 10.0)], None),
+        ("a circle a hair inside a square", vec![rect(0.0, 0.0, 10.0, 10.0)], vec![disc(5.0, 5.0, 4.995)], None),
+        ("nothing", vec![], vec![rect(0.0, 0.0, 10.0, 10.0)], Some(0.0)),
+    ];
+    for (name, a, b, expect) in cases {
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let quick = meet_apart(a, b);
+            assert_eq!(quick.is_some(), expect.is_some(), "{name}");
+            let kernel = if a.is_empty() || b.is_empty() { Vec::new() } else { K.region_boolean(a, b, BoolOp::Intersect, 1e-6).unwrap() };
+            let both = meet(&K, a, b).unwrap();
+            assert!((area(&both) - area(&kernel)).abs() < 1e-6, "{name}: {} against the kernel's {}", area(&both), area(&kernel));
+            let Some(quick) = quick else { continue };
+            assert!((area(&quick) - expect.unwrap()).abs() < 1e-6, "{name}: {}", area(&quick));
+            assert!((area(&quick) - area(&kernel)).abs() < 1e-6, "{name}: {} against the kernel's {}", area(&quick), area(&kernel));
+            for i in 0..40 {
+                for j in 0..32 {
+                    let q = v(1.3 + 2.5 * i as f64, 1.3 + 2.5 * j as f64);
+                    assert_eq!(inside(&quick, q), inside(&kernel, q), "{name} at {q:?}");
+                }
+            }
+        }
+    }
+}
