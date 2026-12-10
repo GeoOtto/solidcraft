@@ -151,6 +151,18 @@ fn spans_in_frame(toolpath: &Toolpath, start: Option<[f64; 3]>, chord_tol: f64) 
     let chord_tol = crate::positive("chord_tol", chord_tol)?;
     let mut out: Vec<Span> = Vec::new();
     let mut left_out: Vec<MoveLeftOut> = Vec::new();
+    // `moves` is always the tool-centre path, a Control toolpath's too (its posted profile rides
+    // in `control_profile`, which only the post reads); markers must still sit where the post
+    // would accept them, so a hand-edited toolpath is named here as well. The run goes on (George's
+    // rule, 2026-12-08), listing it first; `spans` refuses it.
+    if let Err(why) = solidcraft_cam_model::compensation_spans(&toolpath.moves) {
+        left_out.push(MoveLeftOut { move_index: 0, why });
+    }
+    if let Some(profile) = &toolpath.control_profile
+        && let Err(why) = solidcraft_cam_model::check_control_profile(&toolpath.moves, profile)
+    {
+        left_out.push(MoveLeftOut { move_index: 0, why });
+    }
     let mut at: Option<(Vec3, Vec3)> = match start {
         Some(s) => Some((point(0, s)?, Vec3::Z)),
         None => None,
