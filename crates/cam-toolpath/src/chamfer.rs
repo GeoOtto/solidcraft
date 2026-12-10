@@ -104,7 +104,7 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
+    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, None, feeds, stop)
 }
 
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
@@ -122,6 +122,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
+    comp: Option<&crate::comp::Comp>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -207,13 +208,33 @@ pub fn chamfer_around<K: Regions>(
     // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
     // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
     // outside the loop, so it runs as it is.
-    let loops = centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned()));
-    for lp in loops {
+    // With comp at the control, each loop is also kept, with its leads, on the side the tool
+    // centre may go: outside the grown regions, inside each shrunk opening.
+    let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centre.clone(), RegionPlace::Outside)), entry: None };
+    let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((inside.clone(), RegionPlace::Inside)), entry: None };
+    let loops = centre
+        .iter()
+        .flat_map(|r| r.loops().map(|lp| (lp.reversed(), &outer)))
+        .chain(inside.iter().flat_map(|r| r.loops().map(|lp| (lp.clone(), &within))));
+    let mut log = crate::comp::CompLog::default();
+    for (lp, paths) in loops {
         stop.check()?;
         let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
         if !fence.is_empty() {
+            if comp.is_some() {
+                log.lifted.get_or_insert_with(|| segs.first().map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]));
+            }
             crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
             continue;
+        }
+        if let Some(c) = comp {
+            match crate::contour::comp_start(kernel, &lp, paths, c, c.tool_radius)? {
+                Some((segs, leads)) => {
+                    crate::comp::cut(&mut path, &segs, &leads, z, z, None, (retract, clearance), false)?;
+                    continue;
+                }
+                None => log.missed(paths, &lp, z),
+            }
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
         path.retract_and_enter(p, z, retract, clearance);
@@ -222,5 +243,6 @@ pub fn chamfer_around<K: Regions>(
     for (fixture, length, p) in blocked {
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
+    findings.extend(log.findings());
     Ok((path.finish(clearance), findings))
 }
