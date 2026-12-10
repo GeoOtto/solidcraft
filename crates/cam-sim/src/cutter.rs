@@ -512,6 +512,48 @@ impl Cutter {
         Ok(Some(eroded))
     }
 
+    /// The flutes shrunk by `delta` across only (by a disk at right angles to the axis, not a
+    /// ball): every point of the result has the whole disk of radius `delta` about it, square to
+    /// the axis, inside the flutes. A flat or bull nose end mill of radius R and corner r becomes
+    /// R − δ with the same corner r, the same bottom and the same top (its profile moved in by δ),
+    /// so a cut with it leaves floors where the tool left them. Any other tool, or a corner that
+    /// leaves less than δ of flat bottom (R − r < δ), is shrunk all round instead
+    /// ([`Cutter::eroded_flutes`]), which holds this. `None` when nothing is left.
+    ///
+    /// # Errors
+    /// As [`Cutter::eroded_flutes`].
+    pub fn eroded_across(tool: &Tool, delta: f64) -> Result<Option<Cutter>, SimError> {
+        let full = Cutter::from_tool(tool)?;
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Err(SimError::Tool { tool: tool.id.clone(), why: format!("an erosion of {delta} mm is not a length") });
+        }
+        let r = tool.diameter / 2.0;
+        let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, r) } else { 0.0 };
+        let flat_or_bull = matches!(tool.kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none_or(|a| a == 0.0);
+        if !flat_or_bull || r - corner < delta {
+            return Cutter::eroded_flutes(tool, delta);
+        }
+        if r - delta <= 0.0 {
+            return Ok(None);
+        }
+        let flute = full.flute_length;
+        let shrunk = Tool {
+            diameter: 2.0 * (r - delta),
+            corner_radius: corner,
+            flute_length: flute,
+            shoulder_length: flute,
+            body_length: flute,
+            shaft_diameter: 2.0 * (r - delta),
+            neck_diameter: None,
+            shaft: Vec::new(),
+            holder: None,
+            ..tool.clone()
+        };
+        let mut eroded = Cutter::from_tool(&shrunk)?;
+        eroded.pieces.retain(|(k, _)| *k == ToolPart::Flutes);
+        Ok(Some(eroded))
+    }
+
     /// A dovetail mill's flutes shrunk by `delta` (`full` its whole cutter, already checked by
     /// [`Cutter::from_tool`]): the tip's flat moves up by δ, the side in by δ along its normal (so
     /// its radius drops by δ / cos a at every height), the corner radius drops by δ about the same

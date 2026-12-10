@@ -454,6 +454,11 @@ pub enum SetupFinding {
     /// agree on the blank or its tenon: `what` names each difference in words. Said on both
     /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
     PreOpDiffers { other: String, what: String },
+    /// The setup was turned, or its zero moved, after these operations (ids) were made, and
+    /// they kept numbers they had (George, 2026-12-09: a setup can be changed at any time). `why`
+    /// says what was not carried over. A warning only: each operation regenerates, and saving one
+    /// again takes it off ([`crate::Setup::operation_checked`]).
+    OperationsNotFollowed { operations: Vec<String>, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -477,6 +482,7 @@ impl SetupFinding {
             | SetupFinding::FixtureTwiceInTemplate { .. }
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }
+            | SetupFinding::OperationsNotFollowed { .. }
             | SetupFinding::Other => true,
         }
     }
