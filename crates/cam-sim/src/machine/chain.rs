@@ -17,7 +17,7 @@
 //! certificates agree. Solving joints for a tool pose is the post's and `cam-kinematics`' work,
 //! not this: [`MachineChain::joints`] refuses.
 
-use solidcraft_cam_model::{AxisKind, Machine, Vec3};
+use solidcraft_cam_model::{AxisKind, BodyMount, BodyRole, BodyShape, Machine, Primitive, Vec3};
 
 use crate::kinematics::{KinematicsError, MachineKinematics, RigidPose};
 
@@ -31,9 +31,13 @@ pub struct MachineChain {
 
 impl MachineChain {
     /// # Errors
-    /// An axis with no usable direction or pivot.
+    /// An axis with no usable direction or pivot, or a rotary head axis (not placed yet), so a
+    /// caller names the bodies not placed and still checks travel.
     pub fn new(m: &Machine) -> Result<Self, KinematicsError> {
         let heads = m.head_axes.len();
+        if let Some(a) = m.head_axes.iter().find(|a| a.kind == AxisKind::Rotary) {
+            return Err(KinematicsError::Machine(format!("{}: a rotary head axis ({}) is not placed yet", m.name, a.address)));
+        }
         let mut axes = Vec::new();
         for a in m.head_axes.iter().chain(&m.table_axes) {
             let n = norm(a.direction);
@@ -130,6 +134,47 @@ fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// One of the machine's bodies placed at a set of joint values, for drawing the machine moving
+/// (playback): its primitives at zero joints, and the pose that carries them there
+/// (`p = pose.rotation · p0 + pose.origin`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedBody {
+    pub id: String,
+    pub name: String,
+    pub role: BodyRole,
+    pub shapes: Vec<Primitive>,
+    pub pose: RigidPose,
+}
+
+/// The machine's bodies at `joints` (head axes then table axes, mm and radians), placed by
+/// `kinematics` ([`MachineChain`] for the machine's own axes). A body with no primitives yet (a
+/// model file not read) or on no known axis is left out and named in the second list.
+///
+/// # Errors
+/// Joint values the kinematics refuses.
+pub fn bodies_at(machine: &Machine, kinematics: &dyn MachineKinematics, joints: &[f64]) -> Result<(Vec<PlacedBody>, Vec<String>), KinematicsError> {
+    let poses = kinematics.body_transforms(joints)?;
+    let axes: Vec<char> = machine.head_axes.iter().chain(&machine.table_axes).map(|a| a.address).collect();
+    let mut placed = Vec::new();
+    let mut left_out = Vec::new();
+    for b in &machine.models {
+        let pose = match b.on {
+            BodyMount::Frame => Some(RigidPose::IDENTITY),
+            BodyMount::Unassigned => None,
+            BodyMount::Axis { address } => axes.iter().position(|a| *a == address).and_then(|i| poses.get(i).copied()),
+        };
+        let shapes = match &b.shape {
+            BodyShape::Primitives { shapes } if !shapes.is_empty() => shapes.clone(),
+            _ => b.envelope.clone(),
+        };
+        match pose {
+            Some(pose) if !shapes.is_empty() => placed.push(PlacedBody { id: b.id.clone(), name: b.name.clone(), role: b.role, shapes, pose }),
+            _ => left_out.push(b.name.clone()),
+        }
+    }
+    Ok((placed, left_out))
+}
+
 #[cfg(test)]
 mod tests {
     use std::f64::consts::FRAC_PI_2;
@@ -223,6 +268,10 @@ mod tests {
         let mut m = umc();
         m.table_axes[0].direction = [0.0; 3];
         assert!(MachineChain::new(&m).is_err());
+        // A rotary head axis is refused when the chain is built, so callers name the bodies.
+        let mut m = umc();
+        m.head_axes[0].kind = AxisKind::Rotary;
+        assert!(MachineChain::new(&m).is_err_and(|e| e.to_string().contains("rotary head axis (Z)")));
     }
 
     #[test]
@@ -271,5 +320,42 @@ mod tests {
         // 100·cos30 − 30·sin30 = 71.6 above the pivot, 78 mm under the head's bottom (P+150): clear.
         let c = check_path(&m, &k, &[at(90.0, 0.0, 1), at(90.0, -30f64.to_radians(), 2)], None, SceneOptions::default(), &|| false).unwrap();
         assert!(!c.findings.iter().any(|f| matches!(f, MachineFinding::Collision { .. })), "{:?}", c.findings);
+    }
+
+    #[test]
+    fn bodies_are_placed_at_the_joints_for_drawing_and_a_body_with_no_shape_yet_is_named() {
+        use solidcraft_cam_model::{MachineBody, Primitive};
+        let mut m = umc();
+        let b = |id: &str, on, shape| MachineBody {
+            id: id.into(),
+            name: id.into(),
+            source: String::new(),
+            on,
+            role: BodyRole::Other,
+            shape,
+            envelope: Vec::new(),
+        };
+        let cube = || BodyShape::Primitives { shapes: vec![Primitive::Box { min: [0.0; 3], max: [1.0; 3] }] };
+        m.models = vec![
+            b("head", BodyMount::Axis { address: 'Z' }, cube()),
+            b("platter", BodyMount::Axis { address: 'C' }, cube()),
+            b("guard", BodyMount::Frame, cube()),
+            b("casting", BodyMount::Frame, BodyShape::File { path: "m.step".into(), sha256: None, component: None }),
+        ];
+        let k = MachineChain::new(&m).unwrap();
+        let (placed, left_out) = bodies_at(&m, &k, &[10.0, 20.0, 30.0, FRAC_PI_2, 0.0]).unwrap();
+        assert_eq!(placed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["head", "platter", "guard"]);
+        assert_eq!(left_out, ["casting"]);
+        // The head rides X, Y and Z.
+        assert_eq!(placed[0].pose.origin, [30.0, 20.0, 10.0]);
+        // B90 takes the point 100 over the pivot to 100 on its −X side.
+        let pose = placed[1].pose;
+        let q = [P[0], P[1], P[2] + 100.0];
+        let r = &pose.rotation;
+        let at: Vec<f64> = (0..3).map(|i| r[i][0] * q[0] + r[i][1] * q[1] + r[i][2] * q[2] + pose.origin[i]).collect();
+        for (a, e) in at.iter().zip([P[0] - 100.0, P[1], P[2]]) {
+            assert!((a - e).abs() < 1e-9, "{at:?}");
+        }
+        assert_eq!(placed[2].pose, RigidPose::IDENTITY);
     }
 }
