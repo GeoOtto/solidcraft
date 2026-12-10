@@ -1185,7 +1185,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "ball".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Parallel);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "BM .25 Parallel");
+    assert_eq!(form.name, "BM .25 Parallel FN", "a finishing type that leaves nothing is a finish");
     form.tool = "spot".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
@@ -1193,10 +1193,28 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "m16".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM 16mm R1.5 Pocket", "a metric tool in its own wording");
+    assert_eq!(form.name, "EM 16mm R1.5 Pocket FN", "a metric tool in its own wording");
     form.tool = "odd".into();
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM .6299 Pocket", "an odd size to four places in inches");
+    assert_eq!(form.name, "EM .6299 Pocket FN", "an odd size to four places in inches");
+
+    // The stage follows the stock to leave (George, 2026-12-06): leaving stock is a semi-finish,
+    // adaptive clearing is a rough, and the hole types take no stage.
+    form.radial_stock = "0.01".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF");
+    form.radial_stock = "0".into();
+    form.axial_stock = "0.005".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF", "axial stock counts too");
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Adaptive);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Adaptive RGH");
+    form.axial_stock = "0".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Contour);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Contour FN");
+    assert!(super::made_name(&app.session.doc, None, StrategyChoice::Contour, "Contour SF 2"), "a numbered staged name is the form's");
 
     // A typed name is the person's: a new tool leaves it.
     form.name = "SPOT ALL HOLES".into();
@@ -1247,7 +1265,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     let old = made["operation"].as_str().unwrap().to_string();
     let mut edit = OperationForm::edit(&app.session.doc, &p, &old).unwrap();
     edit.name_by_default(&app.session.doc, &p);
-    assert_eq!(edit.name, "BM .0625 3D Adaptive");
+    assert_eq!(edit.name, "BM .0625 3D Adaptive RGH");
 }
 
 #[test]

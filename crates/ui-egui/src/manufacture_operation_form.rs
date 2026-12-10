@@ -515,7 +515,7 @@ pub struct OperationForm {
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
     pub auto_name: String,
-    pub named_for: Option<(String, StrategyChoice)>,
+    pub named_for: Option<(String, StrategyChoice, Option<&'static str>)>,
     /// The heights as the form last filled them itself. Measuring again (a pick added or taken
     /// out, a new type or plane) refills only a height still holding that value: one the person
     /// typed stays (Ben, 2026-12-06).
@@ -1110,7 +1110,8 @@ impl OperationForm {
     /// last (or nothing); a name typed in is never replaced. An operation being edited follows the
     /// same rule when its saved name is one the form made (George, 2026-12-08).
     pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
-        let key = (self.tool.clone(), self.strategy);
+        let stage = stage_word(self.strategy, self.leaves_stock(doc));
+        let key = (self.tool.clone(), self.strategy, stage);
         if self.named_for.as_ref() == Some(&key) {
             return;
         }
@@ -1125,9 +1126,15 @@ impl OperationForm {
             .setup(&self.setup)
             .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
             .unwrap_or_default();
-        let name = default_name(doc, p.tool(&self.tool), self.strategy, &taken);
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, stage, &taken);
         self.name = name.clone();
         self.auto_name = name;
+    }
+
+    /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
+    /// above zero (a box that doesn't read counts as none).
+    fn leaves_stock(&self, doc: &Document) -> bool {
+        [&self.radial_stock, &self.axial_stock].iter().any(|t| length_input::eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
     }
 
     /// Change the operation's type in place, keeping what still applies: the tool and its
@@ -1939,6 +1946,25 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
     }
 }
 
+/// The shop's stage word for an operation (George, 2026-12-06): adaptive clearing roughs
+/// (`RGH`); a cutting type that finishes walls or floors is a finish (`FN`), or a semi-finish
+/// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
+fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
+    match choice {
+        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        StrategyChoice::Contour
+        | StrategyChoice::Pocket
+        | StrategyChoice::Slot
+        | StrategyChoice::Parallel
+        | StrategyChoice::SteepShallow
+        | StrategyChoice::Bore => Some(if leaves_stock { "SF" } else { "FN" }),
+        _ => None,
+    }
+}
+
+/// Every stage word a made name may end in.
+const STAGE_WORDS: [&str; 3] = ["RGH", "SF", "FN"];
+
 /// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
 /// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
 /// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
@@ -2015,6 +2041,8 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
         Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => head,
         _ => name,
     };
+    // Any stage word is the form's: it follows the stock to leave.
+    let base = STAGE_WORDS.iter().find_map(|w| base.strip_suffix(w).and_then(|b| b.strip_suffix(' '))).unwrap_or(base);
     let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
     if code.is_empty() {
         return tool.is_none();
@@ -2041,14 +2069,18 @@ fn code_length_in(doc: &Document, mm: f64) -> String {
     }
 }
 
-/// A new operation's name: the tool's code and what the operation does, numbered 1, 2... when the
-/// setup already has an operation by that name. Without a tool, what it does alone.
-fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, taken: &[&str]) -> String {
+/// A new operation's name: the tool's code, what the operation does and its stage, numbered
+/// 1, 2... when the setup already has an operation by that name (`EM .5 Pocket SF 1`). Without a
+/// tool, what it does alone.
+fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, stage: Option<&str>, taken: &[&str]) -> String {
     let word = strategy_word(choice);
-    let base = match tool {
+    let mut base = match tool {
         Some(t) => format!("{} {word}", tool_code(doc, t)),
         None => word.to_string(),
     };
+    if let Some(stage) = stage {
+        base = format!("{base} {stage}");
+    }
     if !taken.contains(&base.as_str()) {
         return base;
     }
