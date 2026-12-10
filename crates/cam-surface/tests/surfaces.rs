@@ -1193,7 +1193,33 @@ fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface,
     assert!(a_quick <= a_place + 1e-6, "{what}: the quick way allows {a_quick} mm2, more than {a_place}");
     assert!(a_quick >= a_place - 2.0 * cell * len - 1e-6, "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm");
     assert_eq!(quick.loops.len(), by_place.loops.len(), "{what}: as many loops");
+    // No corner of the quick outline is more than one cell (across, along, or both: its diagonal)
+    // from the place-by-place one.
+    let far = farthest_from(&quick.loops, &by_place.loops);
+    eprintln!("{what}: the quick outline is at most {:.2} cells from the place-by-place one", far / cell);
+    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than a cell's diagonal ({cell} square)");
+    // The same on one core and on many.
+    for cores in [1, 5] {
+        let again = solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER)).unwrap();
+        assert_eq!(again.loops, quick.loops, "{what}: {cores} cores");
+    }
     quick
+}
+
+/// The greatest distance from a corner of `loops` to the lines of `to`.
+fn farthest_from(loops: &[Vec<[f64; 2]>], to: &[Vec<[f64; 2]>]) -> f64 {
+    let lines: Vec<([f64; 2], [f64; 2])> = to.iter().flat_map(|lp| (0..lp.len()).map(move |k| (lp[k], lp[(k + 1) % lp.len()]))).collect();
+    let dist = |p: [f64; 2]| {
+        lines
+            .iter()
+            .map(|(a, b)| {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-300)).clamp(0.0, 1.0);
+                (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    loops.iter().flatten().map(|p| dist(*p)).fold(0.0, f64::max)
 }
 
 #[test]
