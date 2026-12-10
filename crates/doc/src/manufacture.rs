@@ -173,6 +173,21 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.offset_place = None;
             dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
         }
+        // Formulas kept beside the numbers: one a later save would refuse is dropped here, so a
+        // file's formula never blocks the person's own edits. The number stays, and the setup
+        // says which box lost its formula.
+        let mut warnings = Vec::new();
+        for op in &mut setup.operations {
+            for (field, why) in model::tidy_loaded_formulas(op) {
+                dropped.push(format!("operation {:?}: formula for {field} dropped ({why})", op.name));
+                warnings.push(model::SetupFinding::FormulaNotUsed {
+                    operation: op.id.clone(),
+                    field,
+                    why: format!("dropped when the design was opened: {why}"),
+                });
+            }
+        }
+        setup.findings.extend(warnings);
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -1941,6 +1956,41 @@ mod tests {
         assert_eq!(m.setups[0].material, None);
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
+        assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_loaded_design_drops_formulas_a_save_would_refuse_and_keeps_the_numbers() {
+        let passes = serde_json::json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+        let f = |field: &str, text: String| serde_json::json!({"field": field, "text": text, "unit": "inch"});
+        let mut formulas = vec![f("passes.stepdown", "flute - 0.02".into()), f("passes.from_a_newer_build", "1".into()), f("passes.stepover", "x".repeat(300))];
+        formulas.extend((0..20).map(|_| f("passes.lead_radius", "dia / 4".into())));
+        let op = serde_json::json!({"id": "o1", "name": "Face", "tool": "t1", "preset": null, "spindle_rpm": 9000.0, "cutting_feed": 1000.0,
+            "plunge_feed": 300.0, "coolant": "flood", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+            "suppressed": false, "formulas": formulas});
+        let json = serde_json::json!({"setups": [{"id": "s", "name": "OP50", "op_number": null, "machine": null,
+            "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+            "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+            "fixture_bodies": [], "part_bodies": [], "operations": [op]}]});
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        // Kept: the stepdown and one lead radius. Dropped: the unknown box, the long text and
+        // 19 repeats of the lead radius, each named.
+        assert_eq!(dropped.len(), 21, "{dropped:?}");
+        let op = &mut m.setups[0].operations[0];
+        let kept: Vec<&str> = op.formulas.iter().map(|f| f.field.as_str()).collect();
+        assert_eq!(kept, ["passes.stepdown", "passes.lead_radius"]);
+        assert_eq!(model::check_formulas(op), Ok(()));
+        // The numbers stay, and the operation can be saved again.
+        assert!(matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Face { passes }) if passes.stepdown == 1.5));
+        assert_eq!(check_operation(op), Ok(()));
+        let warned = m.setups[0].findings.iter().filter(|f| matches!(f, model::SetupFinding::FormulaNotUsed { operation, .. } if operation == "o1")).count();
+        assert_eq!(warned, 21);
+        // Opened again: nothing more to drop.
         assert!(drop_bad_names(&mut m).is_empty());
     }
 
