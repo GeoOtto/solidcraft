@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::io::print_callouts::print_callouts;
-use solidcraft_engine::io::print_read::read_print_text;
+use solidcraft_engine::io::print_read::{page_pictures, read_print_text};
 
 /// The largest print read.
 const MAX_PRINT_BYTES: u64 = 256 << 20;
@@ -14,7 +14,13 @@ fn usage() -> String {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    crate::known_args("print-callouts", args, &["--json-out", "--model", "--units", "--features-out", "--part", "--rev", "--name"], &[SPANS], true)?;
+    crate::known_args(
+        "print-callouts",
+        args,
+        &["--json-out", "--model", "--units", "--features-out", "--part", "--rev", "--name", "--picture-out", "--page"],
+        &[SPANS],
+        true,
+    )?;
     if crate::flag(args, "--features-out").is_some() && crate::flag(args, "--model").is_none() {
         return Err("print-callouts: --features-out needs --model (the list says what the model measures)".to_owned());
     }
@@ -26,6 +32,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let bytes = std::fs::read(path).map_err(|e| format!("print-callouts: {path}: {e}"))?;
     let text = read_print_text(&bytes).map_err(|e| format!("print-callouts: {path}: {e}"))?;
+    if let Some(out) = crate::flag(args, "--picture-out") {
+        let page = match crate::flag(args, "--page") {
+            Some(n) => n.parse::<u32>().map_err(|_| format!("print-callouts: --page {n} is not a page number"))?,
+            None => text.pages.iter().find(|p| p.spans.is_empty() && p.images > 0).map_or(1, |p| p.number),
+        };
+        let report = save_picture(&bytes, page, path, out)?;
+        return crate::print_json(&report, json_out);
+    }
     let with_spans = args.iter().any(|a| a == SPANS);
     let pages: Vec<Value> = text
         .pages
@@ -69,6 +83,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     crate::print_json(&report, json_out)
+}
+
+/// A page's pictures written beside `out` with the extension of their kind (`.jpg` as stored,
+/// else `.png`), `-2`, `-3`... added after the first when there are several, never over a file;
+/// the report says where each one's pixels sit on the sheet.
+fn save_picture(bytes: &[u8], page: u32, print: &str, out: &str) -> Result<Value, String> {
+    let pictures = page_pictures(bytes, page).map_err(|e| format!("print-callouts: {print}: {e}"))?;
+    let base = std::path::Path::new(out);
+    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".to_owned());
+    let mut written = Vec::new();
+    for picture in &pictures {
+        let name = if picture.picture == 1 { stem.clone() } else { format!("{stem}-{}", picture.picture) };
+        let file = base.with_file_name(name).with_extension(picture.format);
+        let mut f =
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| format!("print-callouts: {}: {e}", file.display()))?;
+        std::io::Write::write_all(&mut f, &picture.bytes).map_err(|e| format!("print-callouts: {}: {e}", file.display()))?;
+        let mut row = json!(picture);
+        row["file"] = json!(file.display().to_string());
+        written.push(row);
+    }
+    Ok(json!({"print": print, "page": page, "pictures": written}))
 }
 
 /// The part number and revision a print's file name gives: `<part>_Rev_<rev>.pdf` (the shop's
