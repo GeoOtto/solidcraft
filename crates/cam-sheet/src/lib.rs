@@ -686,6 +686,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::NotMade { why, lengths } => {
+            ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -723,6 +726,21 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             },
         ),
         FindingKind::NotGenerated { why } => ("not_generated", format!("No toolpath: nothing is cut ({why})")),
+        FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
+        FindingKind::ImportNotCompared => ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string()),
+        FindingKind::ImportOriginalActive { original } => {
+            ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
+        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least } => {
+            ("import_cuts_deeper", format!("Cuts {} {} deeper or wider than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least } => {
+            ("import_leaves_more", format!("Leaves {} {} more than the original imported toolpath ({} grid)", if *at_least { "at least" } else { "up to" }, length(*by, units, true), length(*cell, units, true)))
+        }
+        FindingKind::ImportCompareCoarse { cell } => (
+            "import_compare_coarse",
+            format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }

@@ -55,7 +55,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed? → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -91,11 +91,11 @@ pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
-fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
+pub(super) fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
     Ok(format!("{prefix}-{}", s.doc_mut().allocate_id()?))
 }
 
-fn check_name(cmd: &str, name: &str) -> Result<String> {
+pub(super) fn check_name(cmd: &str, name: &str) -> Result<String> {
     if mfg::name_is_valid(name) {
         Ok(name.trim().to_string())
     } else {
@@ -104,7 +104,7 @@ fn check_name(cmd: &str, name: &str) -> Result<String> {
 }
 
 /// The names of the design's bodies as they stand now.
-fn body_names(s: &Session) -> Result<Vec<String>> {
+pub(super) fn body_names(s: &Session) -> Result<Vec<String>> {
     Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
 }
 
@@ -432,7 +432,7 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
 }
 
 /// The stock `around` asks for, with the rule the setup keeps.
-fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
+pub(super) fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
     let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
     let rule = match shape {
@@ -969,6 +969,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
@@ -1027,6 +1028,13 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.suppressed {
         op.suppressed = v;
+    }
+    if !r.clear_import_gaps.is_empty() {
+        let imported = op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+        for gap in &r.clear_import_gaps {
+            let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
+            imported.gaps.remove(at);
+        }
     }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
