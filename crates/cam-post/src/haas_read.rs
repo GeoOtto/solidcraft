@@ -276,6 +276,10 @@ impl Reader {
         if without_sequence(raw).starts_with("IF[") {
             return self.check(raw);
         }
+        // A variable set (`#520=45.`): a check read before it no longer holds for that variable.
+        if let Some(v) = assigned_variable(without_sequence(raw)) {
+            self.guards.retain(|(g, _)| *g != v);
+        }
         let ws = match words(raw) {
             Ok(w) => w,
             Err(e) => return self.unread(raw, e),
@@ -804,6 +808,14 @@ fn guard(condition: &str) -> Option<(u32, f64)> {
     let b = rest.trim().strip_prefix("GT")?.trim().parse::<f64>().ok()?;
     let v = v.trim().parse().ok()?;
     (b.is_finite() && b >= 0.0).then_some((v, b))
+}
+
+/// The variable a line sets, `#v=...`.
+fn assigned_variable(t: &str) -> Option<u32> {
+    let rest = t.strip_prefix('#')?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    rest[digits.len()..].trim_start().starts_with('=').then_some(())?;
+    digits.parse().ok()
 }
 
 /// The variable in a block's `R#v`.

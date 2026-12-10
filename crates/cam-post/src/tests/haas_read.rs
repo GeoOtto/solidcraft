@@ -546,6 +546,9 @@ fn a_g68_by_a_variable_is_followed_only_after_a_check_on_that_same_variable() {
     // A check on a different variable gives no limit to this one.
     let (at, r) = with(&["IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
     assert!(matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::Unread { line, .. }] if *line == at + 2), "{:?}", r.findings);
+    // A check that no longer holds: the variable is set again after it.
+    let (at, r) = with(&["IF[ABS[#520]GT1.]#3000=2(ANGLE OUT OF TOLERANCE)", "N40 #520=45.", "G68 X0. Y0. R#520"]);
+    assert!(matches!(&r.findings[..], [NcFinding::NotFollowed { .. }, NcFinding::Unread { line, .. }] if *line == at + 3), "{:?}", r.findings);
     // The check on the turn's own variable.
     let (_, r) = with(&["IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#521"]);
     assert!(
