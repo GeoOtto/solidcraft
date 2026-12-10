@@ -31,6 +31,12 @@ pub struct Setup {
     /// setup is deleted. Decided 2026-12-09 (Verify Vera, plan "Dovetail pre-op OP 40").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// Where this setup's work offset (`wcs.offset`) sits on the machine: the values its register
+    /// holds. `None` (the default): not known, so a check of the posted program against the
+    /// machine's travel can only say the window each offset must be set in. Readers read
+    /// [`OffsetPlace::at`]; nothing asks a person for it, and nothing guesses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_place: Option<OffsetPlace>,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -75,18 +81,29 @@ impl Setup {
         if !same_axes(old, &self.wcs) {
             return match self.operations.first() {
                 Some(op) => Err(format!("this setup has operations ({:?} first): make a new setup to change its orientation", op.name)),
-                None => Ok(()),
+                None => {
+                    // The part sits another way on the table: the old register values no longer
+                    // place this zero.
+                    self.offset_place = None;
+                    Ok(())
+                }
             };
         }
         let d = zero_move(old, &self.wcs)?;
         if d.iter().all(|v| *v == 0.0) {
             return Ok(());
         }
+        // The part stays where it is on the table, so the register moves with zero.
+        let place = match &self.offset_place {
+            Some(p) => Some(p.moved(d)?),
+            None => None,
+        };
         let mut ops = self.operations.clone();
         for op in &mut ops {
             shift_operation(op, d, "make a new setup")?;
         }
         self.operations = ops;
+        self.offset_place = place;
         for u in &mut self.workholding {
             if let Some(at) = &mut u.at {
                 at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
@@ -246,6 +263,71 @@ fn round_up(size: f64, step: Option<f64>) -> f64 {
     match step {
         Some(step) if step > 0.0 => (((size - 1e-3) / step).ceil() * step).max(step),
         _ => size,
+    }
+}
+
+/// The largest machine coordinate an [`OffsetPlace`] may hold, mm (10 m: past every machine
+/// table in the shop, small enough that a wrong unit or a stray digit is refused).
+pub const OFFSET_PLACE_MAX: f64 = 10_000.0;
+
+/// Where a setup's work offset sits on the machine (Iggy, 2026-12-10, for the machine
+/// simulation's full travel check).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OffsetPlace {
+    /// The register's values: the machine X, Y and Z of the WCS origin, mm, with every rotary at
+    /// zero (where the shop probes it) and Z at the spindle gauge line (`Machine.spindle_gauge`,
+    /// which tool lengths are measured from). Only the origin: the WCS axes on the machine are
+    /// what the post already takes them to be.
+    pub at: Vec3,
+    /// Where the values came from.
+    pub from: OffsetFrom,
+}
+
+/// Where an [`OffsetPlace`] came from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OffsetFrom {
+    /// Typed by a person (read off the control, or a value the shop keeps for that vise). It wins
+    /// over any fixture: nothing works it out again.
+    Typed,
+    /// Worked out from a fixture of this setup standing on the table: `use_id` is the fixture
+    /// use ([`crate::FixtureUse::use_id`]) and `mount` the machine coordinates of that use's frame
+    /// origin (same rotaries and gauge line as `at`). Whoever places the fixture works `at` out
+    /// again when the fixture or zero moves; readers still read only `at`.
+    Fixture { use_id: String, mount: Vec3 },
+}
+
+impl OffsetPlace {
+    /// Why this place can't be used (a value not finite, or past [`OFFSET_PLACE_MAX`]; a
+    /// fixture with no use id), else `None`.
+    pub fn problem(&self) -> Option<String> {
+        let usable = |v: &Vec3| v.iter().all(|c| c.is_finite() && c.abs() <= OFFSET_PLACE_MAX);
+        if !usable(&self.at) {
+            return Some(format!("the work offset's machine place must be finite and within {OFFSET_PLACE_MAX} mm"));
+        }
+        match &self.from {
+            OffsetFrom::Typed => None,
+            OffsetFrom::Fixture { use_id, mount } => {
+                if use_id.trim().is_empty() {
+                    Some("the work offset's fixture has no id".into())
+                } else if !usable(mount) {
+                    Some(format!("the fixture's machine place must be finite and within {OFFSET_PLACE_MAX} mm"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The place after zero moved by `d` on the part (in the WCS axes, which are the machine's):
+    /// the register moves by the same amount, a fixture's mount stays. Refused when the result
+    /// can't be used.
+    pub fn moved(&self, d: Vec3) -> Result<OffsetPlace, String> {
+        let p = OffsetPlace { at: [self.at[0] + d[0], self.at[1] + d[1], self.at[2] + d[2]], from: self.from.clone() };
+        match p.problem() {
+            Some(why) => Err(why),
+            None => Ok(p),
+        }
     }
 }
 
