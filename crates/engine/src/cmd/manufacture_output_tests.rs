@@ -1178,7 +1178,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
 /// red with the turn it came from, and a stop between the readings is said, never silent.
 #[test]
 fn a_program_turned_by_a_probed_angle_is_also_checked_turned_each_way() {
-    use crate::cmd::manufacture_machine_check::check_programs;
+    use crate::cmd::manufacture_machine_check::{MachineLines, check_programs};
     use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
     let (mut s, setup, op) = session_with_setup("OP20");
     let mut machine = cam_kinematics::vf_2ss();
@@ -1186,17 +1186,39 @@ fn a_program_turned_by_a_probed_angle_is_also_checked_turned_each_way() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("vf2ss".into());
-    let mut programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    let drawn = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
     // The turn as the post writes it after an angle probe, 20 degrees allowed so the turn shows.
-    let mut lines: Vec<String> = programs[0].text.lines().map(str::to_owned).collect();
-    let at = lines.iter().position(|l| l.contains("G01")).unwrap();
-    lines.insert(at, "IF[ABS[#520]GT20.]#3000=2".into());
-    lines.insert(at + 1, "G68 X0. Y0. R#520".into());
-    let end = lines.iter().position(|l| l.contains("M30")).unwrap();
-    lines.insert(end, "G69".into());
-    programs[0].text = lines.join("\n");
+    let turned_by = |g68: &str| {
+        let mut lines: Vec<String> = drawn[0].text.lines().map(str::to_owned).collect();
+        let at = lines.iter().position(|l| l.contains("G01")).unwrap();
+        lines.insert(at, "IF[ABS[#520]GT20.]#3000=2".into());
+        lines.insert(at + 1, g68.into());
+        let end = lines.iter().position(|l| l.contains("M30")).unwrap();
+        lines.insert(end, "G69".into());
+        let mut programs = drawn.clone();
+        programs[0].text = lines.join("\n");
+        programs
+    };
+    let programs = turned_by("G68 X0. Y0. R#520");
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.notes.iter().any(|n| n == "also checked with the part turned +20° and -20° (the angle probe's tolerance, #520)"), "{found:?}");
+    // The range to probe each offset in holds for the part as drawn and turned each way: narrower
+    // than the drawn program's own, and said so.
+    let plain = check_programs(&s.doc.manufacture, &setup, &drawn, DisplayUnits::Inches, &|| false);
+    let range = |f: &MachineLines, axis: char| f.notes.iter().find(|n| n.starts_with(&format!("G54 {axis} must be probed between "))).cloned();
+    let narrowed: Vec<String> =
+        ['X', 'Y'].into_iter().filter_map(|a| range(&found, a)).filter(|n| n.contains(" (narrowed so the part turned ")).collect();
+    assert!(!narrowed.is_empty(), "{found:?}");
+    for n in &narrowed {
+        let axis = n.chars().nth(4).unwrap();
+        assert_ne!(range(&plain, axis).unwrap(), n.split(" (narrowed").next().unwrap(), "{n}");
+    }
+    // A turn the reader cannot follow at the machine's angle (no centre written) is not checked
+    // turned: said with its turn, and no "also checked" line.
+    let centreless = turned_by("G68 R#520");
+    let found = check_programs(&s.doc.manufacture, &setup, &centreless, DisplayUnits::Inches, &|| false);
+    assert!(found.unchecked.iter().any(|u| u.ends_with(" (with the part turned +20°, the angle probe's tolerance)")), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.starts_with("also checked with the part turned")), "{found:?}");
     // Step the typed offset toward the end of X's travel, each way: before the drawn part goes
     // past, the part turned 20 degrees does, and that is said with its turn.
     let machine = s.doc.manufacture.machines.iter().find(|m| m.id == "vf2ss").unwrap().clone();
