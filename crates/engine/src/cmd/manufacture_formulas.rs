@@ -42,7 +42,7 @@ pub(crate) fn work_out(doc: &Document, tool: Option<&Tool>, text: &str, unit: Fo
         },
         defaults,
     )
-    .and_then(|v| v.to_kind(expr::Kind::Length))
+    .and_then(|v| v.to_kind_in(expr::Kind::Length, defaults))
     .map_err(|e| e.to_string())?;
     if value.is_finite() { Ok(value) } else { Err("it does not give a number".into()) }
 }

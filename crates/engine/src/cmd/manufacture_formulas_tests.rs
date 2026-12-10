@@ -128,9 +128,12 @@ fn a_box_the_operation_lacks_is_refused_by_name_and_hostile_formulas_change_noth
     assert!(e.contains("tool.diameter"), "{e}");
     assert_eq!(op_json(&mut s), before);
     // Deeply nested or huge text is worked out or refused, never a crash.
-    let deep = format!("{}flute{}", "(".repeat(90), ")".repeat(90));
-    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": deep, "unit": "mm"}]}));
+    let nested = format!("{}flute{}", "(".repeat(20), ")".repeat(20));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": nested, "unit": "mm"}]}));
     assert!((stepdown(&mut s) - 22.0).abs() < 1e-9);
+    let deep = format!("{}flute{}", "(".repeat(97), ")".repeat(97));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": deep, "unit": "mm"}]}));
+    assert!((stepdown(&mut s) - 22.0).abs() < 1e-9, "worked out or refused, the box holds a good number");
     run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": "1e308 * 1e308", "unit": "mm"}]}));
     assert!((stepdown(&mut s) - 22.0).abs() < 1e-9, "an answer that is not a number keeps the last one");
 }
