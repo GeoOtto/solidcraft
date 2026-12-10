@@ -1039,3 +1039,17 @@ fn time_a_post_with_and_without_pictures() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false };
+    let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
+    let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
+    assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
+    let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
+    assert!(b.message.contains("(120.321°)") && b.message.ends_with(", 2.000° over"), "{}", b.message);
+    let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
+    assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
+}
