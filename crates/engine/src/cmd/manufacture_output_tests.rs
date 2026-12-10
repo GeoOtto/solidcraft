@@ -1121,6 +1121,25 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
         assert!(found.notes.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
     }
     assert!(found.notes.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
+    // With the offset's place on the machine typed (#433) the program is checked there in full:
+    // mid-travel fits with no range left to probe, and a place past X's travel is said in red.
+    let machine = s.doc.manufacture.machines.iter().find(|m| m.id == "vf2ss").unwrap().clone();
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let at = [mid('X'), mid('Y'), mid('Z')];
+    setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace { at, from: solidcraft_doc::manufacture::model::OffsetFrom::Typed });
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace {
+        at: [at[0] + 2000.0, at[1], at[2]],
+        from: solidcraft_doc::manufacture::model::OffsetFrom::Typed,
+    });
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+    setup.offset_place = None;
     // A post that can't be read back is said not checked, never silent.
     let mut mazak = cam_kinematics::mazak_vc_ez_16x();
     mazak.id = "mz".into();
