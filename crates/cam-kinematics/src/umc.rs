@@ -104,7 +104,8 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, pl
         pivot_measured: false,
         // The shop's UMC programs all post brake codes (Fusion survey: clamp codes on in every
         // program); B is the 4th axis (M10/M11) and C the 5th (M12/M13), George 2026-12-06.
-        post_defaults: solidcraft_cam_model::PostOptions { rotary_clamps: true, ..solidcraft_cam_model::PostOptions::default() },
+        // The shop's Haas defaults (see `haas_shop_post_defaults`) with the brakes on.
+        post_defaults: solidcraft_cam_model::PostOptions { rotary_clamps: true, ..crate::haas_vertical::haas_shop_post_defaults() },
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,

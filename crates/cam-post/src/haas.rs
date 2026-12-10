@@ -1269,6 +1269,20 @@ impl<'a> Haas<'a> {
         self.retracted = matches!(action, ManualAction::Dwell { .. });
     }
 
+    /// The smoothing an operation starts with: its level, or for an operation that only drills
+    /// (canned cycles, no contour), a bare `G187`, which puts the control's own setting back (the
+    /// shop's programs do this before drilling).
+    fn op_smoothing(&mut self, tp: &Toolpath, finishing: bool) {
+        let drills_only = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. }))
+            && tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Cycle { .. } | MoveKind::Rapid | MoveKind::Section { .. }));
+        if drills_only && self.job.options.smoothing.is_some() {
+            self.finishing = finishing;
+            self.w.block(&["G187"]);
+            return;
+        }
+        self.smoothing_block(finishing);
+    }
+
     fn smoothing_block(&mut self, finishing: bool) {
         self.finishing = finishing;
         let Some(s) = self.job.options.smoothing else { return };
@@ -1354,7 +1368,7 @@ impl<'a> Haas<'a> {
                 xy.extend(spindle);
                 self.w.block(&xy);
                 self.smoothing = None;
-                self.smoothing_block(finishing);
+                self.op_smoothing(tp, finishing);
                 self.w.block(&["G234".to_string(), h]);
                 let mut z = vec![self.force_motion("G00")];
                 z.extend(self.lin_words(p, [true, true, true]));
@@ -1388,7 +1402,7 @@ impl<'a> Haas<'a> {
                 xy.extend(spindle);
                 self.w.block(&xy);
                 self.smoothing = None;
-                self.smoothing_block(finishing);
+                self.op_smoothing(tp, finishing);
                 let mut z = vec!["G43".to_string(), h];
                 z.extend(self.lin_words(p, [false, false, true]));
                 if !on.is_empty() {

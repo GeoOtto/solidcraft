@@ -1320,9 +1320,48 @@ fn the_real_umcs_post_brake_codes_by_default() {
         tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
         let mut m = machine.clone();
         m.post = "haas-ngc".into();
-        let text = run_with(&m, 54, &[tp], m.post_defaults.clone(), Some(&kin)).unwrap_or_else(|e| panic!("post failed: {e}"));
+        let options = PostOptions { sequence_numbers: None, ..m.post_defaults.clone() };
+        let text = run_with(&m, 54, &[tp], options, Some(&kin)).unwrap_or_else(|e| panic!("post failed: {e}"));
         assert_block(&text, &["M11", "M13", "G00 G90 G54 B90. C0.", "M10", "M12", "G254"]);
     }
+}
+
+#[test]
+fn every_haas_starts_from_the_shops_own_program_habits() {
+    // The shop's Haas programs (Fusion survey, 99 programs; trial part 2-10865 on the VF-2SS):
+    // block numbers from N10 by 5, an optional stop before every tool change but the first, the
+    // next tool called up after G43, and the table brought forward at the end.
+    let machines: Vec<Machine> = solidcraft_cam_kinematics::haas_verticals()
+        .into_iter()
+        .chain([solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()])
+        .collect();
+    for m in &machines {
+        let d = &m.post_defaults;
+        assert!(
+            d.sequence_numbers == Some(5)
+                && d.sequence_start == Some(10)
+                && d.optional_stop
+                && d.prestage_next_tool
+                && d.park_at_end == ParkAtEnd::TableForward
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+            "{}: {d:?}",
+            m.name
+        );
+        d.check_for(m).unwrap_or_else(|e| panic!("{}: {e}", m.name));
+    }
+    let m = solidcraft_cam_kinematics::vf_2ss();
+    let cut = |op: &str, tool: &str| path(op, tool, 3000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 20.0)]);
+    let paths = [cut("Face", "em"), cut("Spot", "drill")];
+    let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
+    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
+    // An operation that only drills puts the control's own smoothing back first.
+    let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    let text = run_with(&m, 54, &[cut("Face", "em"), holes], m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
+    let after = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(after.contains(" G187\n") && !after.contains("G187 P"), "{text}");
+    assert!(text.contains("G53 Y0.\nN") && text.trim_end().ends_with("M30\n%"), "{text}");
 }
 
 fn operation(id: &str, compensation: Compensation) -> Operation {
