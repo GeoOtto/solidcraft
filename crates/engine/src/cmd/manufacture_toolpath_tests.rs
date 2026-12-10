@@ -669,7 +669,7 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     let rest = add_op(&mut s, &setup, boss_rough(true));
     run(&mut s, "cam.operation.generate", json!({"operation": rest}));
     // Which stocks are kept for this design, oldest first.
-    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.stock) as usize).collect::<Vec<_>>();
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.ends) as usize).collect::<Vec<_>>();
     let one = kept(&s);
     assert_eq!(one.len(), 1, "the stock the rest read is kept");
     // The rest operation's own feed changed: it is made again, on the very same stock.
@@ -690,6 +690,46 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     assert_ne!(two[1], one[0]);
     let below = cut_length(&moves_of(&mut s, &rest));
     assert!(below > 0.1 * full && below < full, "rest {below} vs full {full}");
+}
+
+#[test]
+fn a_kept_stock_gone_on_from_is_the_stock_of_a_whole_run_on_one_core_and_on_all() {
+    let (mut s, setup) = boss();
+    // A shallower roughing, so the rest after it cuts and the stock after the rest differs.
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    let first = add_op(&mut s, &setup, shallow);
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    assert!(cut_length(&moves_of(&mut s, &rest)) > 0.0);
+    let _ = first;
+    // A second rest after the first: its stock is the kept one (after the roughing) gone on
+    // from through the first rest.
+    let last = add_op(&mut s, &setup, boss_rough(true));
+    let st = s.world_state().unwrap();
+    let (si, oi) = s.doc.manufacture.find_operation(&last).unwrap();
+    let chain = rest_chain(&s.doc.manufacture, si, oi).unwrap();
+    let forget = |s: &Session| stocks().retain(|e| e.session != s.uid);
+    let ran = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(KeptStock::ran).collect::<Vec<_>>();
+    assert_eq!(ran(&s), vec![1], "the stock after the roughing is kept");
+    let (gone_on, _) = stock_before(&s, &st, &chain, si, oi, Stop::NEVER).unwrap();
+    assert_eq!(ran(&s), vec![1, 2], "and the one gone on from it beside it");
+    for cores in [1, 4] {
+        // Nothing kept: the whole job from the start.
+        forget(&s);
+        let (whole, _) = solidcraft_cam_par::with_threads(cores, || stock_before(&s, &st, &chain, si, oi, Stop::NEVER)).unwrap();
+        assert_eq!(ran(&s), vec![2]);
+        assert!(*whole == *gone_on, "{cores} cores: the stock gone on from a kept one is not the whole run's");
+        // And gone on from the kept start again, on this many cores.
+        forget(&s);
+        let (ri, ro) = s.doc.manufacture.find_operation(&rest).unwrap();
+        let before_rest = rest_chain(&s.doc.manufacture, ri, ro).unwrap();
+        stock_before(&s, &st, &before_rest, ri, ro, Stop::NEVER).unwrap();
+        assert_eq!(ran(&s), vec![1]);
+        let (again, _) = solidcraft_cam_par::with_threads(cores, || stock_before(&s, &st, &chain, si, oi, Stop::NEVER)).unwrap();
+        assert_eq!(ran(&s), vec![1, 2]);
+        assert!(*again == *gone_on, "{cores} cores: gone on from a kept stock twice, two answers");
+    }
 }
 
 /// The rest operation's findings that name an operation before it as left out.

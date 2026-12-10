@@ -44,7 +44,10 @@ pub trait Remaining: Sync {
     /// reaching material only where it overlaps a section by more than this, so a wall the
     /// operation before finished is not gone round again in the air; what it may leave on a wall
     /// is a layer no thicker than this. 0, the default: any touch counts.
-    fn wall_skin(&self) -> f64 {
+    /// `tol` is the tolerance the sections are asked at ([`Remaining::section`]): a reader whose
+    /// section takes whole squares of it counts them in.
+    fn wall_skin(&self, tol: f64) -> f64 {
+        let _ = tol;
         0.0
     }
 }

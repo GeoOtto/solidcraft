@@ -15,7 +15,7 @@
 //! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
 //! only dispatches here.
 
-use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
+use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
@@ -621,6 +621,10 @@ pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
     /// The stock's grid, mm.
     cell: f64,
+    /// How far the conservative copy's material can reach past the real material in this view.
+    skin: ConservativeSkin,
+    /// Whether the view's X and Y lie along the stock's (either way round).
+    square: bool,
 }
 
 impl<'a> StockLeft<'a> {
@@ -628,23 +632,31 @@ impl<'a> StockLeft<'a> {
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
-        Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
+        // Straight down the stock's own Z (turned about it at most) the columns are read as they
+        // stand; any other view reads them tilted, which shows more.
+        let (a, b) = (frame.z, stock.frame.z);
+        let straight_down = a.x * b.x + a.y * b.y + a.z * b.z > 1.0 - 1e-9;
+        let cell = stock.dexels.cell();
+        let along = |p: solidcraft_math::Vec3, q: solidcraft_math::Vec3| (p.x * q.x + p.y * q.y + p.z * q.z).abs() > 1.0 - 1e-9;
+        let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
+        Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down), square })
     }
 }
 
 impl Remaining for StockLeft<'_> {
-    /// A floor cut flat at height z is kept up to the conservative copy's erosion above it, and
-    /// a section reads each column grown by one cell up and down (`cam_sim` `StockView`), so
-    /// material shows up to erosion + one cell above the floor; a hundredth of a cell more for
-    /// rounding.
+    /// A floor an earlier tool cut can still show this much of the conservative copy above it
+    /// (`cam_sim::conservative_skin`, along the stock's Z in this view); a hundredth of a cell
+    /// more for rounding.
     fn floor_skin(&self) -> f64 {
-        conservative_erosion(self.cell) + 1.01 * self.cell
+        self.skin.along + 0.01 * self.cell
     }
 
-    /// A wall cut by an earlier tool keeps the same skin sideways: the conservative copy's
-    /// erosion and one cell.
-    fn wall_skin(&self) -> f64 {
-        self.floor_skin()
+    /// A wall an earlier tool cut can still show this much sideways: the same skin, across, and
+    /// the section's own sample squares of `tol`, each taken whole where it touches material
+    /// (their diagonal when they lie square to the stock's columns, twice their side when the
+    /// view is turned about Z).
+    fn wall_skin(&self, tol: f64) -> f64 {
+        self.skin.across + 0.01 * self.cell + if self.square { std::f64::consts::SQRT_2 } else { 2.0 } * tol.max(0.0)
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {

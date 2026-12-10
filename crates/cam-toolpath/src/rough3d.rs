@@ -676,7 +676,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 // engagement, the air beside the stock, every link and every entry still read
                 // the whole section and stock. It can only make the level cut less, and leaves at
                 // most the skin on a wall. A cutter hardly wider than the skin keeps its radius.
-                let wall = r.wall_skin();
+                let wall = r.wall_skin(s.tolerance);
                 if !(wall.is_finite() && wall >= 0.0) {
                     return Err(ToolpathError::Parameter { name: "stock wall skin", value: wall }.into());
                 }

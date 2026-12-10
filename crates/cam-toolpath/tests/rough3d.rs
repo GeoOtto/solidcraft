@@ -703,7 +703,7 @@ impl Remaining for Walled {
     fn top(&self) -> Option<f64> {
         Some(self.top)
     }
-    fn wall_skin(&self) -> f64 {
+    fn wall_skin(&self, _tol: f64) -> f64 {
         self.skin
     }
 }
