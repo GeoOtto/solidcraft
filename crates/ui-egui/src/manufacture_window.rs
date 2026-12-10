@@ -61,6 +61,8 @@ pub enum Form {
     Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
     SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
+    /// The fixture library: its list, and one fixture being edited.
+    Fixtures(Box<crate::manufacture_fixture_library::LibraryForm>),
 }
 
 /// The open window.
@@ -156,6 +158,11 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
+        "cam.fixtures.library" => {
+            if let Some(w) = &mut app.manufacture {
+                w.form = Some(Form::Fixtures(Box::default()));
+            }
+        }
         _ => {}
     }
 }
@@ -636,6 +643,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
+        Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -671,6 +679,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             Some(Form::SaveTemplate(mut f)) => {
                 w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
             }
+            Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
             None => {}
         }
     });
