@@ -1763,3 +1763,20 @@ fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
     assert_eq!(p["setups"][0]["operations"][0]["kind"]["passes"]["clearance_height"], 36.0);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A new lead follows the tool at the shop's share of its diameter (Verify Vera on #462); the
+/// file's fixed lead radius seeds nothing.
+#[test]
+fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let plain = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert_eq!(plain.lead_radius, "2.5 mm", "a quarter of the 10 mm tool");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { lead_radius_of_diameter: 0.5, lead_radius: 7.0, ..Default::default() };
+    let mut form = plain.seeded(&app.session.doc, &p, Some(shop));
+    assert_eq!(form.lead_radius, "5 mm", "half the diameter; the fixed 7 mm is not used");
+    let tool = program_of(&p).tool("em10").cloned();
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
+    assert_eq!(form.lead_radius, "5 mm");
+}

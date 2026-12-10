@@ -821,8 +821,13 @@ impl OperationForm {
         self.retract = len(top + d.retract_above);
         self.filled.clearance = Some(self.clearance.clone());
         self.filled.retract = Some(self.retract.clone());
-        // The lead radius follows the tool (a quarter of its diameter, `take_tool`), so the
-        // shop's fixed one is not used here (asked of Verify Vera on #416).
+        // The lead radius follows the tool, at the shop's share of its diameter (Verify Vera on
+        // #462); the file's fixed `lead_radius` seeds nothing.
+        if let Some(tool) = program_of(program).tool(&self.tool)
+            && tool.diameter > 0.0
+        {
+            self.lead_radius = len(tool.diameter * d.lead_radius_of_diameter);
+        }
         self.ramp_angle = deg(d.ramp_angle);
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
@@ -842,6 +847,11 @@ impl OperationForm {
         }
         self.shop = Some(d);
         self
+    }
+
+    /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
+    fn lead_share(&self) -> f64 {
+        self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
     }
 
     /// An engraving's feed and plunge, mm/min: the shop's, else George's built-in values.
@@ -1157,7 +1167,7 @@ impl OperationForm {
                 (StrategyChoice::Contour, None) => String::new(),
                 (_, None) => len(d * 0.5),
             };
-            self.lead_radius = len(d * 0.25);
+            self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
     }
