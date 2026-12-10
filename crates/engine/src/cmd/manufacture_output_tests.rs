@@ -1053,3 +1053,30 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
     assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
 }
+
+#[test]
+fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offset_in() {
+    use crate::cmd::manufacture_machine_check::check_programs;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    // The shop's VF-2SS as the machine list holds it: 30 x 16 x 20 in of travel.
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    for axis in ['X', 'Y', 'Z'] {
+        let want = format!("G54 {axis} must be probed between ");
+        assert!(found.notes.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
+    }
+    assert!(found.notes.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
+    // A post that can't be read back is said not checked, never silent.
+    let mut mazak = cam_kinematics::mazak_vc_ez_16x();
+    mazak.id = "mz".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(mazak);
+    setup.machine = Some("mz".into());
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
+}
