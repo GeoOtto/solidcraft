@@ -414,6 +414,7 @@ fn probe_tool() -> Tool {
         overall_length: 100.0,
         shaft_diameter: 6.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 0,
         thread_pitch: None,
@@ -427,6 +428,7 @@ fn probe_tool() -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -462,6 +464,7 @@ fn probe_setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,
+        made_by: None,
         operations: vec![],
         material: None,
         material_text: None,

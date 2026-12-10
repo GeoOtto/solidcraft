@@ -44,8 +44,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool, ToolKind,
-    Toolpath, WorkOffset,
+    AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate, Tool,
+    ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -71,12 +71,29 @@ struct Engraving<'m> {
 }
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
+
+/// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
+/// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
+/// the program does not stop there (Verify Vera on #313).
+pub(crate) fn left_out_why(tp: &Toolpath, why: &str) -> String {
+    let stop = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { action: ManualAction::Stop { .. } | ManualAction::OptionalStop }));
+    if stop { format!("{why}. The program does NOT stop here") } else { why.to_string() }
+}
+
+pub(crate) fn is_manual(tp: &Toolpath) -> bool {
+    tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. }))
+}
 /// How far a unit vector may be from another and still count as the same direction.
 const AXIS_TOLERANCE: f64 = 1.0e-7;
 
 /// Post `job` for a Haas NGC mill as one program. A job with a hand-loaded tool makes several
 /// programs and is refused here: use [`post_programs`].
 pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
+    post_with_warnings(job).map(|(text, _)| text)
+}
+
+/// [`post`], with the program's warnings ([`crate::PostWarning`]).
+pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     let runs = runs(job)?;
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
@@ -100,7 +117,8 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
 
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
 /// and holds the changer tool the control believes is in the spindle, if any.
-pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<String, PostError>;
+/// It returns the text and the program's warnings.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError>;
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
@@ -108,11 +126,13 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
+        let (text, warnings) = post_one(job, None)?;
         return Ok(vec![crate::Program {
             number: job.program_number,
             name: program_name(&job.comment, hand),
-            text: post_one(job, None)?,
+            text,
             hand_loaded_tool: hand,
+            warnings,
         }]);
     }
     if !job.program_names.is_empty() && job.program_names.len() != runs.len() {
@@ -154,11 +174,11 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             kinematics: job.kinematics,
             options: job.options.clone(),
         };
-        let text = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
+        let (text, warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
         if run.hand_loaded.is_none() {
             in_spindle = last_tool(job, run).or(in_spindle);
         }
-        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded });
+        out.push(crate::Program { number, name, text, hand_loaded_tool: run.hand_loaded, warnings });
     }
     Ok(out)
 }
@@ -174,8 +194,9 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
         let mut tools: Vec<u32> = Vec::new();
         for (si, from, to) in &run.ranges {
             let Some(s) = job.setups.get(*si) else { continue };
-            for tp in s.toolpaths.get(*from..*to).unwrap_or_default() {
-                let n = find_tool(job.tools, tp)?.number;
+            for tp in s.toolpaths.get(*from..*to).unwrap_or_default().iter().filter(|tp| !is_manual(tp)) {
+                // A toolpath whose tool is missing is left out when posted.
+                let Ok(n) = find_tool(job.tools, tp).map(|t| t.number) else { continue };
                 if !tools.contains(&n) {
                     tools.push(n);
                 }
@@ -186,11 +207,12 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
-/// The number of the last tool a run uses.
+/// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
 fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
-    let (si, _, end) = run.ranges.last()?;
-    let tp = job.setups.get(*si)?.toolpaths.get(end.checked_sub(1)?)?;
-    job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number)
+    run.ranges.iter().rev().find_map(|(si, from, to)| {
+        let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
+        toolpaths.iter().rev().filter(|tp| !is_manual(tp)).find_map(|tp| job.tools.iter().find(|t| t.id == tp.tool).map(|t| t.number))
+    })
 }
 
 fn program_name(comment: &str, hand: Option<u32>) -> String {
@@ -213,32 +235,54 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
     // Every entry point (post, post_programs, plan_programs) comes through here first.
     job.options.check().map_err(PostError::Options)?;
     let mut runs: Vec<Run> = Vec::new();
+    // Manual NC entries before the first tool: they go at the top of the first program.
+    let mut lead: Vec<(usize, usize, usize)> = Vec::new();
+    let extend = |ranges: &mut Vec<(usize, usize, usize)>, si: usize, ti: usize| match ranges.last_mut() {
+        Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
+        _ => ranges.push((si, ti, ti + 1)),
+    };
     for (si, s) in job.setups.iter().enumerate() {
         for (ti, tp) in s.toolpaths.iter().enumerate() {
-            let tool = find_tool(job.tools, tp)?;
-            let key = tool.manual_tool_change.then_some(tool.number);
+            // A Manual NC entry has no tool, and a toolpath with no moves or a missing tool is
+            // left out when posted: each goes in the program of the operation before it, or at the top of the
+            // first one, and splits nothing (plan "Manual NC"; Verify Vera on #327: no
+            // near-empty program of its own).
+            if is_manual(tp) || has_no_moves(tp) || find_tool(job.tools, tp).is_err() {
+                match runs.last_mut() {
+                    Some(run) => extend(&mut run.ranges, si, ti),
+                    None => extend(&mut lead, si, ti),
+                }
+                continue;
+            }
+            let key = find_tool(job.tools, tp).ok().and_then(|tool| tool.manual_tool_change.then_some(tool.number));
             match runs.last_mut() {
-                Some(run) if run.hand_loaded == key => match run.ranges.last_mut() {
-                    Some((last_si, _, end)) if *last_si == si && *end == ti => *end = ti + 1,
-                    _ => run.ranges.push((si, ti, ti + 1)),
-                },
-                _ => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+                Some(run) if run.hand_loaded == key => extend(&mut run.ranges, si, ti),
+                Some(_) => runs.push(Run { hand_loaded: key, ranges: vec![(si, ti, ti + 1)] }),
+                None => {
+                    let mut ranges = std::mem::take(&mut lead);
+                    extend(&mut ranges, si, ti);
+                    runs.push(Run { hand_loaded: key, ranges });
+                }
             }
         }
+    }
+    // Only Manual NC entries (and toolpaths with no moves): one program of them.
+    if runs.is_empty() && !lead.is_empty() {
+        runs.push(Run { hand_loaded: None, ranges: lead });
     }
     Ok(runs)
 }
 
 /// One program. `handover` is `Some` for a hand-loaded tool's program: the changer tool the
 /// control believes is in the spindle, if any.
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<String, PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
     let mut p = Haas::new(job);
     p.handover = handover.flatten();
     p.program()?;
-    Ok(p.w.finish())
+    Ok((p.w.finish(), p.warnings))
 }
 
 /// How a toolpath's own coordinates become the words posted.
@@ -265,6 +309,7 @@ impl Frame {
     }
 }
 
+#[derive(Clone)]
 struct Haas<'a> {
     job: &'a PostJob<'a>,
     w: Writer,
@@ -299,6 +344,16 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// A tool has been called in this program (so an optional stop before a tool change is due).
+    tools_seen: bool,
+    /// A Manual NC stop or optional stop was the last thing written: a tool change right after
+    /// it writes no second `M01`.
+    stopped: bool,
+    /// The next tool to stage, written after the new tool's `G43 H` (or `G234 H`) block, as the
+    /// shop's programs do, so the changer finds it while the spindle is already cutting.
+    stage: Option<u32>,
+    /// What the programmer must know about this program, in program order.
+    warnings: Vec<crate::PostWarning>,
 }
 
 impl<'a> Haas<'a> {
@@ -332,7 +387,11 @@ impl<'a> Haas<'a> {
             retracted: false,
             clamp_noted: false,
             handover: None,
+            stage: None,
             hand_loaded: None,
+            tools_seen: false,
+            stopped: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -489,32 +548,88 @@ impl<'a> Haas<'a> {
 
     fn program(&mut self) -> Result<(), PostError> {
         let job = self.job;
-        // Check every toolpath's tool before writing anything.
-        let mut order: Vec<&Tool> = Vec::new();
+        // Every toolpath's tool, or why the toolpath is left out, before anything is written
+        // (George, 2026-12-08: things go through by default; an operation is left out only where
+        // the control has no correct code for it, and the rest is posted).
+        // Per toolpath of the job: its tool, `None` for a Manual NC entry, or why it is left out.
+        let mut order: Vec<Result<Option<&Tool>, String>> = Vec::new();
         for s in &job.setups {
             if let Some(m) = &s.setup.machine
                 && m != &job.machine.id
             {
-                return Err(PostError::Toolpath(s.setup.name.clone(), format!("the setup is for machine `{m}`, not `{}`", job.machine.id)));
+                // Posted for this machine as asked, with a warning (Verify Vera, go-through rule).
+                self.warnings.push(crate::PostWarning {
+                    operation: None,
+                    text: format!("setup `{}` is set up for machine `{m}`, but this program is posted for `{}`", s.setup.name, job.machine.id),
+                    left_out: false,
+                });
             }
-            work_offset(s.setup.wcs.offset)?;
+            // A work offset the control doesn't have: that setup's operations are left out, the
+            // rest of the job posts.
+            if let Err(e) = work_offset(s.setup.wcs.offset) {
+                order.extend(s.toolpaths.iter().map(|_| Err(format!("setup `{}`: {e}", s.setup.name))));
+                continue;
+            }
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp)?;
-                // Tools are told apart by number: two with one number would get no M06 between.
-                if let Some(other) = order.iter().find(|t| t.number == tool.number && t.id != tool.id) {
-                    return Err(PostError::DuplicateToolNumber(other.id.clone(), tool.id.clone(), tool.number));
+                if has_no_moves(tp) {
+                    order.push(Err(no_moves_why(tp)));
+                    continue;
                 }
-                order.push(tool);
+                // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
+                if is_manual(tp) {
+                    order.push(validate(tp).map(|()| None));
+                    continue;
+                }
+                let Ok(tool) = find_tool(job.tools, tp) else {
+                    order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
+                    continue;
+                };
                 // Every toolpath is offset by the computer until its strategy honours another
                 // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
                 if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
                     && op.compensation != Compensation::Computer
                 {
-                    return Err(PostError::Compensation(op.name.clone(), format!("{:?}", op.compensation)));
+                    order.push(Err(format!(
+                        "cutter compensation {:?} at the control (G41/G42) is not written by this post yet, and its toolpath is already offset by the computer; set it to Computer",
+                        op.compensation
+                    )));
+                    continue;
+                }
+                // Tools are told apart by number: two with one number get no M06 between them.
+                if let Some(other) = order.iter().flatten().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
+                    let text = format!(
+                        "tools `{}` and `{}` both have number T{}: the control can't tell them apart, changes no tool between them and uses one length offset for both, so the second cuts with the first one's length (wrong Z)",
+                        other.id, tool.id, tool.number
+                    );
+                    if !self.warnings.iter().any(|w| w.text == text) {
+                        self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+                    }
+                }
+                order.push(Ok(Some(tool)));
+            }
+        }
+        // A toolpath can turn out to have no correct code only while it is written (its frame,
+        // its moves). It is then marked left out and the program written again from the start,
+        // so nothing before it (the next tool staged, the tool list) counts on it. Each pass
+        // leaves out one more toolpath or is the last.
+        let start = self.clone();
+        loop {
+            match self.write_program(&mut order)? {
+                None => return Ok(()),
+                Some((index, why)) => {
+                    if let Some(slot) = order.get_mut(index) {
+                        *slot = Err(why);
+                    }
+                    *self = start.clone();
                 }
             }
         }
+    }
 
+    /// Writes the program with the toolpaths `order` leaves out. `Some((index, why))` when
+    /// toolpath `index` (counted over the whole job) turned out to have no correct code.
+    fn write_program(&mut self, order: &mut [Result<Option<&'a Tool>, String>]) -> Result<Option<(usize, String)>, PostError> {
+        let job = self.job;
         self.w.raw("%");
         let name = comment_text(&job.comment);
         if name.is_empty() {
@@ -524,19 +639,14 @@ impl<'a> Haas<'a> {
         }
         self.w.comment(&job.machine.name);
         let mut listed: Vec<u32> = Vec::new();
-        for t in &order {
+        for t in order.iter().flatten().flatten() {
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let line = format!("T{} D={} CR={} - {}", t.number, self.len(t.diameter), self.len(t.corner_radius), t.description);
                 self.w.comment(&line);
             }
         }
-        self.w.block(&[match self.units {
-            Units::Inch => "G20",
-            Units::Millimetre => "G21",
-        }]);
-        self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
-        self.motion = Some("G00");
+        self.safe_start();
 
         let mut index = 0usize;
         for s in &job.setups {
@@ -545,17 +655,73 @@ impl<'a> Haas<'a> {
                 None => s.setup.name.clone(),
             };
             self.w.comment(&op);
-            let offset = work_offset(s.setup.wcs.offset)?;
+            // Empty only for a setup whose operations are all left out (see above).
+            let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
             for tp in s.toolpaths {
-                let tool = order.get(index).copied().ok_or_else(|| PostError::Toolpath(tp.operation.clone(), "no tool".into()))?;
+                let tool = match order.get(index) {
+                    Some(Ok(Some(t))) => *t,
+                    Some(Ok(None)) => {
+                        index += 1;
+                        if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
+                            self.manual(action);
+                        }
+                        continue;
+                    }
+                    Some(Err(why)) => {
+                        index += 1;
+                        self.leave_out(&tp.operation, left_out_why(tp, why));
+                        continue;
+                    }
+                    None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
+                };
                 // The next tool is staged only if the changer holds it.
-                let next = order.iter().skip(index + 1).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                let next = order
+                    .iter()
+                    .skip(index + 1)
+                    .flatten()
+                    .flatten()
+                    .find(|t| t.number != tool.number)
+                    .filter(|t| !t.manual_tool_change)
+                    .map(|t| t.number);
+                if let Err(e) = self.toolpath(tp, tool, next, &offset) {
+                    let why = match e {
+                        PostError::Toolpath(_, why) => why,
+                        other => other.to_string(),
+                    };
+                    return Ok(Some((index, why)));
+                }
                 index += 1;
-                self.toolpath(tp, tool, next, &offset)?;
             }
         }
         self.end();
-        Ok(())
+        Ok(None)
+    }
+
+    /// A warning about `operation`, once.
+    fn warn_once(&mut self, operation: &str, text: String) {
+        if !self.warnings.iter().any(|w| w.operation.as_deref() == Some(operation) && w.text == text) {
+            self.warnings.push(crate::PostWarning::about(operation, text));
+        }
+    }
+
+    /// Operation `operation` is left out because `why`: a comment where it would have been, and
+    /// a warning.
+    fn leave_out(&mut self, operation: &str, why: String) {
+        let w = crate::PostWarning::left_out(operation, why);
+        self.w.long_comment(&w.comment());
+        self.warnings.push(w);
+    }
+
+    /// The program's units and safe-start block: written at the top, and again after typed lines,
+    /// which may have left any of these modes changed (Verify Vera on #313).
+    fn safe_start(&mut self) {
+        self.w.block(&[match self.units {
+            Units::Inch => "G20",
+            Units::Millimetre => "G21",
+        }]);
+        self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
+        self.motion = Some("G00");
+        self.plane_code = "G17";
     }
 
     fn end(&mut self) {
@@ -602,7 +768,11 @@ impl<'a> Haas<'a> {
             return Err(err(format!("spindle speed {rpm} rpm is not a positive number")));
         }
         if max_rpm.is_finite() && max_rpm > 0.0 && rpm > max_rpm + 0.5 {
-            return Err(err(format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm")));
+            // Posted as asked: the programmer answers for it (George, 2026-12-08).
+            self.warnings.push(crate::PostWarning::about(
+                &tp.operation,
+                format!("spindle speed {rpm:.0} rpm is above the machine's {max_rpm:.0} rpm; posted as asked"),
+            ));
         }
         if !(1..=200).contains(&tool.length_offset) {
             return Err(err(format!("tool T{} has length offset H{}; Haas takes H1 to H200", tool.number, tool.length_offset)));
@@ -638,6 +808,8 @@ impl<'a> Haas<'a> {
                 _ => self.move_3x(tp, tool, m, &frame)?,
             }
         }
+        // A stop before this operation is behind us: the next tool change gets its own M01.
+        self.stopped = false;
         self.cancel_cycle();
         if matches!(frame, Frame::Tcpc { .. }) {
             self.w.block(&["G49"]);
@@ -738,10 +910,12 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
-        if self.job.options.optional_stop && self.tool.is_some() {
+        if self.job.options.optional_stop && self.tools_seen && !self.stopped {
             // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
             self.w.block(&["M01"]);
         }
+        self.tools_seen = true;
+        self.stopped = false;
         if tool.manual_tool_change {
             // Its own program (`post_programs`): the operator has put it in the spindle before
             // cycle start, so no T word and no M06. G43 H still takes its length offset.
@@ -751,6 +925,7 @@ impl<'a> Haas<'a> {
             }
             self.w.comment(&format!("T{} IN THE SPINDLE - {}", tool.number, tool.description));
             self.hand_loaded = Some(tool.number);
+            self.stage = None;
             self.tool = Some(tool.number);
             self.lin = [None, None, None];
             self.pos = None;
@@ -758,14 +933,77 @@ impl<'a> Haas<'a> {
         }
         self.w.block(&[format!("T{}", tool.number), "M06".to_string()]);
         self.w.comment(&tool.description);
-        if self.job.options.prestage_next_tool
-            && let Some(n) = next
-        {
-            self.w.block(&[format!("T{n}")]);
-        }
+        self.stage = next.filter(|_| self.job.options.prestage_next_tool);
         self.tool = Some(tool.number);
         self.lin = [None, None, None];
         self.pos = None;
+    }
+
+    /// A Manual NC entry between two operations (plan "Manual NC", Verify Vera's rulings; Haas
+    /// Mill Programming Workbook: `M00`/`M01` p. 19, `G04` p. 48, comments p. 23).
+    ///
+    /// A comment is written where it stands and changes nothing. Every other action first
+    /// finishes the operation before it as before a tool change (cycle cancelled, coolant off,
+    /// `M05`, `G255`, Z to machine home), writes itself, then forgets everything modal: the next
+    /// operation writes its whole start again (work offset, rotaries, `S M03`, `G43 H`, coolant)
+    /// from machine Z home, since the operator may jog, unclamp or change things during a stop.
+    /// After typed lines the tool in the spindle is forgotten too (a typed `M06` or a macro may
+    /// have changed it), so the next operation always writes `T M06`.
+    fn manual(&mut self, action: &ManualAction) {
+        if let ManualAction::Comment { text } = action {
+            self.w.comment(text);
+            return;
+        }
+        self.cancel_cycle();
+        self.coolant_off();
+        self.w.block(&["M05"]);
+        if self.dwo {
+            self.w.block(&["G255"]);
+            self.dwo = false;
+        }
+        self.retract_z();
+        match action {
+            ManualAction::Comment { .. } => {}
+            ManualAction::Stop { text } => {
+                self.w.comment(text);
+                self.w.block(&["M00"]);
+                self.stopped = true;
+            }
+            ManualAction::OptionalStop => {
+                self.w.block(&["M01"]);
+                self.stopped = true;
+            }
+            // Always with a decimal point, so the control reads seconds, never milliseconds.
+            ManualAction::Dwell { seconds } => self.w.block(&["G04".to_string(), format!("P{}", num(*seconds, 3))]),
+            ManualAction::PassThrough { lines } => {
+                self.w.comment(&format!("MANUAL NC - {} LINES AS TYPED", lines.len()));
+                for line in lines {
+                    self.w.typed(line.trim());
+                }
+                self.tool = None;
+                self.stopped = false;
+            }
+        }
+        // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
+        // feed mode or return plane changed: the safe-start block goes again.
+        let typed = matches!(action, ManualAction::PassThrough { .. });
+        // Forget everything modal: the next operation states it all again.
+        self.motion = None;
+        self.lin = [None, None, None];
+        self.rot = vec![None; self.rotaries.len()];
+        self.feed = None;
+        self.cycle = None;
+        self.coolant = Coolant::Off;
+        self.smoothing = None;
+        self.angles = None;
+        self.pos = None;
+        self.axis = None;
+        if typed {
+            self.safe_start();
+        }
+        // The operator may jog Z during a stop, and typed lines may move it: Z home is written
+        // again before the next operation. A dwell moves nothing.
+        self.retracted = matches!(action, ManualAction::Dwell { .. });
     }
 
     fn smoothing_block(&mut self, finishing: bool) {
@@ -855,6 +1093,7 @@ impl<'a> Haas<'a> {
                 }
                 self.w.block(&z);
                 self.coolant = tp.coolant;
+                self.stage_next();
                 // Turn to the first tool axis about the tool tip.
                 let axis = Frame::plane_to_wcs(plane, Vec3::from(first.axis), false);
                 let axis = axis.normalized().ok_or_else(|| err("a move's tool axis has no direction".into()))?;
@@ -887,10 +1126,18 @@ impl<'a> Haas<'a> {
                 }
                 self.w.block(&z);
                 self.coolant = tp.coolant;
+                self.stage_next();
                 self.pos = Some(start);
             }
         }
         Ok(())
+    }
+
+    /// The next tool's `T` word, once, after the length offset block that follows a tool change.
+    fn stage_next(&mut self) {
+        if let Some(n) = self.stage.take() {
+            self.w.block(&[format!("T{n}")]);
+        }
     }
 
     fn force_motion(&mut self, g: &'static str) -> String {
@@ -921,7 +1168,7 @@ impl<'a> Haas<'a> {
 
     /// A probing toolpath (plan: `cam-plan/Plan - Probing (2026-12-06).md`). After the tool change
     /// and `G43 H`: the setup's work offset again, `G65 P9832` (probe on, manual pp. 9-22), then
-    /// rapids as `G00`, protected moves as `G65 P9810` (p. 5-2) and each cycle as its macro, every
+    /// every move as a protected move `G65 P9810` (p. 5-2) and each cycle as its macro, every
     /// one with `S` naming the setup's offset so the measured error lands in it (p. 3-2); last,
     /// `G65 P9833` (probe off, p. 9-23). No spindle, no coolant, no M19 (the shop's posted program
     /// on ProShop #18 has none: the macros orient the spindle).
@@ -1040,14 +1287,24 @@ impl<'a> Haas<'a> {
         self.w.block(&["G65", "P9832"]);
         self.after_macro();
 
-        for m in tp.moves.iter().skip(first + 1) {
+        // While the probe is on, the shop moves only with protected moves (its VF-2SS programs,
+        // ProShop #18): a rapid between spots goes as P9810 at the feed of the probe move that
+        // follows it (else the one before), so a stylus that meets something stops.
+        let probe_feed = |from: usize| {
+            let is_probe = |m: &&Move| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. });
+            tp.moves.iter().skip(from).find(is_probe).or_else(|| tp.moves.iter().take(from).rev().find(is_probe)).map(|m| m.feed)
+        };
+        for (i, m) in tp.moves.iter().enumerate().skip(first + 1) {
             let to = Vec3::from(m.to) + shift;
             match &m.kind {
                 MoveKind::Section { name, .. } => self.w.comment(name),
-                MoveKind::Rapid => {
-                    self.rapid(to);
-                    self.pos = Some(to);
-                }
+                MoveKind::Rapid => match probe_feed(i) {
+                    Some(feed) => self.protected(to, feed),
+                    None => {
+                        self.rapid(to);
+                        self.pos = Some(to);
+                    }
+                },
                 MoveKind::ProbeMove => self.protected(to, m.feed),
                 MoveKind::Probe { cycle, overtravel, clearance, update, .. } => {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
@@ -1194,6 +1451,8 @@ impl<'a> Haas<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("a probe move outside a probing toolpath".into()));
             }
+            // A Manual NC entry's toolpath never reaches here (`program` writes it).
+            MoveKind::Manual { .. } => return Err(err("a Manual NC entry inside a toolpath that cuts".into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
                 let e = Engraving {
@@ -1206,7 +1465,7 @@ impl<'a> Haas<'a> {
                     plunge_feed: *plunge_feed,
                     sharp_corners: *sharp_corners,
                 };
-                self.engrave(&e, to, frame).map_err(err)?;
+                self.engrave(&tp.operation, &e, to, frame).map_err(err)?;
             }
             MoveKind::Rapid => {
                 self.cancel_cycle();
@@ -1278,11 +1537,19 @@ impl<'a> Haas<'a> {
                 }
                 // `retract` is the R plane's Z in the toolpath's frame. The cycle reaches R at rapid,
                 // so an R below the hole's top would rapid the tool into the part.
-                if !(retract.is_finite() && *retract >= to.z - 1.0e-6) {
-                    return Err(err(format!(
-                        "a drilling cycle's R plane (Z {retract:.4} mm) is below the hole's top (Z {:.4} mm); the cycle would rapid into the part",
-                        to.z
-                    )));
+                if !retract.is_finite() {
+                    return Err(err(format!("a drilling cycle's R plane {retract} is not a number")));
+                }
+                if *retract < to.z - 1.0e-6 {
+                    // Posted as asked, with a warning (George, 2026-12-08: the programmer answers for it).
+                    self.warn_once(
+                        &tp.operation,
+                        format!(
+                            "a drilling cycle's R plane (Z {}) is below the hole's top (Z {}): the cycle rapids into the part",
+                            self.len(*retract),
+                            self.len(to.z)
+                        ),
+                    );
                 }
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
@@ -1341,7 +1608,7 @@ impl<'a> Haas<'a> {
     /// `G80` follows, and `G187 P3 E<tight>` comes before it, with the program's own smoothing put
     /// back after, when the operation asks for sharp corners. The move's `strokes` are not posted:
     /// the control cuts the text in its own font.
-    fn engrave(&mut self, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
+    fn engrave(&mut self, op: &str, e: &Engraving, to: Vec3, frame: &Frame) -> Result<(), String> {
         solidcraft_cam_engrave::check_content(e.content).map_err(|x| x.to_string())?;
         if !(e.height.is_finite() && e.height >= solidcraft_cam_engrave::MIN_HEIGHT - 1.0e-9) {
             return Err(format!("the letter height {} mm is below the 0.001 in (0.0254 mm) Haas G47 takes", e.height));
@@ -1354,11 +1621,19 @@ impl<'a> Haas<'a> {
         }
         // Like a drilling cycle, G47 reaches its R plane at rapid: an R below the face would
         // rapid the tool into the part.
-        if !(e.retract.is_finite() && e.retract >= to.z - 1.0e-6) {
-            return Err(format!(
-                "the engraving's R plane (Z {:.4} mm) is below the face (Z {:.4} mm); the cycle would rapid into the part",
-                e.retract, to.z
-            ));
+        if !e.retract.is_finite() {
+            return Err(format!("the engraving's R plane {} is not a number", e.retract));
+        }
+        if e.retract < to.z - 1.0e-6 {
+            // Posted as asked, with a warning (George, 2026-12-08).
+            self.warn_once(
+                op,
+                format!(
+                    "the engraving's R plane (Z {}) is below the face (Z {}): the cycle rapids into the part",
+                    self.len(e.retract),
+                    self.len(to.z)
+                ),
+            );
         }
         for (name, f) in [("feed", e.feed), ("plunge feed", e.plunge_feed)] {
             if !(f.is_finite() && f > 0.0) {
@@ -1508,7 +1783,8 @@ impl<'a> Haas<'a> {
             | MoveKind::Cycle { .. }
             | MoveKind::TextEngrave { .. }
             | MoveKind::ProbeMove
-            | MoveKind::Probe { .. } => {}
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. } => {}
             MoveKind::Rapid | MoveKind::Linear => {
                 let p = Frame::plane_to_wcs(plane, to, true);
                 let angles = self.solve(kin, tp, axis_end)?;
@@ -1558,6 +1834,18 @@ impl<'a> Haas<'a> {
 }
 
 // ----- helpers -------------------------------------------------------------------------------------
+
+/// A toolpath with nothing to cut: no move but section marks (Generate never refuses, so an
+/// operation it could make nothing for still arrives here). It is left out of the program by
+/// name, with no tool change or spindle block for it.
+pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
+    tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))
+}
+
+/// The left-out warning for a toolpath with no moves.
+pub(crate) fn no_moves_why(tp: &Toolpath) -> String {
+    format!("{} has no moves", tp.operation)
+}
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
@@ -1661,6 +1949,21 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
         && !(finite(o) && finite(x) && finite(z))
     {
         return Err("the work plane has a coordinate that is not a number".into());
+    }
+    // A Manual NC entry's toolpath holds that one move (and sections), nothing that cuts.
+    if is_manual(tp) {
+        let others = tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).count();
+        if others != 1 {
+            return Err("a Manual NC entry must be its toolpath's only move".into());
+        }
+        if let Some(ManualAction::Dwell { seconds }) = tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Manual { action } => Some(action),
+            _ => None,
+        }) && !(seconds.is_finite() && (solidcraft_cam_model::DWELL_MIN..=solidcraft_cam_model::DWELL_MAX).contains(seconds))
+        {
+            return Err(format!("a dwell of {seconds} s is outside P.001 to P1000. (Haas)"));
+        }
+        return Ok(());
     }
     for (i, m) in tp.moves.iter().enumerate() {
         if m.kind.is_marker() {

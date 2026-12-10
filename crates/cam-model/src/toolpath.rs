@@ -104,6 +104,12 @@ pub enum FindingKind {
     /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
     /// picked geometry it was for.
     ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
+    /// A scribe line the operation names was left out of its toolpath (George's go-through rule: a
+    /// finding, never a refusal), so it is not marked on the part. `line` is its reference as the
+    /// operation stores it (`<owner>::<name>`), empty when nothing at all was scribed; `why` one plain
+    /// sentence. `at` is where the line starts when that is known, else the frame's origin. Decided
+    /// 2026-12-08 (Verify Vera on #322): work not done ranks red, never as a plain `Note`.
+    ScribeLineLeftOut { line: String, why: String },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
     /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
@@ -129,6 +135,19 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
+    /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
+    /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
+    /// operation's last absolute heights. `at` is the toolpath's first point. Post holds a
+    /// program with one until the reference is fixed.
+    HeightUnresolved { height: String, why: String },
+    /// An engraving's text had characters the engraving cycle can't cut (a pasted `\`, a `(`,
+    /// a `°`): they were left out and the rest is cut, so the part will read `cut`, not what was
+    /// typed. `left_out` names each character and its place in the typed text; `at` is the point
+    /// on the face where the first would have been. A changed mark is a wrong part, so Post holds
+    /// the program (George's card, 2026-12-07: "Hold at Post"). Read it with
+    /// [`engrave_left_out_text`].
+    EngraveCharsLeftOut { cut: String, left_out: Vec<LeftOutChar> },
     /// The setup's zero was set from picks (`Setup.zero_from`), and the picked faces, edges or
     /// fixture places no longer give the zero the setup stores: the part, the stock or the
     /// fixture changed after the zero was set. `by` is how far the picks' point now is from the
@@ -152,6 +171,17 @@ pub enum FindingKind {
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
     /// Post holds it.
     LockedHolderUnproved { reason: String },
+    /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
+    /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
+    /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
+    /// lines"): it is listed on the setup sheet and the Post summary.
+    ManualPassThrough { lines: u32, moves: bool },
+    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
+    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
+    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
+    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
+    NotGenerated { why: String },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -180,15 +210,20 @@ impl FindingKind {
     pub fn holds_post(&self) -> bool {
         match self {
             Self::FixtureUnchecked { .. }
+            | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
             | Self::LockedNotChecked
             | Self::LockedModelChanged { .. }
             | Self::LockedMovesMissing
             | Self::LockedHolderUnproved { .. }
+            | Self::NotGenerated { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ScribeLineLeftOut { .. }
+            | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
             | Self::Other => true,
-            Self::CornerEngagement { .. }
+            Self::ManualPassThrough { .. }
+            | Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
             | Self::Unreached
@@ -198,6 +233,39 @@ impl FindingKind {
             | Self::FixtureBlocked { .. } => false,
         }
     }
+}
+
+/// One character an engraving left out: `character`, at `place` in the text as typed (counted
+/// from 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutChar {
+    pub place: usize,
+    pub character: char,
+}
+
+/// Most left-out characters [`engrave_left_out_text`] names one by one; the rest are counted.
+pub const LISTED_LEFT_OUT: usize = 10;
+
+/// A character as a person reads it in a message: itself, or quoted and escaped when it is a
+/// space other than ` ` (a tab, a line end) or a control character.
+fn shown_char(c: char) -> String {
+    if (c.is_whitespace() && c != ' ') || c.is_control() { format!("{c:?}") } else { c.to_string() }
+}
+
+/// The words for a [`FindingKind::EngraveCharsLeftOut`]: the text exactly as it will be cut (so
+/// the operator reads what the machine writes), then each character left out and its place in
+/// the typed text, up to [`LISTED_LEFT_OUT`] of them, the rest counted. One sentence, read the
+/// same on the setup sheet, in the toolpath view and at Post.
+#[must_use]
+pub fn engrave_left_out_text(cut: &str, left_out: &[LeftOutChar]) -> String {
+    let quoted: String = cut.chars().map(shown_char).collect();
+    let mut named: Vec<String> =
+        left_out.iter().take(LISTED_LEFT_OUT).map(|l| format!("{} (character {})", shown_char(l.character), l.place)).collect();
+    if left_out.len() > LISTED_LEFT_OUT {
+        named.push(format!("and {} more", left_out.len() - LISTED_LEFT_OUT));
+    }
+    let them = if left_out.len() == 1 { "it" } else { "them" };
+    format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
@@ -304,6 +372,14 @@ pub enum MoveKind {
         stylus_radius: f64,
         #[serde(default, skip_serializing_if = "crate::probe::ProbeUpdate::is_work_offset")]
         update: crate::probe::ProbeUpdate,
+    },
+    /// A Manual NC entry ([`crate::ManualNc`]), the only move of its toolpath; `to`, `axis` and
+    /// `feed` are not read. Before it (all but a comment) the post finishes the operation before
+    /// as before a tool change (spindle and coolant off, Z to machine home); after it the next
+    /// operation starts from nothing. A simulation leaves the tool at machine Z home and removes
+    /// nothing; a dwell adds its seconds to the time.
+    Manual {
+        action: crate::manual::ManualAction,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {

@@ -1,5 +1,5 @@
 //! The generated toolpaths of a setup checked against the part and the setup's fixture bodies,
-//! exactly (cam-sim's `check_part` on cam-part's `PartSolid`), for Simulate and Post to show.
+//! exactly (cam-sim's `check_part_on_cores` on cam-part's `PartSolid`), for Simulate and Post to show.
 //! A strategy cuts a picked floor's outline without looking for material above it, so a floor
 //! under an overhang, a lip or a T-slot would be cut through: this is what finds it.
 //!
@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use solidcraft_cam_part::PartSolid;
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part};
+use solidcraft_cam_part::{FacetSolid, PartSolid};
+use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -48,7 +48,7 @@ pub struct PartCheck {
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
 pub(crate) struct Framed<'a> {
-    pub(crate) inner: &'a dyn Obstacle,
+    pub(crate) inner: &'a (dyn Obstacle + Sync),
     pub(crate) frame: Frame,
 }
 
@@ -63,6 +63,27 @@ fn a(v: Vec3) -> [f64; 3] {
 impl Obstacle for Framed<'_> {
     fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
         self.inner.signed_distance(v(self.frame.point_out(a(p))))
+    }
+
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        // Asked together, as the check asks: a part answers a batch with one set-up of the kernel.
+        let out: Vec<Vec3> = points.iter().map(|&p| v(self.frame.point_out(a(p)))).collect();
+        self.inner.signed_distances(&out)
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
+        // The box, moved into the design, held in the axis-aligned box around it (the same box
+        // when the frame turns by quarter turns): bounds over a box that holds it hold over it.
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in 0..8 {
+            let c = [if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }];
+            let q = self.frame.point_out(c);
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        self.inner.box_bounds(v(lo), v(hi))
     }
 
     fn bounds(&self) -> (Vec3, Vec3) {
@@ -107,8 +128,10 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Scribe { .. }
+            | Strategy::DovetailFlanks { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             | Strategy::Locked(_) => None,
         }
     }
@@ -123,22 +146,60 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
-/// operation; once it says true the rest are left unchecked and `cancelled` is set.
+/// operation and often while one is checked; once it says true the operation it stopped in and
+/// the rest are left unchecked and `cancelled` is set.
 ///
 /// # Errors
 /// Only for an unknown setup or a design that cannot be read; anything about one operation is
 /// in the answer.
 pub fn part_gouges(s: &Session, setup: &str, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> Result<PartCheck> {
-    check_with(s, setup, toolpaths, cancel, &PartCheckOptions::default())
+    part_gouges_watched(s, setup, toolpaths, cancel, &|_| {})
+}
+
+/// [`part_gouges`], telling `started` the index (into `toolpaths`) of each operation as its
+/// check starts: once per toolpath, in order, for a progress line.
+///
+/// # Errors
+/// As [`part_gouges`].
+pub fn part_gouges_watched(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, started, &gouges_only())
+}
+
+/// The check Simulate and Post run: only whether the tool goes into the part or a fixture deeper
+/// than the tolerance. No move's clearance is measured (nothing here reads it), so a pose whose
+/// tool box clears the solids is passed over and a search stops once nothing can go deeper; the
+/// gouges and collisions found are the same (George, 2026-12-09: "i havent gotten the
+/// simulation to finish once").
+fn gouges_only() -> PartCheckOptions {
+    let base = PartCheckOptions::default();
+    PartCheckOptions { clearance_limit: base.tolerance, ..base }
 }
 
 /// [`part_gouges`] with the search's fineness given (`base`; each operation's stock to leave is
 /// put in it).
+#[cfg(test)]
 pub(crate) fn check_with(
     s: &Session,
     setup: &str,
     toolpaths: &[(String, Arc<Toolpath>)],
     cancel: &dyn Fn() -> bool,
+    base: &PartCheckOptions,
+) -> Result<PartCheck> {
+    check_inner(s, setup, toolpaths, cancel, &|_| {}, base)
+}
+
+fn check_inner(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
     base: &PartCheckOptions,
 ) -> Result<PartCheck> {
     const CMD: &str = "cam.post";
@@ -148,12 +209,20 @@ pub(crate) fn check_with(
     // Every named body that is not in the design is said, never skipped quietly: an operation
     // checked against fewer bodies than the setup names must not read as clear.
     let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
-    let solid = |names: &[String]| -> std::result::Result<Option<PartSolid>, String> {
+    // Measured on facets within a small share of the check's tolerance (George, 2026-12-08:
+    // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
+    // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
+    // Bodies whose facets do not close are measured exactly, as before.
+    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
-        PartSolid::new(bodies).map(Some).map_err(|e| e.to_string())
+        let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
+            Ok(f) => Box::new(f),
+            Err((exact, _why)) => exact,
+        }))
     };
     let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
         (Ok(p), Ok(f)) => (p, f),
@@ -188,7 +257,8 @@ pub(crate) fn check_with(
             return Ok(out);
         }
     };
-    for (op_id, t) in toolpaths {
+    for (k, (op_id, t)) in toolpaths.iter().enumerate() {
+        started(k);
         if cancel() {
             out.cancelled = true;
             break;
@@ -198,17 +268,36 @@ pub(crate) fn check_with(
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
+        if solidcraft_doc::manufacture::is_manual_nc(op) {
+            continue;
+        }
         let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
         };
         out.unchecked.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
         let frame = toolpath_frame(&wcs, t);
-        let placed = Framed { inner: &part, frame };
-        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
+        let placed = Framed { inner: part.as_ref(), frame };
+        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
-        match check_part(t, tool, Some(&placed as &dyn Obstacle), fixtures.as_ref().map(|f| f as &dyn Obstacle), &options) {
+        // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
+        match check_part_on_cores(
+            t,
+            tool,
+            Some(&placed as &(dyn Obstacle + Sync)),
+            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
+            &options,
+            cancel,
+        ) {
+            Ok(report) if report.cancelled => {
+                // Stopped inside this operation: what it found so far is not the whole answer,
+                // so the operation reads as not checked (a post holds on it).
+                out.unchecked.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.cancelled = true;
+                break;
+            }
             Ok(report) => {
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
@@ -224,11 +313,32 @@ pub(crate) fn check_with(
                 if report.truncated {
                     out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
+                // Moves the check could not follow or measure: said, never read as clear.
+                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
+}
+
+/// The share of the check's tolerance the part's facets may stand off its faces: a value on the
+/// facets is at most 2 × (this × tolerance + the body's tolerance) below the true one, so a
+/// wall touched at the stock to leave stays clear of the tolerance and needs no exact measure.
+const FACET_SHARE: f64 = 0.125;
+
+/// The most moves left out that are each named; the rest are counted.
+const LEFT_OUT_NAMED: usize = 10;
+
+/// Moves a check or a simulation could not follow, in shop words: one line per move (counted from
+/// 1, as the program's lines are read), the first [`LEFT_OUT_NAMED`], then how many more.
+pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Vec<String> {
+    let mut out: Vec<String> =
+        left_out.iter().take(LEFT_OUT_NAMED).map(|l| format!("move {} was not checked: {}", l.move_index + 1, l.why)).collect();
+    if left_out.len() > LEFT_OUT_NAMED {
+        out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
+    }
+    out
 }
 
 #[cfg(test)]

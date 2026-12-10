@@ -1,0 +1,344 @@
+{
+  "size_mm": [
+    180,
+    55
+  ],
+  "outline_line_mm": 0.7,
+  "cell_line_mm": 0.35,
+  "cells": [
+    {
+      "name": "part_name",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "PART NAME"
+      },
+      "rect_mm": [
+        -180,
+        0,
+        -75,
+        13
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 4.5,
+          "content": [
+            {
+              "field": {
+                "source": "drawing",
+                "key": "properties.description"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "part_number",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "PART NUMBER"
+      },
+      "rect_mm": [
+        -75,
+        0,
+        -18,
+        13
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 4.5,
+          "content": [
+            {
+              "field": {
+                "source": "drawing",
+                "key": "number"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "revision",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "REV"
+      },
+      "rect_mm": [
+        -18,
+        0,
+        0,
+        13
+      ],
+      "kind": {
+        "text": {
+          "align": "centre",
+          "cap_mm": 4.5,
+          "content": [
+            {
+              "field": {
+                "source": "drawing",
+                "key": "properties.revision"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "material",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "MATERIAL"
+      },
+      "rect_mm": [
+        -180,
+        13,
+        -100,
+        23
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 3.5,
+          "content": [
+            {
+              "field": {
+                "source": "drawing",
+                "key": "properties.material"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "customer",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "CUSTOMER CODE"
+      },
+      "rect_mm": [
+        -100,
+        13,
+        -50,
+        23
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 3.5,
+          "content": []
+        }
+      }
+    },
+    {
+      "name": "work_order",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "WORK ORDER"
+      },
+      "rect_mm": [
+        -50,
+        13,
+        0,
+        23
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 3.5,
+          "content": []
+        }
+      }
+    },
+    {
+      "name": "units",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "UNITS"
+      },
+      "rect_mm": [
+        -180,
+        23,
+        -152,
+        35
+      ],
+      "kind": {
+        "text": {
+          "align": "centre",
+          "cap_mm": 3.5,
+          "content": []
+        }
+      }
+    },
+    {
+      "name": "scale",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "SCALE"
+      },
+      "rect_mm": [
+        -152,
+        23,
+        -127,
+        35
+      ],
+      "kind": {
+        "text": {
+          "align": "centre",
+          "cap_mm": 3.5,
+          "content": [
+            {
+              "field": {
+                "source": "sheet",
+                "key": "scale"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "date",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "DATE"
+      },
+      "rect_mm": [
+        -127,
+        23,
+        -95,
+        35
+      ],
+      "kind": {
+        "text": {
+          "align": "centre",
+          "cap_mm": 3.5,
+          "content": []
+        }
+      }
+    },
+    {
+      "name": "sheet",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "SHEET"
+      },
+      "rect_mm": [
+        -95,
+        23,
+        -75,
+        35
+      ],
+      "kind": {
+        "text": {
+          "align": "centre",
+          "cap_mm": 3.5,
+          "content": [
+            {
+              "field": {
+                "source": "sheet",
+                "key": "number"
+              }
+            },
+            {
+              "text": "/"
+            },
+            {
+              "field": {
+                "source": "sheet",
+                "key": "count"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "overall",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "OVERALL SIZE"
+      },
+      "rect_mm": [
+        -75,
+        23,
+        0,
+        35
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 2.5,
+          "content": [],
+          "fit": {
+            "wrap": true
+          }
+        }
+      }
+    },
+    {
+      "name": "logo",
+      "rect_mm": [
+        -180,
+        35,
+        -110,
+        55
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 3.5,
+          "content": [
+            {
+              "field": {
+                "source": "drawing",
+                "key": "organization"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "reference",
+      "rect_mm": [
+        -110,
+        35,
+        -25,
+        55
+      ],
+      "kind": {
+        "text": {
+          "align": "left",
+          "cap_mm": 2.5,
+          "content": [
+            {
+              "text": "REFERENCE ONLY. Made from the 3D model, not a customer print. Sizes are nominal model sizes with no tolerances. Do not inspect to this print."
+            }
+          ],
+          "fit": {
+            "wrap": true
+          }
+        }
+      }
+    },
+    {
+      "name": "projection",
+      "label": {
+        "cap_mm": 2.0,
+        "text": "THIRD ANGLE"
+      },
+      "rect_mm": [
+        -25,
+        35,
+        0,
+        55
+      ],
+      "kind": "projection_symbol"
+    }
+  ]
+}

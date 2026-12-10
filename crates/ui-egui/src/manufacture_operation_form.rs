@@ -185,11 +185,21 @@ pub struct OperationForm {
     pub peck: String,
     pub dwell: String,
     pub rigid: bool,
+    /// Contour: roughing passes, finishing passes and the finishing stepover (mm), carried as
+    /// the operation has them (no controls yet).
+    pub contour_passes: (u32, u32, f64),
+    /// A contour's holding tabs, carried as the operation has them until the form shows them.
+    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's picked start (design coordinates, mm), carried as the operation has it until
+    /// the form has its pick button.
+    pub contour_entry: Option<[f64; 3]>,
     /// A drill op's hole chamfer, kept as it was saved until the form shows it (the forms thread
     /// adds its fields), so an edit never drops it.
     pub drill_chamfer: Option<solidcraft_engine::doc::manufacture::model::HoleChamfer>,
     pub chamfer_width: String,
     pub tip_offset: String,
+    /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
+    pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -270,7 +280,9 @@ impl OperationForm {
             axial_stock: len(0.0),
             clearance: len(top + CLEARANCE_ABOVE),
             retract: len(top + RETRACT_ABOVE),
-            ramp: true,
+            // Straight down by default; a ramp is a box the programmer ticks (George, 2026-12-08:
+            // "please stop having ramp into cut the default on everything"). 3 deg when ticked.
+            ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
             side: 0,
@@ -278,9 +290,13 @@ impl OperationForm {
             peck: len(1.0),
             dwell: "0".into(),
             rigid: true,
+            contour_passes: (1, 0, 0.0),
+            contour_tabs: None,
+            contour_entry: None,
             drill_chamfer: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
+            rest: false,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -343,13 +359,17 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
                 self.geometry = edges.clone();
+                self.contour_passes = (*stepovers, *finish_passes, *finish_stepover);
+                self.contour_tabs = tabs.clone();
+                self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
             }
-            Strategy::Pocket2d { faces, passes } => {
+            Strategy::Pocket2d { faces, passes, rest } => {
                 self.geometry = faces.clone();
+                self.rest = *rest;
                 self.read_passes(doc, passes);
             }
             Strategy::Slot { edges, passes } => {
@@ -524,9 +544,19 @@ impl OperationForm {
         let strategy = match self.strategy {
             StrategyChoice::Face => Strategy::Face { passes: passes()? },
             StrategyChoice::Contour => {
-                Strategy::Contour2d { edges: geometry, passes: passes()?, side: SIDES.get(self.side).copied().unwrap_or(Side::Outside) }
+                let (stepovers, finish_passes, finish_stepover) = self.contour_passes;
+                Strategy::Contour2d {
+                    edges: geometry,
+                    passes: passes()?,
+                    side: SIDES.get(self.side).copied().unwrap_or(Side::Outside),
+                    stepovers,
+                    finish_passes,
+                    finish_stepover,
+                    tabs: self.contour_tabs.clone(),
+                    entry: self.contour_entry,
+                }
             }
-            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()? },
+            StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,

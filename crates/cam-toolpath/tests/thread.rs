@@ -32,6 +32,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         overall_length: 70.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: pitch,
@@ -45,6 +46,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
