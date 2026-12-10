@@ -1,0 +1,248 @@
+//! The open operation form's heights in the view (George, 2026-12-06: heights are draggable planes
+//! and typed values). While a form with passes is open, its top, bottom, clearance and retract are
+//! drawn as see-through planes across the stock, in the setup's WCS or the form's work plane, each
+//! with a handle. A drag on a handle slides that plane along the tool axis and puts the new value
+//! in the form's box, as if typed (so a refill from picks leaves it); a value typed in the box
+//! moves the plane. The engine places the WCS and the work plane in the design
+//! (`plane_to_design`) and gives the stock's box (`saw_cut_box`), so nothing here measures the
+//! model.
+
+use std::cell::Cell;
+
+use egui::{Pos2, Shape, Stroke};
+use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
+use solidcraft_engine::cmd::manufacture_saw_cut::saw_cut_box;
+use solidcraft_engine::doc::expr::Kind;
+use solidcraft_theme::Tokens;
+
+use crate::SolveApp;
+use crate::manufacture_operation_form::OperationForm;
+use crate::manufacture_saw_cut_view::dragged_at;
+use crate::manufacture_window::Form;
+use crate::viewport::Proj;
+
+/// How near the handle (screen points) a press grabs it.
+const GRAB_RADIUS: f32 = 9.0;
+
+/// How far past the stock (a share of its size) a plane is drawn.
+const MARGIN: f64 = 0.1;
+
+/// One of the form's heights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Height {
+    Clearance,
+    Retract,
+    Top,
+    Bottom,
+}
+
+/// Every height, in the order they are drawn (the cut's own last, on top).
+pub(crate) const HEIGHTS: [Height; 4] = [Height::Clearance, Height::Retract, Height::Top, Height::Bottom];
+
+impl Height {
+    fn text(self, f: &OperationForm) -> &str {
+        match self {
+            Height::Clearance => &f.clearance,
+            Height::Retract => &f.retract,
+            Height::Top => &f.top,
+            Height::Bottom => &f.bottom,
+        }
+    }
+
+    fn text_mut(self, f: &mut OperationForm) -> &mut String {
+        match self {
+            Height::Clearance => &mut f.clearance,
+            Height::Retract => &mut f.retract,
+            Height::Top => &mut f.top,
+            Height::Bottom => &mut f.bottom,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Height::Clearance => tr!("ui.cam_op_clearance"),
+            Height::Retract => tr!("ui.cam_op_retract"),
+            Height::Top => tr!("ui.cam_op_top"),
+            Height::Bottom => tr!("ui.cam_op_bottom"),
+        }
+    }
+
+    /// The top and bottom bound the cut and are drawn stronger than the moves above it.
+    fn of_the_cut(self) -> bool {
+        matches!(self, Height::Top | Height::Bottom)
+    }
+
+    fn handle_name(self) -> &'static str {
+        match self {
+            Height::Clearance => "cam-height-clearance",
+            Height::Retract => "cam-height-retract",
+            Height::Top => "cam-height-top",
+            Height::Bottom => "cam-height-bottom",
+        }
+    }
+}
+
+/// A drag in progress: the height, its value at the press (mm) and where the press was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    height: Height,
+    from: f64,
+    press: [f32; 2],
+}
+
+thread_local! {
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+}
+
+/// The open operation form, when it has heights to draw: a strategy with passes, in the WCS or a
+/// picked work plane.
+fn form(app: &SolveApp) -> Option<&OperationForm> {
+    match app.manufacture.as_ref()?.form.as_ref()? {
+        Form::Operation(f) if shows_heights(f) => Some(f),
+        _ => None,
+    }
+}
+
+fn form_mut(app: &mut SolveApp) -> Option<&mut OperationForm> {
+    match app.manufacture.as_mut()?.form.as_mut()? {
+        Form::Operation(f) if shows_heights(f) => Some(f),
+        _ => None,
+    }
+}
+
+fn shows_heights(f: &OperationForm) -> bool {
+    f.kept_kind.is_none() && f.strategy.has_passes() && (f.orientation == 0 || f.work_plane.is_some())
+}
+
+/// The heights the form shows now, with their values (mm along the tool axis); a box that doesn't
+/// read is left out.
+pub(crate) fn heights(app: &SolveApp, f: &OperationForm) -> Vec<(Height, f64)> {
+    HEIGHTS.iter().filter_map(|h| f.eval(&app.session.doc, h.text(f), Kind::Length).ok().filter(|v| v.is_finite()).map(|v| (*h, v))).collect()
+}
+
+/// The plane's extent across the tool axis: the stock's box in the WCS; in a work plane, a square
+/// round the plane's origin as wide as the box's diagonal.
+fn extent(app: &SolveApp, f: &OperationForm) -> Option<([f64; 2], [f64; 2])> {
+    let (min, max) = saw_cut_box(&app.session, &f.setup)?;
+    let pad = |i: usize| (max[i] - min[i]).abs() * MARGIN;
+    if f.plane().is_none() {
+        return Some(([min[0] - pad(0), min[1] - pad(1)], [max[0] + pad(0), max[1] + pad(1)]));
+    }
+    let d = (0..3).map(|i| (max[i] - min[i]).powi(2)).sum::<f64>().sqrt() * 0.5 * (1.0 + MARGIN);
+    Some(([-d, -d], [d, d]))
+}
+
+/// A point of a height's plane: `u` and `v` from 0 to 1 across the extent, at `z`.
+fn on_plane((lo, hi): ([f64; 2], [f64; 2]), z: f64, u: f64, v: f64) -> [f64; 3] {
+    [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v, z]
+}
+
+fn screen(app: &SolveApp, f: &OperationForm, proj: &Proj, p: [f64; 3]) -> Option<Pos2> {
+    plane_to_design(&app.session, &f.setup, f.plane(), p).and_then(|d| proj.to_screen(d))
+}
+
+/// A height's handle on the screen: the middle of the plane's +X edge, so it sits clear of the
+/// part's middle.
+fn handle(app: &SolveApp, f: &OperationForm, extent: ([f64; 2], [f64; 2]), proj: &Proj, z: f64) -> Option<Pos2> {
+    screen(app, f, proj, on_plane(extent, z, 1.0, 0.5))
+}
+
+/// The height whose handle is under `p`, nearest first.
+fn grabbed(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<(Height, f64)> {
+    let f = form(app)?;
+    let e = extent(app, f)?;
+    heights(app, f)
+        .into_iter()
+        .filter_map(|(h, z)| handle(app, f, e, proj, z).map(|s| ((h, z), s.distance_sq(p))))
+        .filter(|(_, d)| *d <= GRAB_RADIUS * GRAB_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(h, _)| h)
+}
+
+/// Whether a press at `p` would grab a height: the view then neither orbits nor selects.
+pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
+    grabbed(app, proj, p).is_some()
+}
+
+/// Start dragging the height whose handle is under the press at `p`; whether there was one.
+pub(crate) fn start_drag(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
+    let Some((height, from)) = grabbed(app, proj, p) else { return false };
+    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y] })));
+    true
+}
+
+/// Puts `height` at `z` mm: its box gets the value as the person would type it. A plain number
+/// replaces whatever the box held (a formula too), and it no longer matches what the form filled
+/// in, so a refill leaves it.
+pub(crate) fn move_height(app: &mut SolveApp, height: Height, z: f64) {
+    let shown = crate::length_input::shown(&app.session.doc, z);
+    if let Some(f) = form_mut(app) {
+        *height.text_mut(f) = shown;
+    }
+}
+
+/// Follow a drag that started on a handle until the button is let go, then draw the planes.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    let Some(f) = form(app) else {
+        DRAG.with(|d| d.set(None));
+        return;
+    };
+    let Some(e) = extent(app, f) else { return };
+    let drag = DRAG.with(Cell::get);
+
+    if let Some(d) = drag {
+        let down = ui.input(|i| i.pointer.primary_down());
+        let at = ui.input(|i| i.pointer.interact_pos()).filter(|p| p.is_finite());
+        if let (true, Some(p)) = (down, at) {
+            let h0 = handle(app, f, e, proj, d.from);
+            let h1 = handle(app, f, e, proj, d.from + 1.0);
+            if let (Some(h0), Some(h1)) = (h0, h1)
+                && let Some(value) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
+            {
+                move_height(app, d.height, value);
+            }
+            // The toolpath would hide the planes it runs between (Fern: as while picking a height).
+            crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else {
+            DRAG.with(|d| d.set(None));
+        }
+    }
+
+    let Some(f) = form(app) else { return };
+    let drag = DRAG.with(Cell::get);
+    let tk = Tokens::get();
+    let hover = ui.input(|i| i.pointer.hover_pos());
+    let hot = if drag.is_none() { hover.and_then(|p| grabbed(app, proj, p)).map(|(h, _)| h) } else { None };
+    for (height, z) in heights(app, f) {
+        let corners: Vec<Pos2> =
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().filter_map(|(u, v)| screen(app, f, proj, on_plane(e, z, *u, *v))).collect();
+        if corners.len() != 4 {
+            continue;
+        }
+        let lit = hot == Some(height) || drag.is_some_and(|d| d.height == height);
+        let colour = if height.of_the_cut() { tk.accent } else { tk.text_dim };
+        let fill = colour.gamma_multiply(if lit {
+            0.16
+        } else if height.of_the_cut() {
+            0.08
+        } else {
+            0.04
+        });
+        painter.add(Shape::convex_polygon(corners.clone(), fill, Stroke::NONE));
+        painter.add(Shape::closed_line(corners, Stroke::new(if lit { 2.0 } else { 1.0 }, colour)));
+        if let Some(h) = handle(app, f, e, proj, z) {
+            painter.circle_filled(h, if lit { 5.5 } else { 4.5 }, colour);
+            let label = format!("{} {}", height.label(), height.text(f).trim());
+            painter.text(h + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(tk.font_small), colour);
+            crate::scenario::publish_handle(height.handle_name(), h);
+        }
+    }
+    if hot.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_height_view_tests.rs"]
+mod tests;
