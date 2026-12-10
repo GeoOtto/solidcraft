@@ -595,7 +595,7 @@ struct Beside {
 }
 
 /// The area of `regions` (mm2).
-/// `rest` less its small pieces (each under [`SKIN_PIECE_TOOLS`] of the cutter's disc) where all
+/// `rest` (a level's area) less its small pieces (each under [`SKIN_PIECE_TOOLS`] of the cutter's disc) where all
 /// the material of `section` the cutter reaches from the piece is thinner than `skin` across:
 /// nothing of it is left once it is shrunk by half the skin. A piece that can't be measured is
 /// kept. `skin` 0 keeps every piece.
@@ -697,6 +697,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         // Rest roughing: only where the cutter could touch the material left in this level's band.
         // The stock's wall skin, where it shortened the reach, and the area the whole radius reaches.
         let mut skinned: Option<(f64, Option<Vec<Region2>>)> = None;
+        // The wall skin allowed for the stock left (0 without one).
+        let mut skin_wall = 0.0;
         let (rest, material) = match remaining {
             None => (None, None),
             Some(r) => {
@@ -739,12 +741,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let wall = wall_skin_allowed(wall, spread);
                 let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
                 let rest = to_clear(kernel, boundary, &section, reach)?;
-                // A small piece whose material is all thinner than that skin is the stock's skin
-                // alone, not material to cut (Sam, 2026-12-10: a 26 mm2 sliver on his plate's top
-                // level ran the air step in full and ended "no room for an entry helix", an
-                // Unreached on a level with nothing real to cut). Left out quietly, as the skin
-                // on a wall is.
-                let rest = thick_enough(kernel, rest, &section, cutter.radius, wall);
+                skin_wall = wall;
                 // What the whole radius would have reached, for the note below.
                 if reach < cutter.radius {
                     skinned = Some((
@@ -808,6 +805,21 @@ impl<K: Regions + Sync> Job<'_, K> {
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
             let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
+            // A small piece whose material is all thinner than the wall skin is the stock's skin
+            // alone, not material to cut (Sam, 2026-12-10: on his plate's top level the area was
+            // a 26 mm2 sliver of the level's outline; the air step ran in full and both outlines
+            // ended "no room for an entry helix", an Unreached on a level with nothing real to
+            // cut). Left out quietly, as the skin on a wall is.
+            let had = !area.is_empty();
+            let area = match material.as_deref() {
+                Some(m) if had => thick_enough(kernel, area, m, cutter.radius, skin_wall),
+                _ => area,
+            };
+            if had && area.is_empty() {
+                out.done = true;
+                out.quiet = Some(Quiet::NoMaterial);
+                break;
+            }
             // Said once (the levels' notes are joined) where the shortened reach left out a place
             // the whole radius would have had the tool cut: a place of the whole reach's area
             // farther than the skin from what is cleared here.
