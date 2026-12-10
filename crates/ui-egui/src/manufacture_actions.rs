@@ -350,7 +350,8 @@ pub(crate) fn tick(state: &mut State) {
 
 /// Runs `cam.simulate` on `setup` beside the window.
 pub(crate) fn simulate(app: &mut SolveApp, setup: &str) {
-    launch(app, setup, "cam.simulate", json!({ "setup": setup }));
+    let every = app.preferences.cam_check_every_operation;
+    launch(app, setup, "cam.simulate", json!({ "setup": setup, "check_every_operation": every }));
 }
 
 /// Whether the design was opened for a job with a folder to file into.
@@ -378,7 +379,7 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup });
+    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
     if let Some(path) = &path {
         params["path"] = json!(path);
     }

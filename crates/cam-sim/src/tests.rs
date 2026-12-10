@@ -2705,6 +2705,31 @@ fn flank_pass() -> Toolpath {
 }
 
 #[test]
+fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() {
+    // A toolpath made against the part (George, 2026-12-10: "We don't have to gouge check if we
+    // never gouge"): its flutes on feed moves are not asked again, everything else is.
+    let trusted = PartCheckOptions { flutes_on_feeds: false, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-4.0), &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // The same pass with every edge checked gouges 1 deep.
+    let r = check_part(&wall_pass(-4.0), &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_some(), "{:?}", r.events);
+    // A rapid through the part still collides.
+    let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
+    let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }), "{:?}", r.events);
+    // A shank wider than the flutes, down past their length beside the wall, still collides.
+    let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 20.0);
+    let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
+    let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    // And the fixtures: flutes in a jaw on a feed move.
+    let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -8.0, 40.0) };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), None, Some(&jaw), &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::FixtureCollision { part: ToolPart::Flutes }), "{:?}", r.events);
+}
+
+#[test]
 fn a_dovetail_on_its_flank_is_clear_and_its_neck_is_checked() {
     let opts = PartCheckOptions::default();
     // A tenon as tall as the cone: the cone lies on the flank (a cylinder 20 across would be

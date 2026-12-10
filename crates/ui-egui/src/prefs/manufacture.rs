@@ -101,6 +101,10 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
             });
         });
+        ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
+            let every = setting::cam_check_every_operation(app, ui);
+            crate::scenario::publish_target("prefs:cam_check_every_operation", every.rect);
+        });
         let folder = app.preferences.cam_tool_library.trim().is_empty();
         let mut notes: Vec<String> = Vec::new();
         if folder {

@@ -48,6 +48,33 @@ pub struct PartCheck {
     pub partly: Vec<(String, String)>,
     /// The check stopped early when `cancel` said so: the operations after it are not checked.
     pub cancelled: bool,
+    /// Operations whose cutting edges were not checked against the part on feed moves, because
+    /// their strategy made the toolpath against the part itself ([`made_against_the_part`]);
+    /// their holder, shank, rapids and fixtures were. Said as a plain note, not in red: George
+    /// (2026-12-10) "We don't have to gouge check if we never gouge".
+    pub made_against_part: Vec<String>,
+}
+
+/// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
+/// roughing and finishing strategies), untouched by toolpath edits: its flutes cannot go into the
+/// part deeper than the strategy's own tolerance, so Simulate and Post do not check them again on
+/// feed moves. 2.5D and drilling are always checked: their heights and depths are typed or
+/// picked, and a wrong one cuts into the part.
+pub(crate) fn made_against_the_part(op: &Operation) -> bool {
+    let st = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
+        OperationKind::MultiAxis(_) => return false,
+    };
+    let three_d = matches!(
+        st,
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
+            | Strategy::SteepShallow3d { .. }
+    );
+    three_d && !op.edits.iter().any(|e| e.on)
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
@@ -69,6 +96,10 @@ fn a(v: Vec3) -> [f64; 3] {
 impl Obstacle for Framed<'_> {
     fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
         self.inner.signed_distance(v(self.frame.point_out(a(p))))
+    }
+
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> std::result::Result<f64, ObstacleError> {
+        self.inner.signed_distance_over(v(self.frame.point_out(a(p))), want)
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
@@ -196,11 +227,13 @@ pub(crate) fn path_tolerance(op: &Operation) -> f64 {
 /// Only for an unknown setup or a design that cannot be read; anything about one operation is
 /// in the answer.
 pub fn part_gouges(s: &Session, setup: &str, toolpaths: &[(String, Arc<Toolpath>)], cancel: &dyn Fn() -> bool) -> Result<PartCheck> {
-    part_gouges_watched(s, setup, toolpaths, cancel, &|_| {})
+    part_gouges_watched(s, setup, toolpaths, cancel, &|_| {}, false)
 }
 
 /// [`part_gouges`], telling `started` the index (into `toolpaths`) of each operation as its
-/// check starts: once per toolpath, in order, for a progress line.
+/// check starts: once per toolpath, in order, for a progress line. `every` checks the flutes of
+/// an operation made against the part too (the Preferences switch), which is slow on a big 3D
+/// finish.
 ///
 /// # Errors
 /// As [`part_gouges`].
@@ -210,8 +243,10 @@ pub fn part_gouges_watched(
     toolpaths: &[(String, Arc<Toolpath>)],
     cancel: &dyn Fn() -> bool,
     started: &dyn Fn(usize),
+    every: bool,
 ) -> Result<PartCheck> {
-    check_inner(s, setup, toolpaths, cancel, started, &gouges_only())
+    let base = PartCheckOptions { flutes_on_feeds: every, ..gouges_only() };
+    check_inner(s, setup, toolpaths, cancel, started, &base)
 }
 
 /// The check Simulate and Post run: only whether the tool goes into the part or a fixture deeper
@@ -345,11 +380,15 @@ fn check_inner(
         // 102936's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
         // 0.01 mm, each one sent to the slow exact search.
         let allowed = base.tolerance + path_tolerance(op);
+        // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
+        // of an operation made against the part.
+        let trusted = !base.flutes_on_feeds && made_against_the_part(op);
         let options = PartCheckOptions {
             radial_stock_to_leave: radial,
             axial_stock_to_leave: axial,
             tolerance: allowed,
             clearance_limit: base.clearance_limit.max(allowed),
+            flutes_on_feeds: !trusted,
             ..base.clone()
         };
         let began = web_time::Instant::now();
@@ -365,13 +404,14 @@ fn check_inner(
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
             log::info!(
-                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}",
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}{}",
                 op.name,
                 began.elapsed().as_secs_f64(),
                 t.moves.len(),
                 r.cells_searched,
                 r.events.len(),
                 options.tolerance,
+                if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
         }
@@ -384,6 +424,9 @@ fn check_inner(
                 break;
             }
             Ok(report) => {
+                if trusted {
+                    out.made_against_part.push(op_id.clone());
+                }
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
                         out.hits.push(PartHit {
