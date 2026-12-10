@@ -553,6 +553,9 @@ fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slac
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
+/// How many cells' centres are asked of the solid at once.
+const BATCH: usize = 32;
+
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -597,8 +600,69 @@ fn least_distance(
         }
     }
     let mut opened = 0usize;
-    while let Some((k, s0, s1, t0, t1, known)) = stack.pop() {
-        // Bounded when it was split off, and nothing nearer than that can be found in it.
+    // Cells are measured in batches (their centres asked of the solid together, which a
+    // kernel-backed solid answers with one classification), then handled one by one as before.
+    let mut batch: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::with_capacity(BATCH);
+    // Each cell with its centre's distance and its probes' (distance, reach), all asked together.
+    type Probed = [Option<(f64, f64)>; 2];
+    let mut ready: Vec<((usize, f64, f64, f64, f64, f64), f64, Probed)> = Vec::new();
+    loop {
+        if ready.is_empty() {
+            batch.clear();
+            while batch.len() < BATCH {
+                let Some(cell) = stack.pop() else { break };
+                // Bounded when it was split off, and nothing nearer than that can be found in it.
+                if cell.5 >= best - tol {
+                    continue;
+                }
+                batch.push(cell);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            // The points asked: each cell's centre, then its probes (a flat of the tool on a flat
+            // of the part is bounded far closer from a point off the cell), all in one batch.
+            let mut points: Vec<Vec3> = Vec::with_capacity(batch.len() * 3);
+            let mut reaches: Vec<[Option<f64>; 2]> = Vec::with_capacity(batch.len());
+            for &(k, s0, s1, t0, t1, _) in &batch {
+                let Some(surface) = surfaces.get(k) else {
+                    points.push(frame.tip);
+                    reaches.push([None, None]);
+                    continue;
+                };
+                let centre = surface_point(surface, (s0 + s1) / 2.0, (t0 + t1) / 2.0, radial, axial, frame);
+                points.push(centre);
+                let (rs, rt) = surface_rates(surface, radial, axial);
+                let mut far = [None, None];
+                for (slot, probe) in far.iter_mut().zip(probes(surface, centre, frame, rs * (s1 - s0), rt * (t1 - t0), tol)) {
+                    if let Some((at, reach)) = probe {
+                        points.push(at);
+                        *slot = Some(reach);
+                    }
+                }
+                reaches.push(far);
+            }
+            let ds = obstacle.signed_distances(&points)?;
+            if ds.len() != points.len() {
+                return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("{} distances for {} points", ds.len(), points.len()))));
+            }
+            *cells += (points.len() - batch.len()) as u64;
+            let mut ds = ds.into_iter();
+            let mut answered = Vec::with_capacity(batch.len());
+            for (&cell, far) in batch.iter().zip(&reaches) {
+                let d = ds.next().unwrap_or(f64::NAN);
+                let mut probed: Probed = [None, None];
+                for (slot, reach) in probed.iter_mut().zip(far) {
+                    if let Some(reach) = reach {
+                        *slot = ds.next().map(|dp| (dp, *reach));
+                    }
+                }
+                answered.push((cell, d, probed));
+            }
+            // Handled in the order they came off the stack.
+            ready.extend(answered.into_iter().rev());
+        }
+        let Some(((k, s0, s1, t0, t1, known), d, probed)) = ready.pop() else { break };
         if known >= best - tol {
             continue;
         }
@@ -609,8 +673,6 @@ fn least_distance(
         }
         let Some(surface) = surfaces.get(k) else { continue };
         let (sm, tm) = ((s0 + s1) / 2.0, (t0 + t1) / 2.0);
-        let centre = surface_point(surface, sm, tm, radial, axial, frame);
-        let d = obstacle.signed_distance(centre)?;
         if !d.is_finite() {
             return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
         }
@@ -632,9 +694,7 @@ fn least_distance(
         // distance at its centre less its reach clears it only once it is as small as the
         // resolution. The solid's distance from a point well off the cell bounds it far closer.
         let mut low = low;
-        for (probe, far) in probes(surface, centre, frame, ls, lt, tol).into_iter().flatten() {
-            let dp = obstacle.signed_distance(probe)?;
-            *cells += 1;
+        for (dp, far) in probed.into_iter().flatten() {
             if dp.is_finite() {
                 low = low.max(dp - far);
             }
