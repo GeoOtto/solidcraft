@@ -179,8 +179,10 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     use solidcraft_doc::manufacture::model::{DrillCycle, OperationKind, Strategy};
     use solidcraft_kernel::FaceSurface;
     let (mut s, _) = plate();
-    let pocket_moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
-    let contour_moves = json!([mv("rapid", [-6.0, -6.0, 25.0], 0.0), mv("linear", [-6.0, -6.0, 10.0], 200.0), mv("linear", [66.0, -6.0, 10.0], 600.0)]);
+    let pocket_moves =
+        json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let contour_moves =
+        json!([mv("rapid", [-6.0, -6.0, 25.0], 0.0), mv("linear", [-6.0, -6.0, 10.0], 200.0), mv("linear", [66.0, -6.0, 10.0], 600.0)]);
     let drill_moves = json!([
         mv("rapid", [45.0, 20.0, 30.0], 0.0),
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
@@ -212,7 +214,14 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     ]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     assert_eq!(r["rebuilt"].as_array().unwrap().len(), 3, "{r}");
-    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("\"gone name\"") && n.as_str().unwrap().contains("none of its picked faces")), "{r}");
+    assert!(
+        r["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("\"gone name\"") && n.as_str().unwrap().contains("none of its picked faces")),
+        "{r}"
+    );
 
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
@@ -259,7 +268,8 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
 fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_named() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     let (mut s, _) = plate();
-    let pocket_moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 16.0], 200.0), mv("linear", [25.0, 20.0, 16.0], 600.0)]);
+    let pocket_moves =
+        json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 16.0], 200.0), mv("linear", [25.0, 20.0, 16.0], 600.0)]);
     let drill_moves = json!([
         mv("rapid", [45.0, 20.0, 30.0], 0.0),
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
@@ -268,7 +278,12 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
         // The original stopped 1 mm above the floor; the rebuild says the floor.
         ("pocket", "em", pocket_moves, json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[20, 20, 15]]}]}})),
         // A 10 mm end mill exported as a drilling cycle in a 6 mm hole.
-        ("drill", "em", drill_moves, json!({"kind": "drill", "picks": {"holes": [{"at": [45, 20, 20], "axis": [0, 0, 1], "depth": 10, "diameter": 6.5}]}})),
+        (
+            "drill",
+            "em",
+            drill_moves,
+            json!({"kind": "drill", "picks": {"holes": [{"at": [45, 20, 20], "axis": [0, 0, 1], "depth": 10, "diameter": 6.5}]}}),
+        ),
     ]);
     run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let m = s.doc.manufacture.clone();
@@ -392,4 +407,37 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     kind["passes"]["stepover"] = json!(5.0);
     run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
+}
+
+/// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed
+/// at the setup made here; an operation whose source toolpath was out of date is named and left
+/// out, never stored with no moves.
+#[test]
+fn stock_from_the_preceding_setup_follows_it_and_an_out_of_date_toolpath_is_named() {
+    let dir = folder(&[("o1", "em")], true);
+    let path = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut second = job["setups"][0].clone();
+    second["id"] = json!("s2");
+    second["name"] = json!("OP20");
+    second["stock"] = json!({"kind": "preceding_setup", "setup": "s1"});
+    job["setups"].as_array_mut().unwrap().push(second);
+    let mut stale = op("o2", "em", "moves/none.json");
+    stale.as_object_mut().unwrap().remove("moves");
+    stale["toolpath"] = json!("out_of_date");
+    stale["rebuild"] = json!({"kind": "face", "source_type": "Face"});
+    job["operations"].as_array_mut().unwrap().push(stale);
+    std::fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let m = &s.doc.manufacture;
+    assert_eq!(m.setups.len(), 2, "{r}");
+    match &m.setups[1].stock {
+        solidcraft_doc::manufacture::model::Stock::FromSetup { setup, .. } => assert_eq!(setup, &m.setups[0].id),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r["operations"].as_array().unwrap().len(), 1, "{r}");
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("o2 name") && notes.contains("out of date"), "{notes}");
 }

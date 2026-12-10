@@ -391,3 +391,145 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         assert_eq!(newer, what == "an unknown kind" || what == "a field we don't know", "{what}");
     }
 }
+
+/// A job as the Fusion migration's exporter writes it (plan step 3): bodies with roles, every
+/// kind of stock, machine, op number, fixtures, programs, and the operation marks.
+fn migrated(ops: Vec<Value>, setups: Vec<Value>) -> Value {
+    json!({
+        "format": "solidcraft-cam-job/1", "units": "inch", "source": "hand-written test", "model": "model.step",
+        "bodies": [
+            {"name": "Part", "role": "part"},
+            {"name": "Stock", "role": "stock", "source": "the template's stock component"},
+            {"name": "Vise", "role": "fixture"}
+        ],
+        "setups": setups,
+        "tools": [tool("em", 1, "flat_end_mill", 12.7, 0.0)],
+        "operations": ops,
+        "programs": [{"name": "OP10", "number": 1001, "comment": "side 1", "operations": ["o1", "gone"]}]
+    })
+}
+
+fn setup(id: &str, stock: Value) -> Value {
+    json!({"id": id, "name": format!("OP{id}"), "origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1],
+           "work_offset": "G55", "stock": stock})
+}
+
+#[test]
+fn setup_additions_read_in_mm_and_name_only_the_jobs_bodies() {
+    let mut first = setup("s1", json!({"kind": "relative_box", "min": [-1, -1, -1], "max": [1, 1, 0], "rule": "0.1 in on every side"}));
+    first["op_number"] = json!(50);
+    first["machine"] = json!("vf2ss");
+    first["part_bodies"] = json!(["Part"]);
+    first["fixture_bodies"] = json!(["Vise"]);
+    first["fixtures"] = json!([{"library": "kurt-dx6", "body": "Vise"}]);
+    let setups = vec![
+        first,
+        setup("s2", json!({"kind": "preceding_setup", "setup": "s1"})),
+        setup("s3", json!({"kind": "body", "body": "Stock"})),
+        setup("s4", json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 1, "z_min": -2, "z_max": 0})),
+        setup("s5", json!({"kind": "box", "min": [0, 0, -1], "max": [2, 2, 0]})),
+    ];
+    let mut o1 = op("o1", "em", "moves/o1.json");
+    o1["suppressed"] = json!(true);
+    o1["optional"] = json!(true);
+    o1["protected"] = json!(true);
+    let job = read(&bundle(&migrated(vec![o1], setups), &[("moves/o1.json", contour())])).unwrap();
+    let s = &job.setups;
+    assert_eq!((s[0].op_number, s[0].machine.as_deref()), (Some(50), Some("vf2ss")));
+    assert_eq!((s[0].part_bodies.clone(), s[0].fixture_bodies.clone()), (vec!["Part".to_string()], vec!["Vise".to_string()]));
+    assert_eq!(s[0].fixtures[0].library, "kurt-dx6");
+    match &s[0].stock {
+        Some(solidcraft_cam_model::Stock::Box { min, max, .. }) => assert!((min[0] + 25.4).abs() < 1e-9 && max[2].abs() < 1e-9),
+        other => panic!("{other:?}"),
+    }
+    assert!(job.notes.iter().any(|n| matches!(n, Note::StockRule { setup, rule } if setup == "OPs1" && rule.contains("0.1 in"))));
+    assert!(matches!(&s[1].stock, Some(solidcraft_cam_model::Stock::FromSetup { setup, .. }) if setup == "s1"));
+    assert!(matches!(&s[2].stock, Some(solidcraft_cam_model::Stock::Body { body }) if body == "Stock"));
+    match &s[3].stock {
+        Some(solidcraft_cam_model::Stock::Cylinder { radius, z_min, .. }) => assert!((radius - 25.4).abs() < 1e-9 && (z_min + 50.8).abs() < 1e-9),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(&s[4].stock, Some(solidcraft_cam_model::Stock::Box { .. })));
+    let o = &job.operations[0];
+    assert!(o.operation.suppressed && o.optional && o.protected && !o.out_of_date);
+    assert_eq!(job.bodies.len(), 3);
+    assert_eq!(job.bodies[1].source, "the template's stock component");
+    assert_eq!(job.programs[0].operations, vec!["o1".to_string()]);
+    assert_eq!(job.programs[0].number, Some(1001));
+    assert!(job.notes.iter().any(|n| matches!(n, Note::ProgramOperationMissing { operation, .. } if operation == "gone")));
+}
+
+#[test]
+fn an_older_folder_reads_as_before() {
+    let job = read(&bundle(&job("inch", vec![op("o1", "em", "moves/o1.json")]), &[("moves/o1.json", contour())])).unwrap();
+    let s = &job.setups[0];
+    assert!(s.op_number.is_none() && s.machine.is_none() && s.part_bodies.is_empty() && s.fixtures.is_empty());
+    assert!(job.bodies.is_empty() && job.programs.is_empty());
+    let o = &job.operations[0];
+    assert!(!o.operation.suppressed && !o.optional && !o.protected && !o.out_of_date);
+}
+
+#[test]
+fn bad_setup_additions_refuse_the_job() {
+    let cases = [
+        ("stock from a later setup", vec![setup("s1", json!({"kind": "preceding_setup", "setup": "s2"})), setup("s2", json!(null))]),
+        ("stock from itself", vec![setup("s1", json!({"kind": "preceding_setup", "setup": "s1"}))]),
+        ("stock body not listed", vec![setup("s1", json!({"kind": "body", "body": "Nope"}))]),
+        ("relative box without its rule", vec![setup("s1", json!({"kind": "relative_box", "min": [0, 0, -1], "max": [1, 1, 0], "rule": " "}))]),
+        ("cylinder of radius 0", vec![setup("s1", json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 0, "z_min": -1, "z_max": 0}))]),
+        ("cylinder upside down", vec![setup("s1", json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 1, "z_min": 0, "z_max": -1}))]),
+        ("unknown stock kind", vec![setup("s1", json!({"kind": "sphere"}))]),
+        ("NaN cylinder", vec![setup("s1", json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 1, "z_min": -1, "z_max": 0}))]),
+    ];
+    for (what, setups) in cases {
+        let mut j = migrated(vec![], setups);
+        if what == "NaN cylinder" {
+            // JSON can't hold NaN: an overflowing number is the hostile stand-in.
+            j["setups"][0]["stock"]["radius"] = json!(1e300);
+        }
+        assert!(read(&bundle(&j, &[])).is_err(), "{what}");
+    }
+    let mut bad = setup("s1", json!(null));
+    for (field, value) in [
+        ("part_bodies", json!(["Nope"])),
+        ("fixture_bodies", json!(["Part", "Nope"])),
+        ("fixtures", json!([{"library": "", "body": null}])),
+        ("fixtures", json!([{"library": "kurt", "body": "Nope"}])),
+        ("op_number", json!(0)),
+        ("op_number", json!(10000)),
+        ("machine", json!("")),
+    ] {
+        bad[field] = value.clone();
+        assert!(read(&bundle(&migrated(vec![], vec![bad.clone()]), &[])).is_err(), "{field} {value}");
+        bad = setup("s1", json!(null));
+    }
+    let mut j = migrated(vec![], vec![setup("s1", json!(null))]);
+    j["bodies"] = json!([{"name": "Part", "role": "part"}, {"name": "Part", "role": "stock"}]);
+    assert!(read(&bundle(&j, &[])).is_err(), "two bodies of one name");
+    let mut j = migrated(vec![], vec![setup("s1", json!(null))]);
+    j["bodies"] = json!([{"name": "Part", "role": "tooling"}]);
+    assert!(read(&bundle(&j, &[])).is_err(), "unknown role");
+    let mut j = migrated(vec![], vec![setup("s1", json!(null))]);
+    j["programs"] = json!([{"name": "P", "number": 100000, "operations": []}]);
+    assert!(read(&bundle(&j, &[])).is_err(), "program number too big");
+}
+
+#[test]
+fn an_out_of_date_toolpath_needs_a_rebuild_block_and_brings_no_moves() {
+    let mut stale = op("o1", "em", "moves/o1.json");
+    stale["toolpath"] = json!("out_of_date");
+    stale.as_object_mut().unwrap().remove("moves");
+    // No rebuild block: nothing can be made of it.
+    let refused = only_op(&migrated(vec![stale.clone()], vec![setup("s1", json!(null))]), &[]);
+    assert!(refused.unwrap_err().contains("out of date"));
+    // With one: the rebuilt operation only, no moves read (the file isn't even there).
+    stale["rebuild"] = rebuilt_pocket()["rebuild"].clone();
+    let job = read(&bundle(&migrated(vec![stale], vec![setup("s1", json!(null))]), &[])).unwrap();
+    let o = job.operations.first().unwrap_or_else(|| panic!("{:?}", job.notes));
+    assert!(o.out_of_date && o.moves.is_empty() && o.bytes.is_empty() && o.rebuild.is_some());
+    assert!(job.notes.iter().any(|n| matches!(n, Note::OutOfDate { .. })));
+    // A current operation still needs its moves.
+    let mut current = op("o1", "em", "x");
+    current.as_object_mut().unwrap().remove("moves");
+    assert!(only_op(&migrated(vec![current], vec![setup("s1", json!(null))]), &[]).unwrap_err().contains("no moves file"));
+}

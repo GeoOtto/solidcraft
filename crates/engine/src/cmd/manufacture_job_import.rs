@@ -82,7 +82,13 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         let mut wcs = theirs.wcs;
         mfg::check_wcs(&mut wcs).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
         let (stock, stock_rule) = match theirs.stock {
-            Some(stock) => {
+            Some(mut stock) => {
+                // Stock from an earlier setup names it by the job's id: point it at the setup made
+                // here (cam-import only lets a setup name one before it).
+                if let model::Stock::FromSetup { setup, .. } = &mut stock {
+                    let at = *setup_ids.get(setup.as_str()).ok_or_else(|| bad(CMD, format!("setup {name:?}: its stock's setup did not come in")))?;
+                    setup.clone_from(&program.setups[at].id);
+                }
                 mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
                 (stock, None)
             }
@@ -92,7 +98,10 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 (stock, Some(rule))
             }
             None => {
-                return Err(bad(CMD, format!("setup {name:?} has no stock and this design has no part to size one from: open the job's model first")));
+                return Err(bad(
+                    CMD,
+                    format!("setup {name:?} has no stock and this design has no part to size one from: open the job's model first"),
+                ));
             }
         };
         let id = new_id(s, "setup")?;
@@ -125,6 +134,13 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut rebuilt_operations = Vec::new();
     let mut cleared = Vec::new();
     for theirs in job.operations {
+        // An operation whose source toolpath was out of date has no moves to lock; making it from
+        // its rebuild block alone comes with the Fusion migration's step-3 import (plan
+        // `Plan - Fusion migration (2026-12-10).md`). Until then it is named, never stored empty.
+        if theirs.out_of_date {
+            notes.push(format!("Operation {} was not brought in: its toolpath was out of date in the other program", theirs.operation.name));
+            continue;
+        }
         let mut op = theirs.operation;
         let name = op.name.clone();
         let mut claimed = false;
@@ -184,7 +200,9 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
         }
     }
-    notes.extend(cleared.iter().map(|name| format!("Operation {name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")));
+    notes.extend(cleared.iter().map(|name| {
+        format!("Operation {name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")
+    }));
     if made_operations.is_empty() {
         return Err(bad(CMD, format!("nothing could be imported from this job. {}", notes.join(" "))));
     }
@@ -192,8 +210,15 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.doc_mut();
     doc.manufacture = Arc::new(program);
     doc.plugin_data = stored;
-    serde_json::to_value(JobImported { setups: made_setups, operations: made_operations, rebuilt: rebuilt_operations, tools_added, model: job.model, notes })
-        .map_err(|e| bad(CMD, e.to_string()))
+    serde_json::to_value(JobImported {
+        setups: made_setups,
+        operations: made_operations,
+        rebuilt: rebuilt_operations,
+        tools_added,
+        model: job.model,
+        notes,
+    })
+    .map_err(|e| bad(CMD, e.to_string()))
 }
 
 /// The name the kept original takes beside its rebuilt operation, within the name length.
