@@ -1,0 +1,74 @@
+//! The shop defaults file: built-in values, limits, hostile files and the round trip.
+
+use super::*;
+
+#[test]
+fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
+    let d = ShopDefaults::default();
+    assert_eq!((d.clearance_above, d.retract_above), (0.4 * 25.4, 0.2 * 25.4));
+    assert_eq!((d.ramp_angle, d.steep_angle, d.finish_stepover), (3.0, 30.0, 0.254));
+    assert_eq!((d.engrave_height, d.engrave_depth, d.engrave_clearance, d.engrave_feed, d.engrave_plunge), (3.175, 0.127, 2.54, 381.0, 254.0));
+    assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
+    assert!(d.problems().is_empty(), "{:?}", d.problems());
+}
+
+#[test]
+fn a_written_file_reads_back_the_same() {
+    let d = ShopDefaults { clearance_above: 25.4, retract_above: 2.0, rigid_tap: false, heavy_bite: 1, ..ShopDefaults::default() };
+    let text = write(&d).unwrap();
+    assert!(text.contains(r#""format": "solidcraft-shop-defaults/1""#), "{text}");
+    let r = read(text.as_bytes()).unwrap();
+    assert_eq!(r, Read { defaults: d, bad: Vec::new(), newer: false });
+}
+
+/// Vera's rule 3: a value outside its field's limits is never written and, read from a hand
+/// edited file, stands back to the built-in value and is named. A 0 clearance never seeds.
+#[test]
+fn values_outside_their_limits_are_never_written_or_seeded() {
+    for bad in [
+        ShopDefaults { clearance_above: 0.0, ..ShopDefaults::default() },
+        ShopDefaults { retract_above: 20.0, ..ShopDefaults::default() },
+        ShopDefaults { probe_clearance: 0.0, ..ShopDefaults::default() },
+        ShopDefaults { engrave_depth: -0.1, ..ShopDefaults::default() },
+        ShopDefaults { engrave_feed: f64::NAN, ..ShopDefaults::default() },
+        ShopDefaults { ramp_angle: 0.0, ..ShopDefaults::default() },
+        ShopDefaults { steep_angle: 90.0, ..ShopDefaults::default() },
+        ShopDefaults { bore_finish_turns: 0, ..ShopDefaults::default() },
+        ShopDefaults { heavy_bite: 2, ..ShopDefaults::default() },
+    ] {
+        assert!(write(&bad).is_err(), "{bad:?}");
+    }
+    let file = br#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 0, "retract_above": 3.0,
+        "ramp_angle": "steep", "engrave_feed": -5, "rigid_tap": false, "unknown": 1}"#;
+    let r = read(file).unwrap();
+    let built_in = ShopDefaults::default();
+    assert_eq!(r.defaults.clearance_above, built_in.clearance_above);
+    assert_eq!(r.defaults.retract_above, 3.0, "a good value beside a bad one is kept");
+    assert_eq!(r.defaults.ramp_angle, built_in.ramp_angle);
+    assert_eq!(r.defaults.engrave_feed, built_in.engrave_feed);
+    assert!(!r.defaults.rigid_tap);
+    let named: Vec<&str> = r.bad.iter().map(|b| b.field).collect();
+    assert_eq!(named, ["ramp_angle", "clearance_above", "engrave_feed"]);
+    assert!(r.defaults.problems().is_empty());
+}
+
+/// A file's retract above its clearance makes both heights stand back together, so a seeded pair
+/// always agrees.
+#[test]
+fn a_retract_above_the_clearance_stands_both_heights_back() {
+    let r = read(br#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 1.0, "retract_above": 3.0}"#).unwrap();
+    let d = ShopDefaults::default();
+    assert_eq!((r.defaults.clearance_above, r.defaults.retract_above), (d.clearance_above, d.retract_above));
+    assert!(r.bad.iter().any(|b| b.field == "retract_above"));
+}
+
+#[test]
+fn files_that_are_not_shop_defaults_are_refused_and_a_newer_one_is_said() {
+    assert!(read(b"[1, 2]").is_err());
+    assert!(read(b"not json").is_err());
+    assert!(read(br#"{"format": "solidcraft-materials/1"}"#).is_err());
+    assert!(read(&vec![b' '; MAX_FILE_BYTES + 1]).is_err());
+    let newer = read(br#"{"format": "solidcraft-shop-defaults/2", "lead_radius": 2.0}"#).unwrap();
+    assert!(newer.newer);
+    assert_eq!(newer.defaults.lead_radius, 2.0);
+}

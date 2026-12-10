@@ -374,6 +374,14 @@ impl Obstacle for Grown<'_> {
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), crate::ObstacleError>> {
         self.0.box_bounds(min, max).map(|r| r.map(|(a, b)| (a - self.1, b - self.1)))
     }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, crate::ObstacleError>> {
+        // The grown solid is within the growth of the solid: the cylinder grown by it all round
+        // (wider and longer) missing the solid misses the grown one. A shrunk solid is missed
+        // wherever the solid is.
+        let g = self.1.max(0.0);
+        self.0.misses_cylinder(base, axis, h0 - g, h1 + g, radius + g)
+    }
 }
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
