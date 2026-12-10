@@ -690,8 +690,11 @@ fn match_one(
                     cand.within = false;
                 }
             }
-            if let (Some(depth), Some(have), false) = (c.depth, s.depth, c.thru) {
-                let want = depth * callout_scale(c, scale);
+            // A callout that names its own unit ("Ø6.0 MM X .315 DEEP" on an inch print) may mix
+            // units, so its depth's unit is not known: no depth note rather than a wrong one.
+            let own_unit = callout_scale(c, scale) != scale;
+            if let (Some(depth), Some(have), false, false) = (c.depth, s.depth, c.thru, own_unit) {
+                let want = depth * scale;
                 if (have - want).abs() > width.max(0.0005 * MM_PER_INCH) {
                     row.notes.push(format!("depth on the print {want:.4} mm, the model's {have:.4} mm"));
                 }

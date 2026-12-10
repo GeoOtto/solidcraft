@@ -200,7 +200,7 @@ fn whole_numbers_and_a_callouts_own_unit() {
         {"number": 1, "kind": "dimension", "value": 2.0, "places": 0},
         {"number": 2, "kind": "tolerance_note", "defaults": [{"places": 0, "fractional": true, "tolerance": 0.015625}, {"places": 3, "tolerance": 0.005}]},
         // "Ø6.0 MM X .315 DEEP" on an inch print.
-        {"number": 3, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "lines": ["\u{00D8}6.0 MM"]},
+        {"number": 3, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "depth": 0.315, "lines": ["\u{00D8}6.0 MM X .315 DEEP"]},
     ]);
     let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
     let r = row(&reply, 1);
@@ -210,4 +210,7 @@ fn whole_numbers_and_a_callouts_own_unit() {
     let r = row(&reply, 3);
     assert_eq!(r["status"], "matched", "{r}");
     assert!((r["value_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{r}");
+    // The depth's unit is not known when the callout mixes units: no depth note rather than a wrong one.
+    let notes = r["notes"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(!notes.iter().any(|n| n.contains("depth")), "{r}");
 }

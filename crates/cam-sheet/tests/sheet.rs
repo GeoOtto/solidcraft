@@ -328,6 +328,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         fixture_bodies: Vec::new(),
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),

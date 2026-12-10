@@ -633,6 +633,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         // with the origin stored here.
         zero_from: None,
         made_by: None,
+        offset_place: None,
         stock,
         stock_rule,
         fixture_bodies,
