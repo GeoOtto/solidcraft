@@ -37,8 +37,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::bound::{SurfaceBound, box_gap};
+pub use crate::facets::FacetSolid;
 
 mod bound;
+mod facets;
 #[cfg(test)]
 mod tests;
 
@@ -81,8 +83,10 @@ pub struct PartSolid {
     /// Copies of the members' bodies (one per member, in order) not in use: made from each body's
     /// record the first time a second caller needs them, and kept for the next.
     spares: Mutex<Vec<Vec<Body>>>,
-    /// How many sets of copies have been made ([`COPIES_MADE`] at most).
+    /// How many sets of copies have been made (`copies_kept` at most).
     copies: AtomicUsize,
+    /// How many sets of copies may be made ([`copies_for`]).
+    copies_kept: usize,
     lo: Vec3,
     hi: Vec3,
     exact_within: f64,
@@ -140,11 +144,13 @@ impl PartSolid {
             }
             members.push(Member { body, tolerance, faces, bounds, lo: blo, hi: bhi });
         }
+        let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
             members,
             primary_busy: AtomicBool::new(false),
             spares: Mutex::new(Vec::new()),
             copies: AtomicUsize::new(0),
+            copies_kept,
             lo,
             hi,
             exact_within: EXACT_WITHIN,
@@ -201,7 +207,7 @@ impl PartSolid {
 
     /// The bodies a call measures with: the members' own when no other call is using them, else
     /// a set of copies of them, so calls on several cores never wait for one another. Once
-    /// [`COPIES_MADE`] sets are out, a further call shares the members' own bodies and waits for
+    /// its sets of copies (`copies_for`) are out, a further call shares the members' own bodies and waits for
     /// the kernel (each copy holds the whole part, so their number is kept to a few).
     fn lease(&self) -> Result<Lease<'_>, ObstacleError> {
         if self.primary_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
@@ -211,7 +217,7 @@ impl PartSolid {
         if let Some(spare) = kept {
             return Ok(Lease { part: self, spare: Some(spare), owns_primary: false });
         }
-        if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < COPIES_MADE).then_some(n + 1)).is_err() {
+        if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < self.copies_kept).then_some(n + 1)).is_err() {
             return Ok(Lease { part: self, spare: None, owns_primary: false });
         }
         let spare = self
@@ -359,6 +365,25 @@ struct Lease<'a> {
 /// How many sets of copies of the bodies a part makes at most: with its own bodies, that many
 /// plus one calls measure at once.
 const COPIES_MADE: usize = 7;
+
+/// A part of at most this many faces may have a set of copies for every core: one copy of a
+/// machined plate costs a few tens of MB (about 21-25 times its STEP file).
+const SMALL_PART_FACES: usize = 500;
+
+/// The most sets of copies made of a small part, whatever the core count.
+const SMALL_PART_COPIES: usize = 31;
+
+/// How many sets of copies a part of `faces` faces makes on a machine of `cores` cores:
+/// [`COPIES_MADE`], or for a small part one per core besides the caller's (George's shop PCs have
+/// 22-24; with 7 a check sat on 8 of them, 2026-12-09), at most [`SMALL_PART_COPIES`].
+fn copies_for(faces: usize, cores: usize) -> usize {
+    if faces <= SMALL_PART_FACES { cores.saturating_sub(1).clamp(COPIES_MADE, SMALL_PART_COPIES) } else { COPIES_MADE }
+}
+
+/// The machine's cores (1 where it cannot say, as in a browser).
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
 
 impl Lease<'_> {
     /// Member `k`'s body (`m`) in this lease.
