@@ -9,6 +9,7 @@ use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::clip::{self, Fence, Run};
+use crate::comp::{self, Comp, CompLog};
 use crate::fixtures::KeepOut;
 use crate::geom2::{TOL, arc_meets_seg, check_regions, length, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
@@ -24,6 +25,23 @@ pub fn contour<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
+    contour_with(kernel, regions, cutter, side, passes, feeds, None, stop).map(|(moves, _)| moves)
+}
+
+/// [`contour`] under cutter compensation at the control when `comp` is set ([`crate::comp`]):
+/// each loop at each depth on its compensation leads, where they fit; a loop with no room for
+/// them, or a contour on the edge (no side), is cut as [`contour`] cuts it and named.
+#[allow(clippy::too_many_arguments)]
+pub fn contour_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    side: Side,
+    passes: &Passes,
+    feeds: &Feeds,
+    comp: Option<&Comp>,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -32,13 +50,33 @@ pub fn contour<K: Regions>(
     let paths = centre_loops(kernel, regions, cutter, side, passes.radial_stock_to_leave, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
+    let mut log = CompLog::default();
+    let last = levels.last().copied().unwrap_or(passes.bottom);
     for lp in &paths.loops {
-        let (segs, lead) = start_and_lead(kernel, lp, &paths, passes.lead_radius, cutter.radius)?;
+        let compensated = match comp {
+            Some(c) => {
+                let found = comp_start(kernel, lp, &paths, c, cutter.radius)?;
+                if found.is_none() {
+                    log.missed(&paths, lp, last);
+                }
+                found
+            }
+            None => None,
+        };
+        let (segs, lead) = match &compensated {
+            Some((segs, _)) => (segs.clone(), None),
+            None => start_and_lead(kernel, lp, &paths, passes.lead_radius, cutter.radius)?,
+        };
         let mut z_above = passes.top;
         for (i, &z) in levels.iter().enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
             let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
+            if let Some((_, leads)) = &compensated {
+                comp::cut(&mut path, &segs, leads, z_above, z, passes.ramp_angle, passes, false)?;
+                z_above = z;
+                continue;
+            }
             match (passes.ramp_angle, lead) {
                 (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
@@ -59,7 +97,7 @@ pub fn contour<K: Regions>(
             z_above = z;
         }
     }
-    Ok(path.finish(passes.clearance_height))
+    Ok((path.finish(passes.clearance_height), log.findings()))
 }
 
 /// Contour moves with several passes (Fusion's "multiple stepovers" and "finishing passes"):
@@ -96,7 +134,7 @@ pub fn contour_passes<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    contour_passes_around(kernel, regions, cutter, side, passes, stepovers, finish_passes, finish_stepover, tabs, entry, None, feeds, stop)
+    contour_passes_around(kernel, regions, cutter, side, passes, stepovers, finish_passes, finish_stepover, tabs, entry, None, None, feeds, stop)
 }
 
 /// [`contour_passes`] among fixtures (cam-plan "Plan - Fixture keep-out", path following):
@@ -108,6 +146,10 @@ pub fn contour_passes<K: Regions>(
 /// most [`MAX_LEAD_SLIDES`] times; what it slides past is left uncut), else straight down, named
 /// once. Every stretch left out at the final depth is named by one
 /// [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
+///
+/// With `comp` (cutter compensation at the control), every pass is cut on its compensation
+/// leads as [`contour_with`] cuts it, but a pass that lifts over tabs or is cut round a fixture,
+/// which is cut as Computer and named once.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes_around<K: Regions>(
     kernel: &K,
@@ -121,11 +163,12 @@ pub fn contour_passes_around<K: Regions>(
     tabs: Option<&Tabs>,
     entry: Option<Vec2>,
     keep: Option<&KeepOut>,
+    comp: Option<&Comp>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() && keep.is_none() {
-        return Ok((contour(kernel, regions, cutter, side, passes, feeds, stop)?, Vec::new()));
+        return contour_with(kernel, regions, cutter, side, passes, feeds, comp, stop);
     }
     check_passes(passes)?;
     check_regions(regions)?;
@@ -239,7 +282,7 @@ pub fn contour_passes_around<K: Regions>(
         log.record = i + 1 == last;
         for paths in rough.iter().flatten() {
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round { lead_radius: passes.lead_radius, z_above, z, lead_first: false, fence: fence.as_deref() };
+            let round = Round { lead_radius: passes.lead_radius, z_above, z, lead_first: false, fence: fence.as_deref(), comp };
             pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
         }
         z_above = z;
@@ -257,7 +300,7 @@ pub fn contour_passes_around<K: Regions>(
             let Some(paths) = paths else { continue };
             let lead = finish_lead(*left);
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round { lead_radius: lead, z_above: passes.top, z, lead_first: true, fence: fence.as_deref() };
+            let round = Round { lead_radius: lead, z_above: passes.top, z, lead_first: true, fence: fence.as_deref(), comp };
             let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
             if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
                 plunged = plunged.or(entered);
@@ -287,6 +330,7 @@ pub fn contour_passes_around<K: Regions>(
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
+    findings.extend(log.comp.findings());
     if let (Some(t), Some(&z)) = (&tab_cut, levels.last()) {
         for &p in &t.left_out {
             let text = "Tab left out: it is within {} of where the tool comes in on that loop";
@@ -453,6 +497,8 @@ struct FenceLog {
     blocked: Vec<(String, f64, Vec2)>,
     record: bool,
     plunged: Option<Vec2>,
+    /// The loops cut without compensation.
+    comp: CompLog,
 }
 
 /// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
@@ -464,6 +510,8 @@ struct Round<'a> {
     z: f64,
     lead_first: bool,
     fence: Option<&'a Fence>,
+    /// Cutter compensation at the control ([`crate::comp`]).
+    comp: Option<&'a Comp>,
 }
 
 /// Most times a lead is slid along a pass to come back in clear of a fixture.
@@ -484,10 +532,33 @@ fn pass_round<K: Regions>(
     log: &mut FenceLog,
     stop: Stop,
 ) -> Result<Option<Vec2>, ToolpathError> {
-    let Round { lead_radius, z_above, z, lead_first, fence } = round;
+    let Round { lead_radius, z_above, z, lead_first, fence, comp } = round;
     let mut first = None;
     for (k, lp) in paths.loops.iter().enumerate() {
         stop.check()?;
+        // Under compensation: on its own leads, unless it lifts over tabs or round a fixture.
+        if let Some(c) = comp {
+            match comp_start(kernel, lp, paths, c, tool_radius)? {
+                None => log.comp.missed(paths, lp, z),
+                Some((segs, leads)) => {
+                    let fenced = match fence.filter(|f| !f.is_empty()) {
+                        Some(f) => {
+                            let runs = clip::runs(kernel, &segs, true, f)?;
+                            runs.iter().any(|r| r.dropped.is_some()) || !clip::clear_of(kernel, &comp::pieces(&segs, &leads), f)?
+                        }
+                        None => false,
+                    };
+                    if tabs.is_some() || fenced {
+                        let p = segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start());
+                        log.comp.lifted.get_or_insert([p.x, p.y, z]);
+                    } else {
+                        first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
+                        comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, passes, false)?;
+                        continue;
+                    }
+                }
+            }
+        }
         let (segs, mut lead) = start_and_lead(kernel, lp, paths, lead_radius, tool_radius)?;
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
         first.get_or_insert(p);
@@ -784,6 +855,51 @@ fn nearest_on(lp: &Loop2, q: Vec2) -> (usize, f64) {
 
 /// The least turn (radians) that makes a corner to start a contour at: 30°.
 pub const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_6;
+
+/// `lp` restarted where its compensation leads fit ([`comp::leads_at`]), with them: at the
+/// picked start (`paths.entry`), else at its corners ([`starts`]; a sharp one tried again along
+/// the side after it) but never in the middle of an arc (the arc a tool centre runs round an
+/// outside corner is a corner of no radius on the part's edge, where the control can't start
+/// compensation), else in the middle of its sides, longest first. `None` with no room anywhere,
+/// or no side to compensate (a contour on the edge).
+pub(crate) fn comp_start<K: Regions>(
+    kernel: &K,
+    lp: &Loop2,
+    paths: &CentreLoops,
+    comp: &Comp,
+    tool_radius: f64,
+) -> Result<Option<(Vec<Seg2>, comp::Leads)>, ToolpathError> {
+    let Some((keep, place)) = &paths.keep else { return Ok(None) };
+    let mut candidates: Vec<(usize, f64)> = match paths.entry {
+        Some(q) => vec![nearest_on(lp, q)],
+        None => starts(lp, tool_radius).into_iter().filter(|&(i, t)| !(t > 0.0 && matches!(lp.segs.get(i), Some(Seg2::Arc { .. })))).collect(),
+    };
+    if paths.entry.is_none() {
+        let mut sides: Vec<usize> = (0..lp.segs.len()).filter(|&i| matches!(lp.segs[i], Seg2::Line { .. })).collect();
+        sides.sort_by(|&a, &b| lp.segs[b].length().total_cmp(&lp.segs[a].length()));
+        candidates.extend(sides.into_iter().map(|i| (i, 0.5)));
+        if candidates.is_empty() {
+            candidates.push((0, 0.0));
+        }
+    }
+    let reach = comp.straight.max(2.0 * comp.radius);
+    for (i, t) in candidates {
+        let mut tries = vec![t];
+        if t <= 0.0
+            && let Some(seg) = lp.segs.get(i)
+            && seg.length() > 2.0 * reach
+        {
+            tries.push(reach / seg.length());
+        }
+        for t in tries {
+            let segs = split_full_circles(restart_loop(lp, i, t));
+            if let Some(leads) = comp::leads_at(kernel, &segs, keep, *place, comp)? {
+                return Ok(Some((segs, leads)));
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// `lp` restarted at its picked start (`paths.entry`, its point nearest the pick), else at its
 /// first start ([`starts`]) where a lead of at most `radius` fits on the

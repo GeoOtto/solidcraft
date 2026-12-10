@@ -29,6 +29,7 @@ pub mod bore;
 mod build;
 pub mod chamfer;
 mod clip;
+pub mod comp;
 pub mod contour;
 pub mod drill;
 pub mod engagement;
@@ -59,7 +60,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+    Compensation, Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool,
+    Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -272,6 +274,9 @@ pub fn generate_with<K: Regions>(
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
+    // Whether the strategy placed cutter compensation leads for a compensation at the control;
+    // elsewhere such an operation is cut as Computer and named (George's go-through rule).
+    let mut comp_placed = false;
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
     // every operation; area clearing keeps out of the checked ones, and every other strategy
     // names them as not checked yet, so Post holds the program.
@@ -305,6 +310,8 @@ pub fn generate_with<K: Regions>(
             }
         }
         Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
+            comp_placed = true;
             let entry = entry.map(|p| {
                 let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
                 Vec2::new(q[0], q[1])
@@ -324,6 +331,7 @@ pub fn generate_with<K: Regions>(
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
+                comp.as_ref(),
                 &feeds,
                 stop,
             )?;
@@ -367,7 +375,13 @@ pub fn generate_with<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
+        Strategy::Pocket2d { passes, .. } => {
+            let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
+            comp_placed = true;
+            let (moves, found) = pocket::pocket_with(kernel, &geometry.regions, cutter, passes, &feeds, comp.as_ref(), stop)?;
+            findings = found;
+            moves
+        }
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
@@ -663,6 +677,24 @@ pub fn generate_with<K: Regions>(
             fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
         }
     }
+    // Compensation at the control (cam-plan "Plan - Cutter compensation"): named where the
+    // strategy places no leads for it; for Control, the part's edge the post writes.
+    let mut moves = moves;
+    let mut control_profile = None;
+    if op.compensation != Compensation::Computer {
+        let at = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map_or([0.0; 3], |m| m.to);
+        if !comp_placed {
+            findings.push(comp::not_built(at));
+        } else if op.compensation == Compensation::Control {
+            let (kept, profile, left_out) = comp::control_profile(moves, cutter.radius);
+            moves = kept;
+            control_profile = profile;
+            if let Some(&at) = left_out.first() {
+                let text = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
+                findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+            }
+        }
+    }
     Ok(Toolpath {
         operation: op.id.clone(),
         tool: tool.id.clone(),
@@ -671,7 +703,7 @@ pub fn generate_with<K: Regions>(
         work_plane,
         moves,
         findings: fixture_findings.into_iter().chain(findings).collect(),
-        control_profile: None,
+        control_profile,
     })
 }
 
