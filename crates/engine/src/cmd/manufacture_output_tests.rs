@@ -1084,6 +1084,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.is_empty(), "{found:?}");
     assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    assert!(found.notes.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ") && n.contains(" in, Y ")), "{found:?}");
     setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace {
         at: [at[0] + 2000.0, at[1], at[2]],
         from: solidcraft_doc::manufacture::model::OffsetFrom::Typed,

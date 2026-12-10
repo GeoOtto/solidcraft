@@ -465,8 +465,24 @@ pub(crate) fn offset_place_text(doc: &solidcraft_engine::doc::Document, place: &
 /// split by commas (or by spaces when there is no comma), each in the design's unit unless it
 /// names its own.
 pub(crate) fn offset_place_at(doc: &solidcraft_engine::doc::Document, text: &str) -> Result<Value, String> {
-    let split: Vec<&str> = if text.contains([',', ';']) { text.split([',', ';']).collect() } else { text.split_whitespace().collect() };
-    let parts: Vec<&str> = split.into_iter().map(str::trim).filter(|t| !t.is_empty()).collect();
+    let parts: Vec<String> = if text.contains([',', ';']) {
+        text.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+    } else {
+        // Spaces only: a unit word ("-15 in -8 in -12 in") belongs to the number before it (Bench
+        // Ben, #445).
+        let mut parts: Vec<String> = Vec::new();
+        for t in text.split_whitespace() {
+            let unit_word = t.starts_with(|c: char| c.is_alphabetic() || c == '"');
+            match parts.last_mut() {
+                Some(last) if unit_word => {
+                    last.push(' ');
+                    last.push_str(t);
+                }
+                _ => parts.push(t.to_string()),
+            }
+        }
+        parts
+    };
     if parts.is_empty() {
         return Ok(Value::Null);
     }
@@ -474,7 +490,7 @@ pub(crate) fn offset_place_at(doc: &solidcraft_engine::doc::Document, text: &str
         return Err(tr!("ui.cam.offset_place_bad").to_string());
     }
     let mut at = Vec::with_capacity(3);
-    for t in parts {
+    for t in &parts {
         at.push(length_input::eval(doc, t, solidcraft_engine::doc::expr::Kind::Length).map_err(|_| tr!("ui.cam.offset_place_bad").to_string())?);
     }
     Ok(json!(at))
@@ -1174,7 +1190,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
-    ui_kit::text_row(ui, tr!("ui.cam.offset_place"), &mut f.offset_place, tr!("ui.cam.offset_place_hint"));
+    ui_kit::text_row(
+        ui,
+        tr!("ui.cam.offset_place"),
+        &mut f.offset_place,
+        &tr!("ui.cam.offset_place_hint", unit = length_input::unit(&app.session.doc)),
+    );
     if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()
