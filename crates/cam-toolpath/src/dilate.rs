@@ -244,8 +244,6 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
     Some(())
 }
 
-/// The pieces joined end to start into closed loops: each piece's end must be the start of
-/// exactly one other (or its own), else `None`.
 /// A piece of one boundary whose middle is this near (mm) the other regions' boundary is not
 /// surely inside or outside them: [`combine`] gives no answer there.
 const SURELY_APART: f64 = 1e-5;
@@ -268,7 +266,9 @@ const MAX_PAIRS: usize = 25_000_000;
 /// hair of the other boundary (sides lying along each other), pieces that do not close into
 /// loops that nest, or areas that do not add up: what both hold and what either holds must
 /// together be the two areas, and `a` less `b` with what both hold must be `a`'s. That last
-/// check is made on every answer, so a crossing missed or a piece misplaced is never given.
+/// check is made on every answer, so a crossing missed or a piece misplaced is never given;
+/// and `a` less `b` is also shown to hold no piece of `b`'s boundary, so it shares no area with
+/// `b` at all.
 pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Region2>> {
     let mut sides = [0usize; 2];
     let mut along = 0.0;
@@ -303,7 +303,29 @@ pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Re
     match op {
         BoolOp::Cut => {
             let less = combined(a, b, BoolOp::Cut)?;
-            ((area_of(&less) + area_of(&shared) - area_a).abs() <= slack).then_some(less)
+            if (area_of(&less) + area_of(&shared) - area_a).abs() > slack {
+                return None;
+            }
+            // What is left may be where a tool goes without cutting (the air beside the stock,
+            // less what it must stay out of), so that it holds nothing of `b` is not left to
+            // the areas: no piece of `b`'s boundary may lie inside it. Its own boundary is made
+            // of pieces of `a` outside `b` and pieces of `b`, so with that it shares no area
+            // with `b`, however small.
+            let mut of_b = Vec::new();
+            pieces_by_side(b, a, true, false, &mut of_b)?;
+            pieces_by_side(b, a, false, false, &mut of_b)?;
+            let sides: Vec<(&Seg2, _)> = less.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+            let within = |m: Vec2| {
+                let near = sides.iter().any(|(s, b)| {
+                    m.x >= b.min.x - SURELY_APART
+                        && m.x <= b.max.x + SURELY_APART
+                        && m.y >= b.min.y - SURELY_APART
+                        && m.y <= b.max.y + SURELY_APART
+                        && s.distance_to(m) < SURELY_APART
+                });
+                !near && less.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0
+            };
+            (!of_b.iter().any(|piece| within(piece.mid()))).then_some(less)
         }
         BoolOp::Union | BoolOp::Intersect => {
             let either = combined(a, b, BoolOp::Union)?;
@@ -398,6 +420,8 @@ fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool,
     Some(())
 }
 
+/// The pieces joined end to start into closed loops: each piece's end must be the start of
+/// exactly one other (or its own), else `None`.
 fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
     let cell = 4.0 * JOINT;
     let key = |p: Vec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
