@@ -1408,21 +1408,6 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
 }
 
 #[test]
-fn compensation_at_the_control_is_refused_and_computer_is_posted() {
-    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
-    for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
-        let mut s = setup(54);
-        s.operations = vec![operation("Contour", comp)];
-        let r = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None);
-        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Contour" && why.contains("G41/G42")), "{comp:?}: {r:?}");
-    }
-    let mut s = setup(54);
-    s.operations = vec![operation("Contour", Compensation::Computer)];
-    let text = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None).unwrap_or_default();
-    assert!(text.contains("G01 X1. F10.") && !text.contains("G41") && !text.contains("G42"), "{text}");
-}
-
-#[test]
 fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
     // T1, T2 on the changer, then a hand-loaded T9, then T3: three programs, O01001 to O01003.
     let mut t = tools();
@@ -1554,24 +1539,258 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
     assert!(matches!(&warnings[..], [w] if !w.left_out && w.operation.is_none() && w.text.contains("`umc-750`")), "{warnings:?}");
 }
 
+// ----- cutter compensation (cam-plan "Plan - Cutter compensation") ---------------------------
+// A 1 in square part, corners (0, 0) and (1, 1), cut on its outside at Z-0.1 with T1 (1/2 in end
+// mill, D1, radius 0.25 in), climbing: clockwise round the part, the tool on the left of the
+// motion (G41). The lead-in comes straight up to the bottom wall's middle from Y-1, the lead-out
+// goes back down. Every expected word is the moves' own numbers in inches.
+
+fn mark(side: Option<solidcraft_cam_model::CompSide>) -> Move {
+    Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: UP, feed: 0.0 }
+}
+
+/// The square's moves with the given lead-in end and the wall at offset `o` (in) outside the
+/// part: `o` = 0.25 is the tool centre, 0 the part edge (a Control profile).
+fn square(o: f64) -> Vec<Move> {
+    use solidcraft_cam_model::CompSide;
+    let z = -0.1;
+    vec![
+        rapid(p(0.5, -1.0, 1.0)),
+        rapid(p(0.5, -1.0, z)),
+        mark(Some(CompSide::Left)),
+        line(p(0.5, -o, z), 10.0),
+        line(p(-o, -o, z), 10.0),
+        line(p(-o, 1.0 + o, z), 10.0),
+        line(p(1.0 + o, 1.0 + o, z), 10.0),
+        line(p(1.0 + o, -o, z), 10.0),
+        line(p(0.5, -o, z), 10.0),
+        mark(None),
+        line(p(0.5, -1.0, z), 10.0),
+        rapid(p(0.5, -1.0, 1.0)),
+    ]
+}
+
+fn post_comp(comp: Compensation, tp: Toolpath, machine: &Machine, options: PostOptions) -> Result<String, PostError> {
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", comp)];
+    run_setup(machine, &s, &tools(), &[tp], options, Some(&TestTable))
+}
+
 #[test]
-fn compensation_markers_are_refused_until_the_post_writes_g41() {
-    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
-    let moves = vec![
-        rapid(p(-0.5, 0.0, 0.1)),
-        line(p(-0.5, 0.0, -0.1), 10.0),
-        mk(Some(solidcraft_cam_model::CompSide::Left)),
-        line(p(0.0, 0.0, -0.1), 10.0),
-        line(p(1.0, 0.0, -0.1), 10.0),
-        mk(None),
-        line(p(1.0, -0.5, -0.1), 10.0),
-    ];
-    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("G41/G42")), "{e:?}");
-    // A marker out of place is refused for that, before anything is written.
-    let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
-    let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(_, why)) if why.contains("not on")), "{e:?}");
+fn wear_comp_posts_g41_d_on_the_lead_in_and_g40_on_the_lead_out_and_inverse_wear_g42() {
+    let text =
+        post_comp(Compensation::Wear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y-0.25 F10.", "X-0.25", "Y1.25", "X1.25", "Y-0.25", "X0.5", "G01 G40 X0.5 Y-1.", "G00 Z1."]);
+    let text = post_comp(Compensation::InverseWear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), PostOptions::default()).unwrap_or_default();
+    assert_block(&text, &["G01 G42 D1 X0.5 Y-0.25 F10."]);
+    assert!(!text.contains("G41"), "{text}");
+    // Metric: the same in mm.
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), options).unwrap_or_default();
+    assert_block(&text, &["G01 G41 D1 X12.7 Y-6.35 F254.", "X-6.35"]);
+    // Computer, the default: the same centre path without markers posts no G41/G42/G40 words.
+    let plain: Vec<Move> = square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect();
+    let text = post_comp(Compensation::Computer, path("Contour", "em", 5000.0, plain), &vf2(), PostOptions::default()).unwrap_or_default();
+    assert_block(&text, &["G01 Y-0.25 F10.", "X-0.25"]);
+    assert!(!text.contains("G41") && !text.contains("G42") && !text.lines().any(|l| l.contains("G01 G40")), "{text}");
+}
+
+/// The unit square climb-cut outside (clockwise, tool on the left) with a 0.25 in tool: the
+/// centre path, with a corner arc of the tool radius round each corner, and the Control profile,
+/// the sharp square with an arc of no radius at each corner (one for one with the centre path).
+fn rounded_square() -> (Vec<Move>, Vec<Move>) {
+    use solidcraft_cam_model::CompSide;
+    let z = -0.1;
+    let r = 0.25;
+    let ends = |m: Vec<Move>| {
+        let mut v = vec![rapid(p(0.5, -1.0, 1.0)), rapid(p(0.5, -1.0, z)), mark(Some(CompSide::Left))];
+        v.extend(m);
+        v.extend([mark(None), line(p(0.5, -1.0, z), 10.0), rapid(p(0.5, -1.0, 1.0))]);
+        v
+    };
+    let corner = |to: [f64; 3], c: [f64; 3]| arc(to, c, UP, false, 10.0);
+    let centre = ends(vec![
+        line(p(0.5, -r, z), 10.0),
+        line(p(0.0, -r, z), 10.0),
+        corner(p(-r, 0.0, z), p(0.0, 0.0, z)),
+        line(p(-r, 1.0, z), 10.0),
+        corner(p(0.0, 1.0 + r, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0 + r, z), 10.0),
+        corner(p(1.0 + r, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0 + r, 0.0, z), 10.0),
+        corner(p(1.0, -r, z), p(1.0, 0.0, z)),
+        line(p(0.5, -r, z), 10.0),
+    ]);
+    let edge = ends(vec![
+        line(p(0.5, 0.0, z), 10.0),
+        line(p(0.0, 0.0, z), 10.0),
+        corner(p(0.0, 0.0, z), p(0.0, 0.0, z)),
+        line(p(0.0, 1.0, z), 10.0),
+        corner(p(0.0, 1.0, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0, z), 10.0),
+        corner(p(1.0, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0, 0.0, z), 10.0),
+        corner(p(1.0, 0.0, z), p(1.0, 0.0, z)),
+        line(p(0.5, 0.0, z), 10.0),
+    ]);
+    (centre, edge)
+}
+
+fn control_refusal(centre: Vec<Move>, edge: Vec<Move>) -> String {
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    match post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()) {
+        Err(PostError::Toolpath(op, why)) if op == "Contour" => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn control_comp_checks_the_centre_path_and_posts_the_part_edge() {
+    // Sharp profile corners, rounded centre corners: the corner arcs are not posted (the control
+    // goes round an outside corner by itself), so the program is the part's sharp square.
+    let (centre, edge) = rounded_square();
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge.clone());
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.", "Y1.", "X1.", "Y0.", "X0.5", "G01 G40 X0.5 Y-1."]);
+    assert!(!text.lines().any(|l| l.starts_with("G02") || l.starts_with("G03")), "{text}");
+    // Wear on the same centre path posts the corner arcs: G02 round (0, 0) from (0, -0.25).
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["X0.", "G02 X-0.25 Y0. I0. J0.25"]);
+
+    // A profile point 0.01 in off where the tool radius puts it (move 7, the left wall's end).
+    let mut off = edge.clone();
+    off[6].to = p(-0.01, 1.0, -0.1);
+    let why = control_refusal(centre.clone(), off);
+    assert!(why.contains("move 7") && why.contains("tool radius"), "{why}");
+
+    // The last profile point slid 0.02 in (0.508 mm) along its own line, toward the lead-out:
+    // still on the line, so only tying the point to its own centre point finds it.
+    let mut slid = edge.clone();
+    slid[12].to = p(0.48, 0.0, -0.1);
+    let why = control_refusal(centre.clone(), slid);
+    assert!(why.contains("move 13") && why.contains("0.5080 mm from where the tool radius"), "{why}");
+
+    // Sharp corners on both: the centre path has no corner arc, so the control's would not be
+    // the path the checks read.
+    let sharp = |o: f64| square(o);
+    let why = control_refusal(sharp(0.25), sharp(0.0));
+    assert!(why.contains("move 5") && why.contains("sharp outside corner"), "{why}");
+}
+
+#[test]
+fn control_comp_ties_each_arc_point_to_its_own_radial() {
+    use solidcraft_cam_model::CompSide;
+    // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
+    // goes round it at 0.35 in. Tool on the left, turning right: the tool is outside the arcs.
+    let z = -0.1;
+    let (rp, rc) = (0.1, 0.35);
+    let c = (0.1, 0.1);
+    let on = |r: f64, deg: f64| {
+        let a = deg.to_radians();
+        p(c.0 + r * a.cos(), c.1 + r * a.sin(), z)
+    };
+    let build = |r: f64, lead_in_end: [f64; 3], mid_deg: f64, wall: f64| {
+        vec![
+            rapid(p(0.5, -1.0, 1.0)),
+            rapid(p(0.5, -1.0, z)),
+            mark(Some(CompSide::Left)),
+            line(lead_in_end, 10.0),
+            line(on(r, 270.0), 10.0),
+            arc(on(r, mid_deg), p(c.0, c.1, z), UP, false, 10.0),
+            arc(on(r, 180.0), p(c.0, c.1, z), UP, false, 10.0),
+            line(p(wall, 1.0, z), 10.0),
+            mark(None),
+            line(p(-1.0, 1.0, z), 10.0),
+            rapid(p(-1.0, 1.0, 1.0)),
+        ]
+    };
+    let centre = build(rc, p(0.5, -0.25, z), 225.0, -0.25);
+    let edge = build(rp, p(0.5, 0.0, z), 225.0, 0.0);
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.1", "G02 X0.0293 Y0.0293 I0. J0.1", "G02 X0. Y0.1 I0.0707 J0.0707", "G01 Y1."]);
+    // The profile's middle point turned 2 degrees about the centre: both arcs keep their radius,
+    // so only the point's own radial finds it (0.35 in x 2 degrees = 0.3103 mm off).
+    let why = control_refusal(centre, build(rp, p(0.5, 0.0, z), 227.0, 0.0));
+    assert!(why.contains("move 6") && why.contains("0.3103 mm from where the tool radius"), "{why}");
+}
+
+#[test]
+fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
+    let why = |comp: Compensation, tp: Toolpath, m: &Machine| match post_comp(comp, tp, m, PostOptions::default()) {
+        Err(PostError::Toolpath(_, why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let tp = |moves: Vec<Move>| path("Contour", "em", 5000.0, moves);
+    // Markers on a Computer operation; a profile on Wear; Control with markers but no profile.
+    assert!(why(Compensation::Computer, tp(square(0.25)), &vf2()).contains("Computer"));
+    let mut with_profile = tp(square(0.25));
+    with_profile.control_profile = Some(square(0.0));
+    assert!(why(Compensation::Wear, with_profile, &vf2()).contains("only for Control"));
+    assert!(why(Compensation::Control, tp(square(0.25)), &vf2()).contains("control profile"));
+    // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
+    let mut short = square(0.25);
+    short[1] = rapid(p(0.5, -0.3, -0.1));
+    assert!(why(Compensation::Wear, tp(short), &vf2()).contains("lead-in is 1.270 mm"));
+    // Control needs the radius more: its posted lead-in is 0.3 in (7.62 mm), under 6.35 + 2.54 mm.
+    let mut short_control = tp(square(0.25));
+    let mut prof = square(0.0);
+    short_control.moves[1] = rapid(p(0.5, -0.3, -0.1));
+    prof[1] = rapid(p(0.5, -0.3, -0.1));
+    short_control.moves[10] = line(p(0.5, -0.3, -0.1), 10.0);
+    prof[10] = line(p(0.5, -0.3, -0.1), 10.0);
+    short_control.moves[11] = rapid(p(0.5, -0.3, 1.0));
+    prof[11] = rapid(p(0.5, -0.3, 1.0));
+    short_control.control_profile = Some(prof);
+    assert!(why(Compensation::Control, short_control, &vf2()).contains("lead-in is 7.620 mm"));
+    // Z changes inside the span.
+    let mut dive = square(0.25);
+    dive[5].to = p(-0.25, 1.25, -0.2);
+    assert!(why(Compensation::Wear, tp(dive), &vf2()).contains("Z changes"));
+    // An arc not in XY.
+    let mut tilted_arc = square(0.25);
+    tilted_arc[5] = arc(p(-0.25, 1.25, -0.1), p(-0.25, 0.5, -0.1), [1.0, 0.0, 0.0], true, 10.0);
+    assert!(why(Compensation::Wear, tp(tilted_arc), &vf2()).contains("not in the XY plane"));
+    // Control: an arc the tool runs inside of, radius 0.2 in, under the 0.25 in tool radius.
+    // Left side, counter-clockwise seen from above: it turns toward the tool.
+    let mut tight = tp(square(0.25));
+    let mut prof = square(0.0);
+    prof[5] = arc(p(0.0, 1.0, -0.1), p(0.0, 0.8, -0.1), UP, true, 10.0);
+    prof[4].to = p(0.0, 0.6, -0.1);
+    tight.moves[5] = arc(p(-0.25, 1.25, -0.1), p(-0.25, 0.8, -0.1), UP, true, 10.0);
+    tight.control_profile = Some(prof);
+    assert!(why(Compensation::Control, tight, &vf2()).contains("no larger than the tool"));
+    // D outside D1-D200.
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Wear)];
+    let mut t = tools();
+    if let Some(em) = t.iter_mut().find(|t| t.id == "em") {
+        em.diameter_offset = 0;
+    }
+    let r = run_setup(&vf2(), &s, &t, &[tp(square(0.25))], PostOptions::default(), None);
+    assert!(matches!(&r, Err(PostError::Toolpath(_, w)) if w.contains("D0")), "{r:?}");
+    // A tilted tool axis inside the span (TCPC on the UMC).
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let mut tcpc = square(0.25);
+    tcpc[5].axis = [s2, 0.0, s2];
+    assert!(why(Compensation::Wear, tp(tcpc), &umc()).contains("TCPC"));
+    // Markers out of place are refused before anything else (compensation_spans).
+    let lone = vec![rapid(p(0.0, 0.0, 0.1)), mark(None), line(p(1.0, 0.0, 0.1), 10.0)];
+    assert!(why(Compensation::Wear, tp(lone), &vf2()).contains("not on"));
+}
+
+#[test]
+fn wear_comp_on_a_3_plus_2_side_face_posts_g41_in_the_turned_frame() {
+    // Under G254 the posted XY is machine-aligned with the tool axis on Z, so G41/G42 applies.
+    let mut tp = path("Contour", "em", 5000.0, square(0.25));
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let text = post_comp(Compensation::Wear, tp, &umc(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.contains("G254") && text.lines().any(|l| l.starts_with("G01 G41 D1 ")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("G01 G40 ")), "{text}");
 }
 
 #[test]
