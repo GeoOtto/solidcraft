@@ -1,0 +1,264 @@
+//! `print.features`: the print's numbered feature list (`solidcraft-feature-list` v1, cam-plan
+//! piece E5). The callouts read from the customer's print are matched to the model as
+//! `print.match` does, then written one row a balloon, numbered 1, 2, 3 in the print's reading
+//! order: what it is, the nominal and its limits in the print's own unit, where it sits on the
+//! sheet, the model's measured value and whether that is within the limits.
+//!
+//! Only the drawing's callouts become rows: the title block's default tolerances, border text and
+//! hole-table tags do not. Every row is read from the print's text (`source: text`) and waits for
+//! a person to accept it (`accepted_by_person: false`); a row the model agrees with exactly is
+//! `confirmed`, a near miss or a choice `needs_review`, and a callout with no size near it
+//! `unmatched`. Nothing is written to disk here: the caller saves the list.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use solidcraft_cam_sheet::features::{
+    self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
+};
+
+use super::CommandSpec;
+use super::print_match::{MM_PER_INCH, callout_scale, print_match};
+use crate::params::bad;
+use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
+use crate::schema::print_match::CalloutIn;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const CONTRACT: TypedContract<PrintFeaturesParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.features", "Print Feature List", crate::checked!("print.features", print_features))
+    .icon("measure")
+    .noundo()
+    .read_only()
+    .contract(&CONTRACT)
+    .output(output_schema_for::<PrintFeatures>)
+    .params(
+        "callouts: [callout as `solidcraft-cli print-callouts` reads it], pages?: [{number, width_mm, height_mm, scan?}], part: {number, revision?, \
+         name?}, print: {file, sha256?}, bodies?: [body names], units?: in|mm, created?: RFC 3339 → file_name, list (solidcraft-feature-list v1), \
+         rows, needs_review, unmatched",
+    )];
+
+/// The place of a callout and the words the list needs, beside what `print.match` reads.
+#[derive(Debug, Default, Deserialize)]
+struct Placed {
+    #[serde(default)]
+    page: u32,
+    #[serde(default)]
+    box_mm: Option<[[f64; 2]; 2]>,
+}
+
+/// A match row as `print.match` gives it, only what the list reads.
+#[derive(Debug, Default, Deserialize)]
+struct Row {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    value_mm: Option<f64>,
+    #[serde(default)]
+    limits_mm: Option<[f64; 2]>,
+    #[serde(default)]
+    limits_from: Option<String>,
+    #[serde(default)]
+    candidates: Vec<Cand>,
+    #[serde(default)]
+    notes: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Cand {
+    what: String,
+    size: f64,
+    within: bool,
+}
+
+/// A note whose every word is a tag ("A1", "X0 Y0") names a place; it is not a balloon.
+fn only_tags(lines: &[String]) -> bool {
+    let tag = |w: &str| {
+        let letters = w.chars().take_while(char::is_ascii_alphabetic).count();
+        let digits = w.chars().skip(letters).count();
+        (1..=2).contains(&letters) && (1..=3).contains(&digits) && w.chars().skip(letters).all(|c| c.is_ascii_digit())
+    };
+    let words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+    !words.is_empty() && words.iter().all(|w| *w == "+" || tag(w))
+}
+
+/// A note that is not a balloon: a revision table's letters ("A+ B+") or a date, a view's label
+/// ("SECTION A-A") or the letter of a section arrow named in one, or a stacked tolerance's
+/// leftover piece ("-.000").
+fn sheet_text(lines: &[String], view_letters: &[String]) -> bool {
+    let text = lines.join(" ");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some(first) = words.first() else { return true };
+    let upper = first.to_ascii_uppercase();
+    let rev_letters = words.iter().all(|w| w.len() <= 3 && w.ends_with('+') && w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()));
+    let date = words.iter().any(|w| {
+        let parts: Vec<&str> = w.split(['/', '-']).collect();
+        parts.len() == 3 && parts.iter().all(|p| (1..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+    });
+    let view = matches!(upper.as_str(), "SECTION" | "DETAIL" | "VIEW") && words.len() <= 3;
+    let letter = words.len() == 1 && first.len() == 1 && view_letters.iter().any(|l| l.eq_ignore_ascii_case(first));
+    let fragment = words.len() == 1 && first.starts_with(['+', '-']) && first[1..].parse::<f64>().is_ok();
+    rev_letters || (date && words.len() <= 2) || view || letter || fragment
+}
+
+/// The letters a view label names: "A" for "SECTION A-A".
+fn view_letters(callouts: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in callouts {
+        let text = c["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+        let mut words = text.split_whitespace();
+        if let (Some(first), Some(name)) = (words.next(), words.next())
+            && matches!(first.to_ascii_uppercase().as_str(), "SECTION" | "DETAIL" | "VIEW")
+        {
+            out.extend(name.split('-').filter(|l| l.len() == 1).map(str::to_owned));
+        }
+    }
+    out
+}
+
+/// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
+fn tidy(v: f64) -> f64 {
+    (v * 1e6).round() / 1e6
+}
+
+fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "print.features";
+    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    if params.part.number.trim().is_empty() {
+        return Err(bad(cmd, "`part.number` is empty"));
+    }
+    let mut mp = json!({"callouts": params.callouts});
+    if let Some(u) = &params.units {
+        mp["units"] = json!(u);
+    }
+    if let Some(b) = &params.bodies {
+        mp["bodies"] = json!(b);
+    }
+    let matched = print_match(s, &mp)?;
+    let units = if matched["units"] == "mm" { PrintUnits::Millimetres } else { PrintUnits::Inches };
+    let scale = if units == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
+    let rows: Vec<Row> = matched["rows"].as_array().into_iter().flatten().map(|r| serde_json::from_value(r.clone()).unwrap_or_default()).collect();
+
+    let pages: u32 = params.pages.iter().map(|pg| pg.number).max().unwrap_or(0);
+    let print = PrintFile { file: params.print.file.clone(), sha256: params.print.sha256.clone(), pages: (pages > 0).then_some(pages) };
+    let part = PartId { number: params.part.number.trim().to_owned(), revision: params.part.revision.clone(), name: params.part.name.clone() };
+    let mut list = FeatureList::new(&format!("SolidCraft {}", env!("CARGO_PKG_VERSION")), units, part.clone(), print);
+    list.created = params.created.clone();
+    for pg in params.pages.iter().filter(|pg| pg.scan) {
+        list.warnings.push(format!("page {} is a picture of the print with no text: its callouts are not in this list yet", pg.number));
+    }
+    for l in matched["left_out"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        list.warnings.push(format!("model: {l}"));
+    }
+
+    if rows.len() != params.callouts.len() {
+        list.warnings.push(format!("the match gave {} rows for {} callouts: the list may be short", rows.len(), params.callouts.len()));
+    }
+    let letters = view_letters(&params.callouts);
+    let mut number = 0u32;
+    for (raw, row) in params.callouts.iter().zip(&rows) {
+        let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
+        let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
+        if c.place != "drawing" || c.kind == "tolerance_note" || (c.kind == "note" && (only_tags(&c.lines) || sheet_text(&c.lines, &letters))) {
+            continue;
+        }
+        let kind = match c.kind.as_str() {
+            "gdt" => FeatureKind::Gdt,
+            "thread" => FeatureKind::Thread,
+            "hole" => FeatureKind::Diameter,
+            "radius" => FeatureKind::Radius,
+            "angle" => FeatureKind::Angle,
+            "chamfer" => FeatureKind::Linear,
+            "dimension" if c.diameter_sign => FeatureKind::Diameter,
+            "dimension" => FeatureKind::Linear,
+            "note" => FeatureKind::Note,
+            _ => FeatureKind::Other,
+        };
+        let angle = kind == FeatureKind::Angle;
+        // A callout in the other unit ("Ø6.0 MM" on an inch print) is written in the print's.
+        let to_print = if angle { 1.0 } else { callout_scale(&c, scale) / scale };
+        let value = if angle { c.degrees.or(c.value) } else { c.value.or(c.radius) };
+        // A zero ordinate is the origin of the others, not a size to inspect.
+        if kind == FeatureKind::Linear && c.kind == "dimension" && value == Some(0.0) && c.deviations.is_none() {
+            continue;
+        }
+        let limits = c.limits;
+        let nominal = value.or_else(|| limits.map(|[lo, hi]| (lo + hi) / 2.0));
+        let (upper, lower) = match (c.deviations, limits, nominal) {
+            (Some([u, l]), _, _) => (Some(u), Some(l)),
+            (None, Some([lo, hi]), Some(n)) => (Some(hi - n), Some(lo - n)),
+            _ => (None, None),
+        };
+        number += 1;
+        let text = c.lines.join(" ");
+        let chosen = row.candidates.first();
+        let model_value = chosen
+            .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
+            .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
+        // A size won, but a hole position fits too: a person says which the print means.
+        let also_position = row.notes.iter().any(|n| n.starts_with("also a hole position"));
+        let (status, in_tolerance) = match row.status.as_str() {
+            "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
+            "matched" => (FeatureStatus::Confirmed, Some(true)),
+            "several" => (FeatureStatus::NeedsReview, chosen.map(|c| c.within)),
+            "outside" => (FeatureStatus::NeedsReview, Some(false)),
+            "unmatched" => (FeatureStatus::Unmatched, None),
+            "not_a_size" => (FeatureStatus::Confirmed, None),
+            _ => (FeatureStatus::NeedsReview, None),
+        };
+        let area = match (placed.box_mm, params.pages.iter().find(|pg| pg.number == placed.page)) {
+            (Some([[x0, y0], [x1, y1]]), Some(pg)) if pg.width_mm > 0.0 && pg.height_mm > 0.0 => {
+                Some([tidy(x0 / pg.width_mm), tidy(1.0 - y1 / pg.height_mm), tidy(x1 / pg.width_mm), tidy(1.0 - y0 / pg.height_mm)])
+            }
+            _ => None,
+        };
+        // The title block's limits as deviations in the print's unit (degrees for an angle).
+        let default_applied = row.limits_from.as_deref() == Some("title_block");
+        let per = if angle { 1.0 } else { scale };
+        let default_limits = match (default_applied, row.value_mm, row.limits_mm) {
+            (true, Some(v), Some([lo, hi])) => Some([tidy((lo - v) / per), tidy((hi - v) / per)]),
+            _ => None,
+        };
+        for n in &row.notes {
+            list.warnings.push(format!("F{number}: {n}"));
+        }
+        if row.status == "several" {
+            list.warnings.push(format!("F{number}: more than one size of the model fits; a person picks which"));
+        }
+        list.features.push(Feature {
+            number,
+            kind,
+            count: c.count.unwrap_or(1).max(1),
+            nominal_text: text.clone(),
+            tolerance_text: None,
+            nominal: nominal.map(|v| tidy(v * to_print)),
+            places: c.places.map(u32::from),
+            upper: upper.map(|v| tidy(v * to_print)),
+            lower: lower.map(|v| tidy(v * to_print)),
+            default_applied,
+            default_upper: default_limits.map(|[_, u]| u),
+            default_lower: default_limits.map(|[l, _]| l),
+            gdt: None,
+            thread: c.thread.clone(),
+            drawing_spec: text,
+            print: (placed.page > 0).then_some(PrintPlace { page: placed.page, zone: None, area }),
+            model_value,
+            in_tolerance,
+            status,
+            source: FeatureSource::Text,
+            accepted_by_person: false,
+            operation: None,
+            picture: None,
+        });
+    }
+    let list = fl::checked(list);
+    let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
+    let reply = PrintFeatures {
+        file_name: fl::file_name(&part),
+        rows: list.features.len(),
+        needs_review: count(FeatureStatus::NeedsReview),
+        unmatched: count(FeatureStatus::Unmatched),
+        list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
+    };
+    serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}

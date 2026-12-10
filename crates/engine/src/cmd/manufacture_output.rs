@@ -25,6 +25,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
+use super::manufacture_pictures::Pictures;
 use crate::params::bad;
 use crate::schema::manufacture_output::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -84,7 +85,7 @@ const MAX_PATH_BYTES: usize = 1024;
 
 use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
 /// What an event is called in `cam.simulate`'s `issues`, and in words.
-pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> SimulationIssue {
+pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: DisplayUnits) -> SimulationIssue {
     use cam_sim::{EventKind as K, ToolPart};
     let part = |p: ToolPart| match p {
         ToolPart::Flutes => "the flutes",
@@ -97,13 +98,23 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent) -> Si
         K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
         K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
         K::FixtureCollision { part: p } => ("fixture", format!("{} hits a fixture", part(p))),
-        K::OutOfTravel { axis, value } => ("travel", format!("axis {axis} goes past its travel ({value:.3})")),
+        K::OutOfTravel { axis, value } => {
+            // A linear axis in the design's units, a rotary one in degrees (its joint value is radians).
+            let at = if matches!(axis, 'X' | 'Y' | 'Z') { length_words(value, units) } else { format!("{:.3}°", value.to_degrees()) };
+            ("travel", format!("axis {axis} goes past its travel ({at})"))
+        }
         K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
+    };
+    // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
+    let amount = match e.kind {
+        K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
+        K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ => format!("{} deep", length_words(e.depth, units)),
     };
     SimulationIssue {
         operation: operation.into(),
         kind: kind.into(),
-        message: format!("{name}, move {}: {what}, {:.3} mm deep", e.move_index + 1, e.depth),
+        message: format!("{name}, move {}: {what}, {amount}", e.move_index + 1),
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
         design_at: None,
@@ -164,7 +175,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event);
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -174,9 +185,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     let mut unchecked = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
+    // Not checked at all and checked only in part stay apart: under the go-through rule these
+    // lines are all that stands between the programmer and a gouge, so neither may soften.
     for (op, why) in check.unchecked {
         if seen.insert((op.clone(), why.clone())) {
             unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+        }
+    }
+    for (op, why) in check.partly {
+        if seen.insert((op.clone(), why.clone())) {
+            unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }
     }
     if check.cancelled {
@@ -281,7 +299,16 @@ fn utc_now() -> Option<String> {
     Some(iso_utc(since.as_secs()))
 }
 
-fn display_units(s: &Session) -> DisplayUnits {
+/// A length of `mm` in the design's units, as the shop reads it: inches to four places, or mm to
+/// three (Vera on #419: the shop works in inches).
+pub(crate) fn length_words(mm: f64, units: DisplayUnits) -> String {
+    match units {
+        DisplayUnits::Inches => format!("{:.4} in", mm / 25.4),
+        DisplayUnits::Millimetres => format!("{mm:.3} mm"),
+    }
+}
+
+pub(crate) fn display_units(s: &Session) -> DisplayUnits {
     if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
 }
 
@@ -291,10 +318,19 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
+    build_sheet_with(s, setup, toolpaths, program, None)
+}
+
+/// [`build_sheet`] naming the pictures written beside it.
+fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let no_extras = std::collections::BTreeMap::new();
-    let no_pictures = std::collections::BTreeMap::new();
+    let mut extras = std::collections::BTreeMap::new();
+    let mut tool_pictures = std::collections::BTreeMap::new();
+    if let Some(p) = pictures {
+        extras.insert(setup.id.clone(), sheet::SetupExtras { picture: p.setup.clone(), plan_picture: p.top.clone(), ..Default::default() });
+        tool_pictures = p.tools.clone();
+    }
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
@@ -310,8 +346,8 @@ fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Opti
         machines: &m.machines,
         created: created.as_deref(),
         setup_order: &order,
-        extras: &no_extras,
-        tool_pictures: &no_pictures,
+        extras: &extras,
+        tool_pictures: &tool_pictures,
     })
 }
 
@@ -367,7 +403,9 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    s.doc.manufacture.setup(id).cloned().ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    let m = &s.doc.manufacture;
+    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -402,6 +440,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::LockedHolderUnproved { reason } => {
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
+                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {
@@ -651,8 +690,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
-    let (post_left_out, post_notes) = post_warning_lines(&setup, &programs);
+    let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
     left_out.extend(post_left_out);
+    // The programs read back and run on the machine: a rotary past its travel or a program wider
+    // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
+    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
+    post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
     let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w);
@@ -661,6 +704,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
+    unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
@@ -670,7 +714,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
@@ -709,12 +753,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
             .flatten(),
     };
-    let mut built = build_sheet(s, &setup, &toolpaths, Some(&program_record));
-    warnings.extend(built.warnings.iter().cloned());
-    // The machinist reading the sheet sees the same red lines first.
-    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
-    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
-    let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
+    // Checked before anything is written: a sheet that can't be made writes nothing.
+    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     let mut lines = 0;
     for (path, program) in files.iter().zip(&programs) {
@@ -724,6 +764,27 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
         }
     }
+    // The pictures beside the programs, before the sheet that names them (George, 2026-12-06).
+    // A picture never stops the post: one that can't be drawn or written is a warning.
+    let mut pictures = super::manufacture_pictures::make_pictures(s, &setup, &file_stem, w.cancel);
+    for (name, bytes) in std::mem::take(&mut pictures.files) {
+        match write_file(&folder.join(&name), &bytes) {
+            Ok(()) => pictures.files.push((name, Vec::new())),
+            Err(e) => {
+                pictures.warnings.push(format!("The picture {name} was not written: {e}"));
+                pictures.drop_file(&name);
+            }
+        }
+    }
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    warnings.extend(built.warnings.iter().cloned());
+    // A picture left out is said on the sheet too, where the operator looks for it.
+    built.warnings.extend(pictures.warnings.iter().cloned());
+    warnings.extend(pictures.warnings);
+    // The machinist reading the sheet sees the same red lines first.
+    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
+    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let out = PostResult {

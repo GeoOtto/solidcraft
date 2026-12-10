@@ -80,6 +80,8 @@ pub struct SimEvent {
 struct Events {
     found: BTreeMap<(usize, (u8, u8)), SimEvent>,
     cap: usize,
+    /// The keys of `found` in the order they were first found.
+    order: Vec<(usize, (u8, u8))>,
 }
 
 impl Events {
@@ -95,10 +97,26 @@ impl Events {
         } else if self.found.len() < self.cap {
             self.found
                 .insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z], within_erosion: within });
+            self.order.push(key);
         }
     }
     fn full(&self) -> bool {
         self.found.len() >= self.cap
+    }
+    /// Adds what a later run of poses found, as if its poses had been added here one by one: a
+    /// move and kind already found keeps its first place and the deepest depth, a new one is
+    /// added while there is room.
+    fn take(&mut self, mut later: Events) {
+        for key in later.order {
+            let Some(e) = later.found.remove(&key) else { continue };
+            if let Some(mine) = self.found.get_mut(&key) {
+                mine.depth = mine.depth.max(e.depth);
+                mine.within_erosion &= e.within_erosion;
+            } else if self.found.len() < self.cap {
+                self.found.insert(key, e);
+                self.order.push(key);
+            }
+        }
     }
     fn into_vec(self) -> Vec<SimEvent> {
         self.found.into_values().collect()
@@ -550,11 +568,29 @@ fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slac
     }
 }
 
+/// The most axis points [`PartPlan::cleared_whole`] asks at one pose before it leaves the pose
+/// to the surface search.
+const WHOLE_POSE_POINTS: usize = 256;
+
+/// The shortest run of heights [`PartPlan::cleared_whole`] splits down to, mm.
+const WHOLE_POSE_STEP: f64 = 0.02;
+
+/// The shrinks (up from the tip, in from the side, as shares of the tolerance, each pair within
+/// it: 0.4² + 0.9² < 1) [`PartPlan::cleared_whole`] tries cylinders with, in order.
+const WHOLE_POSE_SHRINKS: [(f64, f64); 2] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2)];
+
+/// How many times [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did
+/// not clear (up to 16 bands) before it asks points up the axis instead.
+const WHOLE_POSE_BANDS: u32 = 4;
+
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
 /// How many cells' centres are asked of the solid at once.
 const BATCH: usize = 32;
+
+/// How many batches one pose's search measures between asking whether to stop.
+const CANCEL_EVERY_BATCHES: usize = 8;
 
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
@@ -572,8 +608,10 @@ fn least_distance(
     touch: f64,
     limit: f64,
     cells: &mut u64,
-) -> Result<f64, SimError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<f64>, SimError> {
     let mut best = limit;
+    let mut batches = 0usize;
     // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
     let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
@@ -619,6 +657,12 @@ fn least_distance(
             }
             if batch.is_empty() {
                 break;
+            }
+            // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
+            // a stop is heard inside it, not only between poses.
+            batches += 1;
+            if batches.is_multiple_of(CANCEL_EVERY_BATCHES) && cancel() {
+                return Ok(None);
             }
             // The points asked: each cell's centre, then its probes (a flat of the tool on a flat
             // of the part is bounded far closer from a point off the cell), all in one batch.
@@ -729,7 +773,7 @@ fn least_distance(
             }
         }
     }
-    Ok(best)
+    Ok(Some(best))
 }
 
 /// The range of `cos` over `[a, b]`.
@@ -834,8 +878,9 @@ pub fn check_part(
 /// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
 pub const CANCEL_EVERY_POSES: usize = 16;
 
-/// [`check_part`], asking `cancel` before the first pose and every [`CANCEL_EVERY_POSES`] poses
-/// after it; once it answers true the check stops and the report says
+/// [`check_part`], asking `cancel` before the first pose, every [`CANCEL_EVERY_POSES`] poses
+/// after it and every few batches of cells inside one pose's search (a pose along a wall can
+/// open many); once it answers true the check stops and the report says
 /// [`PartReport::cancelled`].
 ///
 /// # Errors
@@ -848,92 +893,389 @@ pub fn check_part_cancellable(
     options: &PartCheckOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
-    let cutter = Cutter::from_tool(tool)?;
-    let tol = crate::positive("tolerance", options.tolerance)?;
-    let resolution = crate::positive("resolution", options.resolution)?;
-    let step = crate::positive("pose_step", options.pose_step)?;
-    let limit = crate::positive("clearance_limit", options.clearance_limit)?;
-    let radial = crate::finite("radial_stock_to_leave", options.radial_stock_to_leave)?;
-    let axial = crate::finite("axial_stock_to_leave", options.axial_stock_to_leave)?;
-    if radial < -cutter.max_radius(|k| k == ToolPart::Flutes) {
-        return Err(SimError::Option { name: "radial_stock_to_leave", why: "a negative stock to leave larger than the tool's radius".into() });
-    }
-    let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
-    let reach = cutter.length();
-    let spans = sampled(spans, step, reach, &mut left_out);
-    // Moves where the part or a fixture could not answer at some pose: listed as not checked.
-    let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
-    let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-    let grown = radial.abs().max(axial.abs());
-    let mut events = Events { cap: options.max_events, ..Events::default() };
-    let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
-    let mut cells = 0u64;
-    let mut posed = 0usize;
-    for (span, n) in &spans {
-        let n = *n;
-        for i in 0..=n {
-            if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
-                let truncated = events.full();
-                let left_out = merged(left_out, unanswered);
-                return Ok(PartReport {
-                    events: events.into_vec(),
-                    truncated,
-                    min_clearance: clearance,
-                    cells_searched: cells,
-                    cancelled: true,
-                    left_out,
-                });
+    let plan = PartPlan::new(toolpath, tool, options)?;
+    let found = plan.check(&plan.spans, part, fixtures, cancel);
+    Ok(plan.report(toolpath, vec![found]))
+}
+
+/// How many poses one piece of [`check_part_on_cores`] holds at most: small enough that every core
+/// gets several (a long pass where the tool touches the part costs far more per pose than a
+/// rapid above it, so pieces of equal length are not of equal work), large enough that handing
+/// one out costs nothing next to it.
+const POSES_PER_PIECE: usize = 256;
+
+/// [`check_part_cancellable`] spread over the machine's cores (`solidcraft_cam_par`): the poses are
+/// cut into pieces in path order, each piece is checked on its own, and what they found is put
+/// together in path order, so the report is the one a single core gives, whatever the number of
+/// cores. `cancel` is asked on the calling thread between the pieces it takes itself; once it
+/// answers true no piece starts and the pieces running stop within a few batches of cells.
+///
+/// # Errors
+/// As [`check_part`].
+pub fn check_part_on_cores(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: Option<&(dyn Obstacle + Sync)>,
+    fixtures: Option<&(dyn Obstacle + Sync)>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PartReport, SimError> {
+    check_part_in_pieces(toolpath, tool, part, fixtures, options, cancel, POSES_PER_PIECE)
+}
+
+/// [`check_part_on_cores`] with pieces of about `per_piece` poses.
+pub(crate) fn check_part_in_pieces(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: Option<&(dyn Obstacle + Sync)>,
+    fixtures: Option<&(dyn Obstacle + Sync)>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+    per_piece: usize,
+) -> Result<PartReport, SimError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let plan = PartPlan::new(toolpath, tool, options)?;
+    let pieces = plan.pieces(per_piece.max(1));
+    let stop = AtomicBool::new(cancel());
+    let stopped = || stop.load(Ordering::Relaxed);
+    // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
+    // for minutes, so a stop asked while every piece is out must still reach them (George,
+    // 2026-12-09: the check went on for minutes after Stop).
+    let found = solidcraft_cam_par::try_map_polled(
+        pieces.len(),
+        |k| {
+            let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
+            Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
+        },
+        &mut || {
+            if !stopped() && cancel() {
+                stop.store(true, Ordering::Relaxed);
             }
-            posed += 1;
-            let pose = span.at(i as f64 / n as f64);
-            let frame = Frame::new(pose.tip, pose.axis);
-            for (part_kind, surf) in &by_part {
-                let Some(bounds) = cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
-                if let Some(obstacle) = part {
-                    let grow = !span.rapid && *part_kind == ToolPart::Flutes;
-                    let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
-                    let near = overlaps(bounds, obstacle.bounds(), limit + grown);
-                    let d = if near {
-                        match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut cells) {
-                            Ok(d) => d,
-                            Err(e) => {
-                                unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
-                                continue;
-                            }
+        },
+    );
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => match e {},
+    };
+    Ok(plan.report(toolpath, found))
+}
+
+/// A part check worked out before any pose is checked: the tool, the options and the poses.
+struct PartPlan {
+    cutter: Cutter,
+    by_part: Vec<(ToolPart, Vec<Surface>)>,
+    tol: f64,
+    resolution: f64,
+    limit: f64,
+    radial: f64,
+    axial: f64,
+    cap: usize,
+    /// Each span with how many steps it is checked in (its poses are one more).
+    spans: Vec<(Span, usize)>,
+    left_out: Vec<MoveLeftOut>,
+}
+
+/// What a run of poses found.
+#[derive(Default)]
+struct Found {
+    events: Events,
+    clearance: BTreeMap<usize, f64>,
+    cells: u64,
+    /// Moves where the part or a fixture could not answer at some pose (the first reason).
+    unanswered: BTreeMap<usize, String>,
+    cancelled: bool,
+}
+
+impl PartPlan {
+    fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
+        let cutter = Cutter::from_tool(tool)?;
+        let tol = crate::positive("tolerance", options.tolerance)?;
+        let resolution = crate::positive("resolution", options.resolution)?;
+        let step = crate::positive("pose_step", options.pose_step)?;
+        let limit = crate::positive("clearance_limit", options.clearance_limit)?;
+        let radial = crate::finite("radial_stock_to_leave", options.radial_stock_to_leave)?;
+        let axial = crate::finite("axial_stock_to_leave", options.axial_stock_to_leave)?;
+        if radial < -cutter.max_radius(|k| k == ToolPart::Flutes) {
+            return Err(SimError::Option { name: "radial_stock_to_leave", why: "a negative stock to leave larger than the tool's radius".into() });
+        }
+        let (spans, mut left_out) = spans_through(toolpath, options.start, options.chord_tol)?;
+        let reach = cutter.length();
+        let spans = sampled(spans, step, reach, &mut left_out);
+        let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
+        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, spans, left_out })
+    }
+
+    /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
+    /// than the tolerance into `obstacle` from its distances at points on the tool's axis alone.
+    ///
+    /// The solid is no nearer to an axis point `q` than its distance `d` (it may be less, never
+    /// more), so no point of it lies in the ball of that radius. If those balls cover the grown
+    /// flutes shrunk by `e` = tolerance / √2 (every height `h` out to its radius less `e`), a
+    /// point `p` of the flutes' surface cannot lie deeper than the tolerance in the solid: the
+    /// ball of that depth round `p` lies in the solid, and the flutes being convex (they never
+    /// narrow going up), it holds a point at least `e` inside them (at a sharp corner, depth / √2
+    /// from both faces), which is in a ball and so not in the solid. Heights are split in two
+    /// until each is covered by the ball at its middle; one that will not be (the solid within
+    /// the flutes' reach on the axis, a floor under the tool) gives up, and the surface is
+    /// searched as before. Along a wall at the stock to leave this clears a pose in a few dozen
+    /// distances instead of thousands of surface cells. Each distance asked is counted in `cells`.
+    fn cleared_whole(&self, obstacle: &dyn Obstacle, frame: &Frame, radial: f64, axial: f64, cells: &mut u64) -> bool {
+        // Only for flutes that never narrow going up (not a lollipop's ball or a dovetail).
+        if !self.cutter.flutes_widen() {
+            return false;
+        }
+        let g = radial.abs().max(axial.abs());
+        let length = self.cutter.flute_length();
+        let top = length + g;
+        // The grown flutes' radius at heights up to `hi`, less `inward`: a grown point at height
+        // `h` came from a point of the flutes within `g` of it, at most `radial` further out.
+        // (The flutes widen going up, so the most is at the top of the reach.)
+        let reach = |inward: f64| move |hi: f64| self.cutter.flute_radius_at((hi + g).clamp(0.0, length)) + radial.max(0.0) - inward;
+        // A ball end grown alike all round stays a ball about the same centre: one distance there
+        // clears all of it shrunk by `inward` (a point deeper than the tolerance has that
+        // point inward of it in reach), and the flutes above the centre are cleared as below
+        // from there up. A ball on a slope touches the part below its centre, which no ball up
+        // the axis can clear (each one's reach is the widest of the flutes up to its top).
+        if let Some(hc) = self.ball_end()
+            && (radial - axial).abs() <= 1e-12
+        {
+            let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
+            let rim = hc + radial;
+            *cells += 1;
+            let clear = rim > inward && matches!(obstacle.signed_distance(frame.tip + frame.axis * hc), Ok(d) if d > rim - inward);
+            if clear && hc < top {
+                let above = reach(inward);
+                match self.cylinders_miss(obstacle, frame, hc, top, &above, cells) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => {
+                        if self.balls_cover(obstacle, frame, hc, top, &above, cells) {
+                            return true;
                         }
-                    } else {
-                        limit
-                    };
-                    if *part_kind == ToolPart::Flutes
-                        && let Some(c) = clearance.get_mut(pose.move_index)
-                    {
-                        *c = Some(c.map_or(d, |v: f64| v.min(d)));
-                    }
-                    if d < -tol {
-                        let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
-                        events.add(&pose, kind, -d);
-                    }
-                }
-                if let Some(obstacle) = fixtures
-                    && overlaps(bounds, obstacle.bounds(), tol)
-                {
-                    let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut cells) {
-                        Ok(d) => d,
-                        Err(e) => {
-                            unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
-                            continue;
-                        }
-                    };
-                    if d < -tol {
-                        events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
                     }
                 }
             }
         }
+        // A solid that can say a cylinder misses it clears the flutes in a few bands, each as
+        // wide as their reach at its top: a tool standing on a floor beside a wall, which no ball
+        // about its axis can clear (the floor is under its tip, the wall at its side). The
+        // argument above holds for any shrink of `up` from the tip and `inward` from the side
+        // with up² + inward² ≤ tolerance²: first the one that leaves most room at the side (a
+        // finishing pass whose arcs are walked as chords cuts their sag into a wall at no stock
+        // to leave), then the even one (a tip a little below a floor).
+        for (up, inward) in WHOLE_POSE_SHRINKS {
+            let h0 = up * self.tol - axial.abs();
+            if !(top > h0) {
+                continue;
+            }
+            match self.cylinders_miss(obstacle, frame, h0, top, &reach(inward * self.tol), cells) {
+                Some(true) => return true,
+                Some(false) => {}
+                // The solid cannot say: ask points up the axis.
+                None => break,
+            }
+        }
+        // From `e` above the lowest the grown tip can be to the top of the grown flutes (the
+        // shank goes on above, so a point of the side there is `e` inside at its own height).
+        let e = self.tol / std::f64::consts::SQRT_2;
+        let h0 = e - axial.abs();
+        top > h0 && self.balls_cover(obstacle, frame, h0, top, &reach(e), cells)
     }
-    let truncated = events.full();
-    let left_out = merged(left_out, unanswered);
-    Ok(PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled: false, left_out })
+
+    /// The height of a ball end's centre above the tip: the flutes start with a half sphere
+    /// whose radius is that height.
+    fn ball_end(&self) -> Option<f64> {
+        let (_, first) = self.cutter.pieces().iter().find(|(k, _)| *k == ToolPart::Flutes)?;
+        match *first {
+            Piece::Sphere { hc, radius, h0, h1 } if h0.abs() <= 1e-9 && (h1 - hc).abs() <= 1e-9 && (radius - hc).abs() <= 1e-9 && hc > 0.0 => {
+                Some(hc)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether balls about points of the axis at `frame`, each as big as the distance there,
+    /// cover heights `h0..h1` out to `reach` at the top of each ball. Each point asked is counted
+    /// in `cells`.
+    fn balls_cover(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> bool {
+        // Up the axis: each point's ball covers the heights within `c` of it; the next point is
+        // placed as far up as the last one covered, closer when it leaves a gap.
+        let (mut low, mut step) = (h0, (h1 - h0) / 2.0);
+        let mut asked = 0usize;
+        while low < h1 {
+            if step < WHOLE_POSE_STEP || asked >= WHOLE_POSE_POINTS {
+                return false;
+            }
+            let m = low + step;
+            asked += 1;
+            // Each point asked counted as a cell searched.
+            *cells += 1;
+            let Ok(d) = obstacle.signed_distance(frame.tip + frame.axis * m) else { return false };
+            if !(d.is_finite() && d > 0.0) {
+                return false;
+            }
+            // A ball reaches no higher than `d` above its centre.
+            let r = reach(m + d).max(0.0);
+            let c = if d > r { (d * d - r * r).sqrt() } else { 0.0 };
+            if m - c > low {
+                step = c.min(step / 2.0);
+                continue;
+            }
+            low = m + c;
+            step = c;
+        }
+        true
+    }
+
+    /// Whether `obstacle` misses the cylinders about the axis at `frame` that cover heights
+    /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, up to
+    /// [`WHOLE_POSE_BANDS`] times. `None` when the solid cannot say. Each band asked is counted
+    /// in `cells`.
+    fn cylinders_miss(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> Option<bool> {
+        let mut bands = vec![(h0, h1, 0u32)];
+        while let Some((a, b, depth)) = bands.pop() {
+            *cells += 1;
+            match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, reach(b).max(0.0))? {
+                Ok(true) => {}
+                Ok(false) if depth < WHOLE_POSE_BANDS => {
+                    let m = (a + b) / 2.0;
+                    bands.push((a, m, depth + 1));
+                    bands.push((m, b, depth + 1));
+                }
+                _ => return Some(false),
+            }
+        }
+        Some(true)
+    }
+
+    /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
+    fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        let (mut from, mut held) = (0, 0usize);
+        for (k, (_, n)) in self.spans.iter().enumerate() {
+            held = held.saturating_add(n.saturating_add(1));
+            if held >= poses {
+                out.push(from..k + 1);
+                from = k + 1;
+                held = 0;
+            }
+        }
+        if from < self.spans.len() {
+            out.push(from..self.spans.len());
+        }
+        out
+    }
+
+    /// Checks every pose of `spans`, asking `cancel` before the first and every
+    /// [`CANCEL_EVERY_POSES`] after it.
+    fn check(&self, spans: &[(Span, usize)], part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
+        let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
+        let grown = radial.abs().max(axial.abs());
+        let mut found = Found { events: Events { cap: self.cap, ..Events::default() }, ..Found::default() };
+        let mut posed = 0usize;
+        for (span, n) in spans {
+            let n = *n;
+            for i in 0..=n {
+                if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
+                    found.cancelled = true;
+                    return found;
+                }
+                posed += 1;
+                let pose = span.at(i as f64 / n as f64);
+                let frame = Frame::new(pose.tip, pose.axis);
+                for (part_kind, surf) in &self.by_part {
+                    let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
+                    if let Some(obstacle) = part {
+                        let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                        let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // The whole tool's box (grown by the stock to leave) held at least
+                        // `limit` off the solid: the search could only answer `limit`.
+                        let g = Vec3::new(grown, grown, grown);
+                        let clear = || matches!(obstacle.box_bounds(bounds.0 - g, bounds.1 + g), Some(Ok((low, _))) if low >= limit);
+                        let near = overlaps(bounds, obstacle.bounds(), limit + grown) && !clear();
+                        // Gouges only (Simulate's check): a pose whose flutes are cleared whole
+                        // from a few points on the axis (along a wall at the stock to leave) needs
+                        // no search of the tool's surface.
+                        let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
+                        let d = if whole {
+                            -tol
+                        } else if near {
+                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
+                                Ok(Some(d)) => d,
+                                Ok(None) => {
+                                    found.cancelled = true;
+                                    return found;
+                                }
+                                Err(e) => {
+                                    found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            limit
+                        };
+                        if *part_kind == ToolPart::Flutes {
+                            let c = found.clearance.entry(pose.move_index).or_insert(d);
+                            *c = c.min(d);
+                        }
+                        if d < -tol {
+                            let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
+                            found.events.add(&pose, kind, -d);
+                        }
+                    }
+                    if let Some(obstacle) = fixtures
+                        && overlaps(bounds, obstacle.bounds(), tol)
+                    {
+                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells, cancel) {
+                            Ok(Some(d)) => d,
+                            Ok(None) => {
+                                found.cancelled = true;
+                                return found;
+                            }
+                            Err(e) => {
+                                found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
+                                continue;
+                            }
+                        };
+                        if d < -tol {
+                            found.events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// What the runs found, given in path order, put together as one run over all the poses
+    /// would have found it. A cancelled run ends the report there: what runs after it found is
+    /// left out, as one run would never have got to it.
+    fn report(&self, toolpath: &Toolpath, runs: Vec<Found>) -> PartReport {
+        let mut events = Events { cap: self.cap, ..Events::default() };
+        let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
+        let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
+        let mut cells = 0u64;
+        let mut cancelled = false;
+        for run in runs {
+            cells = cells.saturating_add(run.cells);
+            events.take(run.events);
+            for (m, d) in run.clearance {
+                if let Some(c) = clearance.get_mut(m) {
+                    *c = Some(c.map_or(d, |v: f64| v.min(d)));
+                }
+            }
+            for (m, why) in run.unanswered {
+                unanswered.entry(m).or_insert(why);
+            }
+            if run.cancelled {
+                cancelled = true;
+                break;
+            }
+        }
+        let truncated = events.full();
+        let left_out = merged(self.left_out.clone(), unanswered);
+        PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
+    }
 }
 
 /// The moves left out and the moves some pose of which could not be measured, one entry per move

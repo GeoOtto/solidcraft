@@ -133,7 +133,7 @@ fn command_open(app: &SolveApp, id: &str) -> bool {
 /// turned on the view analysis on now (one at a time, `Session::active_analysis`), its tool
 /// running or not.
 pub(crate) fn shows_pressed(app: &SolveApp, id: &str) -> bool {
-    command_open(app, id) || app.session.active_analysis() == Some(id)
+    command_open(app, id) || app.session.active_analysis() == Some(id) || crate::manufacture_inspect::pressed(app, id)
 }
 
 /// [`shows_pressed`] for a ribbon button: a command with a persistent effect is pressed only while
@@ -310,8 +310,8 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
             let bar = app_bar::AppBar {
                 items: Some(&preview_layout),
                 quick_ids: &quick_ids,
-                mark: &|painter, at| solidcraft_look::glyphs::brand_mark(painter, at),
-                name: "SolidCraft",
+                mark: &|painter, at| crate::fork_options::brand_mark(painter, at),
+                name: crate::fork_options::APP_NAME,
                 leading: crate::parts_library::available(app).then_some(vec2(app_bar::ITEM_HEIGHT, app_bar::ITEM_HEIGHT)),
                 home: app_bar::BarButton { id: "home", icon: "home", tip: tr!(app, "ui.start_page"), enabled: idle, narrow: false, wide_only: false },
                 file: tr!(app, "ui.file"),
