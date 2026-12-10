@@ -3060,3 +3060,115 @@ fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
     let t = conservative_skin(c, false);
     assert!(near(t.across, c / 2f64.sqrt() + 1.5 * 2f64.sqrt() * c, 1e-12) && near(t.along, c / 2f64.sqrt() + c, 1e-12), "{t:?}");
 }
+
+/// A three-setup job: OP10 cuts two slots, a setup with no solid given for its body stock cannot
+/// run, then OP20 (flipped, sawn at x 70) cuts two slots of its own.
+fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
+    let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into() });
+    let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
+    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
+    let paths = vec![slot("a", 12.0, 15.0), slot("b", 26.0, 12.0), slot("c", 8.0, 16.0), slot("d", 30.0, 17.0)];
+    (vec![top, lost, flip], paths)
+}
+
+fn runs_of<'a>(setups: &'a [Setup], paths: &'a [Toolpath], tool: &'a Tool, ops: [usize; 3]) -> Vec<SetupRun<'a>> {
+    let mut k = 0;
+    setups
+        .iter()
+        .zip(ops)
+        .map(|(s, n)| {
+            let operations = paths[k..k + n].iter().map(|p| OperationRun { toolpath: p, tool }).collect();
+            k += n;
+            SetupRun { setup: s, operations }
+        })
+        .collect()
+}
+
+#[test]
+fn a_run_of_the_ends_only_keeps_the_same_ends_and_reports_as_the_whole_run() {
+    let (setups, paths) = three_setups();
+    let tool = flat(10.0);
+    for model in [StockModel::Centre, StockModel::Conservative] {
+        let opts = ProcessOptions { cell: Some(0.5), model, ..ProcessOptions::default() };
+        let runs = runs_of(&setups, &paths, &tool, [2, 0, 2]);
+        let whole = process::run(&runs, &[], &opts, &|| false).unwrap();
+        let ends = run_ends(&runs, &[], &opts, &|| false).unwrap();
+        assert!(ends.complete && whole.complete);
+        assert_eq!(ends.not_run, whole.not_run);
+        assert_eq!(ends.not_run.len(), 1, "{:?}", ends.not_run);
+        assert_eq!(ends.setups.len(), whole.setups.len());
+        for (e, w) in ends.setups.iter().zip(&whole.setups) {
+            assert_eq!(e.setup, w.setup);
+            assert!(&e.end == w.end(), "{model:?} {}: another end stock", e.setup);
+            let reports: Vec<_> = w.operations.iter().map(|o| (o.operation.clone(), o.report.clone())).collect();
+            let got: Vec<_> = e.operations.iter().map(|o| (o.operation.clone(), o.report.clone())).collect();
+            assert_eq!(got, reports, "{model:?} {}", e.setup);
+        }
+        assert!(ends.operation("op2", "d").unwrap().report.is_ok());
+        assert!(ends.after_setup("op2").unwrap() == whole.after_setup("op2").unwrap());
+    }
+}
+
+#[test]
+fn a_run_going_on_from_any_start_of_the_job_ends_as_the_whole_run() {
+    use solidcraft_cam_par::with_threads;
+    let (setups, paths) = three_setups();
+    let tool = flat(10.0);
+    let opts = ProcessOptions { cell: Some(0.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = runs_of(&setups, &paths, &tool, [2, 0, 2]);
+    let whole = run_ends(&runs, &[], &opts, &|| false).unwrap();
+    // A start made by stopping the run after its n-th look at the stop: every place it can stop
+    // (before a setup, between two operations, before the first), then going on from there.
+    let mut stops = 0;
+    for n in 0.. {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let prior = run_ends(&runs, &[], &opts, &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= n).unwrap();
+        if prior.complete {
+            break;
+        }
+        stops += 1;
+        for cores in [1, 4] {
+            let rest = with_threads(cores, || run_from(&prior, &runs, &[], &opts, &|| false)).unwrap();
+            assert!(rest == whole, "stopped at {n}, {cores} cores: another answer");
+        }
+    }
+    assert!(stops >= 6, "{stops}");
+    // A start made from fewer operations: OP10 whole, then OP20's first slot only.
+    let short = runs_of(&setups, &paths, &tool, [2, 0, 1]);
+    let prior = run_ends(&short, &[], &opts, &|| false).unwrap();
+    assert!(run_from(&prior, &runs, &[], &opts, &|| false).unwrap() == whole);
+    // The whole job again: nothing to do, the same answer.
+    assert!(run_from(&whole, &runs, &[], &opts, &|| false).unwrap() == whole);
+    // Going on from it can be stopped too, and goes on again from there.
+    let stopped = run_from(&prior, &runs, &[], &opts, &|| true).unwrap();
+    assert!(!stopped.complete);
+    assert!(run_from(&stopped, &runs, &[], &opts, &|| false).unwrap() == whole);
+}
+
+#[test]
+fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
+    let (setups, paths) = three_setups();
+    let tool = flat(10.0);
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let runs = runs_of(&setups, &paths, &tool, [2, 0, 2]);
+    let refused = |prior: &ProcessEnds| matches!(run_from(prior, &runs, &[], &opts, &|| false), Err(SimError::Option { name: "prior", .. }));
+    // Its operations in another order, an operation this job does not have, more operations.
+    let swapped_paths = [paths[1].clone(), paths[0].clone(), paths[2].clone(), paths[3].clone()];
+    let swapped = runs_of(&setups, &swapped_paths, &tool, [2, 0, 2]);
+    assert!(refused(&run_ends(&swapped, &[], &opts, &|| false).unwrap()));
+    let other = [slot("z", 12.0, 15.0)];
+    let one = [SetupRun { setup: &setups[0], operations: vec![OperationRun { toolpath: &other[0], tool: &tool }] }];
+    assert!(refused(&run_ends(&one, &[], &opts, &|| false).unwrap()));
+    let more = runs_of(&setups, &paths, &tool, [3, 0, 1]);
+    assert!(refused(&run_ends(&more, &[], &opts, &|| false).unwrap()));
+    // A setup this job does not have, or setups in another order.
+    let alone = setup("op9", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [10.0; 3], tenon: None });
+    assert!(refused(&run_ends(&[SetupRun { setup: &alone, operations: vec![] }], &[], &opts, &|| false).unwrap()));
+    let back = [SetupRun { setup: &setups[1], operations: vec![] }, SetupRun { setup: &setups[0], operations: vec![] }];
+    assert!(refused(&run_ends(&back, &[], &opts, &|| false).unwrap()));
+    // A setup cut short with a later one after it.
+    let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
+    cut_short.setups[0].operations.pop();
+    assert!(refused(&cut_short));
+}
