@@ -1,4 +1,5 @@
-//! The shop's six Haas vertical mills as [`Machine`] data: three linear axes, no rotary, posted
+//! The shop's six Haas vertical mills as [`Machine`] data: three linear axes (Z on the head, X and
+//! Y on the table), no rotary, posted
 //! by `haas-ngc` (one Haas NGC post serves every Haas in the shop, the 2013 VM-3's Classic
 //! control included; George, 2026-12-05). Figures from Haas's published specifications, never
 //! from another CAM product's machine files. Sources, per machine:
@@ -43,22 +44,49 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
         id: id.into(),
         name: name.into(),
         post: "haas-ngc".into(),
-        head_axes: vec![linear('Z', [0.0, 0.0, 1.0], z), linear('Y', [0.0, 1.0, 0.0], y), linear('X', [1.0, 0.0, 0.0], x)],
-        table_axes: Vec::new(),
+        // The head carries only Z; the table carries X and Y (the saddle Y on the base, the table
+        // X on the saddle), listed from the frame out. A joint is still the machine coordinate of
+        // the tool over the table, so the table runs the other way (see cam-sim's MachineChain).
+        head_axes: vec![linear('Z', [0.0, 0.0, 1.0], z)],
+        table_axes: vec![linear('Y', [0.0, 1.0, 0.0], y), linear('X', [1.0, 0.0, 0.0], x)],
         max_spindle_rpm: rpm,
         max_feed: max_feed_ipm * INCH,
         rapid_feed: rapid_ipm * INCH,
         tool_change_position: None,
         tcpc: false,
         dynamic_work_offset: false,
-        models: Vec::new(),
+        // Nominal head bodies for the machine check (see `bodies`). No table body: Haas's
+        // spindle-nose-to-table figures are not on file yet, and the vise or fixture on it is
+        // checked as the job's own body.
+        models: crate::bodies::haas_head(),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         // Nothing to measure: no rotary pivot.
         pivot_measured: false,
-        post_defaults: PostOptions::default(),
+        post_defaults: haas_shop_post_defaults(),
+        home_centre: None,
         proshop_resources: vec![resource.into()],
         tool_library: None,
+    }
+}
+
+/// The post options every Haas in the shop starts from (a programmer can change them per
+/// program). Taken from the shop's own posted Haas programs: the Fusion survey's 99 Haas NGC
+/// programs, where block numbers from N10 by 5, an optional stop before each tool change and the
+/// next tool called up early are set in every one, and the 2-10865 trial programs (VF-2SS),
+/// which end by bringing the table forward (`G53 Y0.`) and write control smoothing: G187 P2
+/// roughing, P3 finishing (a bare G187 before drilling). George keeps smoothing on (2026-12-06);
+/// a programmer can turn it off per program.
+#[must_use]
+pub fn haas_shop_post_defaults() -> PostOptions {
+    PostOptions {
+        sequence_numbers: Some(5),
+        sequence_start: Some(10),
+        optional_stop: true,
+        prestage_next_tool: true,
+        park_at_end: solidcraft_cam_model::ParkAtEnd::TableForward,
+        smoothing: Some(solidcraft_cam_model::ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        ..PostOptions::default()
     }
 }
 

@@ -30,6 +30,7 @@ mod build;
 pub mod chamfer;
 mod clip;
 pub mod contour;
+mod dilate;
 pub mod dovetail;
 pub mod drill;
 pub mod engagement;
@@ -202,8 +203,126 @@ pub fn generate_until<K: Regions>(
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
 /// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
 /// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
-/// A rest operation with no `remaining` is refused, never cut as a whole pocket.
+/// A rest operation with no `remaining` is not cut as a whole pocket.
+///
+/// Never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
+/// takes all responsibility for what gets sent out ... Same goes for generating toolpaths"):
+/// whatever stops a strategy (a value it can't use, a tool that doesn't suit it, a strategy not
+/// built yet, nothing to cut) gives an empty toolpath with a red [`FindingKind::NotMade`] saying
+/// why, at the first point of the geometry ([`not_made`]). Only a stop asked for
+/// ([`ToolpathError::Cancelled`]) is an error.
+#[expect(clippy::too_many_arguments, reason = "the operation's setup, tool, geometry, stock left and fixtures, the kernel and a stop")]
 pub fn generate_with<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    remaining: Option<&dyn remaining::Remaining>,
+    fixtures: Option<&dyn fixtures::Fixtures>,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        Err(e) => Ok(not_made(op, tool, geometry, &e)),
+        Ok(t) => Ok(t),
+    }
+}
+
+/// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]
+/// saying why in shop words ("No toolpath made: ..."), its lengths kept out of the words so each
+/// reader writes them in the design's units; Post holds it. A hole too narrow, a piece with no
+/// room to enter or floor not reached also keep their own kind at their own place.
+pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
+    let z = geometry.top.unwrap_or(0.0);
+    let note = |text: String, lengths: &[f64]| (text, lengths.to_vec(), None);
+    let (why, lengths, own): (String, Vec<f64>, Option<Finding>) = match e {
+        ToolpathError::TooNarrow { x, y, needs } => (
+            "Nothing cut: the picked area is too narrow for the tool (it needs {})".into(),
+            vec![*needs],
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::TooNarrow { needs: *needs } }),
+        ),
+        ToolpathError::NoEntry { x, y, helix_diameter } => (
+            "Nothing cut: there is no room to enter (the smallest helix tried cuts a {} hole)".into(),
+            vec![*helix_diameter],
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::NoEntry { helix_diameter: *helix_diameter } }),
+        ),
+        ToolpathError::Unreached { x, y } => (
+            "Nothing cut: the tool could not reach the picked floor".into(),
+            Vec::new(),
+            Some(Finding { at: [*x, *y, z], kind: FindingKind::Unreached }),
+        ),
+        ToolpathError::Parameter { name, .. } => note(format!("No toolpath made: the {name} can't be used"), &[]),
+        ToolpathError::NoPreset { tool, preset } => {
+            note(format!("No toolpath made: tool {tool} has no preset {}, so its feeds and speeds are unknown", preset + 1), &[])
+        }
+        ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
+        ToolpathError::FreeForm => {
+            note("No toolpath made: the picked geometry has a free-form curve; this operation follows lines and arcs".into(), &[])
+        }
+        ToolpathError::TaperedTool { number, .. } => {
+            note(format!("No toolpath made: tool {number} is tapered; this operation takes straight tools"), &[])
+        }
+        ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
+        ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
+        ToolpathError::NotAThreadMill { number, .. } => note(format!("No toolpath made: tool {number} is not a thread mill"), &[]),
+        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => {
+            note(format!("No toolpath made: tool {number}'s teeth are {{}} apart, and the thread's pitch is {{}}"), &[*tooth_pitch, *pitch])
+        }
+        ToolpathError::ProfileAngle { number, degrees, .. } => {
+            note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
+        }
+        ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
+        ToolpathError::Kernel(why) => note(format!("No toolpath made: a step of the geometry could not be worked out ({why})"), &[]),
+        ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
+        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
+        ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
+        ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
+    };
+    let mut t = nothing_made(op, tool, geometry, why, lengths);
+    if let Some(own) = own {
+        if let Some(f) = t.findings.first_mut() {
+            f.at = own.at;
+        }
+        t.findings.push(own);
+    }
+    t
+}
+
+/// The empty toolpath of `op` (no moves, spindle 0, coolant off, the op's work plane) with one
+/// red [`FindingKind::NotMade`] saying `why`: one plain sentence, each length a `{}` read from
+/// `lengths` (mm). It sits at the first point of `geometry` (a region's start, else a hole, else a
+/// path's start) at its top, else at the frame's origin. For a caller that can't even read the
+/// operation's geometry, and for [`not_made`].
+pub fn nothing_made(op: &Operation, tool: &Tool, geometry: &Geometry, why: String, lengths: Vec<f64>) -> Toolpath {
+    use solidcraft_math::prelude::*;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let z = geometry.top.unwrap_or(0.0);
+    let at = geometry
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| geometry.holes.first().map(|h| h.at))
+        .or_else(|| geometry.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
+    Toolpath {
+        operation: op.id.clone(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane,
+        moves: Vec::new(),
+        findings: vec![Finding { at, kind: FindingKind::NotMade { why, lengths } }],
+    }
+}
+
+/// [`generate_with`] before its refusals become findings.
+#[expect(clippy::too_many_arguments, reason = "the same inputs as generate_with, which it serves")]
+fn made<K: Regions>(
     kernel: &K,
     setup: &Setup,
     op: &Operation,
@@ -278,14 +397,14 @@ pub fn generate_with<K: Regions>(
                 Vec::new(),
                 vec![Finding {
                     at: [0.0; 3],
-                    kind: FindingKind::NotGenerated { why: "dovetail flanks on a tilted work plane are not made yet".into() },
+                    kind: FindingKind::NotMade { why: "dovetail flanks on a tilted work plane are not made yet".into(), lengths: Vec::new() },
                 }],
             ),
             (false, CutDirection::Both) => (
                 Vec::new(),
                 vec![Finding {
                     at: *at,
-                    kind: FindingKind::NotGenerated { why: "a dovetail flank is cut one way: choose climb or conventional".into() },
+                    kind: FindingKind::NotMade { why: "a dovetail flank is cut one way: choose climb or conventional".into(), lengths: Vec::new() },
                 }],
             ),
             (false, d) => {
@@ -412,7 +531,27 @@ pub fn generate_with<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        Strategy::Drill { cycle, .. } => {
+        Strategy::Drill { cycle, chamfer, .. } => {
+            // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
+            let chamfered;
+            let geometry_holes: &[drill::Hole] = match chamfer {
+                Some(c) => {
+                    if matches!(cycle, solidcraft_cam_model::DrillCycle::Tap { .. }) {
+                        return Err(ToolpathError::Unsupported("a hole chamfer in a tapping cycle"));
+                    }
+                    let (holes, found) = drill::chamfer_holes(&geometry.holes, tool, *c)?;
+                    findings.extend(found);
+                    chamfered = holes;
+                    if chamfered.is_empty() && !geometry.holes.is_empty() {
+                        // Every hole named: an empty operation with its findings.
+                        &[]
+                    } else {
+                        &chamfered
+                    }
+                }
+                None => &geometry.holes,
+            };
+            let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
@@ -421,10 +560,11 @@ pub fn generate_with<K: Regions>(
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, &geometry.holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && !geometry.holes.is_empty() { Vec::new() } else { drill(&kept, clearance)? }
+                    let kept = holes_clear_of(kernel, geometry_holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    if kept.is_empty() && (all_left_out || !geometry_holes.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
-                None => drill(&geometry.holes, clearance)?,
+                None if all_left_out => Vec::new(),
+                None => drill(geometry_holes, clearance)?,
             }
         }
         Strategy::Slot { passes, .. } => match fixtures {
@@ -479,31 +619,98 @@ pub fn generate_with<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
-            let (moves, found) = match (*rest, remaining) {
-                (rest, rem) if fixtures.is_some() => {
-                    let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
-                    let how = Around::Adaptive { ae: *optimal_load, style };
-                    clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+            // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
+            // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
+            // the stock round it, past its edge by the run-out, entered straight down in the air
+            // beside the stock. The stock is read as a box (round stock by its box, a superset).
+            let outside = match from_outside {
+                true => face::stock_outline(&setup.stock, work_plane.as_ref()).ok(),
+                false => None,
+            };
+            let (moves, found) = match outside {
+                Some(outline) => {
+                    let stock = vec![rect_region(outline)];
+                    let beside = rest::Beside {
+                        outline: &stock,
+                        top: face::stock_top(&setup.stock, work_plane.as_ref())?,
+                        column: fixtures::Column::of(tool),
+                    };
+                    // Grown so the tool centres reach the run-out past the widest reach the tool
+                    // comes down beside the stock with (at the deepest level): that ring is the
+                    // air the levels are entered from.
+                    let reach = beside.reach(passes.bottom).max(cutter.radius);
+                    let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
+                    // The part whole: a pocket inside it is not this operation's.
+                    let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
+                    let floor = match part.is_empty() {
+                        true => grown,
+                        false => kernel
+                            .region_boolean(&grown, &part, solidcraft_kernel_api::BoolOp::Cut, offset::BOOLEAN_TOLERANCE)
+                            .map_err(ToolpathError::kernel)?,
+                    };
+                    let rem = if *rest { remaining } else { None };
+                    let (moves, mut found) = match fixtures {
+                        Some(fx) => {
+                            let lifted = fixtures::KeepOut::lift(fx, passes);
+                            let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+                            rest::adaptive_levels(
+                                kernel,
+                                &floor,
+                                cutter,
+                                &lifted,
+                                *optimal_load,
+                                &feeds,
+                                style,
+                                rem,
+                                Some(&mut keep),
+                                Some(&beside),
+                                stop,
+                            )?
+                        }
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
+                    };
+                    // No vise or fixture to check the open sides against: entered from outside
+                    // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
+                    // warning"), as 3D adaptive says it.
+                    if fixtures.is_none()
+                        && let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))
+                    {
+                        found.push(Finding {
+                            at: m.to,
+                            kind: FindingKind::FixtureUnchecked {
+                                fixture: fixtures::NO_WORKHOLDING.to_string(),
+                                reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
+                            },
+                        });
+                    }
+                    (moves, found)
                 }
-                (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
-                _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                None => {
+                    let (moves, mut found) = match (*rest, remaining) {
+                        (rest, rem) if fixtures.is_some() => {
+                            let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
+                            let how = Around::Adaptive { ae: *optimal_load, style };
+                            clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+                        }
+                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                    };
+                    // Stock given as a body (or carried from a setup) has no box to enter beside
+                    // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
+                    if *from_outside {
+                        let at = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
+                        found.push(Finding {
+                            at,
+                            kind: FindingKind::note(
+                                "Entered by helix, not from outside the stock: entering from outside reads a box or round stock",
+                                &[],
+                            ),
+                        });
+                    }
+                    (moves, found)
+                }
             };
             findings = found;
-            // From outside needs the setup's fixture sections to prove the side clear (plan "2D
-            // adaptive from outside the stock"; Vera: never beside the stock unchecked). Until the
-            // engine passes them, it cuts as the helix entry does and says so (George's rule:
-            // a toolpath, never a refusal).
-            if *from_outside {
-                let at =
-                    moves.iter().find(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
-                findings.push(Finding {
-                    at,
-                    kind: FindingKind::note(
-                        "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first",
-                        &[],
-                    ),
-                });
-            }
             moves
         }
         Strategy::ThreadMill {
@@ -743,7 +950,9 @@ fn clear_around<K: Regions>(
         (Around::Pocket, None, None) => (pocket::pocket(kernel, floor, cutter, &lifted, feeds, stop)?, Vec::new()),
         (Around::Adaptive { ae, style }, None, None) => adaptive::adaptive_with(kernel, floor, cutter, &lifted, ae, feeds, style, stop)?,
         (Around::Pocket, rem, keep) => rest::pocket_levels(kernel, floor, cutter, &lifted, feeds, rem, keep, stop)?,
-        (Around::Adaptive { ae, style }, rem, keep) => rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, stop)?,
+        (Around::Adaptive { ae, style }, rem, keep) => {
+            rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, None, stop)?
+        }
     };
     findings.extend(found);
     Ok((moves, findings))
@@ -811,6 +1020,15 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
+}
+
+/// A rectangle (low and high corners) as a region.
+fn rect_region(([x0, y0], [x1, y1]): face::Rect) -> Region2 {
+    let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
+    Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    }
 }
 
 /// How far a face's swept rows are opened each way to make a region of a single row (mm): a

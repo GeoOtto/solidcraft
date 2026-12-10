@@ -214,10 +214,10 @@ fn shape(c: &Cutter, height: f64, far_gap: f64) -> Shape {
 
 /// The flanks' moves and findings, in the toolpath's frame. `stock` is the setup's stock in that
 /// frame: its ends along the tenon are where the runs start and stop. Never refuses: what stops
-/// the cut is a red [`FindingKind::NotGenerated`] with no moves.
+/// the cut is a red [`FindingKind::NotMade`] with no moves.
 pub fn flanks(spec: &Flanks, stock: &Stock, tool: &Tool, feeds: &Feeds) -> (Vec<Move>, Vec<Finding>) {
     let at = spec.at;
-    let not_made = |why: String| (Vec::new(), vec![Finding { at, kind: FindingKind::NotGenerated { why } }]);
+    let not_made = |why: String| (Vec::new(), vec![Finding { at, kind: FindingKind::NotMade { why, lengths: Vec::new() } }]);
     if spec.compensation != Compensation::Computer {
         return not_made("dovetail flanks are cut with computer compensation only: set the compensation to Computer".into());
     }
