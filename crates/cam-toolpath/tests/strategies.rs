@@ -301,6 +301,191 @@ fn a_ramped_contour_descends_steadily_then_cuts_the_whole_loop() {
     assert!((ramped - run.hypot(4.0)).abs() < 1e-6, "{ramped} vs {run}");
 }
 
+// ---- cutter compensation -------------------------------------------------------------------
+
+/// `strategy` as an operation compensated by `comp`.
+fn comp_op(strategy: Strategy, comp: Compensation) -> Operation {
+    let mut o = op(strategy);
+    o.compensation = comp;
+    o
+}
+
+/// A one-pass outside contour of `edges` with lead radius `lead`, between `top` 0 and `bottom`.
+fn one_pass_contour(bottom: f64, stepdown: f64, lead: f64, side: Side) -> Strategy {
+    let mut p = passes(0.0, bottom, stepdown, 2.0);
+    p.lead_radius = lead;
+    Strategy::Contour2d { edges: vec![], passes: p, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+}
+
+/// Every span's lead-in and lead-out (from, to) in XY, and the move after the lead-in.
+fn span_leads(moves: &[Move]) -> Vec<((Vec2, Vec2), (Vec2, Vec2), MoveKind, f64)> {
+    let xy = |m: &Move| v(m.to[0], m.to[1]);
+    let before = |i: usize| moves[..i].iter().rev().find(|m| !m.kind.is_marker()).map(xy).unwrap();
+    solidcraft_cam_model::compensation_spans(moves)
+        .unwrap()
+        .iter()
+        .map(|s| {
+            assert_eq!(s.side, solidcraft_cam_model::CompSide::Left);
+            let after = moves[s.lead_in + 1].kind.clone();
+            ((before(s.lead_in), xy(&moves[s.lead_in])), (before(s.lead_out), xy(&moves[s.lead_out])), after, moves[s.lead_in].to[2])
+        })
+        .collect()
+}
+
+#[test]
+fn wear_comp_enters_every_level_on_a_straight_then_an_arc_bigger_than_the_tool() {
+    // Outside a 40 square, 10 mm tool, lead radius 8 (> 5 + 0.1): every level gets one span,
+    // a straight of 2.54 mm then the 8 mm arc, and the same arc and straight off.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let tp = generate(&K, &setup(), &comp_op(one_pass_contour(-10.0, 5.0, 8.0, Side::Outside), comp), &tool(), &geo).unwrap();
+        assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+        assert!(tp.control_profile.is_none());
+        let spans = span_leads(&tp.moves);
+        assert_eq!(spans.iter().map(|s| s.3).collect::<Vec<_>>(), vec![-5.0, -10.0]);
+        for ((a, b), (c, d), after, _) in spans {
+            assert!((a.dist(b) - 2.54).abs() < 1e-9 && (c.dist(d) - 2.54).abs() < 1e-9, "{a:?} {b:?} {c:?} {d:?}");
+            let MoveKind::Arc { center, .. } = after else { panic!("{after:?}") };
+            assert!((b.dist(v(center[0], center[1])) - 8.0).abs() < 1e-9);
+        }
+        // Nothing changes Z while compensation is on.
+        for s in solidcraft_cam_model::compensation_spans(&tp.moves).unwrap() {
+            let z = tp.moves[s.lead_in].to[2];
+            assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| (m.to[2] - z).abs() < 1e-12 || m.kind.is_marker()));
+        }
+    }
+}
+
+#[test]
+fn a_lead_arc_no_bigger_than_the_tool_is_dropped_but_the_straight_is_not() {
+    // Lead radius 3 < 5.1: the straight meets the wall square, 2.54 long, in and out.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &comp_op(one_pass_contour(-5.0, 5.0, 3.0, Side::Outside), Compensation::Wear), &tool(), &geo).unwrap();
+    let spans = span_leads(&tp.moves);
+    assert_eq!(spans.len(), 1);
+    let ((a, b), (c, d), _, _) = spans[0];
+    assert!((a.dist(b) - 2.54).abs() < 1e-9 && (c.dist(d) - 2.54).abs() < 1e-9);
+    // Square to the wall: the lead runs straight at the part, the tool centre 5 off its edge.
+    let edge = |q: Vec2| {
+        let dx = (0.0 - q.x).max(q.x - 40.0).max(0.0);
+        let dy = (0.0 - q.y).max(q.y - 40.0).max(0.0);
+        dx.hypot(dy)
+    };
+    assert!((edge(b) - 5.0).abs() < 1e-9 && (edge(a) - 7.54).abs() < 1e-9, "{a:?} {b:?}");
+    assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { center, .. } if (b.dist(v(center[0], center[1])) - 3.0).abs() < 1e-6)));
+}
+
+#[test]
+fn control_comp_posts_the_parts_edge_beside_the_tool_centre() {
+    // Outside a 40 square: the profile of every compensated move lies on the square (its
+    // corners for the tool's arcs round them), the lead arc's profile 5 bigger.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &comp_op(one_pass_contour(-5.0, 5.0, 8.0, Side::Outside), Compensation::Control), &tool(), &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let profile = tp.control_profile.clone().expect("a profile");
+    solidcraft_cam_model::check_control_profile(&tp.moves, &profile).unwrap();
+    let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap();
+    assert_eq!(spans.len(), 1);
+    let s = spans[0];
+    // Control's straight is the tool radius longer.
+    let before = tp.moves[..s.lead_in].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+    assert!(((before[0] - tp.moves[s.lead_in].to[0]).hypot(before[1] - tp.moves[s.lead_in].to[1]) - 7.54).abs() < 1e-9);
+    let on_square = |q: [f64; 3]| {
+        let (x, y) = (q[0], q[1]);
+        let inside = (-1e-9..=40.0 + 1e-9).contains(&x) && (-1e-9..=40.0 + 1e-9).contains(&y);
+        inside && (x.abs() < 1e-9 || (x - 40.0).abs() < 1e-9 || y.abs() < 1e-9 || (y - 40.0).abs() < 1e-9)
+    };
+    // The moves round the loop: after the lead arc, up to the lead-out arc.
+    let inner = (s.lead_in + 2)..(s.lead_out - 2);
+    assert!(inner.len() >= 8);
+    for i in inner {
+        assert!(on_square(profile[i].to), "move {i}: {:?} for {:?}", profile[i].to, tp.moves[i].to);
+    }
+    // Outside the span the profile is the toolpath.
+    for (a, b) in tp.moves.iter().zip(&profile).take(s.lead_in) {
+        assert_eq!(a.to, b.to);
+    }
+    assert_eq!(tp.moves[s.lead_out].to, profile[s.lead_out].to);
+}
+
+#[test]
+fn control_comp_cuts_a_loop_it_cannot_offset_without_comp_and_says_so() {
+    // Negative stock: the tool's arcs round the corners are 4.5, tighter than the tool, so the
+    // part's edge can't be the tool centre less 5 there: no markers, no profile, one note.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut s = one_pass_contour(-5.0, 5.0, 8.0, Side::Outside);
+    if let Strategy::Contour2d { passes, .. } = &mut s {
+        passes.radial_stock_to_leave = -0.5;
+    }
+    let tp = generate(&K, &setup(), &comp_op(s, Compensation::Control), &tool(), &geo).unwrap();
+    assert!(tp.control_profile.is_none());
+    assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. })));
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    // Wear still compensates it: the control only adds its small wear.
+    let mut s = one_pass_contour(-5.0, 5.0, 8.0, Side::Outside);
+    if let Strategy::Contour2d { passes, .. } = &mut s {
+        passes.radial_stock_to_leave = -0.5;
+    }
+    let tp = generate(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo).unwrap();
+    assert_eq!(span_leads(&tp.moves).len(), 1);
+}
+
+#[test]
+fn a_loop_with_no_room_for_the_straight_is_cut_without_comp_and_named() {
+    // Inside a 14 mm circle, the 10 mm tool's centre runs a 2 mm circle: Control's 7.54 mm
+    // straight has no room anywhere, so the loop is cut as Computer, with one note.
+    let geo = Geometry { regions: vec![region(circle(v(20.0, 20.0), 7.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &comp_op(one_pass_contour(-5.0, 5.0, 0.0, Side::Inside), Compensation::Control), &tool(), &geo).unwrap();
+    assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. })));
+    assert!(tp.control_profile.is_none());
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert!((cut_length_at(&tp.moves, -5.0) - TAU * 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_pocket_compensates_its_wall_ring_only() {
+    // A 100 x 50 pocket with a round island: one span per wall loop per level (the wall and the
+    // island), the tool centre 5 off the walls; the rings inside are never compensated.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![circle(v(50.0, 25.0), 6.0)])], ..Default::default() };
+    let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false };
+    let tp = generate(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap();
+    assert_eq!(spans.len(), 4);
+    let wall = |q: [f64; 3]| {
+        let (x, y) = (q[0], q[1]);
+        let to_box = x.min(100.0 - x).min(y).min(50.0 - y);
+        let to_island = v(x, y).dist(v(50.0, 25.0)) - 6.0;
+        to_box.min(to_island)
+    };
+    for s in &spans {
+        // Round the loop (after the lead arc, before the lead-out arc): 5 off the nearest wall.
+        for m in &tp.moves[s.lead_in + 2..s.lead_out - 2] {
+            assert!((wall(m.to) - 5.0).abs() < 1e-6, "{:?}", m.to);
+        }
+        // The lead starts past the one-stepover strip the next ring in leaves at the wall, so
+        // the tool comes down on cut stock (Bench Ben on #406): 5 off the wall plus the
+        // stepover (4) at least.
+        let start = tp.moves[..s.lead_in].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+        assert!(wall(start) >= 9.0 - 1e-6, "{start:?} {}", wall(start));
+    }
+    // Computer places no markers.
+    let plain =
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false }), &tool(), &geo).unwrap();
+    assert!(!plain.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. })));
+}
+
+#[test]
+fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) };
+    let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Wear), &tool(), &geo).unwrap();
+    let plain = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    assert_eq!(tp.moves, plain.moves);
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert!(tp.control_profile.is_none());
+}
+
 // ---- pocket --------------------------------------------------------------------------------
 
 #[test]

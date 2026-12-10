@@ -44,6 +44,13 @@ impl Path {
         self.moves.push(Move { kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
     }
 
+    /// A cutter compensation marker at the current point (`None` turns it off); the next move
+    /// must be the straight lead-in or lead-out.
+    pub fn compensation(&mut self, side: Option<solidcraft_cam_model::CompSide>) {
+        let to = self.pos.unwrap_or([0.0; 3]);
+        self.moves.push(Move { kind: MoveKind::Compensation { side }, to, axis: AXIS, feed: 0.0 });
+    }
+
     pub fn rapid(&mut self, to: Vec3) {
         if self.pos.is_some_and(|p| same(p, to)) {
             return;
