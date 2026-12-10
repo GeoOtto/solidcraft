@@ -97,7 +97,7 @@ impl DexelStock {
     /// # Errors
     /// As [`DexelStock::from_stock`].
     pub fn cylinder(center: [f64; 3], radius: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
-        DexelStock::round(center, radius, 0.0, z_min, z_max, cell)
+        DexelStock::round(center, radius, 0.0, z_min, z_max, cell, 0.0)
     }
 
     /// A tube of material along Z; a column is material when its centre is inside the outer
@@ -110,10 +110,13 @@ impl DexelStock {
         if !(inner < outer_radius) {
             return Err(SimError::Stock(format!("a tube's inner radius {inner} must be below its outer radius {outer_radius}")));
         }
-        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell)
+        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell, 0.0)
     }
 
-    fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
+    /// A round stock (`inner` 0 for a cylinder). With `pad` 0 a column is material when its centre
+    /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
+    /// may be (its centre within `pad` of the ring), so the columns hold all the material.
+    pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
@@ -123,8 +126,8 @@ impl DexelStock {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
                 let r = (x - center[0]).hypot(y - center[1]);
-                if r <= radius
-                    && (inner <= 0.0 || r > inner)
+                if r <= radius + pad
+                    && (inner <= 0.0 || r > inner - pad)
                     && let Some(c) = s.columns.get_mut(j * s.nx + i)
                 {
                     c.push((z_min, z_max));
