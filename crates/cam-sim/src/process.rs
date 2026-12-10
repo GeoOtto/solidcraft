@@ -792,8 +792,12 @@ impl StockView<'_> {
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
         let cell = s.cell();
-        let (g, gz) = self.growth();
-        let g = g + r;
+        let (gs, gz) = self.growth();
+        let g = gs + r;
+        // A column's material fills its square grown by `gs`; the tool's disc reaches it when the
+        // square is within `r` of the point (a disc, not the bounding square: the square's corners
+        // reached 1.41 r and read a finished wall beside the tool).
+        let reach = r * r * (1.0 + 1e-9) + 1e-18;
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
@@ -806,6 +810,12 @@ impl StockView<'_> {
         let mut best: Option<f64> = None;
         for j in j0..j1 {
             for i in i0..i1 {
+                let (cx, cy) = s.center(i, j);
+                let dx = ((cx - p.x).abs() - gs).max(0.0);
+                let dy = ((cy - p.y).abs() - gs).max(0.0);
+                if dx * dx + dy * dy > reach {
+                    continue;
+                }
                 let col = s.column(i, j);
                 // Up the view is up the stock: the highest top; flipped: the lowest bottom.
                 let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };
