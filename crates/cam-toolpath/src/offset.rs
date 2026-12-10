@@ -64,7 +64,42 @@ pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], di
 /// `None` where neither is sure of its answer. One kernel boolean per side made a contour round a
 /// part outline of a few dozen sides take about a second; this takes milliseconds.
 fn grown_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
-    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d))
+    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d)).filter(|g| clear_of_itself(g))
+}
+
+/// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
+/// the booleans: inside the zone where the kernel itself decides whether they meet.
+const PINCH: f64 = 1e-5;
+
+/// Whether no side of `regions` comes within [`PINCH`] of another side that is not its
+/// neighbour. A shrink that pinches to nothing at a point (a keyhole's circle, grown, just
+/// touching a wall: Sam's slit contour, 2026-12-10) gives the same area as one loop touching
+/// itself or as two loops; the booleans split it in two, and so a touch, or a gap too thin for
+/// the kernel to tell from one, is theirs to decide.
+fn clear_of_itself(regions: &[Region2]) -> bool {
+    let segs: Vec<(usize, usize, usize, &Seg2)> = regions
+        .iter()
+        .flat_map(|r| r.loops())
+        .enumerate()
+        .flat_map(|(l, lp)| lp.segs.iter().enumerate().map(move |(i, s)| (l, i, lp.segs.len(), s)))
+        .collect();
+    let boxes: Vec<_> = segs.iter().map(|(_, _, _, s)| s.bounds()).collect();
+    for a in 0..segs.len() {
+        for b in a + 1..segs.len() {
+            let (ba, bb) = (&boxes[a], &boxes[b]);
+            if ba.min.x > bb.max.x + PINCH || bb.min.x > ba.max.x + PINCH || ba.min.y > bb.max.y + PINCH || bb.min.y > ba.max.y + PINCH {
+                continue;
+            }
+            let ((la, ia, n, sa), (lb, ib, _, sb)) = (segs[a], segs[b]);
+            if la == lb && (n <= 2 || (ia + 1) % n == ib || (ib + 1) % n == ia) {
+                continue;
+            }
+            if crate::grow::seg_gap(sa, sb) <= PINCH {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// `regions` shrunk by `d` (> 0) without booleans, or `None` where that can't be done surely.
@@ -120,7 +155,7 @@ fn shrunk_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
         }
         piece.holes.push(island.outer.reversed());
     }
-    Some(pieces)
+    clear_of_itself(&pieces).then_some(pieces)
 }
 
 /// The union of the radius-`r` bands round every boundary segment of `regions`.
@@ -274,6 +309,43 @@ mod tests {
         same_region(&k, &deep, &offset_by_booleans(&k, &b, -5.0, Stop::NEVER).expect("booleans"), "deep");
         let gone = offset_regions(&k, &b, -20.0).expect("gone");
         assert!(area(&gone).abs() < 1e-9, "{}", area(&gone));
+    }
+
+    #[test]
+    fn a_shrink_that_pinches_to_a_point_is_left_to_the_booleans() {
+        // Sam's slit contour (2026-12-10): a 50.8 x 25.4 plate with a keyhole cut in from the
+        // bottom (slit 21.59..29.21 up to 7.62, circle r 6.35 at (25.4, 12.7)). Shrunk by 3.175
+        // the circle's top meets the shrunk top edge exactly: the booleans give two regions, and
+        // the quick shrink, which would give one loop touching itself there, gives way.
+        let k = Solidcore;
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let (c, r) = (v(25.4, 12.7), 6.35);
+        let (y0, x0, x1) = (7.62, 21.59, 29.21);
+        let a0 = (v(x0, y0) - c).angle();
+        let a1 = (v(x1, y0) - c).angle();
+        let sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU) - std::f64::consts::TAU;
+        let outer = Loop2 {
+            segs: vec![
+                line(v(0.0, 0.0), v(x0, 0.0)),
+                line(v(x0, 0.0), v(x0, y0)),
+                Seg2::Arc { center: c, radius: r, start: a0, sweep },
+                line(v(x1, y0), v(x1, 0.0)),
+                line(v(x1, 0.0), v(50.8, 0.0)),
+                line(v(50.8, 0.0), v(50.8, 25.4)),
+                line(v(50.8, 25.4), v(0.0, 25.4)),
+                line(v(0.0, 25.4), v(0.0, 0.0)),
+            ],
+        };
+        let plate = [Region2 { outer, holes: Vec::new() }];
+        assert!(shrunk_quickly(&plate, 3.175).is_none());
+        let shrunk = offset_regions(&k, &plate, -3.175).expect("shrunk");
+        let slow = offset_by_booleans(&k, &plate, -3.175, Stop::NEVER).expect("booleans");
+        assert_eq!(shrunk.len(), slow.len());
+        same_region(&k, &shrunk, &slow, "pinched");
+        // A hair less and the neck is real: still the booleans' one region, made quickly.
+        let quick = shrunk_quickly(&plate, 3.1).expect("a neck shrinks quickly");
+        same_region(&k, &quick, &offset_by_booleans(&k, &plate, -3.1, Stop::NEVER).expect("booleans"), "neck");
     }
 
     #[test]
