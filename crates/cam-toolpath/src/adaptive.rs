@@ -50,6 +50,11 @@ use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_
 /// The entry helix's centre-path radius, as fractions of the tool radius, tried in turn.
 pub const HELIX_RADII: [f64; 2] = [0.5, 0.25];
 
+/// With no ramp angle the tool plunges at the entry and cuts its ring there at the floor: rings
+/// this much smaller (fractions of the tool radius) are tried after [`HELIX_RADII`], so a narrow
+/// piece a plunge can enter is cut rather than left out for want of a helix it never runs.
+pub const PLUNGE_RING_RADII: [f64; 2] = [0.125, 0.0625];
+
 /// Chains of new front shorter than this (mm) are rounding where two boundaries meet, not front.
 const MIN_CHAIN: f64 = 1e-3;
 
@@ -176,6 +181,23 @@ pub fn plan_with<K: Regions>(
     style: FrontStyle,
     stop: Stop,
 ) -> Result<Plan, ToolpathError> {
+    plan_entering(kernel, regions, cutter, radial_stock, ae, helix, style, false, stop)
+}
+
+/// [`plan_with`], told whether each piece is entered by a plunge (no ramp angle), which also
+/// tries the smaller rings of [`PLUNGE_RING_RADII`].
+#[allow(clippy::too_many_arguments)]
+fn plan_entering<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    radial_stock: f64,
+    ae: f64,
+    helix: Option<f64>,
+    style: FrontStyle,
+    plunge: bool,
+    stop: Stop,
+) -> Result<Plan, ToolpathError> {
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -200,7 +222,7 @@ pub fn plan_with<K: Regions>(
         });
     }
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter), style, stop, &|_| {}, spreader(), None)?;
+    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter, plunge), style, stop, &|_| {}, spreader(), None)?;
     plan.asked_helix = helix;
     Ok(plan)
 }
@@ -210,13 +232,20 @@ pub fn plan_with<K: Regions>(
 /// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
 /// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
 /// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
-fn helix_radii(helix: Option<f64>, cutter: Cutter) -> Vec<f64> {
+///
+/// Entered by a plunge (`plunge`, no ramp angle), the smaller rings of [`PLUNGE_RING_RADII`]
+/// follow, for a tool not known to be unable to cut at its centre.
+fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
-    match helix {
-        Some(h) if cutter.centre_cutting == Some(false) => vec![h],
+    let mut radii: Vec<f64> = match helix {
+        Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
         Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
         None => smaller.collect(),
+    };
+    if plunge && cutter.centre_cutting != Some(false) {
+        radii.extend(PLUNGE_RING_RADII.iter().map(|f| f * cutter.radius));
     }
+    radii
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
@@ -1225,7 +1254,8 @@ pub fn adaptive_with<K: Regions>(
         (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),
         _ => None,
     };
-    let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
+    let plunge = passes.ramp_angle.is_none();
+    let plan = plan_entering(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, plunge, stop)?;
     let levels = depth_levels(passes)?;
     cut_plan_spread(kernel, &plan, regions, cutter, passes, &levels, ae, feeds, stop, spreader())
 }
@@ -1506,7 +1536,7 @@ pub fn clear_level_air<K: Regions>(
         _ => None,
     };
     let (plan, floor) = match area {
-        Area::Floor(f) => (plan_with(kernel, f, cutter, entry.radial_stock, ae, helix, style, stop)?, f.to_vec()),
+        Area::Floor(f) => (plan_entering(kernel, f, cutter, entry.radial_stock, ae, helix, style, entry.ramp_angle.is_none(), stop)?, f.to_vec()),
         Area::ToolCentre(t) => {
             check_regions(t)?;
             if t.is_empty() {
@@ -1528,7 +1558,7 @@ pub fn clear_level_air<K: Regions>(
                 t.to_vec(),
                 r,
                 ae,
-                &helix_radii(helix, cutter),
+                &helix_radii(helix, cutter, entry.ramp_angle.is_none()),
                 style,
                 stop,
                 &|share| progress(PLAN_SHARE * share),
