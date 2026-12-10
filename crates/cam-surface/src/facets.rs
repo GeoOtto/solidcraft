@@ -135,6 +135,11 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// less the profile's height at the nearest it comes is no higher. Never true when a
 /// [`tri_drop`] there could be.
 fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
+    // The bound leans on the profile never falling as it goes out (flat, round corner, rising
+    // cone): any other piece keeps every triangle (Sam on the Preview branch).
+    if !(pc.slope >= 0.0 && pc.corner >= 0.0) {
+        return false;
+    }
     // A hair nearer than measured, so rounding never leaves out a triangle that touches.
     let near = (reach_xy(&t.p, a, b) - 1e-7 * (1.0 + pc.radius)).max(0.0);
     match pc.height(near) {
