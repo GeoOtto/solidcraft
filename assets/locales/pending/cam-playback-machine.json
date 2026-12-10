@@ -1,48 +1,56 @@
 {
   "en": {
     "help.cam.playback_show_machine": "Draw the setup's machine around the part as it moves. The part stays still, so the machine's head and table move around it.",
+    "ui.cam.playback_machine_cant": "Can't place the machine: {why}",
     "ui.cam.playback_machine_held": "The machine is held at its last good place: {why}",
     "ui.cam.playback_machine_made_up": "The machine is drawn with the work offset at a made-up place. Type where it sits in the setup to see the machine where it will be.",
     "ui.cam.playback_show_machine": "Show the machine"
   },
   "ar": {
     "help.cam.playback_show_machine": "ارسم آلة الإعداد حول القطعة أثناء حركتها. تبقى القطعة ثابتة، فيتحرك رأس الآلة وطاولتها حولها.",
+    "ui.cam.playback_machine_cant": "تعذّر وضع الآلة: {why}",
     "ui.cam.playback_machine_held": "الآلة متوقفة عند آخر موضع صالح: {why}",
     "ui.cam.playback_machine_made_up": "الآلة مرسومة مع إزاحة العمل في موضع مفترض. اكتب موضعها في الإعداد لترى الآلة حيث ستكون.",
     "ui.cam.playback_show_machine": "إظهار الآلة"
   },
   "de": {
     "help.cam.playback_show_machine": "Die Maschine der Aufspannung beim Bewegen um das Teil zeichnen. Das Teil bleibt stehen, also bewegen sich Kopf und Tisch der Maschine um es herum.",
+    "ui.cam.playback_machine_cant": "Die Maschine kann nicht platziert werden: {why}",
     "ui.cam.playback_machine_held": "Die Maschine bleibt an ihrer letzten gültigen Stelle: {why}",
     "ui.cam.playback_machine_made_up": "Die Maschine ist mit dem Nullpunkt an einer angenommenen Stelle gezeichnet. Geben Sie in der Aufspannung an, wo er liegt, um die Maschine dort zu sehen, wo sie sein wird.",
     "ui.cam.playback_show_machine": "Maschine zeigen"
   },
   "he": {
     "help.cam.playback_show_machine": "צייר את מכונת ההתקנה סביב החלק בזמן התנועה. החלק נשאר במקומו, כך שראש המכונה והשולחן נעים סביבו.",
+    "ui.cam.playback_machine_cant": "לא ניתן למקם את המכונה: {why}",
     "ui.cam.playback_machine_held": "המכונה נעצרה במקומה התקין האחרון: {why}",
     "ui.cam.playback_machine_made_up": "המכונה מצוירת עם אפס העבודה במקום משוער. הקלד בהתקנה היכן הוא נמצא כדי לראות את המכונה במקומה האמיתי.",
     "ui.cam.playback_show_machine": "הצג את המכונה"
   },
   "ja": {
     "help.cam.playback_show_machine": "動作中のパーツの周りにセットアップの機械を描きます。パーツは動かず、機械のヘッドとテーブルがその周りを動きます。",
+    "ui.cam.playback_machine_cant": "機械を配置できません: {why}",
     "ui.cam.playback_machine_held": "機械は最後に正常だった位置で止めています: {why}",
     "ui.cam.playback_machine_made_up": "機械はワーク原点を仮の位置に置いて描いています。実際の位置で見るには、セットアップで原点の位置を入力してください。",
     "ui.cam.playback_show_machine": "機械を表示"
   },
   "ko": {
     "help.cam.playback_show_machine": "움직이는 동안 부품 주위에 셋업의 기계를 그립니다. 부품은 그대로 있고 기계의 헤드와 테이블이 그 주위를 움직입니다.",
+    "ui.cam.playback_machine_cant": "기계를 배치할 수 없습니다: {why}",
     "ui.cam.playback_machine_held": "기계를 마지막 정상 위치에 멈춰 두었습니다: {why}",
     "ui.cam.playback_machine_made_up": "기계는 작업 원점을 임의의 위치에 두고 그렸습니다. 실제 위치에서 보려면 셋업에 원점 위치를 입력하세요.",
     "ui.cam.playback_show_machine": "기계 표시"
   },
   "vi": {
     "help.cam.playback_show_machine": "Vẽ máy của thiết lập quanh chi tiết khi chạy. Chi tiết đứng yên, nên đầu máy và bàn máy chuyển động quanh nó.",
+    "ui.cam.playback_machine_cant": "Không thể đặt máy: {why}",
     "ui.cam.playback_machine_held": "Máy được giữ ở vị trí hợp lệ cuối cùng: {why}",
     "ui.cam.playback_machine_made_up": "Máy được vẽ với gốc phôi ở vị trí giả định. Nhập vị trí của nó trong thiết lập để thấy máy ở đúng chỗ.",
     "ui.cam.playback_show_machine": "Hiện máy"
   },
   "zh": {
     "help.cam.playback_show_machine": "在零件运动时围绕零件绘制该装夹的机床。零件保持不动，机床的主轴头和工作台围绕它运动。",
+    "ui.cam.playback_machine_cant": "无法放置机床：{why}",
     "ui.cam.playback_machine_held": "机床停在最后一个有效位置：{why}",
     "ui.cam.playback_machine_made_up": "机床按假定的工件原点位置绘制。在装夹中输入原点的实际位置即可看到机床的真实位置。",
     "ui.cam.playback_show_machine": "显示机床"
