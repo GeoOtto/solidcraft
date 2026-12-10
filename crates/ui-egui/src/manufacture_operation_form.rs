@@ -3458,6 +3458,16 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             StrategyChoice::Slot | StrategyChoice::Contour3d => {}
             StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
                 tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
+                // Step up stays in sight, beside the stepdown it refines (George, 2026-12-10:
+                // "step up should be above the fold").
+                if form.strategy == StrategyChoice::Adaptive3d {
+                    tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_step_up"), &mut form.step_up));
+                    if form.step_up {
+                        tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| {
+                            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fine_stepdown"), &mut form.fine_stepdown)
+                        });
+                    }
+                }
             }
             StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
                 if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
@@ -3706,10 +3716,6 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
             tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral));
         }
     } else {
-        tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_step_up"), &mut form.step_up));
-        if form.step_up {
-            tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fine_stepdown"), &mut form.fine_stepdown));
-        }
         tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats));
     }
     let mut boundaries =
