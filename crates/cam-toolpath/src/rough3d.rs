@@ -634,9 +634,10 @@ impl<K: Regions + Sync> Job<'_, K> {
             let (area, air, material_here) = match (seed, outside) {
                 (Some(seed), _) => match self.step_left(&area, seed, material.as_deref()) {
                     Ok(Some((zone, air, left))) => (zone, Some(air), Some(left)),
+                    // Nothing, or only slivers, to cut: done, but the seed stays the level below's
+                    // (a sliver left here is still there for the next step-up level to see).
                     Ok(None) => {
                         out.done = true;
-                        out.area = Some(full);
                         break;
                     }
                     // A refused boolean: the coarser outline.
@@ -693,8 +694,12 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
         }
         // A level no outline could clear is left and named; the levels below still come down
-        // from the last one cleared.
-        if !out.done {
+        // from the last one cleared. A step-up level is only a finer pass over steps the levels
+        // already left within a stepdown: one that can't be made is left quietly, and the next
+        // one up starts from the same cleared area.
+        if !out.done && seed.is_some() {
+            out.done = true;
+        } else if !out.done {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
             } else if let Some(p) = left_at {
@@ -705,12 +710,15 @@ impl<K: Regions + Sync> Job<'_, K> {
     }
 
     /// What a step-up level at the height of `area` (its tool-centre area) has to cut, the level
-    /// below having cleared `seed`: the material within reach of `area` and out of reach of
-    /// `seed` (and inside `material`, when given), less slivers thinner than
-    /// [`STEP_SLIVER`] tolerances on each side, which are only the two levels' fitted outlines
-    /// differing on a wall. Gives the area to clear (the pieces of `area` within reach of that
-    /// material, with the seed beside them), the air in it the tool comes down into, and the
-    /// material; `None` when nothing is left.
+    /// below having cleared `seed` (a tool-centre area too): the band of `area` outside the seed,
+    /// where the tool reaches what the level below could not. Pieces of the band thinner than
+    /// [`STEP_SLIVER`] tolerances on each side (on the average, twice their area over their
+    /// edge's length) are left: they are only the two levels' fitted outlines differing on a
+    /// wall. Gives the area to clear (the band's pieces kept, with the seed within a tool's width
+    /// of them), the air
+    /// in it the tool comes down into, and the material (the band grown by the tool's radius, a
+    /// superset of what is left there, inside `material` when given); `None` when nothing is
+    /// left. Few booleans, none on grown outlines, which the kernel refuses most.
     #[allow(clippy::type_complexity)]
     fn step_left(&self, area: &[Region2], seed: &[Region2], material: Option<&[Region2]>) -> Result<Option<(Vec<Region2>, Vec<Region2>, Vec<Region2>)>, ToolpathError> {
         let kernel = self.kernel;
@@ -718,42 +726,53 @@ impl<K: Regions + Sync> Job<'_, K> {
         let w = STEP_SLIVER * self.s.tolerance;
         let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| -> Result<Vec<Region2>, ToolpathError> {
             if a.is_empty() {
-                return Ok(Vec::new());
+                return Ok(if matches!(op, BoolOp::Union) { b.to_vec() } else { Vec::new() });
             }
             if b.is_empty() {
                 return Ok(if matches!(op, BoolOp::Intersect) { Vec::new() } else { a.to_vec() });
             }
             kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
         };
-        let reach = offset_regions(kernel, area, r)?;
-        let done = offset_regions(kernel, seed, r)?;
-        let mut left = boolean(&reach, &done, BoolOp::Cut)?;
-        if let Some(m) = material {
-            left = boolean(&left, m, BoolOp::Intersect)?;
-        }
-        let thin = offset_regions(kernel, &left, -w)?;
-        if thin.is_empty() {
-            return Ok(None);
-        }
-        let left = boolean(&offset_regions(kernel, &thin, w)?, &left, BoolOp::Intersect)?;
-        if left.is_empty() {
-            return Ok(None);
-        }
-        let near = boolean(&offset_regions(kernel, &left, r)?, area, BoolOp::Intersect)?;
-        let air = boolean(seed, area, BoolOp::Intersect)?;
-        let zone = boolean(&near, &air, BoolOp::Union)?;
-        // Only the pieces with something to cut: a piece of the seed alone is air.
-        let mut kept = Vec::new();
-        for piece in zone {
-            if !boolean(std::slice::from_ref(&piece), &near, BoolOp::Intersect)?.is_empty() {
-                kept.push(piece);
-            }
-        }
+        let band = boolean(area, seed, BoolOp::Cut)?;
+        let kept: Vec<Region2> = band
+            .into_iter()
+            .filter(|piece| {
+                let size: f64 = piece.loops().map(|lp| solidcraft_math::Loop2Geom::signed_area(lp)).sum::<f64>().max(0.0);
+                let edge: f64 = piece.loops().map(|lp| crate::geom2::length(&lp.segs)).sum();
+                edge > 0.0 && 2.0 * size / edge >= 2.0 * w
+            })
+            .collect();
         if kept.is_empty() {
             return Ok(None);
         }
-        let air = boolean(&air, &kept, BoolOp::Intersect)?;
-        Ok(Some((kept, air, left)))
+        let mut left = match crate::grow::grow_exactly(&kept, r) {
+            Some(g) => g,
+            None => offset_regions(kernel, &kept, r)?,
+        };
+        if let Some(m) = material {
+            // Refused, the band grown alone: a superset all the same.
+            if let Ok(l) = boolean(&left, m, BoolOp::Intersect) {
+                left = l;
+            }
+            if left.is_empty() {
+                return Ok(None);
+            }
+        }
+        // The air the tool comes down into: the seed within a tool's width of the band, so the
+        // tool comes down beside what it cuts, not wherever the seed is deepest.
+        let mut air = boolean(seed, area, BoolOp::Intersect)?;
+        let near = match crate::grow::grow_exactly(&kept, 2.0 * r) {
+            Some(n) => Some(n),
+            None => offset_regions(kernel, &kept, 2.0 * r).ok(),
+        };
+        if let Some(near) = near
+            && let Ok(a) = boolean(&air, &near, BoolOp::Intersect)
+        {
+            air = a;
+        }
+        let zone = boolean(&kept, &air, BoolOp::Union)?;
+        let air = if air.is_empty() { air } else { boolean(&air, &zone, BoolOp::Intersect)? };
+        Ok(Some((zone, air, left)))
     }
 
     /// The step-up levels between the level at `low` (which cleared `seed`) and the one at
