@@ -25,7 +25,7 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind, Setup,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, OperationKind, Passes, Probe, ProbeKind, Setup,
     Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -324,6 +324,10 @@ pub struct OperationForm {
     pub plane_flip: bool,
     /// What `cam.work_plane` said of the plane: the rotary positions, or what it did not check.
     pub plane_info: Option<String>,
+    /// The setup's machine can't turn the part to the plane: `plane_info` says why, in red. The
+    /// plane is kept all the same (George's go-through rule, 2026-12-08); Post leaves the
+    /// operation out with a red warning if the machine still can't.
+    pub plane_out_of_reach: bool,
     /// Why the last face or edge pick for the plane did not go through.
     pub plane_note: Option<String>,
     /// Where the next click in the view goes.
@@ -474,6 +478,9 @@ pub struct OperationForm {
     pub probe_feed: String,
     pub probe_clearance: String,
     pub from_stock: bool,
+    /// An angle probing's settings (P9843), kept as the operation has them until the form shows
+    /// them, so an edit never drops them.
+    pub probe_angle: AngleSettings,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -609,6 +616,7 @@ impl OperationForm {
             plane_x_edge: None,
             plane_flip: false,
             plane_info: None,
+            plane_out_of_reach: false,
             plane_note: None,
             pick_into: PickInto::Geometry,
             single_edges: false,
@@ -709,6 +717,7 @@ impl OperationForm {
             probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             from_stock: false,
+            probe_angle: AngleSettings::default(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -911,6 +920,7 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                self.probe_angle = probe.angle;
             }
             Strategy::Engrave(e) => {
                 self.geometry = e.face.iter().cloned().collect();
@@ -1342,6 +1352,7 @@ impl OperationForm {
             from_stock: self.from_stock,
             // The work offset; the tool-offset choice comes with its own rows (#308).
             update: Default::default(),
+            angle: self.probe_angle,
         })
     }
 
@@ -1505,6 +1516,7 @@ impl OperationForm {
             self.plane_x_edge = None;
             self.plane_flip = false;
             self.plane_info = None;
+            self.plane_out_of_reach = false;
             self.plane_note = None;
         }
         let after = self.plane().copied();
@@ -2686,8 +2698,8 @@ pub(crate) fn plane_info(answer: &Value) -> String {
 }
 
 /// Make, change or check the form's work plane through `cam.work_plane`. A refusal (not a flat
-/// face, an edge along the tool axis, out of the machine's reach) is kept in `plane_note` and
-/// the plane stays as it was.
+/// face, an edge along the tool axis) is kept in `plane_note` and the plane stays as it was; a
+/// plane the machine can't turn to is taken, with why shown in red.
 pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: PlaneChange) {
     let Ok(st) = app.session.world_state() else { return };
     let (mut face, mut edge, mut flip) = (form.plane_face.clone(), form.plane_x_edge.clone(), form.plane_flip);
@@ -2739,6 +2751,7 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
             form.plane_x_edge = edge;
             form.plane_flip = flip;
             form.plane_info = Some(plane_info(&answer));
+            form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
             form.plane_note = None;
             form.take_plane(&app.session.doc, 1, Some((o, x, z)));
             if change != PlaneChange::Check {
@@ -2930,7 +2943,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = Press::Plane(PlaneChange::Flip);
         }
         if let Some(info) = &form.plane_info {
-            ui_kit::status_line(ui, info, ui_kit::StatusTone::Dim);
+            let tone = if form.plane_out_of_reach { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Dim };
+            ui_kit::status_line(ui, info, tone);
         }
         if let Some(note) = &form.plane_note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
