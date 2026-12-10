@@ -440,7 +440,25 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::LockedHolderUnproved { reason } => {
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
-                FindingKind::NotGenerated { why } => format!("{op} has no toolpath, so it is left out: {why}"),
+                FindingKind::ImportGap { text } => format!("{op} was rebuilt from an imported job without this: {text}"),
+                FindingKind::ImportNotCompared => {
+                    format!("{op} was rebuilt from an imported job and is not yet compared with its original toolpath")
+                }
+                FindingKind::ImportOriginalActive { original } => {
+                    format!("{op} and its original imported toolpath {original} are both on, so both would cut")
+                }
+                FindingKind::ImportCutsDeeper { by, at_least, .. } => {
+                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                }
+                FindingKind::ImportLeavesMore { by, at_least, .. } => {
+                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                }
+                FindingKind::ImportCompareCoarse { cell } => {
+                    format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
+                }
+                FindingKind::NotMade { why, lengths } => {
+                    format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {
@@ -487,6 +505,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
+/// A length for a sheet line, in the design's units.
+fn length_in(mm: f64, units: DisplayUnits) -> String {
+    match units {
+        DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
+        DisplayUnits::Millimetres => format!("{mm:.3} mm"),
+    }
+}
+
 pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
     let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
     Some(if why.is_empty() {
