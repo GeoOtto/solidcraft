@@ -23,7 +23,7 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 | `PostOptions`, `Units`, `ControlSmoothing` | B (post), G (NC Program form) | B |
 | `FixtureDef`, `FixtureUse`, `FixtureConfig`, `Frame`, `Tenon`, `SetupFinding` | I (fixtures) | C, E, F, G |
 | `NcReadBack`, `NcMotion`, `NcMotionKind`, `NcAxes`, `NcMode`, `NcFinding` (a posted program read back: `cam-post` `haas::read_back`) | B (post) | E (machine simulation, playback) |
-| `machine::replay(program, machine, options, cancel) -> Replay {samples, not_checked}`, `ReplayOptions {offsets, tool_lengths, chord_tol, reach, max_samples}` (the posted program as joint values for `machine::check_path`; offsets probed at B0 C0, tool lengths per H) | E (sim) | G (workspace), E (playback, machine view) |
+| `machine::replay(program, machine, options, cancel) -> Replay {samples, not_checked}`, `ReplayOptions {offsets, tool_lengths, chord_tol, reach, max_samples}` (the posted program as joint values for `machine::check_path`; offsets probed at B0 C0, tool lengths per H; `JointSample.starts_run` breaks a run where lines were not checked, `JointSample.straight` marks a per-axis rapid already split at each axis's arrival) | E (sim) | G (workspace), E (playback, machine view) |
 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,
 right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or work plane for 3+2).
