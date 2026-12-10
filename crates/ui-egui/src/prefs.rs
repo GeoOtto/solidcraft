@@ -1490,6 +1490,15 @@ pub fn dimension_colour(p: &Prefs, driven: bool) -> egui::Color32 {
     }
 }
 
+/// The colour Manufacture draws the in-process stock in: the user's colour when set, else the
+/// theme's yellow for the view (`cam_stock`).
+pub fn cam_stock_colour(p: &Prefs) -> egui::Color32 {
+    match p.cam_stock_colour {
+        Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+        None => Tokens::view().cam_stock,
+    }
+}
+
 /// Perspective view keeps the target's size when its angle changes (#5364): the distance scales by
 /// tan(old/2) / tan(new/2), so the angle changes the depth, not the zoom. Called every frame and
 /// after `ui.prefs`, so every way the angle changes (the slider, Cancel, Restore Defaults, a script)
@@ -4876,11 +4885,13 @@ fn prepare_preferences(
     {
         return Err(format!("`graphics_backend` must be one of {}", GRAPHICS_BACKENDS.join(", ")));
     }
-    if let Some(v) = p.get("dimension_colour")
-        && !v.is_null()
-        && serde_json::from_value::<[u8; 3]>(v.clone()).is_err()
-    {
-        return Err("`dimension_colour` must be null or three numbers 0…255".into());
+    for key in ["dimension_colour", "cam_stock_colour"] {
+        if let Some(v) = p.get(key)
+            && !v.is_null()
+            && serde_json::from_value::<[u8; 3]>(v.clone()).is_err()
+        {
+            return Err(format!("`{key}` must be null or three numbers 0…255"));
+        }
     }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if !solidcraft_engine::doc::weld::SYMBOL_STANDARDS.contains(&new.weld_symbol_standard.as_str()) {
@@ -8215,6 +8226,7 @@ mod tests {
             ("selection_shift_add_only", json!(true), PAGE_SKETCH),
             ("dimension_text_scale", json!(1.5), PAGE_SKETCH),
             ("dimension_colour", json!([18, 52, 86]), PAGE_SKETCH),
+            ("cam_stock_colour", json!([18, 52, 86]), PAGE_GRAPHICS),
             ("select_other_hidden", json!(false), PAGE_SKETCH),
             ("select_hidden_edges", json!(true), PAGE_SKETCH),
             ("sketch_conflict_colour", json!(false), PAGE_SKETCH),
@@ -9082,6 +9094,20 @@ mod tests {
         for bad in [json!([256, 0, 0]), json!("green"), json!([1, 2])] {
             assert!(h.call("ui.prefs", json!({"viewport_background_middle": bad}))["error"].is_string(), "{bad}");
         }
+    }
+
+    /// Manufacture's stock colour: the theme's yellow, a picked RGB, back to the theme; bad values refused.
+    #[test]
+    fn the_stock_colour_is_the_themes_yellow_until_one_is_picked() {
+        use serde_json::json;
+        let mut h = crate::scenario::Harness::new();
+        assert_eq!(super::cam_stock_colour(&h.app.preferences), Tokens::view().cam_stock);
+        let out = h.call("ui.prefs", json!({"cam_stock_colour":[18,52,86]}));
+        assert!(out["error"].is_null(), "{out}");
+        assert_eq!(super::cam_stock_colour(&h.app.preferences), egui::Color32::from_rgb(18, 52, 86));
+        h.call("ui.prefs", json!({"cam_stock_colour":null}));
+        assert_eq!(h.app.preferences.cam_stock_colour, None);
+        assert!(h.call("ui.prefs", json!({"cam_stock_colour":[256,0,0]}))["error"].is_string());
     }
 
     /// #14121: the size and colour of sketch dimension text are saved preferences of their own.
