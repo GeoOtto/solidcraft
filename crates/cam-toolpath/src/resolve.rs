@@ -3,7 +3,7 @@
 //! The Manufacture workspace names faces and edges by its own ids and owns that naming; it turns
 //! them into a body and face indices and asks here for the regions in the toolpath's frame.
 
-use cad_values::{Plane, Region2, Vec3};
+use cad_values::{Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
@@ -41,4 +41,88 @@ pub fn floor_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, face
 /// `body`'s cross-section by `plane`: the material at that height, for an outside contour.
 pub fn section_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane) -> Result<Vec<Region2>, ToolpathError> {
     kernel.plane_section_regions(body, plane, ON_PLANE).map_err(ToolpathError::kernel)
+}
+
+/// A level edge as one segment in the frame's XY plane, for a trace: `points` are the edge's
+/// points in the frame (start to end, on the exact curve) and `circle` the centre (frame X, Y)
+/// and radius of the circle it runs on, `None` for a straight edge. An arc's start, end and side
+/// come from its first, last and middle points; a closed circle turns the way its second point
+/// goes. Errors for an edge that is not level, too short, or off its circle.
+pub fn level_edge(points: &[[f64; 3]], circle: Option<([f64; 2], f64)>) -> Result<Seg2, ToolpathError> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(ToolpathError::NoGeometry) };
+    if points.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+        return Err(ToolpathError::Parameter { name: "edge point", value: f64::NAN });
+    }
+    if let Some(p) = points.iter().find(|p| (p[2] - first[2]).abs() > ON_PLANE) {
+        return Err(ToolpathError::Parameter { name: "edge height change (not level)", value: p[2] - first[2] });
+    }
+    let a = Vec2::new(first[0], first[1]);
+    let b = Vec2::new(last[0], last[1]);
+    let Some((c, r)) = circle else {
+        if (b - a).length() <= ON_PLANE {
+            return Err(ToolpathError::Parameter { name: "edge length", value: (b - a).length() });
+        }
+        return Ok(Seg2::Line { a, b });
+    };
+    let centre = Vec2::new(c[0], c[1]);
+    if !(r.is_finite() && r > ON_PLANE) {
+        return Err(ToolpathError::Parameter { name: "edge radius", value: r });
+    }
+    let angle = |p: &[f64; 3]| -> Result<f64, ToolpathError> {
+        let d = Vec2::new(p[0], p[1]) - centre;
+        if (d.length() - r).abs() > 1e-6 * r.max(1.0) {
+            return Err(ToolpathError::Parameter { name: "edge point off its circle by", value: d.length() - r });
+        }
+        Ok(d.y.atan2(d.x))
+    };
+    let turn = |from: f64, to: f64| (to - from).rem_euclid(std::f64::consts::TAU);
+    let start = angle(first)?;
+    let sweep = if (b - a).length() <= ON_PLANE {
+        // A whole circle: round the way its second point lies.
+        let next = points.iter().skip(1).find(|p| (Vec2::new(p[0], p[1]) - a).length() > ON_PLANE).ok_or(ToolpathError::NoGeometry)?;
+        if turn(start, angle(next)?) < std::f64::consts::PI { std::f64::consts::TAU } else { -std::f64::consts::TAU }
+    } else {
+        let ccw = turn(start, angle(last)?);
+        let mid = points.get(points.len() / 2).ok_or(ToolpathError::NoGeometry)?;
+        // The middle point within the anticlockwise arc from start to end: anticlockwise.
+        let m = turn(start, angle(mid)?);
+        if (m > 0.0 && m < ccw) || points.len() < 3 { ccw } else { ccw - std::f64::consts::TAU }
+    };
+    Ok(Seg2::Arc { center: centre, radius: r, start, sweep })
+}
+
+#[cfg(test)]
+mod level_edge_tests {
+    use super::*;
+
+    fn on_circle(c: [f64; 2], r: f64, angles: &[f64], z: f64) -> Vec<[f64; 3]> {
+        angles.iter().map(|a| [c[0] + r * a.cos(), c[1] + r * a.sin(), z]).collect()
+    }
+
+    #[test]
+    fn a_straight_level_edge_is_a_line_and_a_sloped_one_is_refused() {
+        assert_eq!(level_edge(&[[0.0, 0.0, 5.0], [3.0, 4.0, 5.0]], None).ok(), Some(Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(3.0, 4.0) }));
+        assert!(level_edge(&[[0.0, 0.0, 5.0], [3.0, 4.0, 6.0]], None).is_err());
+        assert!(level_edge(&[[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], None).is_err(), "no length");
+    }
+
+    #[test]
+    fn arcs_run_the_way_their_points_go_and_a_closed_circle_turns_with_its_second_point() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let near = |s: Seg2, want: (f64, f64)| match s {
+            Seg2::Arc { start, sweep, radius, center } => {
+                (start - want.0).abs() < 1e-9 && (sweep - want.1).abs() < 1e-9 && (radius - 2.0).abs() < 1e-12 && center == Vec2::new(1.0, 1.0)
+            }
+            _ => false,
+        };
+        let ccw = on_circle([1.0, 1.0], 2.0, &[0.0, FRAC_PI_2 / 2.0, FRAC_PI_2], 3.0);
+        assert!(near(level_edge(&ccw, Some(([1.0, 1.0], 2.0))).unwrap(), (0.0, FRAC_PI_2)));
+        // The same ends the long way round, clockwise.
+        let cw = on_circle([1.0, 1.0], 2.0, &[0.0, -PI / 2.0, -PI, -1.5 * PI], 3.0);
+        assert!(near(level_edge(&cw, Some(([1.0, 1.0], 2.0))).unwrap(), (0.0, -1.5 * PI)));
+        let closed = on_circle([1.0, 1.0], 2.0, &[0.0, -0.5, -1.0, -TAU], 3.0);
+        assert!(near(level_edge(&closed, Some(([1.0, 1.0], 2.0))).unwrap(), (0.0, -TAU)));
+        let off = vec![[3.0, 1.0, 3.0], [1.0, 3.5, 3.0], [-1.0, 1.0, 3.0]];
+        assert!(level_edge(&off, Some(([1.0, 1.0], 2.0))).is_err(), "a point off the circle");
+    }
 }
