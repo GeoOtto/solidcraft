@@ -761,8 +761,8 @@ fn an_angle_probe_is_left_out_until_its_manual_page_is_cited() {
         axis: ProbeAxis::X,
         target: 0.0,
         spacing: 2.0 * IN,
-        nominal: 0.0,
-        angle: AngleSettings { apply: AngleUse::Rotate, tolerance: 0.5 },
+        nominal_deg: 90.0,
+        angle: AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.5 },
     };
     let moves = vec![rapid(p(-0.5, 0.0, 1.0)), guarded(p(-0.5, 0.0, -0.25)), probe_at(p(-0.5, 0.0, -0.25), angle), guarded(p(-0.5, 0.0, 1.0))];
     let face = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);

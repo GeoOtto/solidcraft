@@ -87,8 +87,11 @@ pub struct AngleSettings {
     #[serde(default, rename = "use")]
     pub apply: AngleUse,
     /// Plus or minus, degrees. The control alarms past it in every mode (Verify Vera on #330).
+    /// The manual's B on O9843 (p. 9-38): plus or minus this many degrees, past which the
+    /// control flags the angle out of tolerance. Degrees, as the shop and the macro speak them
+    /// (the model's other angles are radians).
     #[serde(default = "default_angle_tolerance")]
-    pub tolerance: f64,
+    pub tolerance_deg: f64,
 }
 
 fn default_angle_tolerance() -> f64 {
@@ -97,7 +100,7 @@ fn default_angle_tolerance() -> f64 {
 
 impl Default for AngleSettings {
     fn default() -> Self {
-        AngleSettings { apply: AngleUse::CheckOnly, tolerance: DEFAULT_ANGLE_TOLERANCE }
+        AngleSettings { apply: AngleUse::CheckOnly, tolerance_deg: DEFAULT_ANGLE_TOLERANCE }
     }
 }
 
@@ -115,10 +118,10 @@ impl AngleSettings {
     /// Whether the tolerance is usable: a positive number below 45 degrees (two touches on a
     /// face can't tell a turn of 45 degrees or more from a different face).
     pub fn check(&self) -> Result<(), String> {
-        if self.tolerance.is_finite() && self.tolerance > 0.0 && self.tolerance < 45.0 {
+        if self.tolerance_deg.is_finite() && self.tolerance_deg > 0.0 && self.tolerance_deg < 45.0 {
             Ok(())
         } else {
-            Err(format!("angle tolerance must be a number of degrees above 0 and below 45, not {}", self.tolerance))
+            Err(format!("angle tolerance must be a number of degrees above 0 and below 45, not {}", self.tolerance_deg))
         }
     }
 }
@@ -198,8 +201,11 @@ pub struct Probe {
     /// out of the file when it is the work offset, so older files read and write unchanged.
     #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
     pub update: ProbeUpdate,
-    /// What an angle probe's result is used for, and its tolerance. Left out of the file when it
-    /// is the default (check only, 0.5 degrees), so older files read and write unchanged.
+    /// What an angle probe's result is used for, and its tolerance: the operation's setting, the
+    /// one the form edits. The toolpath copies it onto each [`ProbeCycle::Angle`] it plans (as
+    /// `update` is copied onto each probe move), so the post reads it there; a cycle is only ever
+    /// made from this. Left out of the file when it is the default (check only, 0.5 degrees), so
+    /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
 }
@@ -250,13 +256,14 @@ impl ProbeAxis {
 ///   (p. 7-13), which is how the shop calls it.
 ///
 /// - `Angle`: off the face on its normal, level with the middle of the two touches, already at
-///   the measuring height. `axis` is the direction the stylus moves to touch (X for an X-plane
-///   angle, Y for a Y-plane one); `target` is where the face is expected on `axis` at the middle;
-///   `spacing` is the distance between the two touches along the face; `nominal` is the face's
-///   designed angle in degrees, measured from the other linear axis (X or Y) counterclockwise
-///   seen from +Z, normally 0; `angle` is what the result is used for. Where the manual's O9843
-///   (p. 9-38) starts the stylus is not cited yet: no post emits the cycle until it is, and the
-///   moves here are what the clearance checks sweep meanwhile.
+///   the measuring height (manual p. 9-38, O9843: no Z move of its own, the stylus beside the
+///   surface at the measuring height). `axis` is the direction the stylus moves to touch (the
+///   manual's X or Y word: X for a face running near Y, Y for one running near X); `target` is
+///   where the face is expected on `axis` midway between the two touches (the manual's X or Y);
+///   `spacing` is the distance between the touches along the other axis (the manual's D);
+///   `nominal_deg` is the face's direction in degrees from +X, counterclockwise seen from +Z (the
+///   manual's A, whose default is 90 probing X and 0 probing Y); `angle` is what the result is
+///   used for, copied from the operation's [`Probe::angle`].
 ///
 /// `axis` of a `Web`, `Pocket` or `Angle` is X or Y, never Z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -268,7 +275,7 @@ pub enum ProbeCycle {
     Bore { diameter: f64 },
     Boss { diameter: f64, z: f64 },
     Corner { internal: bool, x: f64, y: f64 },
-    Angle { axis: ProbeAxis, target: f64, spacing: f64, nominal: f64, angle: AngleSettings },
+    Angle { axis: ProbeAxis, target: f64, spacing: f64, nominal_deg: f64, angle: AngleSettings },
 }
 
 /// Why a probe cycle was left out of its toolpath (`FindingKind::ProbeCycleLeftOut`).
@@ -330,15 +337,18 @@ impl ProbeCycle {
     ///   outside of the corner that stays off the part, and it is what is checked.
     /// - Angle: along the face (the other linear axis) half the spacing one way, in toward the
     ///   face to the ball touching it plus Q past, back out, the same at half the spacing the other
-    ///   way, and back to the start. The face's expected place at each touch follows `nominal`.
+    ///   way, and back to the start. The face's expected place at each touch follows `nominal_deg`;
+    ///   on a face turned by t from square to `axis`, the ball's centre touches r / cos t from the
+    ///   face along `axis`.
     ///   No Z move. Both touches are swept whichever comes first on the control.
     ///
     /// Refuses (Err) a value that is not a positive number, a web or pocket on Z, a surface start
     /// already at or past the touch point, a web or boss whose `z` is not below the start,
     /// a pocket or bore too narrow for the stylus, and a corner whose start is not more than
     /// the stylus radius off both faces, and an angle cycle on Z, with a spacing not above twice
-    /// the stylus radius, a nominal angle of 45 degrees or more either way, a bad tolerance or a
-    /// start not clear of the face by more than the stylus radius at either touch.
+    /// the stylus radius, a face more than 45 degrees off square to `axis`, a bad tolerance, a
+    /// start not clear of the face by more than r / cos t at either touch, and a start on
+    /// different sides of the face at the two touches.
     pub fn expanded(&self, start: Vec3, stylus_radius: f64, overtravel: f64, clearance: f64, feed: f64) -> Result<Vec<Move>, String> {
         finite_positive("stylus radius", stylus_radius)?;
         finite_positive("overtravel", overtravel)?;
@@ -420,39 +430,53 @@ impl ProbeCycle {
                     }
                 }
             }
-            ProbeCycle::Angle { axis, target, spacing, nominal, angle } => {
+            ProbeCycle::Angle { axis, target, spacing, nominal_deg, angle } => {
                 let i = external_axis(axis)?;
-                if !(target.is_finite() && nominal.is_finite()) {
+                if !(target.is_finite() && nominal_deg.is_finite()) {
                     return Err("probe angle face position and nominal angle must be finite".into());
                 }
                 finite_positive("angle spacing", spacing)?;
                 if spacing <= 2.0 * r {
                     return Err(format!("angle touches {spacing} mm apart are too close for a stylus of radius {r} mm"));
                 }
-                if nominal.abs() >= 45.0 {
-                    return Err(format!("an angle probe measures a face within 45 degrees of its axis, not {nominal} degrees"));
+                // How far the face is turned from square to `axis`: from +Y probing X (the
+                // manual's default A 90), from +X probing Y (default A 0).
+                let square = if i == 0 { 90.0 } else { 0.0 };
+                let turn = nominal_deg - square;
+                if turn.abs() >= 45.0 {
+                    return Err(format!(
+                        "an angle probe in {} measures a face within 45 degrees of {square} degrees from +X, not {nominal_deg} degrees",
+                        if i == 0 { "X" } else { "Y" }
+                    ));
                 }
                 angle.check()?;
                 // Along the face: the other linear axis.
                 let j = 1 - i;
-                // How far the face's expected place moves on `axis` per mm along it. The angle is
-                // counterclockwise from +X (X-plane face along Y: angle from +Y).
-                let slope = if i == 0 { -nominal.to_radians().tan() } else { nominal.to_radians().tan() };
+                let t = turn.to_radians();
+                // How far the face's expected place moves on `axis` per mm along the other axis.
+                let slope = if i == 0 { -t.tan() } else { t.tan() };
+                // The ball's centre touches this far from the face line, along `axis`.
+                let reach = r / t.cos();
+                let mut sides = Vec::with_capacity(2);
                 for side in [-1.0, 1.0] {
                     let along = side * spacing / 2.0;
                     let face = target + slope * along;
                     let gap = face - start[i];
-                    if gap.abs() <= r {
+                    if gap.abs() <= reach {
                         return Err(format!(
-                            "probe starts {:.4} mm from the face at a touch, not clear of it by more than the stylus radius {r} mm",
+                            "probe starts {:.4} mm from the face at a touch, not clear of it by more than the stylus's reach {reach:.4} mm",
                             gap.abs()
                         ));
                     }
+                    sides.push(gap.signum());
                     let dir = gap.signum();
                     let from = with(start, j, start[j] + along);
                     out.push(lin(from, feed));
-                    out.push(lin(with(from, i, face - dir * r + dir * q), feed));
+                    out.push(lin(with(from, i, face - dir * reach + dir * q), feed));
                     out.push(lin(from, feed));
+                }
+                if sides.first() != sides.last() {
+                    return Err("probe start is on different sides of the face at the two touches".into());
                 }
                 out.push(lin(start, feed));
             }
