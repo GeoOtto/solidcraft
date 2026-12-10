@@ -280,24 +280,24 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
             })
             .collect::<Vec<_>>()
     };
-    // Made in the middle vise, with G54 typed: it runs in G55.
-    let made = run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}))
-        ["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    // Made in the middle vise, with G54 typed: it runs in G55, and the reply says so.
+    let reply = run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}));
+    assert_eq!(reply["offset_changed"], "work offset changed from G54 to G55: vise-2 holds the stock");
+    let made = reply["setup"].as_str().unwrap().to_string();
     let n = |number| WorkOffset::Standard { number };
     assert_eq!(only_setup(&s).wcs.offset, n(55));
     assert!(only_setup(&s).offset_findings().is_empty());
-    // The stock moved into the first vise: G54.
-    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(0)}));
+    // The stock moved into the first vise: G54, said.
+    let reply = run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(0)}));
     assert_eq!(only_setup(&s).wcs.offset, n(54));
-    // A typed offset stays, and is said (not red) against the holding vise's.
-    run(&mut s, "cam.setup.update", json!({"setup": made, "wcs": {"offset": g(57)}}));
+    assert_eq!(reply["offset_changed"], "work offset changed from G55 to G54: vise holds the stock");
+    // A typed offset stays, and is said in red against the holding vise's.
+    let reply = run(&mut s, "cam.setup.update", json!({"setup": made, "wcs": {"offset": g(57)}}));
+    assert!(reply.get("offset_changed").is_none(), "{reply}");
     assert_eq!(only_setup(&s).wcs.offset, n(57));
     let said = only_setup(&s).offset_findings();
     assert_eq!(said, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "vise".into(), fixture_offset: n(54), setup_offset: n(57) }]);
-    assert!(!said[0].is_red());
+    assert!(said[0].is_red());
     // The same workholding sent again (the form's save) leaves the typed offset alone.
     run(&mut s, "cam.setup.update", json!({"setup": made, "name": "OP 50", "workholding": three(0)}));
     assert_eq!(only_setup(&s).wcs.offset, n(57));
@@ -311,6 +311,10 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
     let mut b = with_part(70.0);
     let from = run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-three-vises"}));
     assert_eq!(from["findings"], json!([]));
+    // The template file keeps each vise's offset (a round trip on disk).
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("templates/vf-2ss-three-vises.json")).unwrap()).unwrap();
+    let kept: Vec<&Value> = file["workholding"].as_array().unwrap().iter().map(|w| &w["offset"]).collect();
+    assert_eq!(kept, [&g(54), &g(55), &g(56)]);
     let offsets: Vec<_> = only_setup(&b).workholding.iter().map(|u| u.offset).collect();
     assert_eq!(offsets, [Some(n(54)), Some(n(55)), Some(n(56))]);
     assert_eq!(only_setup(&b).wcs.offset, n(56));

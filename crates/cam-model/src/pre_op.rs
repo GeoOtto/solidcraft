@@ -69,16 +69,14 @@ impl Setup {
         }
     }
 
-    /// Sets `wcs.offset` to the offset of the fixture holding the stock, when it has one; says
-    /// whether it changed. Commands that make or change a setup's workholding call it, so picking
-    /// which vise holds the stock picks the program's offset.
-    pub fn follow_holding_offset(&mut self) -> bool {
+    /// Sets `wcs.offset` to the offset of the fixture holding the stock, when it has one and it
+    /// differs. Gives the offset it replaced, so the command that called it can say so in its
+    /// reply: a work offset never changes without a word (Verify Vera). Commands call it when a
+    /// setup's workholding is made, or another fixture (or offset) holds the stock.
+    pub fn follow_holding_offset(&mut self) -> Option<crate::WorkOffset> {
         match crate::holding_use(&self.workholding).and_then(|u| u.offset) {
-            Some(o) if o != self.wcs.offset => {
-                self.wcs.offset = o;
-                true
-            }
-            _ => false,
+            Some(o) if o != self.wcs.offset => Some(std::mem::replace(&mut self.wcs.offset, o)),
+            _ => None,
         }
     }
 }

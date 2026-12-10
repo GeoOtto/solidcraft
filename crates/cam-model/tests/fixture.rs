@@ -666,21 +666,21 @@ fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
         one("kurt-3", 56, Some(Frame { origin: [200.0, 0.0, 0.0], ..Frame::IDENTITY })),
     ];
     assert_eq!(holding_use(&s.workholding).map(FixtureUse::use_id), Some("kurt-2"));
-    // Typed G54 while the middle vise (G55) holds the stock: said, not red.
+    // Typed G54 while the middle vise (G55) holds the stock: said in red.
     let found = s.offset_findings();
     assert_eq!(found, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "kurt-2".into(), fixture_offset: g(55), setup_offset: g(54) }]);
-    assert!(!found[0].is_red());
+    assert!(found[0].is_red());
     assert!(s.with_pre_op_findings(&[]).findings.contains(&found[0]));
     // Following the holding vise clears it.
-    assert!(s.follow_holding_offset());
+    assert_eq!(s.follow_holding_offset(), Some(g(54)), "what it replaced, for the reply");
     assert_eq!(s.wcs.offset, g(55));
     assert!(s.offset_findings().is_empty());
-    assert!(!s.follow_holding_offset());
+    assert_eq!(s.follow_holding_offset(), None);
     // No offset on the holding vise, or no vise holding: nothing said, nothing changed.
     s.workholding[1].offset = None;
     s.wcs.offset = g(57);
     assert!(s.offset_findings().is_empty());
-    assert!(!s.follow_holding_offset());
+    assert_eq!(s.follow_holding_offset(), None);
     s.workholding[1].at = Some(Frame::IDENTITY);
     assert!(holding_use(&s.workholding).is_none());
     assert!(s.offset_findings().is_empty());

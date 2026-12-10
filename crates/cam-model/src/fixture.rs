@@ -356,8 +356,10 @@ pub struct FixtureUse {
     /// The work offset the parts in this fixture run in (a VF-2SS table with three vises: G54,
     /// G55, G56, one per vise; George, 2026-12-07). Left out when the fixture has none. When the
     /// fixture holding the stock ([`holding_use`]) has one, the setup runs in it: its
-    /// `wcs.offset` follows ([`crate::Setup::follow_holding_offset`]), and a setup whose offset
-    /// was typed otherwise is told so ([`SetupFinding::OffsetDiffersFromFixture`], a warning).
+    /// `wcs.offset` follows ([`crate::Setup::follow_holding_offset`], said in the reply of the
+    /// command that changed it), and a setup whose offset was typed otherwise is told so in red
+    /// ([`SetupFinding::OffsetDiffersFromFixture`]). Post writes the setup's `wcs.offset`, and a
+    /// probing operation in the setup updates that same register.
     /// Two fixtures in one setup never share one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<crate::WorkOffset>,
@@ -497,8 +499,9 @@ pub enum SetupFinding {
     /// again takes it off ([`crate::Setup::operation_checked`]).
     OperationsNotFollowed { operations: Vec<String>, why: String },
     /// The fixture holding the stock (`fixture`, by use id) runs its parts in work offset
-    /// `fixture_offset`, but the setup's program uses `setup_offset` (typed by hand). A warning
-    /// only: the program posts with the setup's. Worked out each time
+    /// `fixture_offset`, but the setup's program uses `setup_offset` (typed by hand). Red (Verify
+    /// Vera): the operator zeroes that vise and the program runs in another register, so it is
+    /// read before cutting; it still posts, with the setup's offset. Worked out each time
     /// ([`crate::Setup::offset_findings`]), never stored.
     OffsetDiffersFromFixture { fixture: String, fixture_offset: crate::WorkOffset, setup_offset: crate::WorkOffset },
     /// A kind this build does not know; read so an older build keeps the finding.
@@ -512,8 +515,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. }
-            | SetupFinding::OffsetDiffersFromFixture { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
@@ -526,6 +528,7 @@ impl SetupFinding {
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }
             | SetupFinding::OperationsNotFollowed { .. }
+            | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::Other => true,
         }
     }

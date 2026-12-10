@@ -35,11 +35,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use, each with offset?: its work offset; the setup runs in the holding one's] → setup: id, offset_changed?: text (said when the work offset followed the fixture holding the stock)"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock) → setup: id, offset_changed?: text"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .contract(&SETUP_REFIT)
         .output(output_schema_for::<SetupId>)
@@ -574,19 +574,38 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
         return Err(bad(CMD, "too many setups"));
     }
-    let mut setup = made_setup(CMD, s, r)?;
+    let (mut setup, was) = made_setup(CMD, s, r)?;
     if let Some(m) = setup.machine.clone() {
         super::manufacture_machines::ensure(CMD, s, &m)?;
     }
     let id = new_id(s, "setup")?;
     setup.id = id.clone();
+    let said = offset_changed(&setup, was);
     manufacture(s).setups.push(setup);
-    Ok(json!({ "setup": id }))
+    Ok(setup_reply(id, said))
 }
 
-/// The setup `cam.setup.create` would add, its id left empty: read-only, so the setup form can
-/// draw it before it is made.
-fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
+/// The reply of `cam.setup.create` and `cam.setup.update`: the setup's id, and what changed its
+/// work offset when the call did.
+fn setup_reply(id: String, offset_changed: Option<String>) -> Value {
+    match offset_changed {
+        Some(said) => json!({ "setup": id, "offset_changed": said }),
+        None => json!({ "setup": id }),
+    }
+}
+
+/// The words for a work offset changed from `was` to follow the fixture holding the stock
+/// ([`Setup::follow_holding_offset`]): never changed without a word (Verify Vera).
+fn offset_changed(setup: &Setup, was: Option<WorkOffset>) -> Option<String> {
+    let was = was?;
+    let code = |o: WorkOffset| solidcraft_cam_sheet::work_offset_code(o).unwrap_or_else(|| "an offset that does not exist".into());
+    let holder = model::holding_use(&setup.workholding).map_or("", |u| u.use_id());
+    Some(format!("work offset changed from {} to {}: {holder} holds the stock", code(was), code(setup.wcs.offset)))
+}
+
+/// The setup `cam.setup.create` would add, its id left empty, and the work offset the fixture
+/// holding the stock replaced (to say so): read-only, so the setup form can draw it first.
+fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Option<WorkOffset>)> {
     let n = s.doc.manufacture.setups.len() + 1;
     let name = match (&r.name, r.op_number) {
         (Some(name), _) => check_name(cmd, name)?,
@@ -647,9 +666,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
-    setup.follow_holding_offset();
+    let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
-    Ok(setup)
+    Ok((setup, was))
 }
 
 /// The setup the form's `cam.setup.create` (no `setup` id in `p`) or `cam.setup.update` call
@@ -661,7 +680,7 @@ pub(crate) fn setup_preview(s: &Session, p: &Value) -> Result<Setup> {
         Ok(updated_setup(CMD, s, r)?.1)
     } else {
         const CMD: &str = "cam.setup.create";
-        made_setup(CMD, s, crate::schema::read(CMD, p)?)
+        Ok(made_setup(CMD, s, crate::schema::read(CMD, p)?)?.0)
     }
 }
 
@@ -672,7 +691,8 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
-    let (i, setup) = updated_setup(CMD, s, r)?;
+    let (i, setup, was) = updated_setup(CMD, s, r)?;
+    let said = offset_changed(&setup, was);
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -681,12 +701,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let id = setup.id.clone();
     manufacture(s).setups[i] = setup;
-    Ok(json!({ "setup": id }))
+    Ok(setup_reply(id, said))
 }
 
 /// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can
 /// draw it before it is saved.
-fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize, Setup)> {
+fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize, Setup, Option<WorkOffset>)> {
     let i = setup_index(cmd, s, &r.setup)?;
     let mut setup = s.doc.manufacture.setups[i].clone();
     let before = setup.clone();
@@ -740,6 +760,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     // The operations stay where they were on the part: their heights follow a moved zero, and a
     // turn is refused while there are any.
     setup.follow_moved_zero(&before.wcs).map_err(|e| bad(cmd, e))?;
+    let mut was = None;
     match r.workholding {
         Some(v) => {
             setup.workholding = read_workholding(cmd, v, &setup.stock)?;
@@ -748,7 +769,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
             // said, not red, when it differs).
             let holder = |w: &[model::FixtureUse]| model::holding_use(w).map(|u| (u.use_id().to_string(), u.offset));
             if holder(&setup.workholding) != holder(&before.workholding) {
-                setup.follow_holding_offset();
+                was = setup.follow_holding_offset();
             }
         }
         // A new stock is checked against the workholding the setup has.
@@ -760,7 +781,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         setup.offset_place = place;
     }
     setup.clear_settled_findings();
-    Ok((i, setup))
+    Ok((i, setup, was))
 }
 
 /// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a

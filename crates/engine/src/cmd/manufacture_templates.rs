@@ -58,7 +58,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("box")
         .contract(&FROM)
         .output(output_schema_for::<SetupFromTemplate>)
-        .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out)"),
+        .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out), offset_changed?: text (the work offset followed the fixture holding the stock)"),
     CommandSpec::new("cam.setup.save_template", "Save as Template", crate::checked!("cam.setup.save_template", save))
         .contract(&SAVE)
         .output(output_schema_for::<SetupTemplateSaved>)
@@ -85,7 +85,7 @@ pub struct TemplateFixture {
     /// The work offset this fixture's parts run in (`FixtureUse::offset`): a VF-2SS template
     /// with three vises keeps G54, G55 and G56, one per vise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<solidcraft_cam_model::WorkOffset>,
+    pub offset: Option<WorkOffset>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -425,7 +425,11 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
         setup.clear_settled_findings();
     }
-    Ok(json!({ "setup": made["setup"], "findings": findings }))
+    let mut reply = json!({ "setup": made["setup"], "findings": findings });
+    if let Some(said) = made.get("offset_changed") {
+        reply["offset_changed"] = said.clone();
+    }
+    Ok(reply)
 }
 
 /// The template a setup's choices make.
