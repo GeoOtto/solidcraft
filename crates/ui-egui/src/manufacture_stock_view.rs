@@ -311,14 +311,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
         return;
     }
+    // The playback draws its own stock, as cut so far.
+    if crate::manufacture_playback_view::active(painter.ctx()) {
+        return;
+    }
     let Some(stock) = current(painter.ctx()) else { return };
-    let colour = crate::prefs::cam_stock_colour(&app.preferences);
+    paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
+}
+
+/// Draws a stock see-through in `colour` (the in-process stock colour), its faces shaded by how
+/// squarely they face the eye, back to front, and its creases as lines.
+pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownStock, colour: Color32) {
     let (_, eye) = proj.ray(proj.rect.center());
     if stock.triangles.len() <= MAX_DRAWN_TRIANGLES {
         let ctx = painter.ctx();
         let drawn = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(drawn_id(), || Arc::new(Mutex::new(Drawn::default()))).clone());
         if let Ok(mut drawn) = drawn.lock() {
-            let mesh = faces_mesh(&mut drawn, &stock, proj, eye, colour);
+            let mesh = faces_mesh(&mut drawn, stock, proj, eye, colour);
             painter.add(egui::Shape::mesh(mesh));
         }
     }

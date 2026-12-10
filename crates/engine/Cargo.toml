@@ -23,6 +23,8 @@ solidcore-profile = ["solidcraft-kernel/solidcore-profile"]
 # Turns on the parameter-contract audit recorder (`SOLIDCRAFT_PARAM_AUDIT`, see
 # `src/schema/record.rs`), for checking a new contract against the whole test suite.
 param-audit = []
+# This fork's Preview build (GeoOtto/solidcraft): its own per-user folders, `src/fork_folders.rs`.
+preview = []
 # Count the commands the person runs, by id, for the app's anonymous usage statistics
 # (docs/privacy.md, `src/usage.rs`). Off: nothing is counted.
 usage-stats = []
@@ -92,6 +94,7 @@ solidcraft-cam-surface = { workspace = true }
 solidcraft-cam-edit = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-cam-fixture = { workspace = true }
+solidcraft-cam-import = { workspace = true }
 # the shop's machines a new program starts with (cam.machines.shop)
 solidcraft-cam-kinematics = { workspace = true }
 # the shop's materials file the setup form's Material row lists (cam.materials)

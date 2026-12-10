@@ -195,3 +195,92 @@ fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
     let plain = report(&print(&model, &["--out", &scratch.path("Plain.pdf"), "--no-hole-sizes"]));
     assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0, "table": null}));
 }
+
+/// A print made here reads back as numbered callouts with their values in both units: the reader
+/// of customers' prints (print-callouts) tried on a print whose every callout is known.
+#[test]
+fn a_reference_print_reads_back_as_numbered_callouts() {
+    let scratch = Scratch::new();
+    let through = |x: f64| ("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let model = scratch.design("Drilled.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20})), through(15.0), through(45.0)]);
+    let pdf = scratch.path("Drilled.pdf");
+    report(&print(&model, &["--out", &pdf]));
+    let read = report(&Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("print-callouts").arg(&pdf).output().unwrap());
+    assert_eq!(read["pages"][0]["scan"], false, "{read}");
+    let callouts = read["callouts"].as_array().unwrap();
+    let numbers: Vec<u64> = callouts.iter().map(|c| c["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (1..=callouts.len() as u64).collect::<Vec<_>>());
+    let hole = callouts.iter().find(|c| c["kind"] == "hole").unwrap_or_else(|| panic!("{read}"));
+    assert_eq!(hole["count"], 2, "{hole}");
+    assert_eq!(hole["value"], 0.394);
+    assert_eq!(hole["bracketed"], 10.0);
+    assert_eq!(hole["thru"], true);
+    assert_eq!(hole["diameter_sign"], true);
+    // The overall sizes are dimensions in both units.
+    let dims: Vec<(f64, f64)> = callouts
+        .iter()
+        .filter(|c| c["kind"] == "dimension" && c["bracketed"].is_number())
+        .map(|c| (c["value"].as_f64().unwrap(), c["bracketed"].as_f64().unwrap()))
+        .collect();
+    for (inch, mm) in [(2.362, 60.0), (1.575, 40.0), (0.787, 20.0)] {
+        assert!(dims.contains(&(inch, mm)), "{inch} [{mm}] not read: {read}");
+    }
+
+    // With the model, each one is matched to the size it calls out, in the unit the brackets tell.
+    let matched =
+        report(&Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("print-callouts").arg(&pdf).args(["--model", &model]).output().unwrap());
+    assert_eq!(matched["match"]["units"], "in", "{matched}");
+    assert_eq!(matched["match"]["units_from"], "bracketed");
+    let status = |number: &Value| matched["match"]["rows"].as_array().unwrap().iter().find(|r| r["number"] == *number).unwrap()["status"].clone();
+    assert_eq!(status(&hole["number"]), "matched", "{matched}");
+    // The overall sizes; the hole table's X and Y are places, not sizes of the part.
+    for c in callouts.iter().filter(|c| {
+        c["kind"] == "dimension" && c["lines"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().is_some_and(|t| t.matches('[').count() == 1))
+    }) {
+        assert_eq!(status(&c["number"]), "matched", "{c}: {matched}");
+    }
+    // Nothing from the border or the title block is taken as a size.
+    for c in callouts.iter().filter(|c| c["place"] != "drawing") {
+        assert_eq!(status(&c["number"]), "not_a_size", "{c}: {matched}");
+    }
+    assert!(callouts.iter().all(|c| !(c["kind"] == "dimension" && c["value"] == 1.0)), "a hole tag read as a size: {read}");
+
+    // The numbered feature list: one row a drawing callout, nothing from the title block.
+    let list_path = scratch.path("Drilled_REVA.features.json");
+    let run_list = || {
+        Command::new(env!("CARGO_BIN_EXE_solidcraft-cli"))
+            .arg("print-callouts")
+            .arg(&pdf)
+            .args(["--model", &model, "--rev", "A", "--features-out", &list_path])
+            .output()
+            .unwrap()
+    };
+    let saved = report(&run_list());
+    assert_eq!(saved["features"]["suggested_name"], "Drilled_REVA.features.json", "{saved}");
+    let list: Value = serde_json::from_str(&std::fs::read_to_string(&list_path).unwrap()).unwrap();
+    assert_eq!(list["format"], "solidcraft-feature-list");
+    assert_eq!(list["version"], 1);
+    assert_eq!(list["units"], "in");
+    assert_eq!(list["part"]["number"], "Drilled");
+    assert_eq!(list["part"]["revision"], "A");
+    assert_eq!(list["print"]["sha256"].as_str().map(str::len), Some(64));
+    let rows = list["features"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() <= callouts.iter().filter(|c| c["place"] == "drawing").count(), "{list}");
+    let numbers: Vec<u64> = rows.iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (1..=rows.len() as u64).collect::<Vec<_>>());
+    let hole = rows.iter().find(|r| r["kind"] == "diameter" && r["count"] == 2).unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(hole["nominal"], 0.394, "{hole}");
+    assert_eq!(hole["status"], "confirmed", "{hole}");
+    assert_eq!(hole["in_tolerance"], true, "{hole}");
+    assert!((hole["model_value"].as_f64().unwrap() - 10.0 / 25.4).abs() < 1e-5, "{hole}");
+    assert_eq!(hole["accepted_by_person"], false);
+    assert_eq!(hole["source"], "text");
+    let area: Vec<f64> = hole["print"]["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(area.iter().all(|v| (0.0..=1.0).contains(v)) && area[0] < area[2] && area[1] < area[3], "{hole}");
+    for r in rows.iter().filter(|r| r["kind"] == "linear" && r["nominal"] == 2.362) {
+        assert_eq!(r["status"], "confirmed", "{r}");
+    }
+    // Never written over.
+    let again = run_list();
+    assert!(!again.status.success(), "the list was written over");
+}

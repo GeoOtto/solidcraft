@@ -32,7 +32,11 @@ use solidcraft_theme::Tokens;
 /// The Mac App Store build (the `mas` cargo feature, issue #26091): the store updates the app, so
 /// it never checks, offers, downloads or installs an update, and Help and Preferences leave the
 /// update entries out (App Review guideline 2.4.5(vii)). Every other build leaves it false.
-pub const STORE_BUILD: bool = cfg!(feature = "mas");
+///
+/// This fork's shop build (`shop-build`) is treated the same way: the shop updates Millmold from
+/// its own branch (the "Update" icon on the shop's PCs), and SolidCraft's releases must never be
+/// offered over it (2026-12-07).
+pub const STORE_BUILD: bool = cfg!(feature = "mas") || crate::fork_options::SHOP_BUILD;
 
 /// The repository releases come from.
 pub const REPO: &str = "tangency-labs/solidcraft";

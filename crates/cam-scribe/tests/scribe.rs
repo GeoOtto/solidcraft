@@ -52,6 +52,7 @@ fn tool(kind: ToolKind, d: f64, tip_angle: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn op(kind: OperationKind) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
