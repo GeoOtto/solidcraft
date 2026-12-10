@@ -141,8 +141,11 @@ impl FacetSolid {
         }
     }
 
-    /// The most any body's value is taken down by.
-    fn slack(&self) -> f64 {
+    /// The most any body's value is taken down by, mm: 2 × (the chord the mesher kept to + the
+    /// body's own tolerance). A whole tool position is cleared in one test only where it stands
+    /// more than this off the part, so a loose body tolerance shows here first.
+    #[must_use]
+    pub fn slack(&self) -> f64 {
         self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max)
     }
 
