@@ -501,8 +501,21 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Adaptive2d { passes: p, .. }
         | S::Slot { passes: p, .. }
         | S::Bore { passes: p, .. }
-        | S::Trace { passes: p, .. }
-        | S::Adaptive3d { passes: p, .. } => passes(p),
+        | S::Trace { passes: p, .. } => passes(p),
+        // A region boundary is drawn in the WCS's XY, so it moves with the zero.
+        S::Adaptive3d { passes: p, boundary: b, .. }
+        | S::Parallel3d { passes: p, boundary: b, .. }
+        | S::Scallop3d { passes: p, boundary: b, .. }
+        | S::Pencil3d { passes: p, boundary: b, .. }
+        | S::Contour3d { passes: p, boundary: b, .. }
+        | S::SteepShallow3d { passes: p, boundary: b, .. } => {
+            passes(p);
+            if let crate::Boundary3d::Region { loops } = b {
+                for q in loops.iter_mut().flatten() {
+                    *q = [q[0] - d[0], q[1] - d[1]];
+                }
+            }
+        }
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
                 *z -= d[2];
@@ -524,10 +537,6 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
         | S::Drill { .. }
-        | S::Parallel3d { .. }
-        | S::Scallop3d { .. }
-        | S::Pencil3d { .. }
-        | S::Contour3d { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
         // A Manual NC entry has no place or height.

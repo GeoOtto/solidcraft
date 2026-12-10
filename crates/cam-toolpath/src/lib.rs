@@ -41,11 +41,13 @@ mod geom2;
 mod grow;
 pub mod link;
 pub mod offset;
+pub mod outline;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
 pub mod resolve;
 pub mod rest;
+pub mod rough3d;
 pub mod slot;
 mod tabs;
 pub mod thread;
@@ -784,8 +786,9 @@ fn made<K: Regions>(
         | Strategy::Parallel3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
-        | Strategy::Contour3d { .. } => {
-            return Err(ToolpathError::Unsupported("3D strategies"));
+        | Strategy::Contour3d { .. }
+        | Strategy::SteepShallow3d { .. } => {
+            return Err(ToolpathError::Unsupported("3D strategies here (cam-surface makes them)"));
         }
     };
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place

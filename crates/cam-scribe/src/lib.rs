@@ -329,7 +329,7 @@ pub fn generate<K: Curves>(
     let lowering = Lowering {
         part,
         stack,
-        needle: Stack { pieces: vec![Piece::cylinder(NEEDLE, 0.0, Part::Flutes)] },
+        needle: Stack { pieces: vec![Piece::cylinder(NEEDLE, 0.0, Part::Flutes)], groups: Vec::new() },
         // Below anything the tool can rest on: a tip there is a tip with nothing under the tool.
         floor: bounds.min[2] - depth - 1.0,
         tolerance,

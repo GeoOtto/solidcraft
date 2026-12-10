@@ -85,7 +85,8 @@ impl Arc {
         let (Some((u, v, _, _)), Some(sweep)) = (self.axes(), self.sweep(from)) else {
             return vec![self.to];
         };
-        let r = self.radius(from);
+        // The radius in the plane: a helix's centre may stand at another height than its start.
+        let r = (from[u] - self.center[u]).hypot(from[v] - self.center[v]);
         let sag = max_sag.max(1.0e-9);
         // A chord over angle phi sags r (1 - cos(phi / 2)).
         let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).acos() };
@@ -408,14 +409,51 @@ pub fn smooth(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Smoothed, SmoothError> {
     check_tolerance(tolerance)?;
-    let mut out = Vec::with_capacity(moves.len());
-    let (mut replaced, mut fitted) = (0, 0);
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = runs.iter().map(|r| fit_run(&r.pts, tolerance, guard, cancelled)).collect::<Result<Vec<_>, _>>()?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// [`smooth`] with the runs fitted on every core at once (`solidcraft_cam_par`): a run's fit
+/// depends on nothing but the run, so the result is the same, move for move. For a guard and a
+/// cancel that may be asked from several threads.
+///
+/// # Errors
+/// As [`smooth`].
+pub fn smooth_spread(
+    moves: &[Move],
+    start: Option<P>,
+    tolerance: f64,
+    guard: &(dyn Guard + Sync),
+    keep_apart: &dyn Fn(usize) -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Smoothed, SmoothError> {
+    check_tolerance(tolerance)?;
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = solidcraft_cam_par::try_map(runs.len(), |k| match runs.get(k) {
+        Some(r) => fit_run(&r.pts, tolerance, guard, cancelled),
+        None => Ok(Vec::new()),
+    })?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// A run of moves to fit: moves `first..end`, and the points they pass (the start, then each
+/// move's end).
+struct Run {
+    first: usize,
+    end: usize,
+    pts: Vec<P>,
+}
+
+/// The runs of `moves`, in order (what [`smooth`] says a run is). Where a run ends does not depend
+/// on how it is fitted.
+fn runs_of(moves: &[Move], start: Option<P>, keep_apart: &dyn Fn(usize) -> bool) -> Vec<Run> {
+    let mut runs = Vec::new();
     let mut pos = start;
     let mut i = 0;
     while i < moves.len() {
         let m = &moves[i];
         let Some(from) = pos.filter(|p| finite(*p) && fits_in_run(m, *p)) else {
-            out.push(m.clone());
             pos = end_of(m, pos);
             i += 1;
             continue;
@@ -430,13 +468,27 @@ pub fn smooth(
             pts.push(n.to);
             j += 1;
         }
-        let run = j - i;
+        runs.push(Run { first: i, end: j, pts });
+        pos = Some(moves[j - 1].to);
+        i = j;
+    }
+    runs
+}
+
+/// The moves with each run replaced by its fit.
+fn put_together(moves: &[Move], runs: &[Run], fits: Vec<Vec<Fitted>>) -> Smoothed {
+    let mut out = Vec::with_capacity(moves.len());
+    let (mut replaced, mut fitted) = (0, 0);
+    let mut i = 0;
+    for (r, fit) in runs.iter().zip(fits) {
+        out.extend(moves[i..r.first].iter().cloned());
+        let m = &moves[r.first];
         let mut kept = 0;
-        for f in fit_run(&pts, tolerance, guard, cancelled)? {
+        for f in fit {
             match f {
                 Fitted::Kept(k) => {
                     kept += 1;
-                    out.push(moves[i + k - 1].clone());
+                    out.push(moves[r.first + k - 1].clone());
                 }
                 Fitted::Line(to) => {
                     fitted += 1;
@@ -448,9 +500,9 @@ pub fn smooth(
                 }
             }
         }
-        replaced += run - kept;
-        pos = Some(moves[j - 1].to);
-        i = j;
+        replaced += (r.end - r.first) - kept;
+        i = r.end;
     }
-    Ok(Smoothed { moves: out, replaced, fitted })
+    out.extend(moves[i..].iter().cloned());
+    Smoothed { moves: out, replaced, fitted }
 }

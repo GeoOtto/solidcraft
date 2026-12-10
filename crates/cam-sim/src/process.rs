@@ -36,8 +36,17 @@ pub fn wcs_frame(wcs: &Wcs) -> Result<Rigid3, SimError> {
 /// # Errors
 /// As [`wcs_frame`], or a work plane whose axes are not square.
 pub fn toolpath_frame(wcs: &Wcs, toolpath: &Toolpath) -> Result<Rigid3, SimError> {
+    plane_frame(wcs, toolpath.work_plane)
+}
+
+/// The frame of a work plane given in `wcs` (origin, X, Z; `None`: the WCS itself) as a motion to
+/// the design's: what [`toolpath_frame`] reads from a toolpath, for an operation before it has one.
+///
+/// # Errors
+/// As [`toolpath_frame`].
+pub fn plane_frame(wcs: &Wcs, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<Rigid3, SimError> {
     let to_design = wcs_frame(wcs)?;
-    let Some((o, x, z)) = toolpath.work_plane else { return Ok(to_design) };
+    let Some((o, x, z)) = work_plane else { return Ok(to_design) };
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let (o, x, z) = (v(o), v(x), v(z));
     let plane = Rigid3::frame(o, x, z.cross(x))

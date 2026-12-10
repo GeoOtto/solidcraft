@@ -1,0 +1,354 @@
+//! Where the tool's tip may be at one height: the set `{(x, y) : drop(x, y) <= z}` over an area,
+//! as closed loops of straight lines that lie **inside** that set (Verify Vera, 2026-12-05: a fitted
+//! boundary errs toward leaving material, never toward cutting into the part).
+//!
+//! How it is proved: the area is split into square cells, a quadtree. A cell counts as allowed only
+//! when the tool widened by the cell's half-diagonal, dropped at the cell's centre, stays at or
+//! below `z`: every placement of the tool in the cell is inside that widened tool, so the whole cell
+//! is allowed. A cell where a face point found under the plain tool at its centre stays above `z`
+//! from every placement in the cell is not allowed, and is not looked at further. Every other cell
+//! is halved down to `cell` and then counted as not allowed, which only leaves material. The allowed cells' outline is traced, then straightened: a run of outline
+//! points is replaced by one line only when every point it skips lies outside the line (so the
+//! line cuts area off, never adds it) and the line crosses no cell that is not allowed. So every
+//! loop lies in the allowed cells, and those lie in the allowed set.
+//!
+//! Loops: the allowed region is on each loop's left (outer loops counter-clockwise, holes
+//! clockwise). Every line is at least one cell long, and a cell is at least [`MIN_SEGMENT`], the
+//! kernel's limit for planar regions (agreed with the 2.5D thread, 2026-12-05). The loops are
+//! fitted to the cells, so they stand up to a cell's diagonal inside the true boundary: right for
+//! roughing levels; a finishing contour refines its points on the faces themselves.
+
+use std::collections::HashMap;
+
+use crate::path::widened;
+use crate::search;
+use crate::{Part3d, Stack, Stop, SurfaceError};
+
+/// Shortest line the straightening makes when it can (mm).
+pub const MIN_SEGMENT: f64 = 0.05;
+/// Most cells along one side of the area (memory bound for the cell grid).
+pub const MAX_CELLS_ACROSS: usize = 8192;
+/// Furthest an outline point a straightened line skips may lie from it, in cells.
+const MAX_CUT_OFF: f64 = 1.0;
+/// Furthest a straightened line reaches along the outline, in outline points.
+const MAX_SHORTCUT: usize = 256;
+
+/// The loops of the allowed region at one height.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Level {
+    /// Closed loops (the first point is not repeated), the allowed region on each one's left.
+    pub loops: Vec<Vec<[f64; 2]>>,
+    /// Cells whose drop could not be settled (still never below; left as not allowed).
+    pub unsettled: Vec<[f64; 2]>,
+    /// How many drops were asked, for budgets.
+    pub drops: usize,
+}
+
+/// A grid of `n × m` square cells of side `cell` from `origin`.
+struct Grid {
+    origin: [f64; 2],
+    cell: f64,
+    n: usize,
+    m: usize,
+    allowed: Vec<bool>,
+}
+
+impl Grid {
+    fn at(&self, i: i64, j: i64) -> bool {
+        i >= 0 && j >= 0 && (i as usize) < self.n && (j as usize) < self.m && self.allowed[i as usize * self.m + j as usize]
+    }
+    fn point(&self, i: i64, j: i64) -> [f64; 2] {
+        [self.origin[0] + i as f64 * self.cell, self.origin[1] + j as f64 * self.cell]
+    }
+}
+
+/// The allowed region of `stack` over `part` at tip height `z`, within the rectangle `min..max`
+/// (XY), resolved to `cell` (mm). `tolerance` is the drops' tolerance.
+#[allow(clippy::too_many_arguments)]
+pub fn level(
+    part: &Part3d,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Level, SurfaceError> {
+    for (name, v) in [("height", z), ("cell size", cell), ("tolerance", tolerance)] {
+        if !v.is_finite() {
+            return Err(SurfaceError::Parameter { name, value: v });
+        }
+    }
+    // Every line joins two different grid corners, so a cell of at least MIN_SEGMENT keeps every
+    // line at least that long.
+    if !(cell >= MIN_SEGMENT && tolerance > 0.0) {
+        return Err(SurfaceError::Parameter { name: "cell size", value: cell });
+    }
+    let (w, h) = (max[0] - min[0], max[1] - min[1]);
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(SurfaceError::Parameter { name: "area", value: w.min(h) });
+    }
+    let n = (w / cell).ceil() as usize;
+    let m = (h / cell).ceil() as usize;
+    if n > MAX_CELLS_ACROSS || m > MAX_CELLS_ACROSS {
+        return Err(SurfaceError::Parameter { name: "cell size (too fine for the area)", value: cell });
+    }
+    let mut grid = Grid { origin: min, cell, n, m, allowed: vec![false; n * m] };
+    let mut out = Level::default();
+    // Quadtree over a power-of-two block of cells. The top of the tree is walked here; each block
+    // of `SPREAD` cells a side or less is then worked through on its own, on every core at once
+    // (a block's answer depends on nothing outside it), and the blocks' answers are put together
+    // in the order one walk of the whole tree meets them.
+    let side = n.max(m).next_power_of_two();
+    let spread = (side / SPREAD_BLOCKS).max(1);
+    let flag = stop.flag();
+    let mut top = Walk::default();
+    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
+    walk(part, stack, z, min, cell, n, m, tolerance, (0, 0, side), spread, &mut top, Some(&mut blocks), stop)?;
+    let walked = solidcraft_cam_par::try_map(blocks.len(), |k| {
+        let mut w = Walk::default();
+        if let Some(&block) = blocks.get(k) {
+            walk(part, stack, z, min, cell, n, m, tolerance, block, 0, &mut w, None, Stop::quiet(flag))?;
+        }
+        Ok(w)
+    })?;
+    for w in std::iter::once(top).chain(walked) {
+        out.drops += w.drops;
+        out.unsettled.extend(w.unsettled);
+        for (i, j, s) in w.allowed {
+            for a in i..(i + s).min(n) {
+                for b in j..(j + s).min(m) {
+                    if let Some(c) = grid.allowed.get_mut(a * m + b) {
+                        *c = true;
+                    }
+                }
+            }
+        }
+    }
+    out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
+    Ok(out)
+}
+
+/// How many blocks a side the top of a level's quadtree is cut into for the cores (so up to its
+/// square of pieces of work).
+const SPREAD_BLOCKS: usize = 8;
+
+/// What a walk of part of a level's quadtree found: the blocks of cells proved allowed
+/// (`(i, j, side)`), the cells left unsettled and the drops asked.
+#[derive(Default)]
+struct Walk {
+    allowed: Vec<(usize, usize, usize)>,
+    unsettled: Vec<[f64; 2]>,
+    drops: usize,
+}
+
+/// Walks the quadtree below `root` (`(i, j, side)`, in cells). A block of `defer` cells a side or
+/// less is not worked through but listed in `deferred`, in the order the walk comes to it.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    part: &Part3d,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    cell: f64,
+    n: usize,
+    m: usize,
+    tolerance: f64,
+    root: (usize, usize, usize),
+    defer: usize,
+    out: &mut Walk,
+    mut deferred: Option<&mut Vec<(usize, usize, usize)>>,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    let mut work = vec![root];
+    let mut widened_cache: HashMap<usize, Stack> = HashMap::new();
+    while let Some((i, j, s)) = work.pop() {
+        if i >= n || j >= m {
+            continue;
+        }
+        if s <= defer
+            && let Some(d) = deferred.as_deref_mut()
+        {
+            d.push((i, j, s));
+            continue;
+        }
+        out.drops += 1;
+        if out.drops.is_multiple_of(256) {
+            stop.check()?;
+        }
+        let half = 0.5 * s as f64 * cell;
+        let centre = [min[0] + (i as f64) * cell + half, min[1] + (j as f64) * cell + half];
+        let wide = widened_cache.entry(s).or_insert_with(|| widened(stack, half * std::f64::consts::SQRT_2));
+        // Proved not allowed: a face point holds the plain tool at the centre above `z` by more
+        // than moving anywhere in the cell can gain (the tool's height there grows with the
+        // distance, and a point in the cell is at most `reach` further from it).
+        if s > 1 {
+            let reach = half * std::f64::consts::SQRT_2;
+            if let search::Fit::Above { at, group } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
+                let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
+                if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
+                    continue;
+                }
+            }
+        }
+        match search::fits(part, wide, centre[0], centre[1], z, tolerance, stop)? {
+            search::Fit::Proved => {
+                out.allowed.push((i, j, s));
+                continue;
+            }
+            search::Fit::Unsure if s == 1 => out.unsettled.push(centre),
+            _ => {}
+        }
+        if s == 1 {
+            continue;
+        }
+        let k = s / 2;
+        for (a, b) in [(i, j), (i + k, j), (i, j + k), (i + k, j + k)] {
+            work.push((a, b, k));
+        }
+    }
+    Ok(())
+}
+
+/// The outline of the allowed cells: closed loops of grid corners, allowed cells on the left.
+fn trace(g: &Grid) -> Vec<Vec<[i64; 2]>> {
+    // Directed boundary edges, allowed on the left: from each corner, where it goes.
+    let mut next: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
+    for i in 0..g.n as i64 {
+        for j in 0..g.m as i64 {
+            if !g.at(i, j) {
+                continue;
+            }
+            // Bottom edge (outside below): left to right.
+            if !g.at(i, j - 1) {
+                next.entry([i, j]).or_default().push([i + 1, j]);
+            }
+            // Right edge: bottom to top.
+            if !g.at(i + 1, j) {
+                next.entry([i + 1, j]).or_default().push([i + 1, j + 1]);
+            }
+            // Top edge: right to left.
+            if !g.at(i, j + 1) {
+                next.entry([i + 1, j + 1]).or_default().push([i, j + 1]);
+            }
+            // Left edge: top to bottom.
+            if !g.at(i - 1, j) {
+                next.entry([i, j + 1]).or_default().push([i, j]);
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    let mut starts: Vec<[i64; 2]> = next.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        while next.get(&s).is_some_and(|v| !v.is_empty()) {
+            let mut lp = vec![s];
+            let mut cur = s;
+            let mut prev_dir = [0i64, 0];
+            while let Some(outs) = next.get_mut(&cur) {
+                if outs.is_empty() {
+                    break;
+                }
+                // At a corner two cells touch diagonally: turn left first, so loops don't cross.
+                let pick = if outs.len() > 1 {
+                    let left = [-prev_dir[1], prev_dir[0]];
+                    outs.iter().position(|o| [o[0] - cur[0], o[1] - cur[1]] == left).unwrap_or(0)
+                } else {
+                    0
+                };
+                let to = outs.swap_remove(pick);
+                prev_dir = [to[0] - cur[0], to[1] - cur[1]];
+                cur = to;
+                if cur == s {
+                    break;
+                }
+                lp.push(cur);
+            }
+            // Drop corners where the outline runs straight on.
+            let len = lp.len();
+            let kept: Vec<[i64; 2]> = (0..len)
+                .filter(|&k| {
+                    let (a, b, c) = (lp[(k + len - 1) % len], lp[k], lp[(k + 1) % len]);
+                    (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) != 0
+                })
+                .map(|k| lp[k])
+                .collect();
+            if kept.len() >= 4 {
+                loops.push(kept);
+            }
+        }
+    }
+    loops
+}
+
+/// Whether the segment from `a` to `b` (grid corners, in cell units) lies in the closed allowed
+/// cells. Exact: between two crossings of grid lines the segment stays in one closed cell (two,
+/// when it runs along a grid line, and then either one being allowed holds it), and the midpoint of
+/// each such piece says which.
+fn segment_in_allowed(g: &Grid, a: [f64; 2], b: [f64; 2]) -> bool {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let mut ts = vec![0.0, 1.0];
+    for (lo, hi, from, d) in [(a[0].min(b[0]), a[0].max(b[0]), a[0], dx), (a[1].min(b[1]), a[1].max(b[1]), a[1], dy)] {
+        if d != 0.0 {
+            let mut v = lo.floor() + 1.0;
+            while v < hi {
+                ts.push((v - from) / d);
+                v += 1.0;
+            }
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    let cells = |v: f64, along: bool| -> [i64; 2] {
+        // `along`: the segment runs on this grid line, so the cells on both sides hold it.
+        let f = v.floor() as i64;
+        if along { [f - 1, f] } else { [f, f] }
+    };
+    for w in ts.windows(2) {
+        if w[1] - w[0] <= 0.0 {
+            continue;
+        }
+        let t = 0.5 * (w[0] + w[1]);
+        let (x, y) = (a[0] + dx * t, a[1] + dy * t);
+        let is = cells(x, dx == 0.0);
+        let js = cells(y, dy == 0.0);
+        let held = is.iter().any(|&i| js.iter().any(|&j| g.at(i, j)));
+        if !held {
+            return false;
+        }
+    }
+    true
+}
+
+/// The loop straightened (see the module docs), in mm.
+fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
+    let n = lp.len();
+    let f = |k: usize| [lp[k % n][0] as f64, lp[k % n][1] as f64];
+    let mut out = Vec::new();
+    let mut k = 0usize;
+    while k < n {
+        let a = f(k);
+        let mut best = k + 1;
+        let mut j = k + 2;
+        while j <= (k + MAX_SHORTCUT).min(n) {
+            let b = f(j);
+            // Every skipped point on the right of a -> b (or on it): the line cuts area off. And
+            // within a cell of it: across a pocket (the allowed region convex) a long line lies in
+            // allowed cells yet cuts the corners off, and the walls' contours went with them.
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let right = (k + 1..j).all(|q| {
+                let p = f(q);
+                let cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+                cross <= 0.0 && -cross <= MAX_CUT_OFF * len
+            });
+            if !right || !segment_in_allowed(g, a, b) {
+                break;
+            }
+            best = j;
+            j += 1;
+        }
+        out.push(g.point(lp[k % n][0], lp[k % n][1]));
+        k = best;
+    }
+    out
+}

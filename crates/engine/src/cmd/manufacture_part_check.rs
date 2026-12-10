@@ -126,15 +126,16 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Adaptive2d { passes, .. }
             | Strategy::Slot { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
             | Strategy::Scribe { .. }
             | Strategy::DovetailFlanks { .. }
             | Strategy::Engrave(_)

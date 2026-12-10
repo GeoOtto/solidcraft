@@ -257,6 +257,7 @@ mod machinability;
 mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
+pub(crate) mod manufacture_ceiling;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
 mod manufacture_heights;
@@ -278,6 +279,7 @@ mod manufacture_shop_defaults;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_view;
+pub(crate) mod manufacture_surface;
 mod manufacture_templates;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
