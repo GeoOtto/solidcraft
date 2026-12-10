@@ -1340,6 +1340,24 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     run(&mut s, "cam.operation.update", json!({"operation": drill, "suppressed": true}));
     assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, None);
     let _ = spotted;
+    // A drill the bore's own size is a pilot too: only the finishing ring is left (Bench Ben).
+    let mut same = tool_of("T5", 5, "drill", 6.0);
+    same["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [same]}));
+    let same_drill = drill_op(&mut s, "T5");
+    run(&mut s, "cam.operation.generate", json!({"operation": same_drill}));
+    assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, Some(6.0));
+    // Bored only as deep as the drill is full width (its point ends 1.8 mm lower), the bore is one
+    // ring that takes no stock, so it is never over the engagement limit (Verify Vera).
+    let to_size = add_op_with(
+        &mut s,
+        &setup,
+        "T2",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": true, "passes": passes(20.0, 12.0)}),
+    );
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": to_size}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    assert!(!made["generated"][0]["findings"].to_string().contains("engagement_over_limit"), "{made}");
     // Picked as a boss, the hole is refused by name.
     let wrong = bore(&mut s, false);
     assert!(geometry_of(&s, &wrong).unwrap_err().contains("is a hole"));
@@ -1444,7 +1462,7 @@ fn bore_and_trace_leave_out_a_pick_they_cannot_read_and_cut_the_rest() {
     let (g, used, left) = read(json!({"strategy": "bore", "holes": [hole, floor], "passes": passes(20.0, 10.0)}));
     assert_eq!(g.bores.len(), 1);
     assert_eq!(used, ["Part"]);
-    assert_eq!(picks_left(&left), [floor.clone()]);
+    assert_eq!(picks_left(&left), std::slice::from_ref(&floor));
     let (g, _, left) = read(json!({"strategy": "trace", "curves": [front, up], "passes": passes(0.0, -1.0)}));
     assert_eq!(g.paths.len(), 1);
     assert_eq!(picks_left(&left), [up]);

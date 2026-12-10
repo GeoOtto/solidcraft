@@ -214,7 +214,7 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
 /// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
 pub(crate) fn new_operation_form(
-    app: &SolveApp,
+    app: &mut SolveApp,
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
@@ -231,7 +231,9 @@ pub(crate) fn new_operation_form(
         return Err(tr!("ui.cam.no_tools").to_string());
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
-    Ok(crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy))
+    let shop = shop_defaults(app);
+    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
+    Ok(form.seeded(&app.session.doc, program, shop))
 }
 
 /// How long a read of the shop's file serves the forms before it is read again: the file sits on
@@ -1033,12 +1035,14 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             if program["tools"].as_array().is_none_or(Vec::is_empty) {
                 w.error = Some(tr!("ui.cam.no_tools").to_string());
             } else {
+                let shop = shop_defaults(app);
                 let form = crate::manufacture_operation_form::OperationForm::new(
                     &app.session.doc,
                     program,
                     &setup,
                     crate::manufacture_operation_form::StrategyChoice::Face,
-                );
+                )
+                .seeded(&app.session.doc, program, shop);
                 w.form = Some(Form::Operation(Box::new(form)));
             }
         }
@@ -1165,6 +1169,18 @@ fn program_view(
             }
             if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
                 asked = Some(a);
+            }
+            // What the background check found in it, counted under the operation.
+            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            if problems > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
+                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
+                    if r.interact(egui::Sense::click()).clicked() {
+                        w.pick = Some(Pick::Operation(oid.clone()));
+                    }
+                });
             }
             // While Generate makes it, how far along; else a toolpath's findings show as a badge
             // under its operation.

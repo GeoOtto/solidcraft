@@ -115,6 +115,28 @@ fn resolved_heights_out_of_order_keep_the_last_heights() {
     assert_eq!(height_findings(&generated(&mut s, &op2))[0].0, "clearance");
 }
 
+/// Every 3D finishing strategy carries passes with a top and a bottom, so its heights follow the
+/// model as the roughing's do (3D thread, 2026-12-09).
+#[test]
+fn parallel_and_steep_and_shallow_heights_follow_their_references() {
+    let (mut s, setup) = plate();
+    let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let parallel = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes_with(refs.clone()), "angle": 0.0}),
+    );
+    let steep =
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "passes": passes_with(refs), "slope": 0.5}));
+    let mut changed = run(&mut s, "cam.operation.resolve_heights", json!({}))["changed"].as_array().unwrap().clone();
+    changed.sort_by_key(|v| v.to_string());
+    let mut want = vec![json!(parallel.clone()), json!(steep.clone())];
+    want.sort_by_key(|v| v.to_string());
+    assert_eq!(changed, want);
+    assert_eq!(saved_heights(&s, &parallel), (21.0, 20.0, 31.0, 24.0));
+    assert_eq!(saved_heights(&s, &steep), (21.0, 20.0, 31.0, 24.0));
+}
+
 #[test]
 fn an_operation_without_references_is_left_as_typed() {
     let (mut s, setup) = plate();

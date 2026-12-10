@@ -735,12 +735,14 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((again.orientation, again.work_plane), (1, form.work_plane));
 
-    // The bottom faces down: with no machine to tilt that far, refused and the plane kept.
+    // The bottom faces down: with no machine to tilt that far, the plane is still taken (the
+    // programmer decides, George 2026-12-08), with why in red.
     app.session.selection = vec![bottom];
-    let kept = form.work_plane;
     pick_plane(&mut app, &mut form, PlaneChange::Face);
-    assert!(form.plane_note.as_deref().is_some_and(|n| n.contains("points down")), "{:?}", form.plane_note);
-    assert_eq!(form.work_plane, kept);
+    assert!(form.plane_out_of_reach, "{:?}", form.plane_info);
+    assert!(form.plane_info.as_deref().is_some_and(|n| n.contains("points down")), "{:?}", form.plane_info);
+    assert!(form.work_plane.is_some_and(|p| p.2[2] < -0.99), "{:?}", form.work_plane);
+    assert!(form.plane_note.is_none());
 
     // Back to the setup's WCS: the plane and the picks made for it go.
     form.take_plane(&app.session.doc, 0, None);
@@ -1106,11 +1108,33 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.tool.as_str(), back.geometry.clone()), (StrategyChoice::Probe, "probe6", form.geometry.clone()));
-    back.probe_kind = 7; // bore
+    back.probe_kind = 8; // bore
     back.overtravel = "0.3".into();
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "bore");
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
+    assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
+
+    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
+    back.probe_update = 1;
+    assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
+    back.probe_update_tool = "em10".into();
+    back.probe_null_band = "0.001".into();
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
+    assert_eq!(params["kind"]["update"]["tool"], "em10");
+    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
+    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    back.probe_kind = 1;
+    let (_, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["probe"], "corner_external");
+    assert!(params["kind"].get("update").is_none());
+    back.probe_kind = 14;
+    assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
     // Leaving probing drops the probe: the tool row then takes the first cutter.
     let probe_tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "probe6").cloned().unwrap();
@@ -1162,7 +1186,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "ball".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Parallel);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "BM .25 Parallel");
+    assert_eq!(form.name, "BM .25 Parallel FN", "a finishing type that leaves nothing is a finish");
     form.tool = "spot".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
@@ -1170,10 +1194,28 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "m16".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM 16mm R1.5 Pocket", "a metric tool in its own wording");
+    assert_eq!(form.name, "EM 16mm R1.5 Pocket FN", "a metric tool in its own wording");
     form.tool = "odd".into();
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM .6299 Pocket", "an odd size to four places in inches");
+    assert_eq!(form.name, "EM .6299 Pocket FN", "an odd size to four places in inches");
+
+    // The stage follows the stock to leave (George, 2026-12-06): leaving stock is a semi-finish,
+    // adaptive clearing is a rough, and the hole types take no stage.
+    form.radial_stock = "0.01".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF");
+    form.radial_stock = "0".into();
+    form.axial_stock = "0.005".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF", "axial stock counts too");
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Adaptive);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Adaptive RGH");
+    form.axial_stock = "0".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Contour);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Contour FN");
+    assert!(super::made_name(&app.session.doc, None, StrategyChoice::Contour, "Contour SF 2"), "a numbered staged name is the form's");
 
     // A typed name is the person's: a new tool leaves it.
     form.name = "SPOT ALL HOLES".into();
@@ -1224,7 +1266,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     let old = made["operation"].as_str().unwrap().to_string();
     let mut edit = OperationForm::edit(&app.session.doc, &p, &old).unwrap();
     edit.name_by_default(&app.session.doc, &p);
-    assert_eq!(edit.name, "BM .0625 3D Adaptive");
+    assert_eq!(edit.name, "BM .0625 3D Adaptive RGH");
 }
 
 #[test]
@@ -1672,4 +1714,88 @@ fn a_cusp_height_follows_the_stepover_and_typing_one_sets_it() {
     frame(None, &mut spacing, &mut cusp, &mut typed);
     assert!(!typed, "a flat end has no cusp to lead with");
     assert!((mm(&spacing) - want).abs() < 1e-6, "a flat end leaves the stepover as it was");
+}
+
+/// The built-in shop defaults are the numbers a new form started with before the shop file
+/// existed, in an inch design, for every type: seeding from them changes nothing (Verify Vera on
+/// #416).
+#[test]
+fn the_built_in_shop_defaults_seed_the_same_form_as_before() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    for choice in StrategyChoice::ALL {
+        let plain = OperationForm::new(&app.session.doc, &p, &setup, *choice);
+        let mut seeded = plain.clone().seeded(&app.session.doc, &p, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
+        assert!(seeded.shop.is_some());
+        seeded.shop = None;
+        assert_eq!(format!("{seeded:?}"), format!("{plain:?}"), "{choice:?}");
+    }
+}
+
+/// A shop file's values show in a new form, are sent as the numbers shown, and a saved operation
+/// keeps them when the file changes.
+#[test]
+fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-op-shop-defaults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut app, setup) = job();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no folder: built-ins");
+    app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no file yet: built-ins");
+
+    let mut d = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        clearance_above: 15.0,
+        retract_above: 3.0,
+        ramp_angle: 2.0,
+        engrave_feed: 500.0,
+        ..Default::default()
+    };
+    let folder_text = app.preferences.cam_tool_library.clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null}));
+    crate::manufacture_window::forget_shop_defaults();
+    let shop = crate::manufacture_window::shop_defaults(&mut app);
+    assert_eq!(shop.as_ref(), Some(&d));
+
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).seeded(&app.session.doc, &p, shop.clone());
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("36 mm", "24 mm"), "21 mm top + the shop's");
+    assert_eq!(form.ramp_angle, "2 deg");
+    let st = app.session.world_state().unwrap();
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.bottom = "12 mm".into();
+    form.ramp = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["passes"]["clearance_height"], 36.0, "{params}");
+    assert!((params["kind"]["passes"]["ramp_angle"].as_f64().unwrap() - 2f64.to_radians()).abs() < 1e-12);
+    run(&mut app, id, params);
+
+    let engrave = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave).seeded(&app.session.doc, &p, shop);
+    assert_eq!(engrave.cutting_feed, "500");
+
+    // Another file afterwards: the saved operation keeps what it was sent.
+    d.clearance_above = 40.0;
+    let base = run(&mut app, "cam.shop_defaults", json!({"folder": folder_text}))["sha256"].clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": base}));
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["passes"]["clearance_height"], 36.0);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A new lead follows the tool at the shop's share of its diameter (Verify Vera on #462); the
+/// file's fixed lead radius seeds nothing.
+#[test]
+fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let plain = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert_eq!(plain.lead_radius, "2.5 mm", "a quarter of the 10 mm tool");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { lead_radius_of_diameter: 0.5, lead_radius: 7.0, ..Default::default() };
+    let mut form = plain.seeded(&app.session.doc, &p, Some(shop));
+    assert_eq!(form.lead_radius, "5 mm", "half the diameter; the fixed 7 mm is not used");
+    let tool = program_of(&p).tool("em10").cloned();
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
+    assert_eq!(form.lead_radius, "5 mm");
 }

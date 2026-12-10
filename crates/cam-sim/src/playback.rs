@@ -301,6 +301,24 @@ impl Playback {
         self.keys.len()
     }
 
+    /// When move `move_index` of operation `operation` (an index into its toolpath's moves)
+    /// starts on the display clock, seconds: where a problem found at that move is marked. A move
+    /// with no motion of its own (or one left out) is marked where the next move of the operation
+    /// that moves starts, and one past its last at the operation's end. `None` when the operation
+    /// is not played.
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        let op = self.ops.iter().find(|o| o.operation == operation)?;
+        let spans = self.spans.get(op.first..op.last)?;
+        let k = op.first + spans.partition_point(|s| s.move_index < move_index);
+        if k >= op.last {
+            return Some(op.end);
+        }
+        // A move before the operation's first moving one starts with the operation, not in the
+        // gap before it (the tool change).
+        Some(if k == op.first { op.start } else { self.ends.get(k - 1).copied().unwrap_or(op.start).max(op.start) })
+    }
+
     /// One move on or back from `t`: forward, the time the next move of a toolpath starts (the
     /// end after the last); back, the start of the move under way, or of the one before when `t`
     /// is already at a start. Moves that take no time are passed over with their neighbor. Any

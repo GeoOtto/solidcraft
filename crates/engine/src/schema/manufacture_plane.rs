@@ -59,4 +59,8 @@ pub struct WorkPlaneResult {
     /// solve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// False when the setup's machine can't turn the part to this plane (outside its rotary
+    /// limits, no rotaries, a tool pointing down): `note` says why, and the plane is given anyway
+    /// for the programmer to decide.
+    pub reachable: bool,
 }

@@ -61,6 +61,10 @@ pub struct SimulationIssue {
     /// Where the tool tip was in the design's coordinates (to show it in the viewport).
     #[serde(default)]
     pub design_at: Option<[f64; 3]>,
+    /// The move's index in the operation's toolpath (from 0), when it happens at a move: where
+    /// the playback marks it.
+    #[serde(default)]
+    pub move_index: Option<usize>,
 }
 
 /// The result of `cam.simulate`.

@@ -330,3 +330,53 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
 
     assert!(s.execute("print.features", &json!({"callouts": [], "part": {"number": " "}, "print": {"file": "x.pdf"}})).is_err());
 }
+
+/// A callout read off a scan's picture is a scan row: it waits for a person whatever the model
+/// says, is judged neither in nor out, and says when its limits are defaults read off the scan.
+#[test]
+fn a_row_read_from_a_scan_waits_for_a_person() {
+    let mut s = drilled_block();
+    let callouts = json!([
+        {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "scan": true, "lines": ["THREE PLACE DECIMAL: .005"],
+         "defaults": [{"places": 3, "tolerance": 0.005}]},
+        {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "scan": true,
+         "lines": ["2X \u{00D8}.394 THRU"]},
+    ]);
+    let reply =
+        run(&mut s, "print.features", json!({"callouts": callouts, "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "in"}));
+    let f = &reply["list"]["features"][0];
+    assert_eq!(
+        (f["source"].as_str(), f["status"].as_str(), f["accepted_by_person"].as_bool()),
+        (Some("scan"), Some("needs_review"), Some(false)),
+        "{f}"
+    );
+    assert!(f.get("in_tolerance").is_none_or(Value::is_null), "{f}");
+    assert!((f["model_value"].as_f64().unwrap() - 10.0 / 25.4).abs() < 1e-5, "the model's value is still shown: {f}");
+    let warnings = reply["list"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("F1: its limits are the title block's defaults, read from a scan"))),
+        "{warnings:?}"
+    );
+}
+
+/// A plain "4.8" from a face to a hole whose drill is 4.9: the nearer position wins, the round
+/// size is named, and the feature list asks a person (104082's M3 hole).
+#[test]
+fn a_plain_length_nearer_a_hole_position_than_its_drill_is_the_position() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 2.45, "height": 20, "base": [4.8, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let callout = json!({"number": 1, "page": 1, "kind": "dimension", "value": 4.8, "places": 1, "deviations": [0.3, -0.3], "lines": ["4.8"]});
+    let reply = run(&mut s, "print.match", json!({"callouts": [callout.clone()], "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_to_face", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a round size (")))), "{r}");
+
+    let reply =
+        run(&mut s, "print.features", json!({"callouts": [callout], "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "mm"}));
+    let f = &reply["list"]["features"][0];
+    assert_eq!((f["kind"].as_str(), f["status"].as_str()), (Some("linear"), Some("needs_review")), "{f}");
+    assert!((f["model_value"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{f}");
+}

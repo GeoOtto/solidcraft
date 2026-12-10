@@ -80,6 +80,10 @@ gethostname = { workspace = true }
 # encodings; MIT. The placing of text is ours. Desktop only: it draws in getrandom, which the
 # browser build does not carry.
 lopdf = { version = "0.48", default-features = false }
+# A scan's picture out of a print (src/print_picture.rs): CCITT fax pictures decoded (MIT, pure
+# Rust, no unsafe), pictures written again as PNG (the workspace's image crate).
+fax = { version = "0.2.7", default-features = false }
+image = { workspace = true }
 # A temporary file in its target folder; also a rename that never replaces a file (src/safe_write.rs, create_atomic).
 tempfile = "3.27"
 same-file = "1.0.6"
