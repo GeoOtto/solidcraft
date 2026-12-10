@@ -200,54 +200,48 @@ fn save_features(
 /// Room round a scan row's box in its crop, millimetres on the sheet.
 const CROP_MARGIN_MM: f64 = 3.0;
 
-/// Each scan row's crop of its page's picture, written beside the list as
+/// Each scan row's crop of the picture it was read off, written beside the list as
 /// `scan-p<page>-F<row>.png` (named from numbers only) and named in the row's `picture`, so the
-/// person accepting it compares the number with the print, not with the reading of it.
+/// person accepting it compares the number with the print, not with the reading of it. A scan row
+/// that gets no crop says why in the list's warnings: with no picture it cannot be accepted.
 fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &str) -> Result<Vec<String>, String> {
     let folder = std::path::Path::new(out).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let mut written = Vec::new();
-    let mut decoded: Vec<(u32, image::DynamicImage)> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut decoded: Vec<((u32, u32), image::DynamicImage)> = Vec::new();
     for f in list["features"].as_array_mut().into_iter().flatten() {
         if f["source"] != "scan" {
             continue;
         }
-        let (Some(page), Some(number)) = (f["print"]["page"].as_u64(), f["number"].as_u64()) else { continue };
-        let Some(area) = f["print"]["box"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).filter(|a| a.len() == 4) else {
-            continue;
+        let number = f["number"].as_u64().unwrap_or(0);
+        let place = f["print"]["page"]
+            .as_u64()
+            .zip(f["print"]["box"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).filter(|a| a.len() == 4));
+        let found = match place {
+            None => Err("the row has no place on the print".to_owned()),
+            Some((page, area)) => match scanned.iter().find(|(n, _)| u64::from(*n) == page) {
+                None => Err(format!("page {page}'s pictures were not read")),
+                Some((_, pictures)) => crop_rect(pictures, [area[0], area[1], area[2], area[3]]).map(|(k, rect)| (page, &pictures[k], rect)),
+            },
         };
-        let Some((_, pictures)) = scanned.iter().find(|(n, _)| u64::from(*n) == page) else { continue };
-        let Some(pic) = pictures.first() else { continue };
-        if !decoded.iter().any(|(n, _)| u64::from(*n) == page) {
-            let img = image::load_from_memory(&pic.bytes).map_err(|e| format!("print-callouts: page {page}'s picture: {e}"))?;
-            decoded.push((pic.page, img));
-        }
-        let Some((_, img)) = decoded.iter().find(|(n, _)| u64::from(*n) == page) else { continue };
-        // The row's box: page fractions from the top-left, to sheet mm from the lower-left, to pixels.
-        let (w, h) = (pic.width_mm, pic.height_mm);
-        let corners = [
-            [area[0] * w - CROP_MARGIN_MM, (1.0 - area[3]) * h - CROP_MARGIN_MM],
-            [area[2] * w + CROP_MARGIN_MM, (1.0 - area[1]) * h + CROP_MARGIN_MM],
-        ];
-        let m = pic.to_sheet_mm;
-        let det = m[0] * m[3] - m[1] * m[2];
-        if !(det.abs() > 1e-12) {
-            continue;
-        }
-        let to_px = |p: [f64; 2]| {
-            let (x, y) = (p[0] - m[4], p[1] - m[5]);
-            [(m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det]
+        let (page, pic, rect) = match found {
+            Ok(found) => found,
+            Err(why) => {
+                warnings.push(format!("F{number}: no picture crop could be made: {why}"));
+                continue;
+            }
         };
-        let px: Vec<[f64; 2]> =
-            [[corners[0][0], corners[0][1]], [corners[1][0], corners[0][1]], [corners[1][0], corners[1][1]], [corners[0][0], corners[1][1]]]
-                .into_iter()
-                .map(to_px)
-                .collect();
+        let key = (pic.page, pic.picture);
+        if !decoded.iter().any(|(k, _)| *k == key) {
+            let img = image::load_from_memory(&pic.bytes).map_err(|e| format!("print-callouts: page {page} picture {}: {e}", pic.picture))?;
+            decoded.push((key, img));
+        }
+        let Some((_, img)) = decoded.iter().find(|(k, _)| *k == key) else { continue };
         let clamp = |v: f64, hi: u32| v.clamp(0.0, f64::from(hi)) as u32;
-        let x0 = clamp(px.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).floor(), img.width());
-        let x1 = clamp(px.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).ceil(), img.width());
-        let y0 = clamp(px.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).floor(), img.height());
-        let y1 = clamp(px.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).ceil(), img.height());
+        let (x0, x1) = (clamp(rect[0].floor(), img.width()), clamp(rect[2].ceil(), img.width()));
+        let (y0, y1) = (clamp(rect[1].floor(), img.height()), clamp(rect[3].ceil(), img.height()));
         if x1 <= x0 || y1 <= y0 {
+            warnings.push(format!("F{number}: no picture crop could be made: its box falls outside picture {}", pic.picture));
             continue;
         }
         let name = format!("scan-p{page}-F{number}.png");
@@ -264,12 +258,102 @@ fn crop_scan_rows(list: &mut Value, scanned: &[(u32, Vec<PagePicture>)], out: &s
         f["picture"] = json!(name);
         written.push(name);
     }
+    if !warnings.is_empty() {
+        if !list["warnings"].is_array() {
+            list["warnings"] = json!([]);
+        }
+        if let Some(all) = list["warnings"].as_array_mut() {
+            all.extend(warnings.into_iter().map(Value::from));
+        }
+    }
     Ok(written)
+}
+
+/// Slack when asking whether a picture holds a row's box, millimetres on the sheet.
+const HOLDS_SLACK_MM: f64 = 0.5;
+
+/// Which of a page's pictures a scan row was read off, and the pixels to crop from it: the
+/// smallest picture whose place on the sheet holds the row's box (a detail pasted over a scan is
+/// the one on top), and the box grown by [`CROP_MARGIN_MM`] in that picture's pixels
+/// `[x0, y0, x1, y1]`. `area` is the row's box as page fractions from the top-left.
+fn crop_rect(pictures: &[PagePicture], area: [f64; 4]) -> Result<(usize, [f64; 4]), String> {
+    let first = pictures.first().ok_or("the page has no picture")?;
+    let (w, h) = (first.width_mm, first.height_mm);
+    // The row's box in sheet mm from the lower-left.
+    let (bx0, by0, bx1, by1) = (area[0] * w, (1.0 - area[3]) * h, area[2] * w, (1.0 - area[1]) * h);
+    let mut best: Option<(usize, f64)> = None;
+    for (k, pic) in pictures.iter().enumerate() {
+        let m = pic.to_sheet_mm;
+        let (pw, ph) = (f64::from(pic.width_px), f64::from(pic.height_px));
+        let pts = [[0.0, 0.0], [pw, 0.0], [pw, ph], [0.0, ph]].map(|[x, y]| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+        let lo = |i: usize| pts.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+        let hi = |i: usize| pts.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+        let holds = lo(0) <= bx0 + HOLDS_SLACK_MM && hi(0) >= bx1 - HOLDS_SLACK_MM && lo(1) <= by0 + HOLDS_SLACK_MM && hi(1) >= by1 - HOLDS_SLACK_MM;
+        let size = (hi(0) - lo(0)) * (hi(1) - lo(1));
+        if holds && size.is_finite() && best.is_none_or(|(_, s)| size < s) {
+            best = Some((k, size));
+        }
+    }
+    let (k, _) = best.ok_or("no picture on its page holds its box")?;
+    let m = pictures[k].to_sheet_mm;
+    let det = m[0] * m[3] - m[1] * m[2];
+    if !(det.abs() > 1e-12) {
+        return Err(format!("picture {} is drawn flat", pictures[k].picture));
+    }
+    let to_px = |x: f64, y: f64| {
+        let (x, y) = (x - m[4], y - m[5]);
+        [(m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det]
+    };
+    let (gx0, gy0, gx1, gy1) = (bx0 - CROP_MARGIN_MM, by0 - CROP_MARGIN_MM, bx1 + CROP_MARGIN_MM, by1 + CROP_MARGIN_MM);
+    let px = [to_px(gx0, gy0), to_px(gx1, gy0), to_px(gx1, gy1), to_px(gx0, gy1)];
+    let lo = |i: usize| px.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+    let hi = |i: usize| px.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+    Ok((k, [lo(0), lo(1), hi(0), hi(1)]))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::part_from_file;
+    use super::{crop_rect, part_from_file};
+    use solidcraft_engine::io::print_read::PagePicture;
+
+    /// A picture `w` x `h` pixels at `scale` mm a pixel, its top-left corner at sheet mm `at`
+    /// (y up), on a 200 x 100 mm sheet.
+    fn picture(picture: u32, w: u32, h: u32, scale: f64, at: [f64; 2]) -> PagePicture {
+        PagePicture {
+            page: 1,
+            picture,
+            format: "png",
+            bytes: Vec::new(),
+            width_px: w,
+            height_px: h,
+            to_sheet_mm: [scale, 0.0, 0.0, -scale, at[0], at[1]],
+            width_mm: 200.0,
+            height_mm: 100.0,
+            short_rows: 0,
+        }
+    }
+
+    /// A row read off a detail pasted over the scan is cropped from the detail; a row elsewhere
+    /// from the scan; a box no picture holds gets a reason, not a crop.
+    #[test]
+    fn a_scan_row_is_cropped_from_the_picture_it_was_read_off() {
+        let pictures = [picture(1, 400, 200, 0.5, [0.0, 100.0]), picture(2, 100, 50, 0.4, [120.0, 80.0])];
+        // Detail: x 120..160 mm, y 60..80 mm up = 0.2..0.4 down as a page fraction.
+        let (k, rect) = crop_rect(&pictures, [0.65, 0.25, 0.75, 0.35]).unwrap();
+        assert_eq!(k, 1);
+        // 130..150 mm grown by 3 mm, in the detail's 0.4 mm pixels from x 120 mm.
+        assert!((rect[0] - 17.5).abs() < 1e-9 && (rect[2] - 82.5).abs() < 1e-9, "{rect:?}");
+        assert!((rect[1] - 5.0).abs() < 1e-9 && (rect[3] - 45.0).abs() < 1e-9, "{rect:?}");
+        let (k, rect) = crop_rect(&pictures, [0.1, 0.6, 0.2, 0.7]).unwrap();
+        assert_eq!(k, 0);
+        assert!((rect[0] - 34.0).abs() < 1e-9 && (rect[1] - 114.0).abs() < 1e-9, "{rect:?}");
+        let small = [picture(1, 100, 50, 0.4, [120.0, 80.0])];
+        assert!(crop_rect(&small, [0.1, 0.6, 0.2, 0.7]).unwrap_err().contains("no picture"));
+        assert!(crop_rect(&[], [0.1, 0.6, 0.2, 0.7]).is_err());
+        let mut flat = picture(1, 400, 200, 0.5, [0.0, 100.0]);
+        flat.to_sheet_mm = [0.5, 0.0, 0.5, 0.0, 0.0, 0.0];
+        assert!(crop_rect(&[flat], [0.1, 0.6, 0.2, 0.7]).is_err());
+    }
 
     #[test]
     fn a_prints_name_gives_its_part_and_revision() {

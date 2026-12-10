@@ -325,11 +325,17 @@ fn a_prints_picture_comes_out_for_reading() {
 /// A one-page 200 x 100 pt PDF with no text that draws one 8-bit gray picture over the page: a
 /// scan as the reader sees one. Built by hand, its cross-reference table counted here.
 fn scan_pdf(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
-    let content = b"q 200 0 0 100 0 0 cm /Im1 Do Q";
+    scan_pdf_of(&[(width, height, pixels, "200 0 0 100 0 0")])
+}
+
+/// An image-only 200 x 100 pt page drawing each gray picture `(width, height, pixels, cm)`.
+fn scan_pdf_of(pictures: &[(u32, u32, &[u8], &str)]) -> Vec<u8> {
+    let content: String = pictures.iter().enumerate().map(|(k, p)| format!("q {} cm /Im{} Do Q ", p.3, k + 1)).collect();
+    let names: String = (0..pictures.len()).map(|k| format!("/Im{} {} 0 R ", k + 1, k + 5)).collect();
     let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << {names}>> >> /Contents 4 0 R >>").into_bytes(),
     ];
     let mut stream = |dict: String, data: &[u8]| {
         let mut o = format!("{dict} /Length {} >>\nstream\n", data.len()).into_bytes();
@@ -337,8 +343,10 @@ fn scan_pdf(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         o.extend_from_slice(b"\nendstream");
         objects.push(o);
     };
-    stream("<<".to_owned(), content);
-    stream(format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8"), pixels);
+    stream("<<".to_owned(), content.as_bytes());
+    for (width, height, pixels, _) in pictures {
+        stream(format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8"), pixels);
+    }
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (k, o) in objects.iter().enumerate() {
@@ -399,4 +407,41 @@ fn a_scans_spans_become_scan_rows_with_their_crops() {
     // A spans file for a page with text of its own, or with a span off the picture, is refused.
     std::fs::write(&spans, json!({"spans": [{"page": 1, "text": "1.0", "box_px": [[390.0, 190.0], [460.0, 210.0]]}]}).to_string()).unwrap();
     assert!(!cli(&[]).status.success());
+}
+
+/// A row read off a detail pasted over the scan is cropped from the detail's own pixels, not the
+/// scan's, and the list says nothing is missing.
+#[test]
+fn a_scan_rows_crop_comes_from_the_picture_it_was_read_off() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Block.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20}))]);
+    let pdf = scratch.path("Detail_Rev_A.pdf");
+    let (light, dark) = (vec![230u8; 400 * 200], vec![10u8; 60 * 40]);
+    std::fs::write(&pdf, scan_pdf_of(&[(400, 200, &light, "200 0 0 100 0 0"), (60, 40, &dark, "60 0 0 40 120 20")])).unwrap();
+    let spans = scratch.path("spans.json");
+    let spans_json = json!({"spans": [
+        {"page": 1, "text": "2X \u{00D8}.394 THRU", "box_px": [[40.0, 40.0], [120.0, 54.0]]},
+        {"page": 1, "picture": 2, "text": "1.250", "box_px": [[10.0, 12.0], [50.0, 26.0]]},
+    ]});
+    std::fs::write(&spans, spans_json.to_string()).unwrap();
+    let list = scratch.path("list.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_solidcraft-cli"))
+        .arg("print-callouts")
+        .arg(&pdf)
+        .args(["--scan-spans", &spans, "--model", &model, "--features-out", &list])
+        .output()
+        .unwrap();
+    report(&out);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    let rows = saved["features"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{saved}");
+    let mean = |row: &Value| {
+        let name = row["picture"].as_str().unwrap_or_else(|| panic!("no crop: {row}"));
+        let crop = image::open(scratch.path(name)).unwrap().to_luma8();
+        crop.pixels().map(|p| f64::from(p.0[0])).sum::<f64>() / f64::from(crop.width() * crop.height())
+    };
+    let mut means: Vec<f64> = rows.iter().map(mean).collect();
+    means.sort_by(f64::total_cmp);
+    assert!(means[0] < 20.0 && means[1] > 220.0, "one crop from each picture: {means:?}");
+    assert!(!saved["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|w| w.contains("no picture crop"))), "{saved}");
 }
