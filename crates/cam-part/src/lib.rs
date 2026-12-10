@@ -102,41 +102,80 @@ impl std::fmt::Debug for PartSolid {
     }
 }
 
-/// The body's edges walked, each with how far it stands off the faces it bounds. An edge
-/// shared by exactly two faces, both on surfaces known in closed form, is measured: the most
-/// any point of its walked line is from either surface ([`SurfaceBound::off_along`]). Any other
-/// edge (open, a closed face's seam, more than two faces, a face on a spline) keeps the most the
-/// body states (its own tolerance, the edge's, any vertex's). A file's stated figure is one for
-/// all its edges (a STEP's uncertainty, 0.01 mm in George's 102936), far above what clean
-/// geometry is off by. Measured once, here, the same on any number of cores. `None` when the
-/// kernel cannot walk the edges or name their faces.
+/// The body's edges walked, each with how far it stands off the faces it bounds. Measured
+/// where the edge is shared by exactly two faces, or is a closed face's seam (used twice by that
+/// one face) or a point edge of one face (a cone's apex, a sphere's pole), and every face it
+/// bounds is on a plane, cylinder, cone or sphere: the most any point of its walked line is from
+/// those surfaces ([`SurfaceBound::off_along`]). Any other edge (open, more than two faces, a
+/// face on a torus or a spline) keeps the most the body states (its own tolerance, the edge's,
+/// any vertex's). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
+/// in George's 102936), far above what clean geometry is off by. Measured once, here, the same on
+/// any number of cores. `None` when the kernel cannot walk the edges or name their faces.
 fn seams_of(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<whole::Seams> {
+    let (lines, off) = edges_off(body, bounds, tolerance)?;
+    whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())
+}
+
+/// The walked edges of [`seams_of`], each with how far it stands off its faces and whether that
+/// was measured (`false`: the stated tolerance).
+fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<Vec<Vec3>>, Vec<(f64, bool)>)> {
     let lines = body.edge_polylines(whole::EDGE_CHORD).ok()?;
     let faces = body.edge_faces_and_points();
     if faces.len() != lines.len() {
         return None;
     }
+    let record = body.record();
     let vertices = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v)).fold(tolerance, f64::max);
-    let off: Vec<f64> = lines
+    let off = lines
         .iter()
         .zip(&faces)
         .enumerate()
         .map(|(e, (points, (on, _)))| {
-            let stated = body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices));
-            let [f, g] = on.as_slice() else { return stated };
-            let (Some(f), Some(g)) = (bounds.get(*f as usize), bounds.get(*g as usize)) else { return stated };
-            let mut worst = 0.0_f64;
-            for w in points.windows(2) {
-                let [a, b] = w else { return stated };
-                match (f.surface.off_along(*a, *b), g.surface.off_along(*a, *b)) {
-                    (Some(x), Some(y)) => worst = worst.max(x).max(y),
+            let stated = (body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices)), false);
+            let Some(first) = points.first() else { return stated };
+            let point = points.iter().all(|p| (*p - *first).len() <= 1e-12);
+            let surfaces: Vec<&SurfaceBound> = match on.as_slice() {
+                [f, g] if f != g => match (bounds.get(*f as usize), bounds.get(*g as usize)) {
+                    (Some(f), Some(g)) => vec![&f.surface, &g.surface],
                     _ => return stated,
+                },
+                [f] => {
+                    // One face: its seam (used twice by it) or a point edge of it; never an
+                    // open edge.
+                    let uses = record.edges.get(e).map(|x| x.uses.as_slice()).unwrap_or(&[]);
+                    let seam = uses.len() == 2 && uses.iter().all(|u| u.face == *f);
+                    let degenerate = point && !uses.is_empty() && uses.iter().all(|u| u.face == *f);
+                    match bounds.get(*f as usize) {
+                        Some(b) if seam || degenerate => vec![&b.surface],
+                        _ => return stated,
+                    }
+                }
+                _ => return stated,
+            };
+            let pairs: Vec<(Vec3, Vec3)> = if points.len() < 2 {
+                vec![(*first, *first)]
+            } else {
+                points
+                    .windows(2)
+                    .filter_map(|w| match w {
+                        [a, b] => Some((*a, *b)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let mut worst = 0.0_f64;
+            for (a, b) in pairs {
+                for s in &surfaces {
+                    match s.off_along(a, b) {
+                        Some(d) => worst = worst.max(d),
+                        None => return stated,
+                    }
                 }
             }
-            if points.len() < 2 { stated } else { worst }
+            (worst, true)
         })
         .collect();
-    whole::Seams::new(lines, &off)
+    Some((lines, off))
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> ObstacleError {
