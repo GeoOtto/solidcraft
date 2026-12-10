@@ -23,7 +23,7 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 | `PostOptions`, `Units`, `ControlSmoothing` | B (post), G (NC Program form) | B |
 | `FixtureDef`, `FixtureUse`, `FixtureConfig`, `Frame`, `Tenon`, `SetupFinding` | I (fixtures) | C, E, F, G |
 | `NcReadBack`, `NcMotion`, `NcMotionKind`, `NcAxes`, `NcMode`, `NcFinding` (a posted program read back: `cam-post` `haas::read_back`) | B (post) | E (machine simulation, playback) |
-| `machine::replay(program, machine, options, cancel) -> Replay {samples, not_checked}`, `ReplayOptions {offsets, tool_lengths, chord_tol, reach, max_samples}` (the posted program as joint values for `machine::check_path`; offsets probed at B0 C0, tool lengths per H) | E (sim) | G (workspace), E (playback, machine view) |
+| `machine::replay(program, machine, options, cancel) -> Replay {samples, not_checked}`, `ReplayOptions {offsets, tool_lengths, chord_tol, reach, max_samples}` (the posted program as joint values for `machine::check_path`; offsets probed at B0 C0, tool lengths per H; `JointSample.starts_run` breaks a run where lines were not checked, `JointSample.straight` marks a per-axis rapid already split at each axis's arrival) | E (sim) | G (workspace), E (playback, machine view) |
 | `machine::fit(program, machine, options, cancel) -> PostedFit {past, windows: Vec<OffsetWindow {offset, axis, lowest, highest, low_line, high_line}>, not_checked}` (a posted program checked before the offsets are probed: rotaries and G53 exactly, the window each offset must be probed in per linear axis) | E (sim) | B/Sid (cam.post result), G |
 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,

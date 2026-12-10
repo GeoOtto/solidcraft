@@ -25,6 +25,22 @@
 //! joint steps stay within [`ReplayOptions::chord_tol`] of the true path for a point up to
 //! [`ReplayOptions::reach`] from the rotary axes.
 //!
+//! A rapid on a Haas runs each axis at its own rapid rate unless Setting 335 (Linear Rapid Mode)
+//! is on, and it is off by default, so a rapid that moves several axes doglegs: every moving axis
+//! runs at the rapid rate until the one with the shortest way to go arrives, then the rest go on.
+//! Under [`solidcraft_cam_model::RapidMode::PerAxis`] (the machine's default) the replay puts a
+//! sample at each axis's arrival, so the path is exactly straight from sample to sample, and marks
+//! the samples [`JointSample::straight`]. The machine model gives one rapid rate for the linear
+//! axes; no rotary rapid rate is known, so a rapid that turns a rotary while other axes move is
+//! left as one step that [`super::check_path`] checks for every order the axes could run in.
+//! Under `RapidMode::Linear` (Setting 335 on) a rapid runs straight. Under `G234` there is no rapid
+//! (the post's are `G01` at the top feed), so those moves run as interpolated.
+//!
+//! The samples come in runs. A line that could not be checked, or a block the reader could not
+//! read or follow, breaks the run: the first sample after it is marked
+//! [`JointSample::starts_run`], and nothing is swept across the break, since the machine made
+//! moves there that are not known.
+//!
 //! A joint the program has not placed (before the first move that sets it, after engraved text or
 //! a G53 move in another coordinate) is not known: the samples start once every joint is, and
 //! every line in between is listed in [`Replay::not_checked`] with why, never passed silently.
@@ -84,6 +100,8 @@ impl Replay {
 
 /// The machine's axes as the replay uses them.
 struct Axes {
+    /// Whether a rapid runs each axis at its own rate (Haas Setting 335 off).
+    per_axis: bool,
     /// Head linear axes: joint index, machine direction (a unit coordinate axis, with its sign).
     linear: Vec<(usize, char, Vec3)>,
     /// Table rotary axes, base first: joint index, letter, pivot, unit direction.
@@ -129,7 +147,7 @@ fn axes(m: &Machine) -> Result<Axes, String> {
             return Err(format!("{}: table axes must be B and C once each", m.name));
         }
     }
-    Ok(Axes { linear, rotary, count: all.len() })
+    Ok(Axes { per_axis: m.rapid == solidcraft_cam_model::RapidMode::PerAxis, linear, rotary, count: all.len() })
 }
 
 fn norm(v: Vec3) -> f64 {
@@ -176,6 +194,20 @@ struct State {
     joints: Vec<Option<f64>>,
     /// Whole turns taken off C by a `G28` the short way (radians), added to later C words.
     turns: f64,
+    /// Whether something since the last sample was not checked: the next sample starts a run.
+    broken: bool,
+    /// The lines of the reader's findings, in order: a sample past one starts a run.
+    findings: Vec<usize>,
+}
+
+/// How the move arriving at a sample runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrive {
+    Feed,
+    /// A rapid: each axis at its own rate, unless the machine runs rapids straight.
+    Rapid,
+    /// A rapid sampled as interpolated (under G234), straight from sample to sample.
+    Interpolated,
 }
 
 /// Replays `program` on `machine`: the joint values along it, and every stretch it could not.
@@ -197,7 +229,9 @@ pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, 
         };
         r.not_checked.push(NotChecked { from: f.line(), to: f.line(), why });
     }
-    let mut st = State { joints: vec![None; ax.count], turns: 0.0 };
+    let mut findings: Vec<usize> = program.findings.iter().map(NcFinding::line).collect();
+    findings.sort_unstable();
+    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings };
     let mut stopped = false;
     for m in &program.motions {
         if !stopped && cancel() {
@@ -209,6 +243,7 @@ pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, 
         }
         if let Err(why) = step(&ax, options, &mut st, m, &mut r) {
             gap(&mut r, m.line, &why);
+            st.broken = true;
         }
     }
     r.not_checked.sort_by_key(|n| (n.from, n.to));
@@ -309,6 +344,7 @@ fn coordinate(d: Vec3) -> usize {
 /// One motion: its samples, or why it has none.
 fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mut Replay) -> Result<(), String> {
     let rapid = matches!(m.kind, NcMotionKind::Rapid | NcMotionKind::Home { .. });
+    let arrive = if rapid { Arrive::Rapid } else { Arrive::Feed };
     let moving = matches!(m.kind, NcMotionKind::Rapid | NcMotionKind::Linear | NcMotionKind::Arc { .. } | NcMotionKind::Home { .. });
     // Axes the reader cannot place after this block: their joints are not known.
     let forget = |st: &mut State| {
@@ -324,7 +360,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             st.joints[i] = Some(0.0);
         }
         forget(st);
-        return push(r, st, m.line, true);
+        return push(r, ax, st, m.line, Arrive::Rapid);
     }
     if !moving {
         forget(st);
@@ -346,7 +382,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
                 None => st.joints[i] = Some(0.0),
             }
         }
-        return push(r, st, m.line, rapid);
+        return push(r, ax, st, m.line, arrive);
     }
     if m.mode == NcMode::Machine {
         for l in ['X', 'Y', 'Z', 'B', 'C'] {
@@ -356,7 +392,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             }
         }
         forget(st);
-        return push(r, st, m.line, rapid);
+        return push(r, ax, st, m.line, arrive);
     }
     let offset = match m.mode {
         NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => offset,
@@ -396,18 +432,18 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             let words = NcAxes { x: Some(w[0]), y: Some(w[1]), z: Some(w[2]), ..m.target };
             let j = joints_for(ax, st, m.mode, &words, &ang, o, l);
             st.joints = j;
-            push(r, st, m.line, rapid)?;
+            push(r, ax, st, m.line, if rapid { Arrive::Interpolated } else { Arrive::Feed })?;
         }
         forget(st);
         return Ok(());
     }
     st.joints = end;
     forget(st);
-    push(r, st, m.line, rapid)?;
+    push(r, ax, st, m.line, arrive)?;
     if dwo_feed_turn {
         // Where the control takes the tip between the ends is not known: the end is checked and
         // the joints run straight to it, the path in between is named.
-        return Err("a feed move that turns the table under G254 (checked as the axes moving evenly)".into());
+        gap(r, m.line, "a feed move that turns the table under G254 (checked as the axes moving evenly)");
     }
     Ok(())
 }
@@ -496,16 +532,39 @@ fn samples(path: &Path, turn_by: f64, options: &ReplayOptions) -> Result<usize, 
     Ok((n as usize).max(1))
 }
 
-/// A sample at the joints now, when all are known; else the line is not checked.
-fn push(r: &mut Replay, st: &State, line: usize, rapid: bool) -> Result<(), String> {
-    match st.joints.iter().copied().collect::<Option<Vec<f64>>>() {
-        Some(joints) if joints.iter().all(|v| v.is_finite()) => {
-            r.samples.push(JointSample { joints, line, rapid });
-            Ok(())
+/// A sample at the joints now, when all are known; else the line is not checked. A rapid that
+/// runs each axis at its own rate gets a sample where each axis arrives first.
+fn push(r: &mut Replay, ax: &Axes, st: &mut State, line: usize, arrive: Arrive) -> Result<(), String> {
+    let joints = match st.joints.iter().copied().collect::<Option<Vec<f64>>>() {
+        Some(j) if j.iter().all(|v| v.is_finite()) => j,
+        Some(_) => return Err("a joint value that is not a number".into()),
+        None => return Err("not every axis has been placed yet".into()),
+    };
+    let prev = r.samples.last();
+    let starts_run = st.broken || prev.is_none_or(|p| st.findings.iter().any(|f| *f > p.line && *f < line));
+    st.broken = false;
+    let rapid = arrive != Arrive::Feed;
+    let mut straight = arrive != Arrive::Rapid || !ax.per_axis;
+    if let (Some(p), Arrive::Rapid, true, false) = (prev, arrive, ax.per_axis, starts_run) {
+        let from = p.joints.clone();
+        let moving: Vec<usize> = (0..joints.len()).filter(|&i| (joints[i] - from[i]).abs() > 1e-12).collect();
+        let turns = moving.iter().any(|i| ax.rotary.iter().any(|(j, ..)| j == i));
+        if !turns || moving.len() <= 1 {
+            straight = true;
+            // Every linear axis at the same rapid rate: after a way `d`, each moving axis has gone
+            // `min(d, its whole way)`. A sample where each axis but the last arrives.
+            let mut ways: Vec<f64> = moving.iter().map(|&i| (joints[i] - from[i]).abs()).collect();
+            ways.sort_by(f64::total_cmp);
+            ways.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+            ways.pop();
+            for d in ways {
+                let at: Vec<f64> = from.iter().zip(&joints).map(|(a, b)| a + (b - a).signum() * d.min((b - a).abs())).collect();
+                r.samples.push(JointSample { joints: at, line, rapid, straight: true, starts_run: false });
+            }
         }
-        Some(_) => Err("a joint value that is not a number".into()),
-        None => Err("not every axis has been placed yet".into()),
     }
+    r.samples.push(JointSample { joints, line, rapid, straight, starts_run });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -601,7 +660,7 @@ mod tests {
     /// back, the origin taken off.
     fn tip_in_part(j: &[f64], o: Vec3, l: f64) -> Vec3 {
         let ax = axes(&umc()).unwrap();
-        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0 };
+        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0, broken: false, findings: Vec::new() };
         words_now(&ax, &st, NcMode::Tcpc { offset: G54 }, o, l).unwrap()
     }
 
@@ -895,5 +954,100 @@ mod tests {
             })
             .collect();
         assert_eq!(past, vec![('X', 2)]);
+    }
+
+    fn lines_and_runs(r: &Replay) -> Vec<(usize, bool)> {
+        r.samples.iter().map(|s| (s.line, s.starts_run)).collect()
+    }
+
+    #[test]
+    fn a_haas_rapid_doglegs_unless_linear_rapids_is_on() {
+        // G00 X100 Y20 from X0 Y0 at Z10, every axis at the same rate: X and Y run together until Y
+        // has gone its 20 mm, at X20 Y20; then X alone. Joints are Z, Y, X with G54 at 0.
+        let p = program(vec![
+            mv(1, NcMotionKind::Rapid, work(G54), xyz(0.0, 0.0, 10.0), None),
+            mv(2, NcMotionKind::Rapid, work(G54), xyz(100.0, 20.0, 10.0), None),
+        ]);
+        let o = opts(vec![(G54, [0.0; 3])], 0.0);
+        let r = run(&p, &vertical(), &o);
+        let j: Vec<Vec<f64>> = r.samples.iter().map(|s| s.joints.clone()).collect();
+        assert!(close(&j[1], &[10.0, 20.0, 20.0]) && close(&j[2], &[10.0, 20.0, 100.0]), "{j:?}");
+        assert!(r.samples[1..].iter().all(|s| s.rapid && s.straight && s.line == 2));
+        // Setting 335 on: straight from end to end.
+        let mut m = vertical();
+        m.rapid = solidcraft_cam_model::RapidMode::Linear;
+        let r = run(&p, &m, &o);
+        assert_eq!(r.samples.len(), 2);
+        assert!(close(&r.samples[1].joints, &[10.0, 20.0, 100.0]));
+        // Three axes, three ways (5, 20, 100): a bend at 5 and at 20, and a feed never bends.
+        let p3 = program(vec![
+            mv(1, NcMotionKind::Rapid, work(G54), xyz(0.0, 0.0, 10.0), None),
+            mv(2, NcMotionKind::Rapid, work(G54), xyz(100.0, -20.0, 5.0), None),
+        ]);
+        let j: Vec<Vec<f64>> = run(&p3, &vertical(), &o).samples.iter().map(|s| s.joints.clone()).collect();
+        assert!(close(&j[1], &[5.0, -5.0, 5.0]) && close(&j[2], &[5.0, -20.0, 20.0]) && close(&j[3], &[5.0, -20.0, 100.0]), "{j:?}");
+        let feed = program(vec![
+            mv(1, NcMotionKind::Rapid, work(G54), xyz(0.0, 0.0, 10.0), None),
+            mv(2, NcMotionKind::Linear, work(G54), xyz(100.0, 20.0, 10.0), None),
+        ]);
+        assert_eq!(run(&feed, &vertical(), &o).samples.len(), 2);
+    }
+
+    #[test]
+    fn a_rapid_that_turns_the_table_with_other_axes_is_left_for_every_order() {
+        // No rotary rapid rate is known: one step, checked for every order the axes could run in.
+        let p = program(vec![
+            mv(1, NcMotionKind::Rapid, work(G54), with_bc(xyz(0.0, 0.0, 10.0), 0.0, 0.0), None),
+            mv(2, NcMotionKind::Rapid, work(G54), with_bc(xyz(50.0, 0.0, 10.0), 0.0, FRAC_PI_2), None),
+            mv(3, NcMotionKind::Rapid, work(G54), with_bc(xyz(50.0, 0.0, 10.0), 0.0, PI), None),
+        ]);
+        let r = run(&p, &umc(), &opts(vec![(G54, [-300.0, -200.0, -400.0])], 0.0));
+        assert_eq!(r.samples.len(), 3);
+        assert!(!r.samples[1].straight && r.samples[2].straight, "C alone runs straight");
+    }
+
+    #[test]
+    fn a_stretch_not_checked_breaks_the_run_so_nothing_is_swept_across_it() {
+        // Engraved text between two far-apart points: the sample after it starts a new run.
+        let mut engrave = mv(
+            2,
+            NcMotionKind::Engrave { start: [0.0, 0.0, 2.0], depth: -0.1, retract: 2.0 },
+            work(G54),
+            NcAxes { z: Some(2.0), ..NcAxes::default() },
+            Some(1),
+        );
+        engrave.unknown = vec!['X', 'Y'];
+        let p = NcReadBack {
+            motions: vec![
+                mv(1, NcMotionKind::Linear, work(G54), xyz(0.0, 0.0, 2.0), Some(1)),
+                engrave,
+                mv(3, NcMotionKind::Linear, work(G54), xyz(300.0, 200.0, 2.0), Some(1)),
+            ],
+            findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
+        };
+        let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0));
+        assert_eq!(lines_and_runs(&r), vec![(1, true), (3, true)]);
+        assert!(r.not_checked.iter().any(|n| n.from == 2));
+        // A typed line the reader could not read, between two moves, breaks it too; a missing
+        // offset on a line between does as well.
+        let p = NcReadBack {
+            motions: vec![
+                mv(1, NcMotionKind::Linear, work(G54), xyz(0.0, 0.0, 2.0), Some(1)),
+                mv(3, NcMotionKind::Linear, work(G54), xyz(5.0, 0.0, 2.0), Some(1)),
+            ],
+            findings: vec![NcFinding::Unread { line: 2, text: "G12 I0.5 D1".into(), why: "not known".into() }],
+        };
+        assert_eq!(lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))), vec![(1, true), (3, true)]);
+        let p = program(vec![
+            mv(1, NcMotionKind::Linear, work(G54), xyz(0.0, 0.0, 2.0), Some(1)),
+            mv(2, NcMotionKind::Linear, work(G55), xyz(0.0, 0.0, 2.0), Some(1)),
+            mv(3, NcMotionKind::Linear, work(G54), xyz(5.0, 0.0, 2.0), Some(1)),
+            mv(4, NcMotionKind::Linear, work(G54), xyz(6.0, 0.0, 2.0), Some(1)),
+        ]);
+        assert_eq!(
+            lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))),
+            vec![(1, true), (3, true), (4, false)]
+        );
+        // check_path never sweeps into a sample that starts a run (scene's own test).
     }
 }

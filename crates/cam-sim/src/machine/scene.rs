@@ -21,9 +21,11 @@
 //! point exceeds how far both bodies can move from there plus the margin
 //! ([`super::pair::chain_displacement`]). A feed, and a rapid under [`RapidMode::Linear`], runs
 //! straight in the joints. A rapid under [`RapidMode::PerAxis`] may lead with any axis, so the whole
-//! box of joint values between its ends is proved clear, split where the certificate fails. A
-//! step that cannot be proved within the budget is reported as a contact (`resolved: false`), the
-//! safe side.
+//! box of joint values between its ends is proved clear, split where the certificate fails, unless
+//! the sample says its rapid runs straight ([`JointSample::straight`]: the replay worked out where
+//! each axis arrives). A step that cannot be proved within the budget is reported as a contact
+//! (`resolved: false`), the safe side. Nothing is swept into a sample that starts a run
+//! ([`JointSample::starts_run`]): the machine moved there by a way not known.
 
 use solidcraft_cam_model::{AxisKind, BodyMount, BodyRole, BodyShape, Machine, RapidMode, Vec3};
 use thiserror::Error;
@@ -60,6 +62,12 @@ pub struct JointSample {
     pub line: usize,
     /// Whether the move that arrives at this point is a rapid (G00).
     pub rapid: bool,
+    /// For a rapid: the joints run straight to here all the same (the replay put a sample where
+    /// each axis of a per-axis rapid arrives), so it is checked as a straight step.
+    pub straight: bool,
+    /// The first sample of a run: the machine made moves before it that were not checked, so
+    /// nothing is swept from the sample before it to this one.
+    pub starts_run: bool,
 }
 
 /// The tool in the spindle: its shape, and its length from the tip to the spindle gauge line (mm,
@@ -266,7 +274,10 @@ pub fn check_path(
             return Err(SceneError::Cancelled);
         }
         let [from, to] = w else { continue };
-        let per_axis = to.rapid && machine.rapid == RapidMode::PerAxis;
+        if to.starts_run {
+            continue;
+        }
+        let per_axis = to.rapid && !to.straight && machine.rapid == RapidMode::PerAxis;
         for &(i, j) in &pairs {
             let (a, b) = (&parts[i], &parts[j]);
             let found = if per_axis {
@@ -480,7 +491,7 @@ mod tests {
     }
 
     fn at(z: f64, x: f64, line: usize, rapid: bool) -> JointSample {
-        JointSample { joints: vec![z, x], line, rapid }
+        JointSample { joints: vec![z, x], line, rapid, straight: false, starts_run: false }
     }
 
     fn run(m: &Machine, path: &[JointSample], tool: Option<&SpindleTool>) -> MachineCheck {
@@ -512,6 +523,17 @@ mod tests {
             panic!("{:?}", c.findings)
         };
         assert!(*t > 0.99 && *t <= 99.0 / 99.5 + 1e-9 && *gap <= 1.0, "{t} {gap}");
+    }
+
+    #[test]
+    fn nothing_is_swept_into_a_sample_that_starts_a_run_and_a_straight_rapid_is_one_line() {
+        let m = machine(RapidMode::PerAxis);
+        // The head comes down onto the table between the two samples; with the second starting a
+        // run (moves not known in between), that step is not swept and not reported.
+        let mut to = at(-99.5, 0.0, 2, false);
+        assert_eq!(hits(&run(&m, &[at(0.0, 0.0, 1, false), to.clone()], None)).len(), 1);
+        to.starts_run = true;
+        assert!(hits(&run(&m, &[at(0.0, 0.0, 1, false), to], None)).is_empty());
     }
 
     #[test]
@@ -630,7 +652,7 @@ mod tests {
     #[test]
     fn bad_samples_are_refused_and_a_cancel_stops() {
         let m = machine(RapidMode::PerAxis);
-        let short = JointSample { joints: vec![0.0], line: 7, rapid: false };
+        let short = JointSample { joints: vec![0.0], line: 7, rapid: false, straight: false, starts_run: false };
         assert!(matches!(check_path(&m, &Kin, &[short], None, SceneOptions::default(), &|| false), Err(SceneError::Bad(_))));
         let nan = at(f64::NAN, 0.0, 3, false);
         assert!(matches!(check_path(&m, &Kin, &[nan], None, SceneOptions::default(), &|| false), Err(SceneError::Bad(_))));
