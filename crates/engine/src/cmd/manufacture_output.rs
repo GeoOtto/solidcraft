@@ -461,6 +461,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::AngleProbeNotFirst { before } => {
+                    format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {

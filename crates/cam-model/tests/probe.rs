@@ -391,3 +391,77 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     assert_eq!(old.angle, AngleSettings::default());
     assert!(!serde_json::to_string(&old).unwrap().contains("angle\":{"));
 }
+
+#[test]
+fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
+    use solidcraft_cam_model::{Operation, Setup, Stock, Wcs, WorkOffset, angle_probe_not_first};
+    let op = |id: &str, probe: &str| -> Operation {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Probe {id}"), "tool": "probe", "spindle_rpm": 0.0, "cutting_feed": 1016.0,
+            "plunge_feed": 1016.0, "coolant": "off", "suppressed": false,
+            "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": ["Part::F1"]}
+        }))
+        .unwrap()
+    };
+    let mut s = Setup {
+        id: "s1".into(),
+        name: "OP10".into(),
+        op_number: Some(10),
+        machine: None,
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
+        stock: Stock::Box { min: [-50.0, -25.0, -20.0], max: [50.0, 25.0, 0.0], tenon: None },
+        fixture_bodies: vec![],
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: vec![],
+        findings: vec![],
+        stock_rule: None,
+        part_bodies: vec!["Part".into()],
+        operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
+        material: None,
+        material_text: None,
+    };
+    // Second: the Z probe ran on the part unturned before it.
+    assert_eq!(angle_probe_not_first(&s, "a").as_deref(), Some("Probe z"));
+    // Other kinds of probe, and an operation not in the setup, are never named.
+    assert_eq!(angle_probe_not_first(&s, "w"), None);
+    assert_eq!(angle_probe_not_first(&s, "z"), None);
+    assert_eq!(angle_probe_not_first(&s, "gone"), None);
+    // A suppressed operation doesn't run: with the Z probe suppressed the angle probe is first.
+    s.operations[0].suppressed = true;
+    assert_eq!(angle_probe_not_first(&s, "a"), None);
+    // First of the setup: nothing to say. Angle Y counts the same.
+    s.operations = vec![op("b", "angle_y"), op("z", "surface_z")];
+    assert_eq!(angle_probe_not_first(&s, "b"), None);
+    s.operations.swap(0, 1);
+    assert_eq!(angle_probe_not_first(&s, "b").as_deref(), Some("Probe z"));
+    // A suppressed angle probe runs nothing, so nothing is said about it.
+    s.operations[1].suppressed = true;
+    assert_eq!(angle_probe_not_first(&s, "b"), None);
+    // A Manual NC note, stop, optional stop or dwell before it measures and cuts nothing: the
+    // angle probe still runs first (Verify Vera on #494). Typed lines can move the machine: they count.
+    let manual = |id: &str, action: serde_json::Value| -> Operation {
+        let mut kind = serde_json::json!({"kind": "three_axis", "strategy": "manual_nc"});
+        for (k, v) in action.as_object().unwrap() {
+            kind[k] = v.clone();
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Manual {id}"), "tool": "", "spindle_rpm": 0.0, "cutting_feed": 0.0,
+            "plunge_feed": 0.0, "coolant": "off", "suppressed": false, "kind": kind
+        }))
+        .unwrap()
+    };
+    let quiet = [
+        serde_json::json!({"action": "comment", "text": "LOAD PART"}),
+        serde_json::json!({"action": "stop", "text": "LOAD PART"}),
+        serde_json::json!({"action": "optional_stop"}),
+        serde_json::json!({"action": "dwell", "seconds": 2.0}),
+    ];
+    for (i, a) in quiet.into_iter().enumerate() {
+        s.operations = vec![manual(&format!("m{i}"), a), op("b", "angle_y"), op("z", "surface_z")];
+        assert_eq!(angle_probe_not_first(&s, "b"), None, "{:?}", s.operations[0].kind);
+    }
+    s.operations = vec![manual("t", serde_json::json!({"action": "pass_through", "lines": ["G00 G91 G28 Z0."]})), op("b", "angle_y")];
+    assert_eq!(angle_probe_not_first(&s, "b").as_deref(), Some("Manual t"));
+}
