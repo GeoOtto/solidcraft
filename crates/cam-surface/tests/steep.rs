@@ -956,8 +956,7 @@ fn both_ways_passes_link_low_instead_of_at_the_link_height() {
         let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, ..settings() };
         let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-        let up = plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count();
-        up
+        plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count()
     };
     // One way must go back across for every pass (42 times up here, measured); both ways stays
     // down or hops low over the boss for nearly all of them (12, measured).
@@ -967,7 +966,7 @@ fn both_ways_passes_link_low_instead_of_at_the_link_height() {
 
 /// Spiral (George, 2026-12-09: a spiral option for steep walls, for steel): round an upright
 /// cylinder the contours become one run going down a lap at a time, still a radius off the wall,
-/// climbing all the way (even when both ways is asked), with far fewer trips up and down.
+/// climbing all the way (even when both ways is asked), never stepping down between contours.
 #[test]
 fn a_spiral_goes_down_an_upright_wall_a_lap_at_a_time() {
     let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
@@ -1010,6 +1009,24 @@ fn a_spiral_goes_down_an_upright_wall_a_lap_at_a_time() {
     }
     assert!(down > 50, "only {down} moves go down round the wall");
     assert!(cw > 10 * ccw.max(1), "the spiral climbs: {cw} clockwise, {ccw} counter-clockwise");
-    let rapids = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
-    assert!(rapids(&spiral.moves) < rapids(&flat.moves), "{} rapids spiralled vs {} flat", rapids(&spiral.moves), rapids(&flat.moves));
+    // No steps down between contours beside the wall (each a move dropping half a stepdown or
+    // more), where the flat contours have one a level.
+    let steps = |moves: &[Move]| {
+        let mut n = 0;
+        let mut last: Option<[f64; 3]> = None;
+        for m in moves {
+            if let Some(a) = last
+                && !matches!(m.kind, MoveKind::Section { .. })
+                && a[2] > 3.0
+                && a[2] < 12.0
+                && a[2] - m.to[2] >= 1.0
+            {
+                n += 1;
+            }
+            last = Some(m.to);
+        }
+        n
+    };
+    assert!(steps(&flat.moves) >= 3, "the flat contours step down {} times", steps(&flat.moves));
+    assert_eq!(steps(&spiral.moves), 0, "the spiral steps down");
 }

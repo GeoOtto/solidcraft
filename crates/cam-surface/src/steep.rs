@@ -1063,7 +1063,6 @@ fn spiralled(
         let mut taken = vec![false; rings.len()];
         let mut next: Vec<(usize, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();
         for ((start, mut pts, a), r) in going.into_iter().zip(&reach) {
-            let mut joined = false;
             if let [j] = r[..]
                 && claims(j) == 1
                 && let (Some(b), Some(&first)) = (rings.get(j), a.first())
@@ -1088,13 +1087,11 @@ fn spiralled(
                     }
                     taken[j] = true;
                     next.push((start, pts, b));
-                    joined = true;
+                    continue;
                 }
             }
-            if !joined {
-                // The run ends: its contour cut flat once, round to where it began.
-                end_run(&mut out, start, pts, &a);
-            }
+            // The run ends: its contour cut flat once, round to where it began.
+            end_run(&mut out, start, pts, &a);
         }
         for (j, b) in rings.into_iter().enumerate() {
             if !taken[j] {
