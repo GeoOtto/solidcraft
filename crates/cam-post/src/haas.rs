@@ -100,7 +100,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None)
+    post_one(job, None, &Carry::default())
 }
 
 /// Post `job` for a Haas NGC mill as one or more programs. A tool marked
@@ -120,7 +120,19 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
 /// and holds the changer tool the control believes is in the spindle, if any.
 /// It returns the text and the program's warnings.
-pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError>;
+/// Posts one program: the job, the hand-loaded handover, and what carries between the programs of
+/// a split job.
+pub(crate) type PostOne = fn(&PostJob<'_>, Option<Option<u32>>, &Carry) -> Result<(String, Vec<crate::PostWarning>), PostError>;
+
+/// What one program of a split job must know of the others, by its own setup index.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Carry {
+    /// Setups whose angle was measured in an earlier program (so they start turned), with that
+    /// angle probe's tolerance in degrees.
+    pub turned: Vec<(usize, f64)>,
+    /// Setups that go on in a later program (so the measured angle is kept, not cleared).
+    pub continues: Vec<usize>,
+}
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
@@ -128,7 +140,7 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
-        let (text, warnings) = post_one(job, None)?;
+        let (text, warnings) = post_one(job, None, &Carry::default())?;
         return Ok(vec![crate::Program {
             number: job.program_number,
             name: program_name(&job.comment, hand),
@@ -156,9 +168,19 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             return Err(PostError::ProgramNumberTwice(number));
         }
         let mut setups = Vec::new();
+        let mut carry = Carry::default();
         for (si, from, to) in &run.ranges {
             let (Some(s), true) = (job.setups.get(*si), from <= to) else { continue };
             if let Some(toolpaths) = s.toolpaths.get(*from..*to) {
+                // An angle probe set to rotate in an earlier program of this setup: its angle is
+                // still in the variable, and this program's operations turn by it too.
+                if let Some(tol) = s.toolpaths.get(..*from).and_then(|before| before.iter().rev().find_map(rotate_tolerance)) {
+                    carry.turned.push((setups.len(), tol));
+                }
+                // The setup goes on in a later program: its angle is kept for it.
+                if runs.iter().skip(i + 1).any(|r| r.ranges.iter().any(|(s2, f2, t2)| s2 == si && f2 < t2)) {
+                    carry.continues.push(setups.len());
+                }
                 setups.push(crate::PostSetup { setup: s.setup, toolpaths });
             }
         }
@@ -176,7 +198,7 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             kinematics: job.kinematics,
             options: job.options.clone(),
         };
-        let (text, warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None })?;
+        let (text, warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None }, &carry)?;
         if run.hand_loaded.is_none() {
             in_spindle = last_tool(job, run).or(in_spindle);
         }
@@ -277,12 +299,13 @@ pub(crate) fn runs(job: &PostJob<'_>) -> Result<Vec<Run>, PostError> {
 
 /// One program. `handover` is `Some` for a hand-loaded tool's program: the changer tool the
 /// control believes is in the spindle, if any.
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>, carry: &Carry) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
     let mut p = Haas::new(job);
     p.handover = handover.flatten();
+    p.carry = carry.clone();
     p.program()?;
     Ok((p.w.finish(), p.warnings))
 }
@@ -354,6 +377,21 @@ struct Haas<'a> {
     /// The next tool to stage, written after the new tool's `G43 H` (or `G234 H`) block, as the
     /// shop's programs do, so the changer finds it while the spindle is already cutting.
     stage: Option<u32>,
+    /// This setup's measured angle error is in [`ANGLE_VAR`] (an angle probe set to Rotate came
+    /// before), so its cutting operations run under `G68`.
+    rotate: bool,
+    /// `G68` is in force (cancelled by `G69`).
+    g68: bool,
+    /// What this program of a split job knows of the others.
+    carry: Carry,
+    /// The tolerance (degrees) of the angle that turns the current setup, if one does, measured
+    /// in this program or an earlier one: what a probe's touch off the zero may be out by.
+    turn_tolerance: Option<f64>,
+    /// The setup turns by an angle measured in an earlier program, and this program has not yet
+    /// checked that the variable holds one.
+    check_vacant: bool,
+    /// A probe cycle has set this setup's work offset already (an angle probe should come first).
+    offset_probed: bool,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
 }
@@ -393,6 +431,12 @@ impl<'a> Haas<'a> {
             hand_loaded: None,
             tools_seen: false,
             stopped: false,
+            rotate: false,
+            g68: false,
+            carry: Carry::default(),
+            turn_tolerance: None,
+            check_vacant: false,
+            offset_probed: false,
             warnings: Vec::new(),
         }
     }
@@ -651,11 +695,18 @@ impl<'a> Haas<'a> {
         self.safe_start();
 
         let mut index = 0usize;
-        for s in &job.setups {
+        for (si, s) in job.setups.iter().enumerate() {
             let op = match s.setup.op_number {
                 Some(n) => format!("OP{n} - {}", s.setup.name),
                 None => s.setup.name.clone(),
             };
+            // A setup's measured angle turns only that setup's operations.
+            self.rotation_off();
+            let carried = self.carry.turned.iter().find(|(i, _)| *i == si).map(|(_, tol)| *tol);
+            self.rotate = carried.is_some();
+            self.check_vacant = carried.is_some();
+            self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
+            self.offset_probed = false;
             self.w.comment(&op);
             // Empty only for a setup whose operations are all left out (see above).
             let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
@@ -694,9 +745,77 @@ impl<'a> Haas<'a> {
                 }
                 index += 1;
             }
+            // The setup's last operation in its last program: the angle is cleared, so a later
+            // program can't turn by a part that is no longer there.
+            if self.rotate && !self.carry.continues.contains(&si) {
+                self.rotation_off();
+                self.w.block(&[format!("{ANGLE_VAR}=#0")]);
+            }
         }
         self.end();
         Ok(None)
+    }
+
+    /// `G68 X0. Y0. R<angle>` about the setup's zero, before a cutting operation of a setup whose
+    /// angle was measured (Haas G68 page: a positive R turns counterclockwise; with no centre the
+    /// control turns about where the tool is, so X0. Y0. is always written). The setup's offset
+    /// goes first, so X0. Y0. is its zero even at the top of a program.
+    fn rotation_on(&mut self, offset: &[String]) {
+        if self.rotate && !self.g68 {
+            let mut words = vec!["G90".to_string()];
+            words.extend(offset.iter().cloned());
+            self.w.block(&words);
+            if std::mem::take(&mut self.check_vacant) {
+                self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
+            }
+            if let Some(tol) = self.turn_tolerance {
+                self.w.block(&[format!("IF[ABS[{ANGLE_VAR}]GT{}]#3000=2(ANGLE OUT OF TOLERANCE)", num(tol, 3))]);
+            }
+            self.w.block(&["G68".to_string(), "X0.".into(), "Y0.".into(), format!("R{ANGLE_VAR}")]);
+            self.g68 = true;
+        }
+    }
+
+    /// `G69` if `G68` is in force.
+    fn rotation_off(&mut self) {
+        if self.g68 {
+            self.w.block(&["G69"]);
+            self.g68 = false;
+        }
+    }
+
+    /// The warning on a probe that sets the work offset in a setup that turns by a measured
+    /// angle, when it touches so far from the zero that a part turned by up to the angle
+    /// probe's tolerance `tol` (degrees) moves what it sets by more than 0.0005 in: the probe
+    /// measures unrotated, and the program turns about the zero.
+    fn touch_far_from_zero(&self, cycle: &ProbeCycle, at: Vec3, shift: Vec3, tol: f64) -> Option<String> {
+        let (across, sets) = match cycle {
+            ProbeCycle::Surface { axis, .. } | ProbeCycle::Web { axis, .. } | ProbeCycle::Pocket { axis, .. } => match axis {
+                ProbeAxis::X => (at.y.abs(), "X"),
+                ProbeAxis::Y => (at.x.abs(), "Y"),
+                ProbeAxis::Z => return None,
+            },
+            ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } => (at.x.hypot(at.y), "X and Y"),
+            ProbeCycle::Corner { x, y, .. } => ((x + shift.x).hypot(y + shift.y), "X and Y"),
+            ProbeCycle::Angle { .. } => return None,
+        };
+        let off = across * tol.to_radians().tan();
+        (off > TOUCH_OFF_LIMIT).then(|| {
+            format!(
+                "touches {} from the zero: a part turned by up to {}° sets {sets} off by up to {}; touch near the zero",
+                self.amount(across),
+                num(tol, 3).trim_end_matches('.'),
+                self.amount(off)
+            )
+        })
+    }
+
+    /// `mm` in the program's units, for a warning: "2.000 in" or "50.80 mm".
+    fn amount(&self, mm: f64) -> String {
+        match self.units {
+            Units::Inch => format!("{:.3} in", mm / MM_PER_INCH),
+            Units::Millimetre => format!("{mm:.2} mm"),
+        }
     }
 
     /// A warning about `operation`, once.
@@ -730,6 +849,7 @@ impl<'a> Haas<'a> {
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
+        self.rotation_off();
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;
@@ -788,6 +908,11 @@ impl<'a> Haas<'a> {
             return Ok(());
         };
         let frame = self.classify(tp)?;
+        if self.rotate
+            && let Some(why) = rotation_refuses(tp, &frame)
+        {
+            return Err(err(why));
+        }
         self.rpm = rpm;
         self.clamp_noted = false;
 
@@ -802,6 +927,7 @@ impl<'a> Haas<'a> {
             _ => None,
         });
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.rotation_on(offset);
         self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
 
         for m in tp.moves.iter().skip(first) {
@@ -982,6 +1108,8 @@ impl<'a> Haas<'a> {
             // Always with a decimal point, so the control reads seconds, never milliseconds.
             ManualAction::Dwell { seconds } => self.w.block(&["G04".to_string(), format!("P{}", num(*seconds, 3))]),
             ManualAction::PassThrough { lines } => {
+                // Typed lines run unrotated; the next operation turns the program again.
+                self.rotation_off();
                 self.w.comment(&format!("MANUAL NC - {} LINES AS TYPED", lines.len()));
                 for line in lines {
                     self.w.typed(line.trim());
@@ -1251,6 +1379,10 @@ impl<'a> Haas<'a> {
             }
         }
 
+        // "The Renishaw probe cycles cannot be used while co-ordinate rotation is in force"
+        // (manual p. 9-40): the probe measures unrotated, and the next cutting operation turns
+        // the program again. Off before the tool change, like any setting of the cut.
+        self.rotation_off();
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);
         } else {
@@ -1317,14 +1449,44 @@ impl<'a> Haas<'a> {
                         self.protected(to, m.feed);
                     }
                     let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
-                    if let ProbeCycle::Angle { angle, .. } = cycle
-                        && angle.apply != AngleUse::CheckOnly
-                    {
-                        self.warn_once(&tp.operation, ANGLE_NOT_APPLIED.into());
-                    }
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
                     self.w.block(&words);
                     self.after_macro();
+                    match cycle {
+                        ProbeCycle::Angle { axis, nominal_deg, angle, .. } => {
+                            // The manual's O9843 refuses a zero X or Y (alarm 91, "X0/Y0 INPUT NOT
+                            // ALLOWED", p. 10-3); its pages don't say whether that applies here.
+                            let word = format!("{}{}", if *axis == ProbeAxis::X { 'X' } else { 'Y' }, "0.");
+                            if words.contains(&word) {
+                                self.warn_once(&tp.operation, ANGLE_AT_ZERO.into());
+                            }
+                            match angle.apply {
+                                AngleUse::CheckOnly => {}
+                                AngleUse::Rotate => {
+                                    if self.offset_probed {
+                                        self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
+                                    }
+                                    // The measured angle from +X (#189, p. 9-39) less the nominal
+                                    // (the cycle's A): how far the part is turned, counterclockwise
+                                    // positive like G68's R. Kept in a variable no probe macro
+                                    // writes, so later probe cycles leave it alone.
+                                    self.w.block(&[format!("{ANGLE_VAR}=[#189-{}]", num(*nominal_deg, 3))]);
+                                    self.rotate = true;
+                                    self.warn_once(&tp.operation, ROTATE_FIRST_RUN.into());
+                                }
+                                AngleUse::TurnC => self.warn_once(&tp.operation, ANGLE_NOT_APPLIED.into()),
+                            }
+                        }
+                        _ if matches!(update, ProbeUpdate::WorkOffset) => {
+                            self.offset_probed = true;
+                            if let Some(tol) = self.turn_tolerance
+                                && let Some(text) = self.touch_far_from_zero(cycle, to, shift, tol)
+                            {
+                                self.warn_once(&tp.operation, text);
+                            }
+                        }
+                        _ => {}
+                    }
                     // Every cycle ends back at its start (the manual's cycles return to it).
                     self.pos = Some(to);
                     self.lin = [Some(self.len(to.x)), Some(self.len(to.y)), Some(self.len(to.z))];
@@ -1898,10 +2060,48 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     })
 }
 
-/// The warning on an angle probe set to rotate the program or turn C, until those are posted
-/// (angle plan steps 5 and 6): the angle is measured and checked against its tolerance only.
-pub(crate) const ANGLE_NOT_APPLIED: &str =
-    "measures the part's angle and stops the program past its tolerance, but does not turn the program or C by it yet";
+/// The warning on an angle probe set to turn C, until that is posted (angle plan step 6): the
+/// angle is measured and checked against its tolerance only.
+pub(crate) const ANGLE_NOT_APPLIED: &str = "measures the part's angle and stops the program past its tolerance, but does not turn C by it yet";
+
+/// Where the measured angle error is kept for `G68 ... R`: the first of the user variables kept
+/// at power off that Renishaw's macros leave alone (#520-#539, manual p. ii, Haas
+/// recommendations).
+pub(crate) const ANGLE_VAR: &str = "#520";
+
+/// How far (mm, 0.0005 in) a probe's setting may move under the measured angle before it warns.
+const TOUCH_OFF_LIMIT: f64 = 0.0127;
+
+/// The first-run check for a program that turns by a measured angle.
+pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+
+/// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
+pub(crate) const ANGLE_NOT_FIRST: &str =
+    "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
+
+/// An angle probe whose face is at X0 or Y0.
+pub(crate) const ANGLE_AT_ZERO: &str =
+    "the angle probe's face is at X0 or Y0, which the Renishaw cycle may refuse (alarm 91); check it on the first run";
+
+/// The tolerance of the angle probe in `tp` that turns the operations after it (`G68`), if any.
+fn rotate_tolerance(tp: &Toolpath) -> Option<f64> {
+    tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::Rotate => Some(angle.tolerance_deg),
+        _ => None,
+    })
+}
+
+/// Why an operation can't run under `G68` here: a turned work plane (G254) or the tool tip
+/// control (G234), or engraving (G47), none of which the Haas G68 page says may run rotated.
+fn rotation_refuses(tp: &Toolpath, frame: &Frame) -> Option<String> {
+    let code = match frame {
+        Frame::Tcpc { .. } => Some("G234"),
+        Frame::Plane { dwo: Some(_), .. } => Some("G254"),
+        _ => None,
+    }
+    .or_else(|| tp.moves.iter().any(|m| matches!(m.kind, MoveKind::TextEngrave { .. })).then_some("G47"))?;
+    Some(format!("the part's measured angle turns this setup's program (G68), and the Haas G68 page does not say {code} may run rotated"))
+}
 
 /// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1-S6 for G54-G59,
 /// S154.01-S154.99 for G154 P1-P99.

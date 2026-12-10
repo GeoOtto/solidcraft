@@ -113,7 +113,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None)
+    post_one(job, None, &crate::haas::Carry::default())
 }
 
 /// Post `job` for a Mazak Smooth control as one or more programs, split like the Haas post's:
@@ -122,7 +122,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
     crate::haas::post_programs_with(job, post_one)
 }
 
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>, _carry: &crate::haas::Carry) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }

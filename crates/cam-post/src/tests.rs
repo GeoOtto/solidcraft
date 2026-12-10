@@ -784,8 +784,9 @@ fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
         &["G65 P9832", "G65 P9810 X1.5 Y0. Z-0.25 F40.", "G65 P9843 X2. D2. A90. B0.5 Q0.4", "G65 P9810 X1.5 Y0. Z1. F40.", "G65 P9833"],
     );
     assert!(!text.contains("G68") && text.contains("S5000 M03"), "{text}");
-    // Rotate (and TurnC) post the same check, with a warning that the part is not turned yet.
-    for apply in [AngleUse::Rotate, AngleUse::TurnC] {
+    // TurnC posts the same check, with a warning that C is not turned yet (step 6).
+    {
+        let apply = AngleUse::TurnC;
         let (text, warnings) =
             run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves(apply)), face.clone()], PostOptions::default(), None)
                 .unwrap_or_default();
@@ -795,6 +796,179 @@ fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
         );
         assert!(text.contains("G65 P9843 X2. D2. A90. B0.5 Q0.4") && !text.contains("G68"), "{text}");
     }
+}
+
+/// An angle probe set to rotate: the angle error goes in #520 (#189 less the cycle's A, manual
+/// p. 9-39), and the cutting operations after it run under `G68 X0. Y0. R#520` (Haas G68 page),
+/// with `G69` before any later probe (manual p. 9-40), at the next setup and at the end.
+fn angle_probe(op: &str, x_in: f64, apply: solidcraft_cam_model::AngleUse) -> Toolpath {
+    use solidcraft_cam_model::{AngleSettings, ProbeAxis, ProbeCycle};
+    let cycle = ProbeCycle::Angle {
+        axis: ProbeAxis::X,
+        target: x_in * IN,
+        spacing: 2.0 * IN,
+        nominal_deg: 90.0,
+        angle: AngleSettings { apply, tolerance_deg: 0.5 },
+    };
+    let s = x_in - 0.5;
+    probe_path(op, vec![rapid(p(s, 0.0, 1.0)), guarded(p(s, 0.0, -0.25)), probe_at(p(s, 0.0, -0.25), cycle), guarded(p(s, 0.0, 1.0))])
+}
+
+fn face(op: &str) -> Toolpath {
+    path(op, "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)])
+}
+
+#[test]
+fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
+    use solidcraft_cam_model::{AngleUse, ProbeCycle};
+    let bore = probe_path(
+        "Bore check",
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_at(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+            guarded(p(2.0, 1.0, 1.0)),
+        ],
+    );
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), face("Face A"), bore, face("Face B")];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    // The bore sets X and Y 2.236 in from the zero: a part turned by up to 0.5 deg moves its
+    // centre by up to 2.236 x tan 0.5 deg = 0.0195 in, past half a thousandth.
+    assert!(
+        matches!(&warnings[..], [w, b] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("single-block")
+            && !b.left_out && b.operation.as_deref() == Some("Bore check")
+            && b.text == "touches 2.236 in from the zero: a part turned by up to 0.5° sets X and Y off by up to 0.020 in; touch near the zero"),
+        "{warnings:?}"
+    );
+    assert_block(&text, &["G65 P9843 X2. D2. A90. B0.5 Q0.4", "#520=[#189-90.]"]);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+    let all = |l: &str| lines.iter().enumerate().filter(|(_, x)| **x == l).map(|(i, _)| i).collect::<Vec<_>>();
+    // G68 after the probe, before each face's approach; G69 before the bore check's probe goes on
+    // and before M30.
+    let g68 = all("G68 X0. Y0. R#520");
+    let g69 = all("G69");
+    assert_eq!((g68.len(), g69.len()), (2, 2), "{text}");
+    assert!(at("#520=[#189-90.]") < at("(FACE A)") && at("(FACE A)") < g68[0], "{text}");
+    // Every G68 is guarded against an angle past the probe's tolerance; one program, so no check
+    // for a vacant variable.
+    assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
+    assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
+    assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
+    assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1") < g68[1], "{text}");
+    // After the setup's last operation the angle is cleared, so no later program turns by it.
+    assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
+    // A bore near the zero moves less than half a thousandth: no warning.
+    let near = probe_path(
+        "Bore check",
+        vec![
+            rapid(p(0.03, 0.02, 1.0)),
+            guarded(p(0.03, 0.02, -0.25)),
+            probe_at(p(0.03, 0.02, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+            guarded(p(0.03, 0.02, 1.0)),
+        ],
+    );
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::Rotate), near, face("Face A")];
+    let (_, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(matches!(&warnings[..], [w] if w.operation.as_deref() == Some("Probe angle")), "{warnings:?}");
+    // Check only: no variable, no G68.
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::CheckOnly), face("Face A")];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(warnings.is_empty() && !text.contains("#520") && !text.contains("G68") && !text.contains("G69"), "{warnings:?}\n{text}");
+}
+
+#[test]
+fn rotation_stops_at_the_next_setup_and_leaves_out_engraving_and_warns_when_the_angle_is_not_first() {
+    use solidcraft_cam_model::{AngleUse, ProbeAxis, ProbeCycle};
+    // The angle after a Z probe: a warning. The face at X0: a warning (alarm 91 maybe).
+    let z = probe_path(
+        "Probe Z",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.2)),
+            probe_at(p(1.0, 1.0, 0.2), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            guarded(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let e = Move {
+        kind: MoveKind::TextEngrave {
+            content: text("A1"),
+            height: 3.0,
+            angle: 0.0,
+            depth: 0.1,
+            retract: 2.5,
+            plunge_feed: 250.0,
+            sharp_corners: false,
+            strokes: vec![],
+        },
+        to: [10.0, 5.0, 0.0],
+        axis: UP,
+        feed: 400.0,
+    };
+    let mark = path("Mark", "em", 10_000.0, vec![rapid([10.0, 5.0, 2.5]), e]);
+    let top = [z, angle_probe("Probe angle", 0.0, AngleUse::Rotate), mark, face("Face A")];
+    let mut side = setup(55);
+    side.name = "Side".into();
+    let other = [face("Face side")];
+    let (m, top_setup) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &probe_tools(),
+        setups: vec![PostSetup { setup: &top_setup, toolpaths: &top }, PostSetup { setup: &side, toolpaths: &other }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
+    let has =
+        |op: &str, bit: &str, out: bool| warnings.iter().any(|w| w.operation.as_deref() == Some(op) && w.text.contains(bit) && w.left_out == out);
+    assert!(has("Probe angle", "probe the angle first", false), "{warnings:?}");
+    assert!(has("Probe angle", "alarm 91", false), "{warnings:?}");
+    assert!(has("Mark", "G47", true), "{warnings:?}");
+    assert!(!text.contains("G47 P"), "{text}");
+    // Face A turns; the next setup's face does not (G69 before its offset).
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+    assert!(at("(FACE A)") < at("G68 X0. Y0. R#520") && at("G68 X0. Y0. R#520") < at("G69") && at("G69") < at("(OP10 - SIDE)"), "{text}");
+    assert_eq!(text.matches("G68 X0. Y0. R#520").count(), 1, "{text}");
+}
+
+#[test]
+fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
+    use solidcraft_cam_model::AngleUse;
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths = [
+        angle_probe("Probe angle", 2.0, AngleUse::Rotate),
+        path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
+    ];
+    let (m, s) = (vf2(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = post_programs(&job).unwrap_or_default();
+    assert_eq!(programs.len(), 2);
+    // The setup goes on in the second program: the first keeps the angle.
+    assert!(programs[0].text.contains("#520=[#189-90.]") && !programs[0].text.contains("G68"), "{}", programs[0].text);
+    assert!(!programs[0].text.contains("#520=#0"), "{}", programs[0].text);
+    // The second program states the offset, stops if no angle was measured or it is past the
+    // tolerance, then turns, before the face mill's approach; it clears the angle at the end.
+    assert_block(
+        &programs[1].text,
+        &["G90 G54", "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G68 X0. Y0. R#520"],
+    );
+    assert_block(&programs[1].text, &["G69", "#520=#0"]);
 }
 
 #[test]
