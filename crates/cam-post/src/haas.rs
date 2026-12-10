@@ -44,8 +44,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, ProbeAxis, ProbeCycle, ProbeUpdate,
-    Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
+    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -354,6 +354,9 @@ struct Haas<'a> {
     smoothing: Option<u8>,
     /// Whether the smoothing level last asked for was the finishing one.
     finishing: bool,
+    /// The toolpath being written is a facing operation's: with `ControlSmoothing::face` set,
+    /// its whole smoothing is that level.
+    facing: bool,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -425,6 +428,7 @@ impl<'a> Haas<'a> {
             dwo: false,
             smoothing: None,
             finishing: false,
+            facing: false,
             angles: None,
             pos: None,
             axis: None,
@@ -1003,6 +1007,7 @@ impl<'a> Haas<'a> {
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
+        self.facing = self.is_facing(tp);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
@@ -1303,10 +1308,22 @@ impl<'a> Haas<'a> {
         self.smoothing_block(finishing);
     }
 
+    /// Whether `tp` is a facing operation's (`Strategy::Face`, plain or on a 3+2 plane): its
+    /// operation is found by id in the job's setups.
+    fn is_facing(&self, tp: &Toolpath) -> bool {
+        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).is_some_and(|o| {
+            matches!(&o.kind, OperationKind::ThreeAxis(Strategy::Face { .. }) | OperationKind::Positional { strategy: Strategy::Face { .. }, .. })
+        })
+    }
+
     fn smoothing_block(&mut self, finishing: bool) {
         self.finishing = finishing;
         let Some(s) = self.job.options.smoothing else { return };
-        let level = if finishing { s.finish } else { s.rough };
+        let level = match s.face {
+            Some(face) if self.facing => face,
+            _ if finishing => s.finish,
+            _ => s.rough,
+        };
         if self.smoothing == Some(level) {
             return;
         }
