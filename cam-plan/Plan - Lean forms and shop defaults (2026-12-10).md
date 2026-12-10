@@ -17,7 +17,8 @@ The rules that keep this safe:
 - **A Preference is only the starting value.** A new operation or setup copies the shop default into itself when it is made. Generate, Post and Simulate never read Preferences, so a saved job means the same thing on every PC, and an old job keeps its numbers when a default changes later. Nothing about how an operation is stored changes, and no format change is needed.
 - **Nothing is ever hidden from an operation that uses it.** If an operation's saved value differs from today's shop default (imported, made on another PC, or older), its row shows in the More fold with a small "not the shop default" note. That fold opens by itself on that operation. So a rare value can always be seen and changed where it applies.
 - **Every row stays available in the More fold for one-off changes.** Preferences only sets the value a new operation starts with. It never takes a control off an operation.
-- **Shop defaults are written in the design's unit, with whole-number inch values as they are today.** The page shows inch or mm as the open design does. Values are stored in mm.
+- **Shop defaults show in the shop's unit** (Design > units for new designs, as the Manufacture forms already do). They are stored in mm.
+- **One file for the whole shop** (Vera, Iggy): the defaults live in `shop-defaults.json` in the shop's CAM library folder (the tool library folder on K:), beside `materials.json`. They are read and written with the same folder rules as the libraries. Every programming PC starts new operations the same way, and the "not the shop default" note means the same on each PC. With no library folder chosen, the built-in values apply and the page says where to choose one. Restore Defaults writes the built-in values back.
 
 ## Operation form: what goes where
 
@@ -27,7 +28,7 @@ Today (forms train top, #308 73f71819) the form shows name, strategy, tool, orie
 |---|---|---|---|
 | Name, strategy, tool | all | form | form |
 | Picks (edges/floors/faces/holes), colour swatches, hole range | all | form | form |
-| Single edges (pick one edge, not the chain) | 2D edge ops | form | **fold**: rare |
+| Single edges (pick one edge, not the chain) | 2D edge ops | form | form (Fern: the only way to pick one edge on the shop PCs, whose window manager swallows Alt) |
 | Pick only this color | face ops | form, only beside a color | form (it shows only when used) |
 | Orientation (top / face), plane face, X edge | all | form | form when the setup's machine has rotary axes or the op is already on a face; **fold** on 3-axis machines |
 | Side, rough passes, finish passes | Contour | form | form |
@@ -61,7 +62,7 @@ Today (forms train top, #308 73f71819) the form shows name, strategy, tool, orie
 | Engrave R plane, sharp corners | Engrave | fold | fold; R plane default **Preferences** (0.1 in) |
 | Engrave feed / plunge | Engrave | feeds | feeds; defaults **Preferences** (F15 / E10 in/min) |
 
-Net effect on a plain 3-axis Contour: the visible rows go from 17 to 14 (orientation, single edges and compensation move into the fold). On Drill, the rows go from 10 to 8 (dwell and rigid tap move). On Bore, from 11 to 8.
+Net effect on a plain 3-axis Contour: the visible rows go from 17 to 15 (orientation and compensation move into the fold). On Drill, the rows go from 10 to 8 (dwell and rigid tap move). On Bore, from 11 to 8.
 
 ## Setup form: what goes where
 
@@ -94,12 +95,12 @@ These are grouped as the page shows them. Each row has a hover explanation, the 
 - **Stock:** round-to, dovetail tenon share and added height, parallels height.
 - **Restore defaults** resets this page only, as every Preferences page does.
 
-Each value is stored once in `Prefs` (`prefs/fields/manufacture.rs`, in the existing `preference_settings!` form, alphabetical). The form's constants (`CLEARANCE_ABOVE_INCH`, `ENGRAVE_*`, `FINISH_STEPOVER` and the rest) become those fields' defaults. The form's `new()` reads the Preferences once and nothing else does.
+The page edits `shop-defaults.json` (see above). Only the library folder paths stay in `Prefs`, as they are today. The form's constants (`CLEARANCE_ABOVE_INCH`, `ENGRAVE_*`, `FINISH_STEPOVER` and the rest) become the built-in values. The form's `new()` reads the file's values once (cached by the folder and the file's content) and nothing else does.
 
 ## How it is built (three PRs)
 
-1. **Preferences > Manufacture page** (ui-egui `prefs/manufacture.rs`, `prefs/fields/manufacture.rs`). This moves the two library folders onto it, adds the default fields, and the op form's and setup form's `new()` read them. No visible form change yet. Strings go in `assets/locales/pending/manufacture-preferences.json`. Tests: each default lands in a new op, and a changed Preference does not change a saved op.
-2. **Op form rows moved** per the table above (Fern copied, since #308 is Fern's train). This PR stacks on the forms train top. The "not the shop default" note and fold auto-open come with it. Tests: a 3-axis setup hides orientation; a rotary setup shows it; a saved op with a non-default dwell opens its fold and shows the row.
+1. **Preferences > Manufacture page** (PR #416: ui-egui `prefs/manufacture.rs`, `manufacture_defaults.rs`). It shows the two library folders and edits `shop-defaults.json`. No visible form change yet. Strings go in `assets/locales/pending/manufacture-preferences.json`. Tests: the limits below; a bad file reads as the built-ins; and Vera's rule 4 (generate and post a saved job, change every default, then generate and post again: the toolpaths and G-code are byte-identical).
+2. **Op form rows moved** per the table above. Fern asked me to make the moves, stacked on the forms train top (#308). `OperationForm::new()` seeds from the shop defaults; `OperationForm::edit()` reads the saved values only. The cusp-height rows stay under the 3D stepover/stepdown, and the "Pick on the model" rows stay under Top/Bottom. The "not the shop default" note and fold auto-open come with it, compared in the shown unit at the field's display precision. Tests: a 3-axis setup hides orientation; a rotary setup shows it; a saved op with a non-default dwell opens its fold and shows the row.
 3. **Setup form defaults** (stock round-to, dovetail, parallels). This is small, on cam.
 
 Nothing here changes the cam-model contract, the engine, Post or Simulate. The engine and doc never see Preferences.
@@ -110,7 +111,12 @@ Nothing here changes the cam-model contract, the engine, Post or Simulate. The e
 - Moving speeds and feeds anywhere: they stay on the form.
 - Any change to what an operation saves or posts.
 
-## Questions for Vera
+## Vera's rulings (PLAN OK at 292139ae, review 6272128729)
 
-1. Is "Preferences are only starting values, never read by Generate/Post" enough of a determinism guarantee? Or should a job also record which defaults were applied? I propose not: the op's own saved numbers are the record.
-2. Is the "not the shop default" note in the fold OK as the only signal? I propose it does not need a finding, since nothing about the cut is unchecked.
+1. **A shop default seeds concrete values only. It never changes what a blank (`None`) field means.** Where the contract stores `None` = "auto" (bore pitch blank = 10% D, tolerance Options, lead radius), Generate keeps the contract's meaning. A default either writes a concrete number into the op, or leaves the field blank and the page shows the contract's value read-only. No "% of D" default is ever what Generate resolves a blank against. (This plan has none: bore pitch stays blank = 10% D, and no shop default for it.)
+2. **Ops made outside the form get the same start.** Engine commands (`cam.operation.*` over CLI or MCP), templates and imports never read the shop defaults. The UI passes the seeded values to the command as explicit parameters. Test: an op made by the command with the form's parameters equals the form's op.
+3. **The shop defaults hold the same limits as the fields they seed.** These are: finite values; clearance > 0 above the top; retract ≤ clearance; probe clearance > 0; engraving R plane > 0 and depth > 0; feeds > 0; ramp angle in (0, 90]; steep angle in (0, 90). A bad stored value (a hand edit, an older build) falls back to the built-in value with a note on the page, and is never seeded. A 0 clearance seeding every new op is the one way this plan could reach a machine.
+4. **Test in PR 1:** generate and post a saved job, change every shop default, then generate and post again. The toolpaths and G-code must be identical.
+- The "not the shop default" note is the only signal, with no finding (findings are for the cut). It compares in the shown unit at the field's display precision, so an mm/inch round trip never lights it.
+- Defaults are shop-wide (the K: file above), not per PC.
+- Orientation folds on 3-axis machines only because "already on a face" keeps it on the form; that has a test. Speeds and feeds stay visible. Ramp stays off.
