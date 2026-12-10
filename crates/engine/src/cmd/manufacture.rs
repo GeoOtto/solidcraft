@@ -838,6 +838,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
+        S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
@@ -933,9 +934,22 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
         return Err(bad(cmd, "too many operations in this setup"));
     }
-    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
-    let (preset, rpm, feed, plunge, coolant) = preset_values(cmd, tool, r.preset)?;
     let kind = read_kind(cmd, &r.kind)?;
+    // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
+    // refuses any given to it by name.
+    let manual = matches!(
+        &kind,
+        OperationKind::ThreeAxis(model::Strategy::ManualNc(_)) | OperationKind::Positional { strategy: model::Strategy::ManualNc(_), .. }
+    );
+    let tool = if manual && r.tool.trim().is_empty() {
+        None
+    } else {
+        Some(s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?)
+    };
+    let (preset, rpm, feed, plunge, coolant) = match tool {
+        Some(tool) => preset_values(cmd, tool, r.preset)?,
+        None => (None, 0.0, 0.0, 0.0, Coolant::Off),
+    };
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
     let name = match &r.name {
         Some(name) => check_name(cmd, name)?,
@@ -972,7 +986,9 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         imported: None,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    if let Some(tool) = tool {
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    }
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
