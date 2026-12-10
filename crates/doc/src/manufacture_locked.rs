@@ -197,6 +197,8 @@ pub fn toolpath(
         work_plane,
         moves,
         findings,
+        // A locked toolpath keeps its moves only; Control compensation needs it made again.
+        control_profile: None,
     })
 }
 
