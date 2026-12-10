@@ -3602,6 +3602,35 @@ impl Body {
         }
     }
 
+    /// [`Self::face_principal_curvatures_at`] for each `(face, point)` of `queries`, in order,
+    /// read with the body taken once for the whole batch: many points cost the points alone.
+    /// Each entry is what the single call answers for it.
+    ///
+    /// # Errors
+    /// When the body can't be read at all; a point's own failure is in its entry.
+    pub fn face_principal_curvatures_at_many(&self, queries: &[(usize, Vec3)]) -> Result<Vec<Result<Option<[f64; 2]>>>> {
+        let Some(form) = self.ops_body() else { return Ok(queries.iter().map(|_| Ok(None)).collect()) };
+        let (body, order) = &*form;
+        let faces = self.record.faces.len();
+        let asked: Vec<(usize, [f64; 3])> = queries.iter().map(|&(f, p)| (f, [p.x, p.y, p.z])).collect();
+        let found = body.face_principal_curvatures_at_many(order, &asked).map_err(|e| KernelError::Failed(format!("face curvature: {e}")))?;
+        Ok(queries
+            .iter()
+            .zip(found)
+            .map(|(&(f, _), r)| {
+                if f >= faces {
+                    return Ok(None);
+                }
+                match r {
+                    Ok(found) => Ok(found.map(|p| [p.k1, p.k2])),
+                    Err(solidcore_ops::Error::Argument) => Ok(None),
+                    Err(solidcore_ops::Error::Unsupported(why)) => Err(KernelError::Invalid(format!("the face has no side that faces out: {why}"))),
+                    Err(e) => Err(KernelError::Failed(format!("face curvature: {e}"))),
+                }
+            })
+            .collect())
+    }
+
     /// Exact material classes, boundary face indices and outward normals for all points.
     /// The entire request, including optional face selection, uses one ops rollback scope
     /// and cached kernel face boxes; no per-point or per-face body snapshots, no mesh.
@@ -3981,6 +4010,24 @@ impl Body {
         let (body, order) = &*form;
         let c = body.closest_to_point(order, faces, edges, p).map_err(|e| ops_failure("closest to a point", e))?;
         Ok(c.map(members_closest))
+    }
+
+    /// [`Body::closest_to_point`] for each of `points`, in order, made through one shape of the
+    /// faces and edges and one set of the body's search objects
+    /// ([`solidcore_ops::Body::closest_to_points`]), where a call a point builds them each time.
+    ///
+    /// # Errors
+    /// As [`Body::closest_to_point`], for any point.
+    pub fn closest_to_points(
+        &self,
+        faces: &[usize],
+        edges: &[usize],
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<solidcraft_kernel_api::MembersClosest>>> {
+        let form = self.exact_form("closest to points")?;
+        let (body, order) = &*form;
+        let c = body.closest_to_points(order, faces, edges, points).map_err(|e| ops_failure("closest to points", e))?;
+        Ok(c.into_iter().map(|c| c.map(members_closest)).collect())
     }
 
     /// The closest points of edge `edge` of `other` (over its interval) and faces `faces` and

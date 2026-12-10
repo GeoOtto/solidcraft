@@ -57,6 +57,9 @@ pub fn enter(app: &mut crate::SolveApp, workspace: &str) -> Result<(), String> {
     if !matches!(workspace, "design" | "render" | "drawing") {
         return Err(tr!(app, "ui.plugin_workspace.unknown").to_owned());
     }
+    if workspace == "render" && !crate::fork_options::RENDER_WORKSPACE {
+        return Err(crate::fork_options::RENDER_OFF.into());
+    }
     // Leaving is best effort: a plugin workspace that cannot restore its layout must never trap
     // the user away from the built-in workspaces.
     if let Some(reason) = crate::plugin_workspaces::leave_best_effort(app) {
@@ -1071,6 +1074,8 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section { tab: "MANUFACTURE", panel: "DRILLING", promoted: 1, ids: &["cam.operation.drill"] },
+    // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
+    Section { tab: "MANUFACTURE", panel: "INSPECT", promoted: 2, ids: &["cam.inspect.min_radius", "cam.inspect.accessibility"] },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.fixtures.library"] },
 ];
 
@@ -1150,6 +1155,8 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.settings.get", "Shots"),
     ("cam.program", "Program"),
     ("cam.setup.from_template", "From Template"),
+    ("cam.inspect.min_radius", "Min Radius"),
+    ("cam.inspect.accessibility", "Access"),
     ("render.library.appearance.apply", "Materials"),
     ("render.library.surface.bind", "Surface Maps"),
     ("render.library.studio.prepare", "Light Rigs"),
@@ -1506,6 +1513,9 @@ pub fn visible_tabs(app: &crate::SolveApp) -> Vec<&'static str> {
         tabs.push("SKETCH");
     }
     tabs.extend(SPECIALTY_TABS.iter().map(|o| o.tab).filter(|tab| tab_turned_on(app, tab)));
+    if crate::fork_options::MANUFACTURE_AFTER_SURFACE {
+        crate::fork_options::manufacture_after_surface(&mut tabs);
+    }
     tabs
 }
 

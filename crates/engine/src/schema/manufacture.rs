@@ -49,6 +49,13 @@ pub enum OriginAt {
     },
     /// The design origin.
     Design,
+    /// The point pinned by picks on the part, the stock or a fixture: CAM-model zero picks
+    /// (`{"on": "part" | "stock" | "fixture" | "design_fixture" | "datum", ...}`), at most 8. The
+    /// setup keeps them, so they can be checked again later.
+    Picks {
+        #[schemars(with = "Vec<Value>")]
+        picks: Vec<Value>,
+    },
 }
 
 /// Which side of a box along one WCS axis.
@@ -181,6 +188,19 @@ pub struct SetupCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: not known.
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
+}
+
+/// A setup's work offset place on the machine, typed.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OffsetPlaceParams {
+    /// The register's machine X, Y and Z of the work zero, mm; `null` clears the place.
+    pub at: Option<[f64; 3]>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -224,6 +244,11 @@ pub struct SetupUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: kept (a zero move carries it).
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
 }
 
 /// Name one setup.
@@ -298,6 +323,11 @@ pub struct OperationUpdateParams {
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// For an operation rebuilt from an imported job: lines of what did not carry over that the
+    /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
+    /// their red findings go. Only lines it holds can be taken off; none can be added.
+    #[serde(default)]
+    pub clear_import_gaps: Vec<String>,
 }
 
 /// Name one operation.

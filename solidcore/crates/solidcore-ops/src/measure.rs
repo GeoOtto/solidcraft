@@ -529,6 +529,7 @@ pub struct EdgeCurve {
 
 impl Answer for EdgeCurve {}
 impl Answer for MembersClosest {}
+impl Answer for Vec<Option<MembersClosest>> {}
 
 /// The closest points of selected exact geometry ([`Body::closest_to_curve`],
 /// [`Body::closest_to_point`], [`Body::closest_faces`]).
@@ -1475,6 +1476,49 @@ impl Body {
         self.closest_to(order, faces, edges, probe, "closest_to_point")
     }
 
+    /// [`Body::closest_to_point`] for each of `points`, in order, through one shape of the faces
+    /// and edges and one set of the body's search objects (`closest_to_members_points`): a call
+    /// a point builds them again each time, on a body with many faces far more work than the
+    /// point's own solve. `None` for a point the kernel finds no closest points for.
+    ///
+    /// # Errors
+    /// [`Error::Argument`] for an index past the faces or edges or a coordinate that is not
+    /// finite; any other kernel error, for any point, fails the call.
+    pub fn closest_to_points(
+        &self,
+        order: &Order,
+        faces: &[usize],
+        edges: &[usize],
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<MembersClosest>>> {
+        let at = points
+            .iter()
+            .map(|&p| point(p))
+            .collect::<Result<Vec<_>>>()?;
+        let faces = faces
+            .iter()
+            .map(|f| order::face(order, *f))
+            .collect::<Result<Vec<_>>>()?;
+        let edges = edges
+            .iter()
+            .map(|e| order::edge(order, *e))
+            .collect::<Result<Vec<_>>>()?;
+        with_body("closest_to_points", self, |k, b| {
+            q::closest_to_members_points(k, b, BrepId::from_index(0), &faces, &edges, &at)?
+                .into_iter()
+                .map(|c| {
+                    answer(c).map(|c| {
+                        c.map(|c| MembersClosest {
+                            distance: c.distance,
+                            from: array(c.on_probe),
+                            to: array(c.on_members),
+                        })
+                    })
+                })
+                .collect::<solidcore::Result<Vec<_>>>()
+        })
+    }
+
     /// The closest points of the segment from `start` to `end` and the selected faces or edges.
     /// When the ends coincide the segment is a point.
     ///
@@ -2216,6 +2260,61 @@ impl Body {
                 d2: array(pr.d2),
             })))
         })?
+    }
+
+    /// [`Body::face_principal_curvatures_at`] for each `(face, p)` of `queries`, in order, in one
+    /// rollback scope: the body is taken once for the batch, not once per point, so reading a
+    /// part's curvature at many points costs the points, not the points times the body. Each
+    /// entry is what the single call would answer for it; one entry's error leaves the others.
+    ///
+    /// # Errors
+    /// The body's own (unfinished work); a point's errors are in its entry.
+    pub fn face_principal_curvatures_at_many(
+        &self,
+        order: &Order,
+        queries: &[(usize, [f64; 3])],
+    ) -> Result<Vec<Result<Option<crate::continuity::Principal>>>> {
+        let asked: Vec<Result<(FaceId, Point3)>> = queries
+            .iter()
+            .map(|&(face, p)| Ok((order::face(order, face)?, point(p)?)))
+            .collect();
+        with_body("face_principal_curvatures_at_many", self, |k, b| {
+            let tol = brep_zone_tol_3d(k, b, SmallTopoType::NormalSize);
+            let one = |k: &mut Kernel, b: &mut Brep, f: FaceId, p: Point3| -> solidcore::Result<Result<Option<crate::continuity::Principal>>> {
+                let within = match face_point_tol(k, b, f, tol) {
+                    Ok(within) => within,
+                    Err(e) => return Ok(Err(e)),
+                };
+                if q::face_parameters_at_point(k, b, f, p, within)?.is_none() {
+                    return Ok(Ok(None));
+                }
+                let outer = match outer_faceuse(b, f)? {
+                    Ok(fu) => fu,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let Some(pr) = solidcore::query::continuity::principal_curvatures_on_use(k, b, f, outer, p)? else {
+                    return Ok(Ok(None));
+                };
+                Ok(Ok(Some(crate::continuity::Principal {
+                    k1: pr.k1,
+                    k2: pr.k2,
+                    gaussian: pr.gaussian,
+                    mean: pr.mean,
+                    d1: array(pr.d1),
+                    d2: array(pr.d2),
+                })))
+            };
+            Ok(Many(
+                asked
+                    .iter()
+                    .map(|a| match a {
+                        Ok((f, p)) => one(k, b, *f, *p).unwrap_or_else(|e| Err(status(e))),
+                        Err(e) => Err(e.clone()),
+                    })
+                    .collect(),
+            ))
+        })
+        .map(|m| m.0)
     }
 
     /// Classify all `points` and resolve boundary faces and outward normals in one
@@ -3480,6 +3579,11 @@ fn first_places<T: Copy + Eq + std::hash::Hash>(list: &[T]) -> std::collections:
     }
     at
 }
+
+/// [`Body::face_principal_curvatures_at_many`]'s answers: a read, never a refusal of the batch.
+struct Many(Vec<Result<Option<crate::continuity::Principal>>>);
+
+impl Answer for Many {}
 
 #[cfg(test)]
 pub(crate) mod tests {

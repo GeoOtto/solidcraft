@@ -117,6 +117,28 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
             at = Some(r_point);
             continue;
         }
+        // A Manual NC entry moves nothing; where the tool is after it is not known.
+        if matches!(mv.kind, MoveKind::Manual { .. }) {
+            at = None;
+            continue;
+        }
+        // A probe cycle: its expanded path (cam-model `Move::probe_path`), each touch to its full
+        // overtravel. A cycle whose values cannot make one is skipped, like any unreadable move.
+        if let Some(path) = mv.probe_path() {
+            let Ok(path) = path else { continue };
+            if let Some(from) = at {
+                feed_move(&mut m, dist(from, mv.to), mv.feed);
+            }
+            note_z(&mut m, frame.wcs_z(mv.to));
+            let mut prev = mv.to;
+            for s in path.iter().filter(|s| finite3(s.to)) {
+                feed_move(&mut m, dist(prev, s.to), s.feed);
+                note_z(&mut m, frame.wcs_z(s.to));
+                prev = s.to;
+            }
+            at = Some(prev);
+            continue;
+        }
         // Engraved text: its strokes, in this move's frame, hold only rapids and lines
         // (`cam-model`'s contract; anything else is skipped). A control's own engraving cycle
         // draws its own font, so this is close to what it cuts, not exact.
@@ -143,7 +165,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                 m.rapid_distance += dist(from, mv.to);
                 note_z(&mut m, frame.wcs_z(mv.to));
             }
-            MoveKind::Linear => {
+            MoveKind::Linear | MoveKind::ProbeMove => {
                 let len = dist(from, mv.to);
                 feed_move(&mut m, len, mv.feed);
                 note_z(&mut m, frame.wcs_z(mv.to));
@@ -163,7 +185,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
         }
         at = Some(mv.to);
     }

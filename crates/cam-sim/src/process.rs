@@ -17,7 +17,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{SimOptions, SimReport, simulate_eroded};
+use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -67,6 +67,30 @@ impl InProcessStock {
         self.dexels.volume()
     }
 
+    /// A box in the design's coordinates that holds the material: [`DexelStock::bounds`]'s
+    /// corners moved into the design; `None` when nothing is left.
+    #[must_use]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = self.dexels.bounds()?;
+        let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let q = self.frame.point(c);
+            min = Vec3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
+            max = Vec3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
+        }
+        Some((min, max))
+    }
+
+    /// The material as a closed mesh in the design's coordinates ([`DexelStock::solid_mesh`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn solid_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
+        Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
+    }
+
     /// The stock read in another frame, given as a motion from it to the design's (a
     /// [`toolpath_frame`] or a [`wcs_frame`]).
     #[must_use]
@@ -100,6 +124,23 @@ pub struct ProcessOptions {
     /// Which copy of the stock is built.
     #[serde(default)]
     pub model: StockModel,
+    /// Grows the copy by this much all round, mm (0 by default): start stocks are made this
+    /// much bigger, saw cuts are made this much further out, and every cut is made with the
+    /// flutes shrunk by it on top of the model's own erosion. For a copy that must hold all the
+    /// real material with room to spare, such as a stock turned into a solid body
+    /// ([`snapshot_growth`]).
+    #[serde(default)]
+    pub grow: f64,
+}
+
+/// The growth ([`ProcessOptions::grow`]) for a stock that becomes a solid body fitted within
+/// `fit` mm of its mesh: half a cell's diagonal across (how far a point can be from its column's
+/// centre line), plus `fit`, plus a hundredth of a cell (how far a body stock's interval ends can
+/// be from the body's surface, [`DexelStock::from_solid`]), plus a micron. Then the dexel solid
+/// holds the real stock grown by `fit`, and a fit within `fit` of it still holds the real stock.
+#[must_use]
+pub fn snapshot_growth(cell: f64, fit: f64) -> f64 {
+    std::f64::consts::SQRT_2 * cell / 2.0 + fit + cell / 100.0 + 1e-3
 }
 
 /// Which copy of the stock [`run`] builds.
@@ -112,21 +153,55 @@ pub enum StockModel {
     #[default]
     Centre,
     /// A column loses only what the tool covers across its whole cell: each cut is made with the
-    /// flutes shrunk all round by half the cell's diagonal ([`conservative_erosion`]). So no
-    /// material the tool left is ever taken out, and a [`StockView`] of it (with its sections
-    /// grown by a cell and a half) holds all of the real material: this is the copy for
-    /// decisions such as turning a feed into a rapid or staying down. It shows more stock than
-    /// is there (about a cell more on every cut face), and its findings are measured against
-    /// that larger stock, so they can list contacts the centre copy does not.
+    /// flutes shrunk by half the cell's diagonal ([`conservative_erosion`]): across only for a
+    /// flat or bull end mill standing straight along Z (so floors stay exact), all round for
+    /// every other cutter or tool axis. So no material the tool left is ever taken out, and a
+    /// [`StockView`] of it holds all of the real material (its sections grown by half a cell,
+    /// square, in a view straight down the stock's Z; by a cell and a half across and a cell
+    /// along in a tilted view): this is the copy for decisions such as turning a feed into a
+    /// rapid or staying down. It shows more stock than is there (see [`conservative_skin`]),
+    /// and its findings are measured against that larger stock, so they can list contacts the
+    /// centre copy does not.
     Conservative,
 }
 
-/// How far [`StockModel::Conservative`] shrinks the flutes: half a cell's 3D diagonal, √3·cell/2
-/// (more than the half diagonal of its square, cell/√2, which is what covering a whole cell's
-/// cross-section needs).
+/// How far [`StockModel::Conservative`] shrinks the flutes: the half diagonal of a column's
+/// square, cell/√2. A column's intervals are exact along Z, so covering its cell needs the tool
+/// to cover only the square across: shrunk by a disk of that radius square to Z (flat and bull
+/// end mills standing along Z, so floors stay exact), else by a ball of it (which holds the disk).
 #[must_use]
 pub fn conservative_erosion(cell: f64) -> f64 {
-    3.0_f64.sqrt() * cell / 2.0
+    std::f64::consts::FRAC_1_SQRT_2 * cell
+}
+
+/// How far a [`StockModel::Conservative`] stock's material can reach past the real material, mm
+/// (with no `grow`; a grown run adds its growth to both). For a rest strategy that wants to know
+/// how thick a leftover can be and still be only this skin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConservativeSkin {
+    /// Across the stock's Z, from a cut wall.
+    pub across: f64,
+    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill that stood along the
+    /// stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
+    /// with the flutes shrunk across only); every other cut can leave this much.
+    pub along: f64,
+}
+
+/// The [`ConservativeSkin`] of a Conservative stock of `cell`, read in a view straight down the
+/// stock's Z (`straight_down`, turned about Z at most) or a tilted one. Straight down: a column
+/// kept only when the shrunk tool missed its centre is within [`conservative_erosion`] of the
+/// cut, and its cell reaches that much again at a corner, so √2·cell across; along Z the shrink
+/// all round, cell/√2. A tilted view grows each cell by a cell more across and a cell along, so
+/// cell/√2 + 1.5·√2·cell across and cell/√2 + cell along. A sampled cut (a tilted tool, an arc)
+/// can add the small gap between two poses half a cell apart.
+#[must_use]
+pub fn conservative_skin(cell: f64, straight_down: bool) -> ConservativeSkin {
+    let d = conservative_erosion(cell);
+    if straight_down {
+        ConservativeSkin { across: std::f64::consts::SQRT_2 * cell, along: d }
+    } else {
+        ConservativeSkin { across: d + 1.5 * std::f64::consts::SQRT_2 * cell, along: d + cell }
+    }
 }
 
 /// The columns an automatic grid aims for.
@@ -159,12 +234,24 @@ impl SetupStock {
     }
 }
 
+/// A setup [`run`] could not simulate, and why in plain words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupNotRun {
+    pub setup: String,
+    pub why: String,
+}
+
 /// The in-process stock of a whole job.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcessStock {
     pub setups: Vec<SetupStock>,
     /// False when the run was cancelled: the setups and operations listed are those finished.
     pub complete: bool,
+    /// Setups whose stock could not be made, in the order they run: none of their operations was
+    /// simulated, so each must be shown as a problem, never as clear. The run went on past them
+    /// (a later setup whose stock comes from one of them is listed here too).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<SetupNotRun>,
 }
 
 impl ProcessStock {
@@ -209,6 +296,50 @@ impl ProcessStock {
     }
 }
 
+/// One operation of a [`ProcessEnds`]: its simulation's report (no stock).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OperationEnd {
+    pub operation: String,
+    /// The simulation's findings, or why it could not run.
+    pub report: Result<SimReport, String>,
+}
+
+/// One setup of a [`ProcessEnds`]: its stock at the end (as far as the run went) and its
+/// operations' reports, in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetupEnd {
+    pub setup: String,
+    pub end: InProcessStock,
+    pub operations: Vec<OperationEnd>,
+}
+
+/// A job's in-process stock kept light: each setup's stock at its end, and every operation's
+/// report ([`run_ends`], [`run_from`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessEnds {
+    pub setups: Vec<SetupEnd>,
+    /// False when the run was cancelled: the setups and operations listed are those finished,
+    /// and the last setup's `end` is its stock after the last operation listed.
+    pub complete: bool,
+    /// As [`ProcessStock::not_run`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<SetupNotRun>,
+}
+
+impl ProcessEnds {
+    /// The stock at a setup's end.
+    #[must_use]
+    pub fn after_setup(&self, setup: &str) -> Option<&InProcessStock> {
+        self.setups.iter().find(|s| s.setup == setup).map(|s| &s.end)
+    }
+
+    /// An operation's report.
+    #[must_use]
+    pub fn operation(&self, setup: &str, operation: &str) -> Option<&OperationEnd> {
+        self.setups.iter().find(|s| s.setup == setup)?.operations.iter().find(|o| o.operation == operation)
+    }
+}
+
 /// The grid for a new stock covering `w × h` mm.
 fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> {
     match options.cell {
@@ -218,23 +349,42 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
 }
 
 /// A setup's starting stock.
-fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacle)], options: &ProcessOptions) -> Result<InProcessStock, SimError> {
+pub(crate) fn start_stock<'a>(
+    setup: &Setup,
+    earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+) -> Result<InProcessStock, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
+    // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
+    let named_err = |e: SimError| match e {
+        SimError::TooMuchWork(why) => SimError::TooMuchWork(format!("setup {}: {why}", setup.id)),
+        e => named(e.to_string()),
+    };
     let frame = wcs_frame(&setup.wcs)?;
+    let g = crate::finite("grow", options.grow)?.max(0.0);
+    // A Conservative stock's columns hold all the material of their cells: a round stock or a
+    // body is sampled at the column centres, so it is padded by the cell's half diagonal (and a
+    // body by its sampling step too). A box and the saw cuts are whole cells already.
+    let conservative = options.model == StockModel::Conservative;
     match &setup.stock {
         // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
-            Ok(InProcessStock { dexels: DexelStock::boxed(*min, *max, cell).map_err(|e| named(e.to_string()))?, frame })
+            let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
+            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame })
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
-            let dexels = DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
+            let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
-            let dexels = DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell).map_err(|e| named(e.to_string()))?;
+            let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
+            let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
+            let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Body { body } => {
@@ -252,34 +402,70 @@ fn start_stock(setup: &Setup, done: &[SetupStock], bodies: &[(&str, &dyn Obstacl
                 max = max.max(p);
             }
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
-            let m = Vec3::new(cell, cell, cell);
+            let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
-            let dexels =
-                DexelStock::from_solid(solid, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(|e| named(e.to_string()))?;
+            let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
+            let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
+            let grown = Grown(solid, g + pad);
+            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::FromSetup { setup: earlier, cuts } => {
-            let mut stock = done
-                .iter()
-                .find(|s| &s.setup == earlier)
-                .map(|s| s.end().clone())
-                .ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
+            let mut stock =
+                earlier_end(earlier).cloned().ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
             // Saw cuts by hand between the setups, given in design coordinates, made in the
             // earlier stock's own frame.
             let back = stock.frame.inverse();
             for c in cuts {
                 let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2]));
                 let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
-                stock.dexels.saw_cut(p, n).map_err(|e| named(e.to_string()))?;
+                // A grown copy saws `g` further into the offcut.
+                let p = match n.normalized() {
+                    Some(u) if g > 0.0 => p + u * g,
+                    _ => p,
+                };
+                stock.dexels.saw_cut(p, n).map_err(named_err)?;
             }
             Ok(stock)
         }
     }
 }
 
+/// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign
+/// for the grown solid and changes no faster than the solid's own.
+struct Grown<'a>(&'a dyn Obstacle, f64);
+
+impl Obstacle for Grown<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+        Ok(self.0.signed_distance(p)? - self.1)
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let (lo, hi) = self.0.bounds();
+        let g = Vec3::new(self.1, self.1, self.1);
+        (lo - g, hi + g)
+    }
+
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, crate::ObstacleError>> {
+        self.0.min_over_disc(center, normal, radius).map(|r| r.map(|d| d - self.1))
+    }
+
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), crate::ObstacleError>> {
+        self.0.box_bounds(min, max).map(|r| r.map(|(a, b)| (a - self.1, b - self.1)))
+    }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, crate::ObstacleError>> {
+        // The grown solid is within the growth of the solid: the cylinder grown by it all round
+        // (wider and longer) missing the solid misses the grown one. A shrunk solid is missed
+        // wherever the solid is.
+        let g = self.1.max(0.0);
+        self.0.misses_cylinder(base, axis, h0 - g, h1 + g, radius + g)
+    }
+}
+
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
 /// motion from its own frame to the stock's, so cycles and arcs keep their meaning.
-fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
+pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
     let m = toolpath_frame(wcs, toolpath)?.then(&stock_frame.inverse());
     let a = |v: Vec3| [v.x, v.y, v.z];
     Ok(Toolpath { work_plane: Some((a(m.shift), a(m.x), a(m.z))), ..toolpath.clone() })
@@ -289,45 +475,216 @@ fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<To
 /// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
-/// An operation whose simulation fails keeps the stock as cut so far and its error; the run goes
-/// on, so later operations are still shown.
+/// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and
+/// marks every problem). An operation whose simulation fails keeps the stock as it was and its
+/// error; a move that cannot be followed is listed in its report's `left_out`; a setup whose stock
+/// cannot be made (or whose WCS is not a frame) is listed in [`ProcessStock::not_run`]. The run
+/// goes on past each, so later operations and setups are still shown.
 ///
 /// # Errors
-/// [`SimError`] for a setup whose stock cannot be made (it names the setup) or whose WCS is not
-/// a frame.
+/// [`SimError::TooMuchWork`] when a setup's stock would need more columns than the cap at this
+/// cell: nothing can be made, and a coarser cell may do.
 pub fn run(
     setups: &[SetupRun<'_>],
     bodies: &[(&str, &dyn Obstacle)],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
-    let mut done: Vec<SetupStock> = Vec::new();
-    for s in setups {
-        if cancel() {
-            return Ok(ProcessStock { setups: done, complete: false });
+    let mut kept = Some(Vec::new());
+    let ends = run_core(setups, bodies, options, cancel, ProcessEnds::default(), Resume::Fresh(0), &mut kept)?;
+    let kept = kept.unwrap_or_default();
+    let setups = ends
+        .setups
+        .into_iter()
+        .zip(kept)
+        .map(|(e, (start, afters))| SetupStock {
+            setup: e.setup,
+            start,
+            operations: e
+                .operations
+                .into_iter()
+                .zip(afters)
+                .map(|(o, after)| OperationStock { operation: o.operation, after, report: o.report })
+                .collect(),
+        })
+        .collect();
+    Ok(ProcessStock { setups, complete: ends.complete, not_run: ends.not_run })
+}
+
+/// As [`run`], keeping only each setup's stock at its end (a later setup's stock may come from
+/// it) and each operation's report: no copy of the stock after every operation, which on a long
+/// job is most of the memory a [`ProcessStock`] takes.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_ends(
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ProcessEnds, SimError> {
+    run_core(setups, bodies, options, cancel, ProcessEnds::default(), Resume::Fresh(0), &mut None)
+}
+
+/// As [`run_ends`], going on from `prior`, an earlier run of the start of the same job: what it
+/// ran is kept and only the rest is simulated. The stock after an operation depends only on the
+/// setups and operations up to it (each setup's grid comes from its own stock and the options,
+/// never from a later toolpath), so the answer is the same as [`run_ends`] over the whole job,
+/// column for column, PROVIDED the caller gives the same setups, bodies, tools, toolpaths and
+/// options for the part `prior` ran: that is not checked here, only the ids and their order.
+///
+/// # Errors
+/// [`SimError::Option`] when `prior` is not a start of `setups` (its setups and operations,
+/// by id and in order, then at most one setup cut short), and as [`run`].
+pub fn run_from(
+    prior: &ProcessEnds,
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ProcessEnds, SimError> {
+    let resume = resume_point(prior, setups)?;
+    let mut ends = prior.clone();
+    ends.complete = false;
+    run_core(setups, bodies, options, cancel, ends, resume, &mut None)
+}
+
+/// Where [`run_from`] goes on: a setup to start fresh, or the last setup of the prior run, with
+/// how many of its operations ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Resume {
+    Fresh(usize),
+    Within(usize, usize),
+}
+
+fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, SimError> {
+    let not_prefix = |why: String| SimError::Option { name: "prior", why: format!("is not a start of this job: {why}") };
+    let mut next = 0;
+    let mut covered_not_run = 0;
+    for (i, s) in setups.iter().enumerate() {
+        let id = s.setup.id.as_str();
+        if prior.not_run.iter().any(|n| n.setup == id) {
+            covered_not_run += 1;
+            continue;
         }
-        let start = start_stock(s.setup, &done, bodies, options)?;
-        let mut current = start.clone();
-        let mut ops = Vec::new();
-        for op in &s.operations {
+        let Some(e) = prior.setups.get(next) else {
+            if covered_not_run != prior.not_run.len() {
+                return Err(not_prefix("a setup it could not run is not among these".into()));
+            }
+            return Ok(Resume::Fresh(i));
+        };
+        if e.setup != id {
+            return Err(not_prefix(format!("it ran setup {} where this job has {id}", e.setup)));
+        }
+        let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
+        if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
+            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+        }
+        next += 1;
+        if e.operations.len() < ids.len() {
+            if next != prior.setups.len() || covered_not_run != prior.not_run.len() {
+                return Err(not_prefix(format!("setup {id} was cut short, yet it ran setups after it")));
+            }
+            return Ok(Resume::Within(i, e.operations.len()));
+        }
+    }
+    if next != prior.setups.len() || covered_not_run != prior.not_run.len() {
+        return Err(not_prefix("it ran setups this job does not have".into()));
+    }
+    Ok(Resume::Fresh(setups.len()))
+}
+
+/// The loop behind [`run`], [`run_ends`] and [`run_from`]: goes on from `ends` at `resume`.
+/// With `kept`, each setup's start and the stock after every operation are kept there too.
+#[allow(clippy::type_complexity)]
+fn run_core(
+    setups: &[SetupRun<'_>],
+    bodies: &[(&str, &dyn Obstacle)],
+    options: &ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+    mut ends: ProcessEnds,
+    resume: Resume,
+    kept: &mut Option<Vec<(InProcessStock, Vec<InProcessStock>)>>,
+) -> Result<ProcessEnds, SimError> {
+    let (first, within) = match resume {
+        Resume::Fresh(i) => (i, None),
+        Resume::Within(i, k) => (i, Some(k)),
+    };
+    for (i, s) in setups.iter().enumerate().skip(first) {
+        if cancel() {
+            ends.complete = false;
+            return Ok(ends);
+        }
+        // Going on inside the prior run's last setup: from its end, after its first k operations.
+        let (mut current, skip) = match within {
+            Some(k) if i == first => match ends.setups.pop() {
+                Some(e) => {
+                    let current = e.end.clone();
+                    ends.setups.push(e);
+                    (current, k)
+                }
+                None => return Err(SimError::Option { name: "prior", why: "has no setup to go on from".into() }),
+            },
+            _ => {
+                let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
+                let start = match start_stock(s.setup, &earlier_end, bodies, options) {
+                    Ok(start) => start,
+                    // A grid past the work cap: nothing can be made at this cell, and the caller
+                    // may try a coarser one.
+                    Err(e @ SimError::TooMuchWork(_)) => return Err(e),
+                    Err(e) => {
+                        let why = match &s.setup.stock {
+                            Stock::FromSetup { setup: earlier, .. } if ends.not_run.iter().any(|n| &n.setup == earlier) => {
+                                format!("its stock comes from setup {earlier}, which could not be simulated")
+                            }
+                            _ => e.to_string(),
+                        };
+                        ends.not_run.push(SetupNotRun { setup: s.setup.id.clone(), why });
+                        continue;
+                    }
+                };
+                if let Some(k) = kept.as_mut() {
+                    k.push((start.clone(), Vec::new()));
+                }
+                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), end: start.clone(), operations: Vec::new() });
+                (start, 0)
+            }
+        };
+        for op in s.operations.iter().skip(skip) {
             if cancel() {
-                done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
-                return Ok(ProcessStock { setups: done, complete: false });
+                if let Some(e) = ends.setups.last_mut() {
+                    e.end = current;
+                }
+                ends.complete = false;
+                return Ok(ends);
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
-                    let erode = match options.model {
+                    let cell = match options.model {
                         StockModel::Centre => 0.0,
                         StockModel::Conservative => conservative_erosion(current.dexels.cell()),
                     };
+                    let grow = options.grow.max(0.0);
+                    // Across only while the tool stands along the stock's Z on every move: then
+                    // a column's cell is square to the tool and its Z is exact.
+                    let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
+                    let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
                     simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
                 })
                 .map_err(|e| e.to_string());
-            ops.push(OperationStock { operation: op.toolpath.operation.clone(), after: current.clone(), report });
+            if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
+                afters.push(current.clone());
+            }
+            if let Some(e) = ends.setups.last_mut() {
+                e.operations.push(OperationEnd { operation: op.toolpath.operation.clone(), report });
+            }
         }
-        done.push(SetupStock { setup: s.setup.id.clone(), start, operations: ops });
+        if let Some(e) = ends.setups.last_mut() {
+            e.end = current;
+        }
     }
-    Ok(ProcessStock { setups: done, complete: true })
+    ends.complete = true;
+    Ok(ends)
 }
 
 /// A stock read in another frame.
@@ -354,20 +711,31 @@ impl StockView<'_> {
         self.stock.line(self.to_stock.point(p), self.to_stock.vector(d))
     }
 
-    /// Each material box of the model (a column's cell times one interval), grown by one cell
-    /// on every side: what [`StockView::top`] and [`StockView::section_at`] cover.
+    /// How far each column's material is grown (across from its centre, along Z) for what this
+    /// view reads. A Conservative column holds all the material of its square cell, exactly along
+    /// Z, so in a view whose Z is the stock's (turned about Z at most) its cell is enough: half a
+    /// cell across, as a square about the centre, and nothing along Z. A tilted view keeps a cell
+    /// and a half across and a cell along Z.
+    fn growth(&self) -> (f64, f64) {
+        let cell = self.stock.cell();
+        if (self.to_stock.vector(Vec3::Z) - Vec3::Z).len() < 1e-9 { (cell * 0.5 * (1.0 + 1e-9), 0.0) } else { (cell * 1.5, cell) }
+    }
+
+    /// Each material box of the model (a column's cell times one interval), grown by
+    /// [`StockView::growth`]: what [`StockView::top`] and [`StockView::section_at`] cover.
     fn grown_boxes(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
         let s = self.stock;
         let (nx, ny) = s.dims();
-        let g = s.cell() * 1.5;
+        let (g, gz) = self.growth();
         (0..ny).flat_map(move |j| (0..nx).map(move |i| (i, j))).flat_map(move |(i, j)| {
             let (x, y) = s.center(i, j);
-            s.column(i, j).iter().map(move |&(a, b)| (Vec3::new(x - g, y - g, a - s.cell()), Vec3::new(x + g, y + g, b + s.cell())))
+            s.column(i, j).iter().map(move |&(a, b)| (Vec3::new(x - g, y - g, a - gz), Vec3::new(x + g, y + g, b + gz)))
         })
     }
 
-    /// No material is higher than this along the view's Z (the model's material grown by a cell,
-    /// so stock the model's grid only just misses is under it too), or `None` when none is left.
+    /// No material is higher than this along the view's Z (each column's material grown as its
+    /// view needs, see [`StockModel::Conservative`], so stock the model's grid only just misses
+    /// is under it too), or `None` when none is left.
     #[must_use]
     pub fn top(&self) -> Option<f64> {
         let up = self.to_stock.inverse();
@@ -384,7 +752,7 @@ impl StockView<'_> {
     }
 
     /// No material is higher than this along the view's Z through `(x, y)` of the view (the
-    /// model's material grown by a cell, as for [`StockView::top`]), or `None` when none is over
+    /// material grown as for [`StockView::top`]), or `None` when none is over
     /// that point. Too high is the safe side: a retract over it clears the stock.
     ///
     /// # Errors
@@ -402,7 +770,7 @@ impl StockView<'_> {
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
         let cell = s.cell();
-        let g = cell * 1.5;
+        let (g, gz) = self.growth();
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
@@ -417,7 +785,7 @@ impl StockView<'_> {
             for i in i0..i1 {
                 let col = s.column(i, j);
                 // Up the view is up the stock: the highest top; flipped: the lowest bottom.
-                let v = if up { col.last().map(|iv| iv.1 + cell - p.z) } else { col.first().map(|iv| p.z - (iv.0 - cell)) };
+                let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };
                 if let Some(v) = v {
                     best = Some(best.map_or(v, |b: f64| b.max(v)));
                 }
@@ -427,10 +795,12 @@ impl StockView<'_> {
     }
 
     /// The material at height `z` of the view, as regions in the view's XY: a superset of the
-    /// model's material (every point of the model's material at that height is inside, the
-    /// material grown by one cell of the model's grid; then each sample square of `tol` touching
-    /// it is taken whole), as lines along the view's X and Y. Empty when no material is at that
-    /// height.
+    /// model's material (every point of the model's material at that height is inside: each
+    /// column's material grown as its view needs, see [`StockModel::Conservative`], then each
+    /// sample square of `tol` touching it taken whole), as lines along the view's X and Y. Empty
+    /// when no material is at that height. Read straight down the stock's Z, a section shows at most
+    /// [`conservative_skin`] more than a Conservative stock's real material across, plus a sample
+    /// square's reach (√2·`tol`, 2·`tol` in a view turned about Z), and nothing more along Z.
     ///
     /// # Errors
     /// [`SimError::Option`] for a `tol` or `z` that is not a finite number above zero, and
@@ -507,8 +877,8 @@ impl StockView<'_> {
                         qhi = qhi.max(p);
                     }
                 }
-                // Columns whose grown box can overlap it: centres within 1.5 cells of it.
-                let g = cell * 1.5;
+                // Columns whose grown box can overlap it: centres within the growth of it.
+                let (g, gz) = self.growth();
                 let (c0, _) = s.center(0, 0);
                 let (_, d0) = s.center(0, 0);
                 let ri = |v: f64, o: f64, n: usize, up: bool| -> usize {
@@ -529,7 +899,7 @@ impl StockView<'_> {
                             continue;
                         }
                         for &(za, zb) in s.column(i, j) {
-                            if za - cell <= qhi.z && zb + cell >= qlo.z {
+                            if za - gz <= qhi.z && zb + gz >= qlo.z {
                                 hit = true;
                                 break 'cols;
                             }

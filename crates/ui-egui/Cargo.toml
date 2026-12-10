@@ -25,6 +25,8 @@ mas = ["solidcraft-engine/mas"]
 # The shop's own build (GeoOtto/solidcraft fork only, src/fork_options.rs): shown as Millmold, the
 # Render workspace left out. Never a default feature, so upstream's tests see SolidCraft as it is.
 shop-build = []
+# The shop's Preview build: the shop build, called Millmold Preview, with its own per-user folders.
+preview = ["shop-build", "solidcraft-engine/preview"]
 
 [dependencies]
 # Security-scoped bookmarks of opened files and linked designs (Mac App Store build, #26091);
@@ -36,6 +38,7 @@ solidcraft-feature-cell-grid = { workspace = true }
 solidcraft-feature-drawing = { workspace = true }
 # The engraving text box the Engrave form drags in the view
 solidcraft-cam-engrave = { workspace = true }
+solidcraft-cam-library = { workspace = true }
 craft-plugin = { workspace = true }
 solidcraft-viewport-egui = { workspace = true }
 solidcraft-viewport-gpu = { workspace = true }
@@ -102,7 +105,6 @@ winreg = "0.56"
 
 [dev-dependencies]
 # The tool form's tests check what it sends against the tool library's own checks.
-solidcraft-cam-library = { workspace = true }
 craft-plugin-wasm = { workspace = true }
 solidcraft-io = { workspace = true }
 # Tests report a context locked inside its own lock (#21091).

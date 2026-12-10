@@ -148,7 +148,7 @@ fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     // Still checked against the plate, and the lost body named.
     let check = coarse(&s, &setup, &paths, &never);
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "{check:?}");
-    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
     // With no part body left, nothing reads as clear.
     run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
     let check = coarse(&s, &setup, &paths, &never);
@@ -191,7 +191,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
-    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
 }
 
@@ -205,4 +206,16 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
     let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
+}
+
+#[test]
+fn moves_the_check_left_out_are_named_one_by_one_counted_from_one_then_counted() {
+    use solidcraft_cam_sim::MoveLeftOut;
+    let left: Vec<MoveLeftOut> = (0..12).map(|i| MoveLeftOut { move_index: i, why: format!("why {i}") }).collect();
+    let words = super::left_out_words(&left);
+    assert_eq!(words.len(), 11, "{words:?}");
+    assert_eq!(words[0], "move 1 was not checked: why 0");
+    assert_eq!(words[9], "move 10 was not checked: why 9");
+    assert_eq!(words[10], "2 more moves were not checked");
+    assert!(super::left_out_words(&[]).is_empty());
 }

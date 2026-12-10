@@ -67,6 +67,18 @@ pub enum FindingKind {
     /// cut is left: later passes and later operations meet it. `at` is the middle of the stretch
     /// removed, `length` its length at feed (mm).
     EditLeftUncut { edit: String, length: f64 },
+    /// A probe cycle the strategy left out of the toolpath (George's rule: a finding, never a
+    /// refusal). Later operations trust the offset the probe sets, so a reader that shows the
+    /// toolpath must show this one loudly, and the setup sheet prints it on its own line: "probe
+    /// cycle not posted: <cycle> at <feature>". `at` is the cycle's nominal point; `feature` the
+    /// picked geometry it was for.
+    ProbeCycleLeftOut { cycle: crate::probe::ProbeKind, feature: String, why: crate::probe::ProbeLeftOut },
+    /// A scribe line the operation names was left out of its toolpath (George's go-through rule: a
+    /// finding, never a refusal), so it is not marked on the part. `line` is its reference as the
+    /// operation stores it (`<owner>::<name>`), empty when nothing at all was scribed; `why` one plain
+    /// sentence. `at` is where the line starts when that is known, else the frame's origin. Decided
+    /// 2026-12-08 (Verify Vera on #322): work not done ranks red, never as a plain `Note`.
+    ScribeLineLeftOut { line: String, why: String },
     /// A warning a strategy states in words because no named kind fits it yet (a blind hole drilled
     /// deeper, stock left standing past a contour, a pass dropped, nothing to face...). `text` is
     /// one plain sentence for the machinist, saying what is wrong and what was cut or left. A
@@ -82,6 +94,27 @@ pub enum FindingKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lengths: Vec<f64>,
     },
+    /// The whole operation cut nothing: whatever stopped its strategy (a value it can't use,
+    /// nothing picked, a tool that can't do it, a piece not built yet...) became this finding on
+    /// an empty toolpath instead of a refusal (George's go-through rule, 2026-12-08). `why` is one
+    /// plain sentence for the machinist, written like a [`FindingKind::Note`]'s: each length is in
+    /// `lengths` (mm) and read where `why` holds `{}`; read it with [`note_text`]. `at` is the
+    /// first point of the picked geometry, or the frame's origin. Work not done ranks red, never
+    /// as a plain `Note` (Verify Vera on #324): Post holds it. The one kind for an operation that
+    /// cuts nothing, whatever stopped it (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet); files saved with the older `not_generated` read as this.
+    #[serde(alias = "not_generated")]
+    NotMade {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// One of the operation's picks (a face, edge or hole it names) could not be read, so it was
+    /// left out and the rest was cut (George's go-through rule, 2026-12-08). `pick` is the
+    /// reference as the operation stores it; `why` one plain sentence saying what is wrong with
+    /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
+    /// red (Verify Vera on #283): Post holds it.
+    PickLeftOut { pick: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -92,6 +125,79 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
+    /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
+    /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
+    /// operation's last absolute heights. `at` is the toolpath's first point. Post holds a
+    /// program with one until the reference is fixed.
+    HeightUnresolved { height: String, why: String },
+    /// An engraving's text had characters the engraving cycle can't cut (a pasted `\`, a `(`,
+    /// a `°`): they were left out and the rest is cut, so the part will read `cut`, not what was
+    /// typed. `left_out` names each character and its place in the typed text; `at` is the point
+    /// on the face where the first would have been. A changed mark is a wrong part, so Post holds
+    /// the program (George's card, 2026-12-07: "Hold at Post"). Read it with
+    /// [`engrave_left_out_text`].
+    EngraveCharsLeftOut { cut: String, left_out: Vec<LeftOutChar> },
+    /// The setup's zero was set from picks (`Setup.zero_from`), and the picked faces, edges or
+    /// fixture places no longer give the zero the setup stores: the part, the stock or the
+    /// fixture changed after the zero was set. `by` is how far the picks' point now is from the
+    /// stored zero (mm), or 0 when the picks can no longer be read at all, and then `why` says
+    /// what is missing in plain words (empty otherwise). The stored zero is still what every
+    /// toolpath and the program use; nothing moves by itself. Post holds a program with one
+    /// until the zero is set again or the picks are dropped (Verify Vera, 2026-12-07; plan "Zero
+    /// from picks on part, stock and fixture"). `at` is the origin of the toolpath that carries it.
+    ZeroPicksMoved { by: f64, why: String },
+    /// An imported (locked) toolpath that has not passed the part check under its current key
+    /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
+    /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
+    /// the responsibility).
+    LockedNotChecked,
+    /// The imported model `import` changed after the locked toolpath was imported (its stored
+    /// file's hash differs): the moves were made for another model. Shown red; it still posts.
+    LockedModelChanged { import: String },
+    /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
+    /// or bounds; the operation has no moves, so it posts nothing. Shown red.
+    LockedMovesMissing,
+    /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
+    /// so the part check can't prove the holder clear. `reason` says which, in plain words.
+    /// Shown red; it still posts.
+    LockedHolderUnproved { reason: String },
+    /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
+    /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
+    /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
+    /// lines"): it is listed on the setup sheet and the Post summary.
+    ManualPassThrough { lines: u32, moves: bool },
+    /// A rebuilt operation's line of what did not carry over from the source job
+    /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
+    ImportGap { text: String },
+    /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
+    /// nothing says it cuts what the source cut. Shown red; it still posts.
+    ImportNotCompared,
+    /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
+    /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
+    ImportOriginalActive { original: String },
+    /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
+    /// finding's point), compared on a grid of `cell` mm; by at least `by` when `at_least` (the
+    /// number is how far across the original reaches as deep, a lower bound). Shown red, first; it
+    /// still posts.
+    ImportCutsDeeper {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation leaves up to `by` mm more than its original did (at least `by` when
+    /// `at_least`), on a grid of `cell` mm. Shown red; it still posts.
+    ImportLeavesMore {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation matches its original within the tolerance, but only on a grid of
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
+    /// it still posts.
+    ImportCompareCoarse { cell: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -109,7 +215,8 @@ impl FindingKind {
     /// instead of posted with it as a warning. A kind holds when the toolpath was made without
     /// something being checked or done as asked, so cutting may happen where it was not meant to:
     /// a fixture not checked, a hand edit skipped (the trim or delete the person asked for was not
-    /// made), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
+    /// made), a zero whose picks no longer give it (the program would cut from a zero nobody
+    /// confirmed), or a kind this build does not know (`Other`: nothing says it is safe). Kinds where
     /// cutting is only slowed, warned of or left out post with their warning (George's rule:
     /// toolpaths default to a toolpath).
     ///
@@ -118,8 +225,32 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
-            Self::FixtureUnchecked { .. } | Self::EditSkipped { .. } | Self::Other => true,
-            Self::CornerEngagement { .. }
+            Self::FixtureUnchecked { .. }
+            | Self::HeightUnresolved { .. }
+            | Self::EditSkipped { .. }
+            // Rebuilt from another program's job: red until compared with the source's toolpath
+            // and every gap is seen. Under George's rule (2026-12-08) they still post.
+            | Self::ImportGap { .. }
+            | Self::ImportNotCompared
+            | Self::ImportOriginalActive { .. }
+            | Self::ImportCutsDeeper { .. }
+            | Self::ImportLeavesMore { .. }
+            | Self::ImportCompareCoarse { .. }
+            | Self::ProbeCycleLeftOut { .. }
+            | Self::ScribeLineLeftOut { .. }
+            | Self::EngraveCharsLeftOut { .. }
+            | Self::ZeroPicksMoved { .. }
+            // Imported toolpaths: shown red at the top until checked as the design is now. Under
+            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
+            | Self::NotMade { .. }
+            | Self::PickLeftOut { .. }
+            | Self::Other => true,
+            Self::ManualPassThrough { .. }
+            | Self::CornerEngagement { .. }
             | Self::EngagementOverLimit { .. }
             | Self::NoEntry { .. }
             | Self::Unreached
@@ -129,6 +260,39 @@ impl FindingKind {
             | Self::FixtureBlocked { .. } => false,
         }
     }
+}
+
+/// One character an engraving left out: `character`, at `place` in the text as typed (counted
+/// from 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutChar {
+    pub place: usize,
+    pub character: char,
+}
+
+/// Most left-out characters [`engrave_left_out_text`] names one by one; the rest are counted.
+pub const LISTED_LEFT_OUT: usize = 10;
+
+/// A character as a person reads it in a message: itself, or quoted and escaped when it is a
+/// space other than ` ` (a tab, a line end) or a control character.
+fn shown_char(c: char) -> String {
+    if (c.is_whitespace() && c != ' ') || c.is_control() { format!("{c:?}") } else { c.to_string() }
+}
+
+/// The words for a [`FindingKind::EngraveCharsLeftOut`]: the text exactly as it will be cut (so
+/// the operator reads what the machine writes), then each character left out and its place in
+/// the typed text, up to [`LISTED_LEFT_OUT`] of them, the rest counted. One sentence, read the
+/// same on the setup sheet, in the toolpath view and at Post.
+#[must_use]
+pub fn engrave_left_out_text(cut: &str, left_out: &[LeftOutChar]) -> String {
+    let quoted: String = cut.chars().map(shown_char).collect();
+    let mut named: Vec<String> =
+        left_out.iter().take(LISTED_LEFT_OUT).map(|l| format!("{} (character {})", shown_char(l.character), l.place)).collect();
+    if left_out.len() > LISTED_LEFT_OUT {
+        named.push(format!("and {} more", left_out.len() - LISTED_LEFT_OUT));
+    }
+    let them = if left_out.len() == 1 { "it" } else { "them" };
+    format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
@@ -161,6 +325,20 @@ pub struct Move {
     pub axis: Vec3,
     /// mm/min; ignored for rapids.
     pub feed: f64,
+}
+
+impl Move {
+    /// For a `Probe` move: the tip's moves for the whole cycle (`ProbeCycle::expanded` from this
+    /// move's `to`, at its feed), or why its values cannot make one. `None` for any other move.
+    /// Every checker (strategy, simulation, the program reader) walks these instead of the move.
+    pub fn probe_path(&self) -> Option<Result<Vec<Move>, String>> {
+        match &self.kind {
+            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } => {
+                Some(cycle.expanded(self.to, *stylus_radius, *overtravel, *clearance, self.feed))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -204,6 +382,31 @@ pub enum MoveKind {
         plunge_feed: f64,
         sharp_corners: bool,
         strokes: Vec<Move>,
+    },
+    /// A protected positioning move of a spindle probe (Renishaw P9810, manual p. 5-2): a straight
+    /// line at `feed` that the control stops, with an alarm, if the stylus touches anything on
+    /// the way. A checker treats it as a feed move with the stylus ball.
+    ProbeMove,
+    /// One probe measuring cycle, starting at `to` (where the probe move before it left the
+    /// tip). `overtravel` (Q), `clearance` (R) and `stylus_radius` (half the probe tool's ball)
+    /// are mm. What the stylus really sweeps is `Move::probe_path`, and that, not the nominal
+    /// touch, is what every checker checks. The result updates the setup's work offset, or the
+    /// tool offset `update` names (left out of the file when it is the work offset).
+    Probe {
+        cycle: crate::probe::ProbeCycle,
+        overtravel: f64,
+        clearance: f64,
+        stylus_radius: f64,
+        #[serde(default, skip_serializing_if = "crate::probe::ProbeUpdate::is_work_offset")]
+        update: crate::probe::ProbeUpdate,
+    },
+    /// A Manual NC entry ([`crate::ManualNc`]), the only move of its toolpath; `to`, `axis` and
+    /// `feed` are not read. Before it (all but a comment) the post finishes the operation before
+    /// as before a tool change (spindle and coolant off, Z to machine home); after it the next
+    /// operation starts from nothing. A simulation leaves the tool at machine Z home and removes
+    /// nothing; a dwell adds its seconds to the time.
+    Manual {
+        action: crate::manual::ManualAction,
     },
     /// A named section for the post's comments and the setup sheet (lead-in, finish pass, ...).
     Section {
