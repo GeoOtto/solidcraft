@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::scenario::Harness;
+use solidcraft_engine::doc::manufacture::model::JawGrip;
 
 /// A vise of three boxes as a STEP file in `dir`: "Body" under "Fixed" (toward -Y) and "Moving".
 fn vise_model(dir: &Path) -> String {
@@ -163,4 +164,98 @@ fn a_plate_needs_a_mounting_spot_and_keeps_no_slide() {
     // A click on a body with nothing armed changes nothing.
     picked(&mut h.app, "", &mut e, "Block", 0, "plane");
     assert_eq!(e.bodies, vec![("Block".to_string(), PartRole::Base)]);
+}
+
+fn saved_vise() -> FixtureDef {
+    serde_json::from_value(json!({
+        "id": "kurt", "name": "Kurt", "kind": "vise", "source": "test",
+        "model": {"path": "vises/kurt.step", "sha256": ""},
+        "parts": [
+            {"name": "base", "bodies": ["Body"], "role": "base"},
+            {"name": "fixed jaw", "bodies": ["Fixed"], "role": "fixed_jaw"},
+            {"name": "moving jaw", "bodies": ["Moving"], "role": "moving_jaw"}
+        ],
+        "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0},
+        "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]},
+                 "jaw_height": 40.123456789, "jaw_width": 152.4},
+        "jaw_sets": [], "mounts": [], "stations": [], "configs": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn rows_left_as_they_are_keep_the_saved_values_exactly() {
+    let h = Harness::new();
+    let def = saved_vise();
+    let bodies = ["Body".to_string(), "Fixed".to_string(), "Moving".to_string()];
+    let e = Edit::of(&h.app, &def, Some("hash".into()), Some(true), false, &bodies);
+    let made = e.fixture(&h.app).unwrap();
+    assert_eq!(made.seat, def.seat, "a measured seat is never rounded by being shown");
+    assert_eq!(made.slide.map(|s| s.centering), Some(false));
+
+    // Typed size and self-centering are saved.
+    let mut e = Edit::of(&h.app, &def, Some("hash".into()), Some(true), false, &bodies);
+    e.dims.jaw_height = "1.5 in".into();
+    e.dims.jaw_width = String::new();
+    e.dims.centering = true;
+    let made = e.fixture(&h.app).unwrap();
+    let seat = made.seat.unwrap();
+    assert!((seat.jaw_height - 38.1).abs() < 1e-9 && seat.jaw_width.is_none(), "{seat:?}");
+    assert_eq!(made.slide.map(|s| s.centering), Some(true));
+    e.dims.jaw_height = "-2 mm".into();
+    assert!(e.fixture(&h.app).unwrap_err().contains(tr!("ui.cam.fixlib_more_than_zero")));
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_is_named_told_its_grip_and_its_floor() {
+    let h = Harness::new();
+    let def = saved_vise();
+    let bodies = ["Body".to_string(), "Fixed".to_string(), "Moving".to_string()];
+    let mut e = Edit::of(&h.app, &def, Some("hash".into()), Some(true), false, &bodies);
+    assert_eq!(e.vise_jaws(), vec!["Fixed".to_string(), "Moving".to_string()]);
+    let model = ModelRef { path: "jaws/Kurt DT jaws.step".into(), sha256: "abc".into() };
+    let doc = &h.app.session.doc;
+    let mut j = JawEdit::from_file(doc, &e.def, model.clone(), &["Jaw 1".into(), "Jaw 2".into(), "Moving plate".into()], &e.vise_jaws());
+    assert_eq!(j.name, "Kurt DT jaws", "named after its file");
+    assert_eq!(j.bodies, vec![("Jaw 1".to_string(), false), ("Jaw 2".to_string(), true), ("Moving plate".to_string(), true)]);
+    assert_eq!(j.set.replaces, vec!["Fixed".to_string(), "Moving".to_string()], "it takes the place of the vise's jaws");
+    j.grip = 2;
+    j.angle = "45 deg".into();
+    j.height = "0.08 in".into();
+    j.width_min = "0.5 in".into();
+    j.width_max = "3 in".into();
+    j.raise = "0.25 in".into();
+    j.seat_height = "0.08 in".into();
+    e.jaws.push(j);
+    let made = e.fixture(&h.app).unwrap();
+    let set = &made.jaw_sets[0];
+    assert_eq!(set.model.as_ref(), Some(&model));
+    assert_eq!(
+        (set.fixed_bodies.clone(), set.moving_bodies.clone()),
+        (vec!["Jaw 1".to_string()], vec!["Jaw 2".to_string(), "Moving plate".to_string()])
+    );
+    let JawGrip::Dovetail { rule } = set.grips else { panic!("{:?}", set.grips) };
+    assert!((rule.angle - std::f64::consts::FRAC_PI_4).abs() < 1e-9 && (rule.height - 2.032).abs() < 1e-9 && (rule.width_max - 76.2).abs() < 1e-9);
+    let seat = set.seat.expect("dovetail jaws always carry their seat");
+    assert!((seat.frame.origin[2] - (50.0 + 6.35)).abs() < 1e-9 && (seat.jaw_height - 2.032).abs() < 1e-9, "{seat:?}");
+    assert_eq!(seat.frame.x_axis, def.seat.unwrap().frame.x_axis);
+    assert_eq!(set.frame, None, "drawn in the vise's place");
+    // The vise's own parts are not changed by the version.
+    assert_eq!(made.parts.len(), 3);
+
+    // Opened again, the version's rows show what was saved and keep it.
+    let again = Edit::of(&h.app, &made, Some("hash".into()), Some(true), false, &bodies);
+    assert_eq!(again.jaws[0].grip, 2);
+    assert_eq!(again.fixture(&h.app).unwrap().jaw_sets, made.jaw_sets);
+
+    // Where the file sits; a nameless version is refused; Plain drops the seat it doesn't ask for.
+    let mut e = again;
+    e.jaws[0].at[1] = "1 in".into();
+    assert_eq!(e.clone().fixture(&h.app).unwrap().jaw_sets[0].frame.map(|f| f.origin), Some([0.0, 25.4, 0.0]));
+    e.jaws[0].grip = 0;
+    e.jaws[0].own_seat = false;
+    let plain = e.clone().fixture(&h.app).unwrap();
+    assert_eq!((plain.jaw_sets[0].grips, plain.jaw_sets[0].seat), (JawGrip::Plain, None));
+    e.jaws[0].name = " ".into();
+    assert_eq!(e.fixture(&h.app).unwrap_err(), tr!("ui.cam.fixlib_version_need_name"));
 }
