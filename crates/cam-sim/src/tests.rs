@@ -179,10 +179,34 @@ fn arcs_follow_their_direction_and_cycles_go_down_and_back() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 }, [5.0, 0.0, 0.0], 100.0),
     ]);
     let s = motion::spans(&drill, None, 0.01).unwrap();
-    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2.
+    // Across at Z50, down to the R plane at Z2, feed to −10, back to Z2, then (G98, as the posts
+    // write it) straight up to Z50 where it came in.
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0]]);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true]);
+    assert_eq!(ends, vec![[5.0, 0.0, 50.0], [5.0, 0.0, 2.0], [5.0, 0.0, -10.0], [5.0, 0.0, 2.0], [5.0, 0.0, 50.0]]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, true, false, true, true]);
+}
+
+/// A toolpath that begins with cycles starts at the first one's R plane, as the posts write it
+/// (`G43 Z<R>`): G98 then returns there, so the tool crosses from hole A to hole B at R, never
+/// at where the last operation ended, and the time counts no rise (Vera, #208). With no start,
+/// hole A is still drilled, from its R plane.
+#[test]
+fn a_toolpath_that_starts_with_cycles_crosses_between_holes_at_the_r_plane() {
+    let cycle = || MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 10.0, retract: 2.0 };
+    let drill = path(vec![mv(cycle(), [0.0, 0.0, 0.0], 100.0), mv(cycle(), [20.0, 0.0, 0.0], 100.0)]);
+    let s = motion::spans(&drill, Some([0.0, 0.0, 50.0]), 0.01).unwrap();
+    let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
+    // From Z50 down to R at Z2, feed to -10, back to Z2; across to B at Z2; down and back.
+    assert_eq!(ends, vec![[0.0, 0.0, 2.0], [0.0, 0.0, -10.0], [0.0, 0.0, 2.0], [20.0, 0.0, 2.0], [20.0, 0.0, -10.0], [20.0, 0.0, 2.0]]);
+    let t = cycle_time(&drill, 6000.0, Some([0.0, 0.0, 50.0])).unwrap();
+    // Rapids: 48 down, 12 up, 20 across, 12 up (no rise back to 50); feeds 12 + 12 at 100.
+    assert!(near(t.rapid_length, 48.0 + 12.0 + 20.0 + 12.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
+
+    let s = motion::spans(&drill, None, 0.01).unwrap();
+    assert!(s.iter().any(|s| !s.rapid && near(s.from.x, 0.0, 1e-12) && near(s.to.z, -10.0, 1e-12)), "hole A is drilled: {s:?}");
+    let t = cycle_time(&drill, 6000.0, None).unwrap();
+    assert!(near(t.feed_length, 24.0, 1e-12), "{t:?}");
 }
 
 /// Engraved text runs as its strokes: from Z 10 over (1, 0) at R 2, down 2.5 at 100, along 6 at
@@ -533,6 +557,51 @@ fn a_cancelled_part_check_stops_and_says_it_was_not_finished() {
 }
 
 #[test]
+fn a_part_check_hears_a_stop_inside_one_pose() {
+    // A fine resolution along a wall makes each pose's search open thousands of cells; the stop
+    // asked for during the first pose ends the check within a few batches of it.
+    let opts = PartCheckOptions { resolution: 0.002, ..PartCheckOptions::default() };
+    let tp = wall_pass(-5.0);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let stopped = check_part_cancellable(&tp, &flat(10.0), Some(&part_block()), None, &opts, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() >= 2
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 2, "the second ask is inside the first pose's search");
+    assert!(stopped.cancelled && stopped.events.is_empty());
+    // At most the batches before the ask, each a batch of cells with up to two probes apiece.
+    assert!(stopped.cells_searched <= 8 * 32 * 3 + 8, "{} cells", stopped.cells_searched);
+    assert!(full.cells_searched > 20 * stopped.cells_searched, "{} vs {}", full.cells_searched, stopped.cells_searched);
+}
+
+#[test]
+fn a_stop_reaches_every_core_while_their_pieces_run() {
+    // Every piece is out on a worker when the stop is asked (the calling thread only keeps
+    // watch), and each piece is one long pose search: the stop still ends them all at once.
+    use solidcraft_cam_par::with_threads;
+    let opts = PartCheckOptions { resolution: 0.002, ..PartCheckOptions::default() };
+    let tp = wall_pass(-5.0);
+    let full = check_part(&tp, &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let stopped = with_threads(4, || {
+        crate::sim::check_part_in_pieces(
+            &tp,
+            &flat(10.0),
+            Some(&part_block()),
+            None,
+            &opts,
+            &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1,
+            1,
+        )
+    })
+    .unwrap();
+    assert!(stopped.cancelled, "{stopped:?}");
+    assert!(full.cells_searched > 10 * stopped.cells_searched, "{} vs {}", full.cells_searched, stopped.cells_searched);
+}
+
+#[test]
 fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     let opts = PartCheckOptions::default();
     let r = check_part(&wall_pass(-4.9), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
@@ -685,6 +754,7 @@ fn three_axis_machine() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
     }
@@ -927,19 +997,20 @@ fn a_drill_cycle_in_a_tilted_work_plane_runs_along_its_axis() {
     p.work_plane = side_plane();
     let s = motion::spans(&p, None, 0.01).unwrap();
     let ends: Vec<[f64; 3]> = s.iter().map(|s| [s.to.x, s.to.y, s.to.z]).collect();
-    // From plane Z 20 (WCS x 70) down to 5, −10 and back to 5: WCS x 55, 40, 55, at y 15, z 10.
-    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0]];
-    assert_eq!(ends.len(), 3, "{ends:?}");
+    // From plane Z 20 (WCS x 70) down to 5, −10, back to 5 and (G98) up to 20: WCS x 55, 40, 55,
+    // 70, at y 15, z 10.
+    let want = [[55.0, 15.0, 10.0], [40.0, 15.0, 10.0], [55.0, 15.0, 10.0], [70.0, 15.0, 10.0]];
+    assert_eq!(ends.len(), 4, "{ends:?}");
     for (got, want) in ends.iter().zip(want) {
         assert!(got.iter().zip(want).all(|(a, b)| near(*a, b, 1e-12)), "{ends:?}");
     }
     assert!(near(s[0].from.x, 70.0, 1e-12), "{:?}", s[0].from);
-    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true]);
+    assert_eq!(s.iter().map(|s| s.rapid).collect::<Vec<_>>(), vec![true, false, true, true]);
     assert!(s.iter().all(|s| near(s.axis_to.x, 1.0, 1e-12) && near(s.axis_from.x, 1.0, 1e-12)));
     // Timed in the plane: fed 15 from the R plane to the bottom at 100 mm/min, 9 s; rapids 15
-    // down to the R plane and 15 back up.
+    // down to the R plane, 15 back up to it and 15 on up to where it came in (G98).
     let t = cycle_time(&p, 6000.0, None).unwrap();
-    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 30.0, 1e-12), "{t:?}");
+    assert!(near(t.feed_s, 9.0, 1e-12) && near(t.rapid_length, 45.0, 1e-12), "{t:?}");
     // A flat 6 mm drilled 10 into the face: its tip's centre, 10 in from the face and 10 from the
     // top and bottom, is the deepest point.
     let opts = PartCheckOptions::default();
@@ -1061,6 +1132,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         fixture_bodies: Vec::new(),
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -2013,6 +2085,27 @@ fn a_playback_gives_the_same_stock_whatever_copies_it_keeps() {
 }
 
 #[test]
+fn a_playback_cuts_the_same_on_one_core_and_on_many() {
+    // Between copies the spans are cut in strips across the cores; each column still sees the
+    // same spans in the same order, so the copies and every answer are the same.
+    use solidcraft_cam_par::with_threads;
+    let (one, _) = with_threads(1, || two_slots(usize::MAX));
+    let (many, _) = with_threads(4, || two_slots(usize::MAX));
+    assert_eq!(one.keyframes(), many.keyframes());
+    let none = || false;
+    let mut x = 0.291_f64;
+    let mut times = vec![0.0, 7.5, one.duration()];
+    for _ in 0..10 {
+        x = (x * 5.77 + 0.173).fract();
+        times.push(x * one.duration());
+    }
+    for t in times {
+        let (a, b) = (one.stock_at(t, &none).unwrap(), with_threads(4, || many.stock_at(t, &none)).unwrap());
+        assert_eq!(a.dexels, b.dexels, "at {t}");
+    }
+}
+
+#[test]
 fn a_playback_takes_any_time_and_stops_when_asked() {
     let (p, end) = two_slots(1);
     let none = || false;
@@ -2285,6 +2378,44 @@ fn a_start_stock_past_the_column_cap_is_still_an_error_so_a_coarser_cell_can_be_
     let opts = ProcessOptions { cell: Some(0.01), ..ProcessOptions::default() };
     let r = process::run(&[SetupRun { setup: &s, operations: vec![] }], &[], &opts, &|| false);
     assert!(matches!(r, Err(SimError::TooMuchWork(_))), "{r:?}");
+}
+
+#[test]
+fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work() {
+    // Passes down the block's side and over its top at gaps from a little inside to several mm
+    // off. Measuring every move's clearance to the resolution (clearance_limit 5) and only
+    // asking whether anything goes deeper than the tolerance (clearance_limit = tolerance) find
+    // the same gouges, the second with a fraction of the work.
+    let mut moves = vec![rapid([60.0, -10.0, 40.0])];
+    for gap in [-0.2, 0.0, 0.3, 1.0, 2.5, 4.0] {
+        let x = 53.0 + gap;
+        moves.push(rapid([x, -10.0, 40.0]));
+        for z in [15.0, 10.0, 5.0] {
+            moves.push(line([x, -5.0, z]));
+            moves.push(line([x, 35.0, z]));
+            moves.push(line([x, -5.0, z]));
+        }
+        moves.push(rapid([x, -5.0, 40.0]));
+        let y = 5.0 + 3.0 * gap;
+        moves.push(rapid([-5.0, y, 40.0]));
+        moves.push(line([-5.0, y, 20.0 + gap]));
+        moves.push(line([45.0, y, 20.0 + gap]));
+        moves.push(rapid([45.0, y, 40.0]));
+    }
+    let t = path(moves);
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    for (cutter, leave) in [(&mill, 0.0), (&mill, 0.5), (&ball, 0.0)] {
+        let measured = PartCheckOptions { radial_stock_to_leave: leave, axial_stock_to_leave: leave, ..PartCheckOptions::default() };
+        let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+        let full = check_part(&t, cutter, Some(&part), None, &measured).unwrap();
+        let quick = check_part(&t, cutter, Some(&part), None, &gouges_only).unwrap();
+        assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
+        assert_eq!(quick.events, full.events, "stock to leave {leave}");
+        eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+    }
 }
 
 #[test]
@@ -2578,4 +2709,71 @@ fn a_flare_under_the_flute_length_cuts_and_above_it_collides() {
     let (s, r) = along_the_tenon_edge(&dt_03_1095(0.063));
     assert!(near(s.column(200, 2).last().unwrap().1, 10.0, 0.0), "{:?}", s.column(200, 2));
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_some(), "{:?}", r.events);
+}
+
+#[test]
+fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_still_gouges() {
+    // A 6 mm flat at 0.5 stock to leave down the block's x = 50 wall, gouges only (Simulate's):
+    // touching at the stock to leave, each pose is cleared from points on the tool's axis
+    // instead of a search of its side; 0.02 into the stock to leave (past the 0.01 tolerance) it
+    // still gouges, as the full search finds it.
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let part = part_block();
+    let along = |x: f64| path(vec![rapid([x, -10.0, 40.0]), rapid([x, -5.0, 5.0]), line([x, 35.0, 5.0]), rapid([x, 35.0, 40.0])]);
+    let measured = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+    let touching = check_part(&along(53.5), &mill, Some(&part), None, &gouges_only).unwrap();
+    assert!(touching.events.is_empty(), "{:?}", touching.events);
+    let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
+    assert!(full.events.is_empty(), "{:?}", full.events);
+    eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
+    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
+    let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
+    assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
+    assert_eq!(into.events, into_full.events);
+}
+
+#[test]
+fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_the_full_search_finds() {
+    // Vera on #397. A 6 mm flat tilted 20° in Y-Z (3+2) down the block's x = 50 wall at the stock
+    // to leave, then 0.02 into it; and a 30° V-bit dragged along the corner of a floor and a
+    // wall (its widest, 6 mm, just clear of the wall), then 0.1 into the floor (past the
+    // tolerance and the resolution, so the full search finds it too). Gouges only must find
+    // what the full search finds.
+    let (s, c) = 20f64.to_radians().sin_cos();
+    let tilted = |x: f64| {
+        let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, s, c], feed };
+        path(vec![
+            m(MoveKind::Rapid, [x, -10.0, 40.0], 0.0),
+            m(MoveKind::Rapid, [x, -5.0, 5.0], 0.0),
+            m(MoveKind::Linear, [x, 35.0, 5.0], 1000.0),
+            m(MoveKind::Rapid, [x, 35.0, 40.0], 0.0),
+        ])
+    };
+    let mill = tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0);
+    let measured = PartCheckOptions { radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..PartCheckOptions::default() };
+    let gouges_only = PartCheckOptions { clearance_limit: measured.tolerance, ..measured.clone() };
+    let part = part_block();
+    for (x, gouges) in [(53.5, false), (53.48, true)] {
+        let quick = check_part(&tilted(x), &mill, Some(&part), None, &gouges_only).unwrap();
+        let full = check_part(&tilted(x), &mill, Some(&part), None, &measured).unwrap();
+        assert_eq!(quick.events, full.events, "tilted at x {x}");
+        assert_eq!(!quick.events.is_empty(), gouges, "tilted at x {x}");
+    }
+    // Floor z 0..10 and a wall at x 40..50 rising to 30.
+    let corner = Union(vec![
+        Box::new(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 10.0) }),
+        Box::new(BoxSolid { min: Vec3::new(40.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 30.0) }),
+    ]);
+    let v_bit = Tool { tip_angle: Some(30f64.to_radians()), ..tool(ToolKind::SpotDrill, 6.0, 0.0, 12.0, 30.0, 6.0) };
+    let flush = PartCheckOptions::default();
+    let flush_only = PartCheckOptions { clearance_limit: flush.tolerance, ..flush.clone() };
+    let drag = |z: f64| path(vec![rapid([36.9, -10.0, 40.0]), rapid([36.9, -5.0, z]), line([36.9, 35.0, z]), rapid([36.9, 35.0, 40.0])]);
+    for (z, gouges) in [(10.0, false), (9.9, true)] {
+        let quick = check_part(&drag(z), &v_bit, Some(&corner), None, &flush_only).unwrap();
+        let full = check_part(&drag(z), &v_bit, Some(&corner), None, &flush).unwrap();
+        assert_eq!(quick.events, full.events, "V-bit tip at z {z}");
+        assert_eq!(!quick.events.is_empty(), gouges, "V-bit tip at z {z}");
+    }
 }
