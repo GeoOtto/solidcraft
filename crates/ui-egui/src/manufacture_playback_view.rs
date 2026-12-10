@@ -104,7 +104,8 @@ struct State {
     /// The machine as last placed: the playback's time it is for and the bodies. When a pose
     /// is refused, this stays (the last good place) and [`State::machine_refused`] says why.
     machine: Option<(f64, Arc<MachineAt>)>,
-    machine_refused: Option<String>,
+    /// The time a pose was refused at, and why; asked again only once the time moves on.
+    machine_refused: Option<(f64, String)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -331,7 +332,12 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
 /// is never drawn as if it were placed.
 fn place_machine(st: &mut State) {
     let Some((_, player)) = st.player.clone() else { return };
+    // Placed already, or refused already, at this time: paused, nothing to ask again (Ben, #488).
     if st.machine.as_ref().is_some_and(|(at, _)| *at == st.at) {
+        st.machine_refused = None;
+        return;
+    }
+    if st.machine_refused.as_ref().is_some_and(|(at, _)| *at == st.at) {
         return;
     }
     let previous = st.machine.as_ref().map(|(_, m)| m.joints.clone());
@@ -344,7 +350,7 @@ fn place_machine(st: &mut State) {
             st.machine = Some((st.at, Arc::new(m)));
             st.machine_refused = None;
         }
-        Some(Err(why)) => st.machine_refused = Some(why),
+        Some(Err(why)) => st.machine_refused = Some((st.at, why)),
     }
 }
 
@@ -364,8 +370,13 @@ fn machine_lines(app: &SolveApp, ui: &mut egui::Ui, st: &mut State, setup: &str)
     if app.session.doc.manufacture.setup(setup).is_some_and(|s| s.offset_place.is_none()) {
         ui_kit::text(ui, tr!("ui.cam.playback_machine_made_up"), ui_kit::Text::Note("cam_playback_machine_made_up"));
     }
-    if let Some(why) = &st.machine_refused {
-        ui_kit::text(ui, &tr!("ui.cam.playback_machine_held", why = why), ui_kit::Text::Report("cam_playback_machine_held", true));
+    if let Some((_, why)) = &st.machine_refused {
+        // Held only if it was ever placed; a refused first pose has nothing to hold (Ben, #488).
+        if st.machine.is_some() {
+            ui_kit::text(ui, &tr!("ui.cam.playback_machine_held", why = why), ui_kit::Text::Report("cam_playback_machine_held", true));
+        } else {
+            ui_kit::text(ui, &tr!("ui.cam.playback_machine_cant", why = why), ui_kit::Text::Report("cam_playback_machine_cant", true));
+        }
     }
 }
 
