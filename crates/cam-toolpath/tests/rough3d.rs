@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, WALL_SKIN_NOTE, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -676,6 +676,71 @@ fn rough_with(part: &Part3d, s: &Rough3d) -> solidcraft_cam_toolpath::rough3d::R
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     }
+}
+
+/// The boss's own body, a layer `thick` on its walls and a lump on the wall at x = 10 (out to
+/// x = 16, 8 wide), the same at every height up to `top`;
+/// the reader says a cut wall may show `skin` where nothing is left.
+struct Walled {
+    thick: f64,
+    top: f64,
+    skin: f64,
+}
+
+impl Remaining for Walled {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        let h = 10.0 + self.thick;
+        let at = [[-h, -h], [h, -h], [h, -4.0], [16.0, -4.0], [16.0, 4.0], [h, 4.0], [h, h], [-h, h]];
+        let segs = (0..at.len()).map(|i| (at[i], at[(i + 1) % at.len()])).map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) }).collect();
+        Ok(vec![Region2 { outer: Loop2 { segs }, holes: vec![] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+}
+
+fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Roughed {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let outside = Outside { stock: left, fixtures: None };
+    match rough_outside(&K, &boss_on_plate(16.0), &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(left), Stop::NEVER, None, None, Some(outside)) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Rest roughing beside a boss an earlier tool finished: a real lump is left on one wall, and the
+/// stock still shows a 0.25 mm skin on the others (George's plate, 2026-12-10: the rest operation
+/// went round every finished wall, and did the same again when run twice). With the reader's wall
+/// skin only the lump is cut, and the toolpath says so once; with no skin named the tool goes
+/// round the boss as before; a real 0.5 mm layer on the walls is still cut, with nothing said.
+#[test]
+fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
+    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count();
+    // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
+    let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
+    let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
+    let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.19 });
+    assert!(near(&skin) > 0, "the lump is cut");
+    assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
+    assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
+    let before = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0 });
+    assert!(far(&before) > 0, "with no skin named, any touch counts");
+    assert_eq!(notes(&before), 0);
+    for layer in [Walled { thick: 0.5, top: 16.0, skin: 0.19 }, Walled { thick: 0.5, top: 16.0, skin: 1.5 }] {
+        // (A skin the reader puts above the cap counts as the cap.)
+        let got = rest_round_the_boss(&layer);
+        assert!(far(&got) > 0, "a real layer on the far wall is left uncut: {:?}", got.findings);
+        assert_eq!(notes(&got), 0, "nothing is left out: {:?}", got.findings);
+    }
+    assert!(MAX_WALL_SKIN <= 0.2);
 }
 
 /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): round a dome the levels 4 mm
