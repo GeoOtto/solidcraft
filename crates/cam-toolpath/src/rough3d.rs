@@ -373,7 +373,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut unsafe_at = None;
         for (k, &slack) in slacks.iter().enumerate() {
             let grown = stack.widened(margin + slack);
-            let level = waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?;
+            let level = waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?;
             if k == 0
                 && let Some(&p) = level.unsettled.first()
             {

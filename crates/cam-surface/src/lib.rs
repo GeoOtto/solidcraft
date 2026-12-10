@@ -19,6 +19,7 @@
 pub mod band;
 pub mod bezier;
 mod boxes;
+mod cells;
 pub mod cusp;
 mod error;
 pub mod facets;
