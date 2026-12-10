@@ -109,6 +109,12 @@ fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offse
     // No machine on the setup: nothing to draw, and nothing said about it.
     let bare = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     assert!(bare.machine(0.0, None).is_none());
+    assert!(!bare.notes().iter().any(|n| n.contains("not drawn")), "{:?}", bare.notes());
+    // A machine the job does not have: not drawn, and said.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setup_mut(&setup).unwrap().machine = Some("no-such-mill".into());
+    let missing = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(missing.machine(0.0, None).is_none());
+    assert!(missing.notes().iter().any(|n| n.contains("not drawn") && n.contains("no-such-mill")), "{:?}", missing.notes());
     {
         let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
         mfg.machines.push(solidcraft_cam_kinematics::umc_750());
