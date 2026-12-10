@@ -576,3 +576,72 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     h.step(&json!({"click": {"handle": format!("cam:fold:{setup}")}})).unwrap();
     assert!(shown(&mut h), "unfolded, they are back");
 }
+
+/// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
+/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
+/// simulation ready" for good).
+fn simulate_plays_the_setup(wait_for_live: bool) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    for bottom in [20.5, 20.0] {
+        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        h.app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap();
+    }
+    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..1200 {
+            h.frames(1);
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+    };
+    // Live updates make both toolpaths once the design has sat still for the pause.
+    if wait_for_live {
+        wait(&mut h, "toolpaths made on open", &|h| {
+            solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+                && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
+        });
+    } else {
+        // Pressed while the live generate still runs: the playback waits for it.
+        wait(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
+    }
+    crate::scenario::clear_handles();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait(&mut h, "the check run after it", &|h| {
+        h.app.manufacture_actions.check_after.is_none() && h.app.manufacture_actions.running.is_none() && h.app.manufacture_actions.last.is_some()
+    });
+    assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+}
+
+#[test]
+fn simulate_after_the_live_toolpaths_are_made_plays_the_setup() {
+    simulate_plays_the_setup(true);
+}
+
+#[test]
+fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done() {
+    simulate_plays_the_setup(false);
+}
