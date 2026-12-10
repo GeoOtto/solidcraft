@@ -138,6 +138,28 @@ fn negative_finishing_stock_is_not_a_gouge() {
 }
 
 #[test]
+fn a_3d_operation_may_dip_into_the_part_by_its_own_tolerance() {
+    let (mut s, setup) = plate();
+    // The same 0.5 mm into the wall, from a 3D operation allowed 0.6 mm off the part (its
+    // chords may sag that far into a curved face) and from one allowed 0.3 mm.
+    let mut add = |tolerance: f64| {
+        add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes(20.0, 15.0), "angle": 0.0, "tolerance": tolerance}),
+        )
+    };
+    let loose = add(0.6);
+    let tight = add(0.3);
+    let (si, oi) = s.doc.manufacture.find_operation(&loose).unwrap();
+    assert_eq!(super::path_tolerance(&s.doc.manufacture.setups[si].operations[oi]), 0.6);
+    let fine = PartCheckOptions { resolution: 0.1, tolerance: 0.05, pose_step: 2.0, ..PartCheckOptions::default() };
+    let check = check_with(&s, &setup, &[(loose.clone(), into_the_wall(&loose)), (tight.clone(), into_the_wall(&tight))], &never, &fine).unwrap();
+    assert!(!check.hits.iter().any(|h| h.operation == loose), "{check:?}");
+    assert!(check.hits.iter().any(|h| h.operation == tight && h.kind == EventKind::Gouge && h.move_index == 3), "{check:?}");
+}
+
+#[test]
 fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
@@ -296,7 +318,8 @@ fn a_chamfer_low_in_a_pocket_whose_tool_meets_the_walls_is_found() {
     let low = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     assert!(low < 15.0 && low > 13.0, "cut at {low}");
     let check = coarse(&s, &setup, &toolpaths, &never);
-    let hits: Vec<_> = check.hits.iter().filter(|h| h.operation == op && matches!(h.kind, EventKind::Gouge | EventKind::PartCollision { .. })).collect();
+    let hits: Vec<_> =
+        check.hits.iter().filter(|h| h.operation == op && matches!(h.kind, EventKind::Gouge | EventKind::PartCollision { .. })).collect();
     assert!(!hits.is_empty(), "{check:?}");
     // In the pocket (x 10 to 30, y 10 to 30), at or under its top.
     for h in hits {
