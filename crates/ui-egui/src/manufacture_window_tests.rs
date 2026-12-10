@@ -554,6 +554,8 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     };
     let folder_text = h.app.preferences.cam_tool_library.clone();
     h.app.run("cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null})).unwrap();
+    assert!(shop_defaults(&mut h.app).is_none(), "read once a minute: the forms keep the last read");
+    forget_shop_defaults();
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
     let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());

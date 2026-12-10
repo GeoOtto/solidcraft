@@ -358,7 +358,6 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
     }
 }
 
-/// One fixture's rows. True when it is to be removed.
 /// Parallels ticked on or off; ticked on with no height yet, the shop's height is filled in
 /// (`shop`, as shown; empty: left for the person to type).
 pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
@@ -368,6 +367,7 @@ pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
     }
 }
 
+/// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     let doc = &app.session.doc;
     let others: Vec<(String, String)> = f

@@ -81,6 +81,7 @@ fn save(app: &mut SolveApp) {
     let params = serde_json::json!({ "folder": folder, "defaults": page.edit, "base": page.sha256 });
     match app.session.execute("cam.shop_defaults.save", &params) {
         Ok(_) => {
+            crate::manufacture_window::forget_shop_defaults();
             app.prefs_window.cam_defaults.read_from = None;
             refresh(app);
         }
