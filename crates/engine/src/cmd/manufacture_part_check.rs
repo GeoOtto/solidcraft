@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
@@ -36,10 +36,14 @@ pub struct PartHit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartCheck {
     pub hits: Vec<PartHit>,
-    /// Operations that could not be checked, or not wholly, and why (their toolpath is still
-    /// made): a named part or fixture body that is not in the design, library fixtures, an
-    /// operation whose tool is gone. An operation may be listed here and have hits too.
+    /// Operations not checked against the part at all, and why (their toolpath is still made):
+    /// no part body, a part that could not be measured, an operation whose tool is gone.
     pub unchecked: Vec<(String, String)>,
+    /// Operations checked against the part but not wholly, and what was left out: a named body
+    /// not in the design, library fixtures, a check stopped partway, moves left out, hits past
+    /// the list's end. Kept apart from `unchecked` so neither reads as the other (Vera on #439).
+    /// An operation may be listed here and have hits too.
+    pub partly: Vec<(String, String)>,
     /// The check stopped early when `cancel` said so: the operations after it are not checked.
     pub cancelled: bool,
 }
@@ -103,6 +107,10 @@ impl Obstacle for Framed<'_> {
 
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<std::result::Result<f64, ObstacleError>> {
         self.inner.min_over_disc(v(self.frame.point_out(a(center))), v(self.frame.dir_out(a(normal))), radius)
+    }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
 }
 
@@ -209,12 +217,20 @@ fn check_inner(
     // Every named body that is not in the design is said, never skipped quietly: an operation
     // checked against fewer bodies than the setup names must not read as clear.
     let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
-    let solid = |names: &[String]| -> std::result::Result<Option<PartSolid>, String> {
+    // Measured on facets within a small share of the check's tolerance (George, 2026-12-08:
+    // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
+    // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
+    // Bodies whose facets do not close are measured exactly, as before.
+    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
-        PartSolid::new(bodies).map(Some).map_err(|e| e.to_string())
+        let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
+            Ok(f) => Box::new(f),
+            Err((exact, _why)) => exact,
+        }))
     };
     let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
         (Ok(p), Ok(f)) => (p, f),
@@ -233,7 +249,9 @@ fn check_inner(
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
     if !su.workholding.is_empty() {
-        notes.push("the setup's library fixtures are not checked yet".to_string());
+        // Said as what WAS checked, so it never reads as the part going unchecked (Sully on
+        // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
+        notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
     }
     // A template's fixture the library did not have: the setup was made without it, so nothing
     // stands where it would be. Said on every operation until the finding is cleared.
@@ -268,10 +286,10 @@ fn check_inner(
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
         };
-        out.unchecked.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
         let frame = toolpath_frame(&wcs, t);
-        let placed = Framed { inner: &part, frame };
-        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f, frame });
+        let placed = Framed { inner: part.as_ref(), frame };
+        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
         let (radial, axial) = stock_to_leave(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
@@ -286,7 +304,7 @@ fn check_inner(
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
-                out.unchecked.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
                 out.cancelled = true;
                 break;
             }
@@ -303,16 +321,21 @@ fn check_inner(
                     }
                 }
                 if report.truncated {
-                    out.unchecked.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
+                    out.partly.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
                 // Moves the check could not follow or measure: said, never read as clear.
-                out.unchecked.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
+                out.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
     }
     Ok(out)
 }
+
+/// The share of the check's tolerance the part's facets may stand off its faces: a value on the
+/// facets is at most 2 × (this × tolerance + the body's tolerance) below the true one, so a
+/// wall touched at the stock to leave stays clear of the tolerance and needs no exact measure.
+const FACET_SHARE: f64 = 0.125;
 
 /// The most moves left out that are each named; the rest are counted.
 const LEFT_OUT_NAMED: usize = 10;
