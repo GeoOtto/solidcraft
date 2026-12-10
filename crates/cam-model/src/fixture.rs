@@ -444,6 +444,9 @@ pub enum SetupFinding {
     /// The jaw set `set` was picked by itself for this stock (the setup does not name it): the
     /// operator must fit those jaws.
     JawSetPicked { fixture: String, set: String },
+    /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
+    /// dovetail step, so no parallels are placed under it.
+    ParallelsLeftOut { fixture: String },
     /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
     /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
     PreOpMissing { pre_op: String },
@@ -467,7 +470,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }

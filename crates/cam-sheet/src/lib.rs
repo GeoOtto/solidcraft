@@ -561,6 +561,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             ),
         ),
         SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
+        SetupFinding::ParallelsLeftOut { fixture } => {
+            ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
+        }
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
