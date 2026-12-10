@@ -174,20 +174,47 @@ const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holde
 /// [`SimError`] for a tool or option that cannot be simulated, or past the work caps. A move that
 /// cannot be followed is not an error: it is listed in [`SimReport::left_out`] and the run goes on.
 pub fn simulate(toolpath: &Toolpath, tool: &Tool, stock: &mut DexelStock, options: &SimOptions) -> Result<SimReport, SimError> {
-    simulate_eroded(toolpath, tool, stock, options, 0.0)
+    simulate_eroded(toolpath, tool, stock, options, Erosion::default())
 }
 
-/// [`simulate`], but the material is taken out by the flutes shrunk by `erode` all round
-/// ([`Cutter::eroded_flutes`]); the events are still found with the whole tool.
+/// How far the flutes are shrunk before they take material out: `across` by a disk square to
+/// the axis ([`Cutter::eroded_across`]), `all_round` by a ball ([`Cutter::eroded_flutes`]); with
+/// both, by a ball of their sum (which holds the disk and the ball together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Erosion {
+    pub across: f64,
+    pub all_round: f64,
+}
+
+impl Erosion {
+    pub(crate) fn round(d: f64) -> Erosion {
+        Erosion { across: 0.0, all_round: d }
+    }
+
+    pub(crate) fn total(self) -> f64 {
+        self.across.max(0.0) + self.all_round.max(0.0)
+    }
+}
+
+/// [`simulate`], but the material is taken out by the flutes shrunk by `erode`; the events are
+/// still found with the whole tool.
 pub(crate) fn simulate_eroded(
     toolpath: &Toolpath,
     tool: &Tool,
     stock: &mut DexelStock,
     options: &SimOptions,
-    erode: f64,
+    erode: Erosion,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
-    let shrunk = if erode > 0.0 { Cutter::eroded_flutes(tool, erode)? } else { Some(cutter.clone()) };
+    let erode_by = erode.total();
+    let shrunk = if erode.all_round > 0.0 {
+        Cutter::eroded_flutes(tool, erode_by)?
+    } else if erode.across > 0.0 {
+        Cutter::eroded_across(tool, erode.across)?
+    } else {
+        Some(cutter.clone())
+    };
+    let erode = erode_by;
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
