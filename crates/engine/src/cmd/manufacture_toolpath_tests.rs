@@ -692,7 +692,7 @@ fn bore_and_trace_leave_out_a_pick_they_cannot_read_and_cut_the_rest() {
     let (g, used, left) = read(json!({"strategy": "bore", "holes": [hole, floor], "passes": passes(20.0, 10.0)}));
     assert_eq!(g.bores.len(), 1);
     assert_eq!(used, ["Part"]);
-    assert_eq!(picks_left(&left), [floor.clone()]);
+    assert_eq!(picks_left(&left), std::slice::from_ref(&floor));
     let (g, _, left) = read(json!({"strategy": "trace", "curves": [front, up], "passes": passes(0.0, -1.0)}));
     assert_eq!(g.paths.len(), 1);
     assert_eq!(picks_left(&left), [up]);
@@ -757,7 +757,7 @@ fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
 }
 
 /// The shop's 6 mm probe, in the CAM model's JSON.
-fn probe_tool(id: &str) -> Value {
+pub(crate) fn probe_tool(id: &str) -> Value {
     json!({
         "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
         "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
