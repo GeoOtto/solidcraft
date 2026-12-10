@@ -1477,8 +1477,12 @@ impl<'a> Haas<'a> {
             (Compensation::Computer | Compensation::Wear | Compensation::InverseWear, Some(_)) => {
                 return Err("a control profile is only for Control compensation".into());
             }
-            (Compensation::Control, None) if !spans.is_empty() => {
-                return Err("Control compensation needs the toolpath's control profile (the part edge the control offsets)".into());
+            // With or without markers: posted plain, the nominal moves would run the tool's centre
+            // on the part edge. Only a locked (imported) toolpath can get here.
+            (Compensation::Control, None) => {
+                return Err(
+                    "Control compensation needs the part edge the control offsets (the toolpath's control profile); this toolpath has none".into()
+                );
             }
             (Compensation::Control, Some(profile)) => {
                 solidcraft_cam_model::check_control_profile(&tp.moves, profile)?;

@@ -1734,6 +1734,17 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
     with_profile.control_profile = Some(square(0.0));
     assert!(why(Compensation::Wear, with_profile, &vf2()).contains("only for Control"));
     assert!(why(Compensation::Control, tp(square(0.25)), &vf2()).contains("control profile"));
+    // Control with no profile and no markers: a locked (imported) toolpath, its moves kept as
+    // they came. Posted plain they would run the tool's centre on the part edge: left out.
+    let plain: Vec<Move> = square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect();
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Control)];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[tp(plain)], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("part edge the control offsets")),
+        "{warnings:?}"
+    );
+    assert!(!text.contains("X-0.25") && !text.contains("G41"), "{text}");
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));
