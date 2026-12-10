@@ -1173,6 +1173,68 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
 }
 
+/// A program turned by a probed angle (`G68 R#520` after its `#3000` check) is checked again
+/// with the part turned each way as far as the check lets it: what only a turn adds is said in
+/// red with the turn it came from, and a stop between the readings is said, never silent.
+#[test]
+fn a_program_turned_by_a_probed_angle_is_also_checked_turned_each_way() {
+    use crate::cmd::manufacture_machine_check::check_programs;
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let mut programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    // The turn as the post writes it after an angle probe, 20 degrees allowed so the turn shows.
+    let mut lines: Vec<String> = programs[0].text.lines().map(str::to_owned).collect();
+    let at = lines.iter().position(|l| l.contains("G01")).unwrap();
+    lines.insert(at, "IF[ABS[#520]GT20.]#3000=2".into());
+    lines.insert(at + 1, "G68 X0. Y0. R#520".into());
+    let end = lines.iter().position(|l| l.contains("M30")).unwrap();
+    lines.insert(end, "G69".into());
+    programs[0].text = lines.join("\n");
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.notes.iter().any(|n| n == "also checked with the part turned +20° and -20° (the angle probe's tolerance, #520)"), "{found:?}");
+    // Step the typed offset toward the end of X's travel, each way: before the drawn part goes
+    // past, the part turned 20 degrees does, and that is said with its turn.
+    let machine = s.doc.manufacture.machines.iter().find(|m| m.id == "vf2ss").unwrap().clone();
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let mut seen = false;
+    'ways: for way in [1.0, -1.0] {
+        for k in 0..200 {
+            let place = [mid('X') + way * 5.0 * f64::from(k), mid('Y'), mid('Z')];
+            setup.offset_place = Some(OffsetPlace { at: place, from: OffsetFrom::Typed });
+            let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+            let drawn = found.alerts.iter().any(|a| !a.contains("with the part turned"));
+            let turned = found.alerts.iter().find(|a| a.contains("goes past its travel") && a.contains("with the part turned"));
+            if let Some(t) = turned
+                && !drawn
+            {
+                assert!(
+                    t.ends_with(" (with the part turned +20°, the angle probe's tolerance)")
+                        || t.ends_with(" (with the part turned -20°, the angle probe's tolerance)"),
+                    "{t}"
+                );
+                seen = true;
+                break 'ways;
+            }
+            if drawn {
+                break;
+            }
+        }
+    }
+    assert!(seen, "a turned part reaches past X's travel before the drawn one does");
+    // Stopped: the turned readings are said not checked.
+    setup.offset_place = None;
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| true);
+    assert!(found.unchecked.iter().any(|u| u == "the program was not checked with the part turned +20°: stopped"), "{found:?}");
+}
+
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that
 /// makes or posts a toolpath reads `shop-defaults.json`, so changing every default leaves a saved
 /// job's toolpaths and G-code byte for byte the same.

@@ -12,9 +12,9 @@
 
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::DisplayUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, PostedOffsets, check_posted};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcReadBack, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -67,69 +67,120 @@ pub(crate) fn check_programs(
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
         let read = cam_post::haas::read_back(&p.text, machine, &names);
-        let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
-            Ok(r) => r,
-            Err(e) => {
-                out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name));
-                continue;
-            }
-        };
-        match &report.check {
-            PostedCheck::Windows(fit) => {
-                for past in &fit.past {
-                    out.alerts.push(format!(
-                        "{of}{} goes past its travel ({}) on line {}",
-                        past.axis,
-                        axis_value(machine, past.axis, past.limit, units),
-                        past.line
-                    ));
+        let base = check_reading(m, machine, &offsets, &read, &of, units, cancel);
+        let alerts_unturned = base.alerts.clone();
+        merge(&mut out, base);
+        // A program turned by a probed angle (G68 R#520 after its check) is also read with the
+        // part turned each way as far as the check lets it, so fixtures and travel are checked
+        // at the worst turn; only what that adds is said, with the turn it came from.
+        for (v, b) in cam_post::haas::probed_turns(&p.text) {
+            for turn in [b, -b] {
+                if cancel() {
+                    out.unchecked.push(format!("{of}the program was not checked with the part turned {}: stopped", degrees(turn)));
+                    return out;
                 }
-                for w in &fit.windows {
-                    let offset = offset_name(w.offset);
-                    if w.fits() {
-                        out.notes.push(format!(
-                            "{of}{offset} {} must be probed between {} and {}",
-                            w.axis,
-                            length_words(w.lowest, units),
-                            length_words(w.highest, units)
-                        ));
-                    } else {
-                        out.alerts.push(format!(
-                            "{of}the program reaches farther along {} in {offset} than the machine travels (lines {} and {}): no {offset} {} fits",
-                            w.axis, w.low_line, w.high_line, w.axis
-                        ));
+                let read = cam_post::haas::read_back_probed(&p.text, machine, &names, &[(v, turn)]);
+                let turned = check_reading(m, machine, &offsets, &read, &of, units, cancel);
+                for a in turned.alerts {
+                    let a = format!("{a} (with the part turned {}, the angle probe's tolerance)", degrees(turn));
+                    if !alerts_unturned.iter().any(|x| a.starts_with(x.as_str())) && !out.alerts.contains(&a) {
+                        out.alerts.push(a);
                     }
                 }
-                not_checked_lines(&of, &fit.not_checked, &mut out.unchecked);
             }
-            PostedCheck::Full { check, not_checked } => {
-                for f in &check.findings {
-                    match f {
-                        MachineFinding::OutOfTravel { axis, value, line } => {
-                            out.alerts
-                                .push(format!("{of}{axis} goes past its travel ({}) on line {line}", axis_value(machine, *axis, *value, units)));
-                        }
-                        MachineFinding::NearLimit { axis, limit, line, .. } => {
-                            out.notes
-                                .push(format!("{of}{axis} comes near its travel ({}) on line {line}", axis_value(machine, *axis, *limit, units)));
-                        }
-                        MachineFinding::Collision { a, b, line, resolved, .. } => {
-                            let may = if *resolved { "" } else { " (may: it could not be proved clear)" };
-                            out.alerts.push(format!("{of}{a} and {b} collide on line {line}{may}"));
-                        }
-                    }
-                }
-                out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
-                not_checked_lines(&of, not_checked, &mut out.unchecked);
-            }
-        }
-        for n in report.notes {
-            if !out.notes.contains(&n) {
-                out.notes.push(n);
-            }
+            out.notes.push(format!("{of}also checked with the part turned {} and {} (the angle probe's tolerance, #{v})", degrees(b), degrees(-b)));
         }
     }
     out
+}
+
+/// One reading of a program checked on `machine`: the lines it gives, each starting `of`.
+fn check_reading(
+    m: &Manufacture,
+    machine: &Machine,
+    offsets: &PostedOffsets,
+    read: &NcReadBack,
+    of: &str,
+    units: DisplayUnits,
+    cancel: &dyn Fn() -> bool,
+) -> MachineLines {
+    let mut out = MachineLines::default();
+    let report = match check_posted(read, machine, &m.tools, offsets, None, cancel) {
+        Ok(r) => r,
+        Err(e) => {
+            out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name));
+            return out;
+        }
+    };
+    match &report.check {
+        PostedCheck::Windows(fit) => {
+            for past in &fit.past {
+                out.alerts.push(format!(
+                    "{of}{} goes past its travel ({}) on line {}",
+                    past.axis,
+                    axis_value(machine, past.axis, past.limit, units),
+                    past.line
+                ));
+            }
+            for w in &fit.windows {
+                let offset = offset_name(w.offset);
+                if w.fits() {
+                    out.notes.push(format!(
+                        "{of}{offset} {} must be probed between {} and {}",
+                        w.axis,
+                        length_words(w.lowest, units),
+                        length_words(w.highest, units)
+                    ));
+                } else {
+                    out.alerts.push(format!(
+                        "{of}the program reaches farther along {} in {offset} than the machine travels (lines {} and {}): no {offset} {} fits",
+                        w.axis, w.low_line, w.high_line, w.axis
+                    ));
+                }
+            }
+            not_checked_lines(of, &fit.not_checked, &mut out.unchecked);
+        }
+        PostedCheck::Full { check, not_checked } => {
+            for f in &check.findings {
+                match f {
+                    MachineFinding::OutOfTravel { axis, value, line } => {
+                        out.alerts.push(format!("{of}{axis} goes past its travel ({}) on line {line}", axis_value(machine, *axis, *value, units)));
+                    }
+                    MachineFinding::NearLimit { axis, limit, line, .. } => {
+                        out.notes.push(format!("{of}{axis} comes near its travel ({}) on line {line}", axis_value(machine, *axis, *limit, units)));
+                    }
+                    MachineFinding::Collision { a, b, line, resolved, .. } => {
+                        let may = if *resolved { "" } else { " (may: it could not be proved clear)" };
+                        out.alerts.push(format!("{of}{a} and {b} collide on line {line}{may}"));
+                    }
+                }
+            }
+            out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
+            not_checked_lines(of, not_checked, &mut out.unchecked);
+        }
+    }
+    for n in report.notes {
+        if !out.notes.contains(&n) {
+            out.notes.push(n);
+        }
+    }
+    out
+}
+
+/// `from`'s lines added to `out`, each note once.
+fn merge(out: &mut MachineLines, from: MachineLines) {
+    out.alerts.extend(from.alerts);
+    out.unchecked.extend(from.unchecked);
+    for n in from.notes {
+        if !out.notes.contains(&n) {
+            out.notes.push(n);
+        }
+    }
+}
+
+/// An angle in degrees as a turn is written: "+0.5°", "-0.5°".
+fn degrees(d: f64) -> String {
+    format!("{d:+}°")
 }
 
 /// "Lines 80-95 not checked: <why>".
