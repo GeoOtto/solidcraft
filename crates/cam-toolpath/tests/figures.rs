@@ -98,8 +98,13 @@ fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // Down 24 to X-8.08 Z-4, an X touch to X7.16 (15.24 out, cam-model's probe tests) and back,
     // up 24: 78.48 mm at feed, the lowest Z -4.
-    let probe =
-        MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() };
+    let probe = MoveKind::Probe {
+        cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
+        overtravel: 10.16,
+        clearance: 5.08,
+        stylus_radius: 3.0,
+        update: Default::default(),
+    };
     let t = toolpath(vec![
         mv(MoveKind::Rapid, [-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0]),

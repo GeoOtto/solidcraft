@@ -63,7 +63,6 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     }
     let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
     let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
-    
 
     let mut kept: Vec<Seg2> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
@@ -248,7 +247,6 @@ fn regions_of(loops: Vec<Loop2>) -> Option<Vec<Region2>> {
     Some(outers.into_iter().map(|(_, r)| r).collect())
 }
 
-
 #[cfg(test)]
 mod tests {
     use solidcraft_kernel::backend::Solidcore;
@@ -283,14 +281,24 @@ mod tests {
     /// stair-stepped outline like a section of the material left.
     #[test]
     fn grown_is_the_region_the_booleans_give() {
-        let plate = Region2 { outer: rect(0.0, 0.0, 60.0, 40.0), holes: vec![Loop2::circle(Vec2::new(15.0, 20.0), 6.0).reversed(), rect(35.0, 12.0, 47.0, 26.0).reversed()] };
+        let plate = Region2 {
+            outer: rect(0.0, 0.0, 60.0, 40.0),
+            holes: vec![Loop2::circle(Vec2::new(15.0, 20.0), 6.0).reversed(), rect(35.0, 12.0, 47.0, 26.0).reversed()],
+        };
         for d in [0.5, 3.0, 5.9, 6.5, 8.0] {
             let g = same_as_booleans(std::slice::from_ref(&plate), d);
             assert_eq!(g.len(), 1);
             assert_eq!(g[0].holes.len(), if d < 6.0 { 2 } else { 0 }, "holes left at d {d}");
         }
         let l = Region2 {
-            outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(30.0, 0.0), Vec2::new(30.0, 8.0), Vec2::new(8.0, 8.0), Vec2::new(8.0, 25.0), Vec2::new(0.0, 25.0)]),
+            outer: Loop2::polygon(&[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(30.0, 0.0),
+                Vec2::new(30.0, 8.0),
+                Vec2::new(8.0, 8.0),
+                Vec2::new(8.0, 25.0),
+                Vec2::new(0.0, 25.0),
+            ]),
             holes: Vec::new(),
         };
         for d in [1.0, 4.0, 12.0] {

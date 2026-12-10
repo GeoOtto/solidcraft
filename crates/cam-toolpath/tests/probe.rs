@@ -238,7 +238,13 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     close(moves[1].to, [50.0, 25.0, 15.08]);
     assert_eq!(
         moves[2].kind,
-        MoveKind::Probe { cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 }, overtravel: Q, clearance: RC, stylus_radius: R_BALL, update: Default::default() }
+        MoveKind::Probe {
+            cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 },
+            overtravel: Q,
+            clearance: RC,
+            stylus_radius: R_BALL,
+            update: Default::default()
+        }
     );
     // A 2 mm tall boss would put the ball on the block: its wall is too short.
     let short =
