@@ -149,6 +149,7 @@ fn setup(offset: u32) -> Setup {
         fixture_bodies: vec![],
         zero_from: None,
         made_by: None,
+        offset_place: None,
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -1404,6 +1405,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
