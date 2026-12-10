@@ -94,6 +94,14 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
             Some((old, new)) if old == p => new,
             _ => p,
         };
+        // A stretch longer than `sample` is halved whatever the check says (clear or not, its
+        // middle is dropped and both halves followed, below), so it is not asked.
+        if depth < MAX_SPLIT && (q[0] - p[0]).hypot(q[1] - p[1]) > sample {
+            let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut out)?;
+            work.push((m, q, depth + 1));
+            work.push((p, m, depth + 1));
+            continue;
+        }
         match part.check_move(stack, p, q, half * 0.5, stop)? {
             // Clear, but in a hollow the chord can stand off the surface by more than the
             // tolerance between its ends (it sags away from a concave surface, into the air):
