@@ -498,3 +498,35 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     let t = run(&mut s, "cam.toolpath", json!({"operation": ops[0].id.clone()}));
     assert!(t["toolpath"]["findings"].to_string().contains("import_not_compared"), "{t}");
 }
+
+/// A stock body this design doesn't have never gets in: the setup takes a box around the part and
+/// says so. A body listed in another role than stock or part is named when used as stock.
+#[test]
+fn a_stock_body_missing_from_the_design_becomes_a_box_and_a_wrong_role_is_named() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::Stock;
+    let (mut s, _) = plate();
+    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0)]);
+    let dir = plate_job(vec![("o1", "em", moves, Value::Null)]);
+    let path = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    job["operations"][0].as_object_mut().unwrap().remove("rebuild");
+    job["bodies"] = json!([{"name": "Gone", "role": "stock", "source": "t"}, {"name": "Part", "role": "fixture", "source": "t"}]);
+    job["setups"][0]["stock"] = json!({"kind": "body", "body": "Gone"});
+    let mut second = job["setups"][0].clone();
+    second["id"] = json!("s2");
+    second["name"] = json!("OP20");
+    second["stock"] = json!({"kind": "body", "body": "Part"});
+    job["setups"].as_array_mut().unwrap().push(second);
+    std::fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
+
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("Gone") && notes.contains("box around the part"), "{notes}");
+    assert!(notes.contains("listed as a fixture body"), "{notes}");
+    let setups = &s.doc.manufacture.setups;
+    let made = &setups[setups.len() - 2..];
+    assert!(!matches!(made[0].stock, Stock::Body { .. }), "{:?}", made[0].stock);
+    assert!(made[0].stock_rule.is_some());
+    assert!(matches!(&made[1].stock, Stock::Body { body } if body == "Part"), "{:?}", made[1].stock);
+}

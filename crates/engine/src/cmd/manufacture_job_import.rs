@@ -112,11 +112,19 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             None => None,
         };
         let mut theirs_stock = theirs.stock;
-        if let Some(model::Stock::Body { body }) = &theirs_stock
-            && !known.contains(body)
-        {
-            notes.push(format!("Setup {name:?}: its stock body {body:?} is not in this design"));
-            theirs_stock = None;
+        if let Some(model::Stock::Body { body }) = &theirs_stock {
+            if !known.contains(body) {
+                // Under go-through the setup still comes in, with stock sized from the part.
+                notes.push(format!("Setup {name:?}: its stock body {body:?} is not in this design, so its stock is a box around the part"));
+                theirs_stock = None;
+            } else if let Some(b) = job.bodies.iter().find(|b| &b.name == body)
+                && !matches!(b.role, import::BodyRole::Stock | import::BodyRole::Part)
+            {
+                notes.push(format!(
+                    "Setup {name:?}: its stock body {body:?} is listed as a {} body, not stock",
+                    format!("{:?}", b.role).to_lowercase()
+                ));
+            }
         }
         let mut wcs = theirs.wcs;
         mfg::check_wcs(&mut wcs).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
