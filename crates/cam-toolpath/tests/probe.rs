@@ -26,7 +26,16 @@ fn ball() -> [ToolBand; 1] {
 }
 
 fn settings(kind: ProbeKind) -> Probe {
-    Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false, update: Default::default() }
+    Probe {
+        probe: kind,
+        target: vec![],
+        overtravel: Q,
+        feed: FEED,
+        clearance: RC,
+        from_stock: false,
+        update: Default::default(),
+        angle: Default::default(),
+    }
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
@@ -260,11 +269,41 @@ fn a_tall_fixture_on_the_way_down_is_no_clear_approach() {
 }
 
 #[test]
-fn angle_cycles_are_left_out_until_their_macro_is_cited() {
+fn an_angle_starts_like_a_side_surface_with_its_touches_1_mm_inside_the_wall_ends() {
+    use solidcraft_cam_model::{AngleSettings, AngleUse};
+    // The block's +X wall at X100, Y 0..50, Z -20 to 0: start (108.08, 25, -7) as a side surface;
+    // touches 50 - 2 x (3 + 1) = 42 apart, so the ball stays 1 mm inside each end. The angle's
+    // use and tolerance come from the operation.
     let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
+    let mut s = settings(ProbeKind::AngleX);
+    s.angle = AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.25 };
+    let (moves, findings) = probe(&K, &s, &t, &block(), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(
+        &moves,
+        [108.08, 25.0, -7.0],
+        &ProbeCycle::Angle { axis: ProbeAxis::X, target: 100.0, spacing: 42.0, nominal_deg: 90.0, angle: s.angle },
+    );
+    // A Y-plane angle on the -Y wall.
+    let t = [target("part::south", side(ProbeAxis::Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0))];
+    let (moves, _) = probe(&K, &settings(ProbeKind::AngleY), &t, &block(), &ball(), SAFE).unwrap();
+    assert_cycle(
+        &moves,
+        [50.0, -8.08, -7.0],
+        &ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 92.0, nominal_deg: 0.0, angle: AngleSettings::default() },
+    );
+    // A wall 14 mm long leaves 6 mm between touches, not more than the 6 mm ball: left out.
+    let t = [target("part::tab", side(ProbeAxis::X, 1.0, 100.0, (0.0, 14.0), -20.0, 0.0))];
     let (moves, findings) = probe(&K, &settings(ProbeKind::AngleX), &t, &block(), &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
-    assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::NotSupported)]);
+    assert_eq!(left_out(&findings), vec![("part::tab".to_string(), ProbeLeftOut::TooNarrow)]);
+    // One wall only, square to the cycle's axis.
+    let two = [
+        target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0)),
+        target("part::west", side(ProbeAxis::X, -1.0, 0.0, (0.0, 50.0), -20.0, 0.0)),
+    ];
+    assert!(probe(&K, &settings(ProbeKind::AngleX), &two, &block(), &ball(), SAFE).is_err());
+    assert!(probe(&K, &settings(ProbeKind::AngleY), &two[..1], &block(), &ball(), SAFE).is_err());
 }
 
 #[test]
@@ -422,6 +461,7 @@ fn probe_tool() -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -440,6 +480,7 @@ fn probe_op(p: Probe) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
@@ -457,6 +498,8 @@ fn probe_setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,
+        made_by: None,
+        offset_place: None,
         operations: vec![],
         material: None,
         material_text: None,
@@ -484,7 +527,14 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     // An end mill is refused.
     let mut mill = probe_tool();
     mill.kind = ToolKind::FlatEndMill;
-    assert!(matches!(generate(&K, &probe_setup(), &op, &mill, &geo), Err(ToolpathError::Probe(_))));
+    // An end mill makes no probing toolpath, saying why (George's go-through rule: never a refusal).
+    let made = generate(&K, &probe_setup(), &op, &mill, &geo).expect("generate never refuses");
+    assert!(made.moves.is_empty());
+    assert!(
+        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("No probe cycles made: tool"))),
+        "{:?}",
+        made.findings
+    );
 }
 
 /// An OMP40-like probe: a 6 mm ball on a 30 mm stylus, a 40 mm body to 80 mm above the tip,

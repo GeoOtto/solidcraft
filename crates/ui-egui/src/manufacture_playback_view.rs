@@ -1,0 +1,470 @@
+//! Simulation playback in the view: the tool moving along a setup's toolpaths over the stock as
+//! cut so far (George, 2026-12-07: he expects "simulation" to move). The Manufacture panel has
+//! the controls (play, back to start, a slider over the setup's time, speed); the viewport draws
+//! the stock and the tool. The engine reads the setup (`manufacture_playback`) and cuts the
+//! stock on threads of their own; the tool's place is asked every frame, the stock a few times
+//! a second, so the tool moves smoothly and the stock follows.
+//!
+//! A picture, not a check: Simulate's report is the check. Nothing here measures or decides.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use egui::{Color32, Stroke};
+use solidcraft_engine::cmd::manufacture_playback::{Player, ToolOutline, begin_playback};
+use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
+use solidcraft_kernel::api::Vec3;
+use solidcraft_theme::Tokens;
+use solidcraft_viewport::vec::Vec3Ops;
+
+use crate::viewport::Proj;
+use crate::{SolveApp, ui_kit};
+
+/// How many times faster than the machine the playback can run.
+pub(crate) const SPEEDS: [f64; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
+
+/// How long a whole setup takes at the speed first chosen for it, seconds.
+const FIRST_RUN_SECONDS: f64 = 30.0;
+
+/// The least time between two stocks asked for while playing, seconds.
+const STOCK_EVERY: f64 = 0.1;
+
+/// Sides of the tool drawn round its axis.
+const TOOL_SIDES: usize = 24;
+
+/// What the playback is of: the session, its design's revision and the setup.
+type Key = (u64, u64, String);
+
+struct Building {
+    key: Key,
+    stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: crate::starting::Worker<Result<Player, String>>,
+}
+
+struct Cutting {
+    at: f64,
+    stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: crate::starting::Worker<Result<ShownStock, String>>,
+}
+
+/// The playback's state, kept with the egui context.
+#[derive(Default)]
+struct State {
+    /// Whether the playback is open.
+    on: bool,
+    building: Option<Building>,
+    player: Option<(Key, Arc<Player>)>,
+    failed: Option<String>,
+    /// Where the playback is, seconds of the setup's time.
+    at: f64,
+    playing: bool,
+    /// The chosen entry of [`SPEEDS`].
+    speed: usize,
+    /// The frame time the playback was last moved on at.
+    moved: Option<f64>,
+    /// The stock drawn and the time it is for.
+    stock: Option<(f64, Arc<ShownStock>)>,
+    cutting: Option<Cutting>,
+    /// When the last stock was asked for.
+    asked: f64,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn state(ctx: &egui::Context) -> Shared {
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("manufacture_playback_view.state"), Shared::default).clone())
+}
+
+/// Whether the playback is open, so the still stock steps aside for the played one.
+pub(crate) fn active(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| st.on)
+}
+
+/// The speed a setup of `duration` seconds first plays at: the slowest of [`SPEEDS`] that gets
+/// through it in [`FIRST_RUN_SECONDS`].
+pub(crate) fn first_speed(duration: f64) -> usize {
+    SPEEDS.iter().position(|s| duration / s <= FIRST_RUN_SECONDS).unwrap_or(SPEEDS.len() - 1)
+}
+
+/// Seconds as minutes and seconds, "3:07".
+pub(crate) fn clock(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.0).round() as u64 } else { 0 };
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn close(st: &mut State) {
+    if let Some(b) = st.building.take() {
+        b.stop.store(true, Ordering::Relaxed);
+    }
+    if let Some(c) = st.cutting.take() {
+        c.stop.store(true, Ordering::Relaxed);
+    }
+    *st = State { speed: st.speed, ..State::default() };
+}
+
+/// Opens the playback of `setup` and starts reading it.
+fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
+    close(st);
+    st.on = true;
+    let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
+    let job = match begin_playback(&app.session, setup) {
+        Ok(job) => job,
+        Err(e) => {
+            st.failed = Some(e);
+            return;
+        }
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let f = flag.clone();
+        match crate::starting::Worker::spawn("cam-playback", ctx.clone(), move || job.build(&f)) {
+            Ok(worker) => st.building = Some(Building { key, stop: flag, worker }),
+            Err(e) => st.failed = Some(e.to_string()),
+        }
+    }
+    // The browser has no threads: the setup is read in place.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        match job.build(&flag) {
+            Ok(p) => ready(st, key, p),
+            Err(e) => st.failed = Some(e),
+        }
+    }
+}
+
+fn ready(st: &mut State, key: Key, player: Player) {
+    st.speed = first_speed(player.duration());
+    st.at = 0.0;
+    st.playing = true;
+    st.moved = None;
+    st.player = Some((key, Arc::new(player)));
+}
+
+/// Takes the reader's and the cutter's answers when they have them.
+#[cfg(not(target_arch = "wasm32"))]
+fn poll(st: &mut State) {
+    use crate::starting::Poll;
+    if let Some(b) = st.building.as_ref() {
+        let answer = match b.worker.poll() {
+            Poll::Running => None,
+            Poll::Done(a) => Some(a),
+            Poll::Failed => Some(Err(tr!("ui.cam.stock_crashed").to_string())),
+        };
+        // Taken only once there is an answer: a tuple would take the reader on the first frame
+        // while it still works, and the playback would wait on "Getting ready" for good (Bill's
+        // test on 102936, 2026-12-10).
+        if let Some(answer) = answer
+            && let Some(b) = st.building.take()
+        {
+            match answer {
+                Ok(p) => ready(st, b.key, p),
+                // Stopped by Close or a newer open: nothing to say. Never otherwise: a reader that
+                // answers "stopped" unasked must not leave "Getting ready" up for good.
+                Err(e) if e == STOPPED && b.stop.load(Ordering::Relaxed) => {}
+                Err(e) => st.failed = Some(e),
+            }
+        }
+    }
+    if let Some(c) = st.cutting.as_ref() {
+        let answer = match c.worker.poll() {
+            Poll::Running => None,
+            Poll::Done(a) => Some(a.ok()),
+            Poll::Failed => Some(None),
+        };
+        if let Some(answer) = answer
+            && let Some(c) = st.cutting.take()
+            && let Some(stock) = answer
+        {
+            st.stock = Some((c.at, Arc::new(stock)));
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn poll(_: &mut State) {
+    let _ = STOPPED;
+}
+
+/// Asks for the stock at the playback's time when the one drawn is for another time, one at a
+/// time and no more often than [`STOCK_EVERY`] while playing.
+fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
+    let Some((_, player)) = st.player.clone() else { return };
+    if st.cutting.is_some() || st.stock.as_ref().is_some_and(|(t, _)| *t == st.at) {
+        return;
+    }
+    if st.playing && now - st.asked < STOCK_EVERY {
+        return;
+    }
+    st.asked = now;
+    let (at, flag) = (st.at, Arc::new(AtomicBool::new(false)));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let f = flag.clone();
+        if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.stock(at, &f)) {
+            st.cutting = Some(Cutting { at, stop: flag, worker });
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        if let Ok(stock) = player.stock(at, &flag) {
+            st.stock = Some((at, Arc::new(stock)));
+        }
+    }
+}
+
+/// Moves the playback on by the frame's time and keeps its stock coming. A design that has
+/// changed since the setup was read closes the playback: what it shows is no longer the job.
+fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
+    poll(st);
+    let current = (app.session.uid, app.session.doc_revision());
+    let stale = |k: &Key| (k.0, k.1) != current;
+    if st.building.as_ref().is_some_and(|b| stale(&b.key)) || st.player.as_ref().is_some_and(|(k, _)| stale(k)) {
+        close(st);
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let Some(duration) = st.player.as_ref().map(|(_, p)| p.duration()) else { return };
+    if st.playing {
+        let dt = st.moved.map_or(0.0, |m| (now - m).clamp(0.0, 0.25));
+        st.at = (st.at + dt * SPEEDS.get(st.speed).copied().unwrap_or(1.0)).min(duration);
+        st.moved = Some(now);
+        if st.at >= duration {
+            st.playing = false;
+        }
+        ctx.request_repaint();
+    } else {
+        st.moved = None;
+    }
+    ask_stock(ctx, st, now);
+    if st.cutting.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The playback's part of the Manufacture panel: the button that opens it for `setup` (the
+/// picked setup or the picked operation's), and once open its controls.
+pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+    let shared = state(ui.ctx());
+    let Ok(mut st) = shared.lock() else { return };
+    if !st.on {
+        let play = ui_kit::icon_label_button(ui, tr!("ui.cam.play_simulation"), "play", setup.is_some(), false);
+        crate::scenario::publish_target("cam:play-simulation", play.rect);
+        let play = play.on_hover_text(if setup.is_some() { tr!("help.cam.play_simulation") } else { tr!("help.cam.play_simulation_pick") });
+        if let (true, Some(setup)) = (play.clicked(), setup) {
+            open(app, ui.ctx(), &mut st, setup);
+        }
+        return;
+    }
+    tick(app, ui.ctx(), &mut st);
+    if !st.on {
+        return;
+    }
+    if let Some(why) = st.failed.clone() {
+        ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
+    } else if let Some((_, player)) = st.player.clone() {
+        controls(ui, &mut st, &player);
+    } else {
+        ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
+    }
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "close", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
+        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        close(&mut st);
+    }
+}
+
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player) {
+    let duration = player.duration();
+    ui.horizontal(|ui| {
+        let (label, icon, tip) = if st.playing {
+            (tr!("ui.cam.playback_pause"), "stop", tr!("help.cam.playback_pause"))
+        } else {
+            (tr!("ui.cam.playback_play"), "play", tr!("help.cam.playback_play"))
+        };
+        let toggle = ui_kit::icon_label_button(ui, label, icon, true, false);
+        crate::scenario::publish_target("cam:playback-toggle", toggle.rect);
+        if toggle.on_hover_text(tip).clicked() {
+            // Play at the end starts again from the beginning.
+            if !st.playing && st.at >= duration {
+                st.at = 0.0;
+            }
+            st.playing = !st.playing;
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_restart"), "reset", true, false)
+            .on_hover_text(tr!("help.cam.playback_restart"))
+            .clicked()
+        {
+            st.at = 0.0;
+        }
+    });
+    let mut at = st.at;
+    let slider = ui_kit::slider(ui, &mut at, 0.0..=duration.max(f64::MIN_POSITIVE), ui_kit::Slider { show_value: false, ..Default::default() });
+    let above = slider.rect;
+    crate::scenario::publish_target("cam:playback-slider", above);
+    if slider.on_hover_text(tr!("help.cam.playback_slider")).changed() {
+        st.at = at.clamp(0.0, duration);
+        // A drag takes the playback over: it waits where it is let go.
+        st.playing = false;
+    }
+    strip(ui, above, player, st.at);
+    let (name, tool) = player.operation(st.at).map_or((String::new(), String::new()), |o| (o.name.clone(), o.tool.clone()));
+    let line = tr!("ui.cam.playback_at", operation = &name, tool = &tool, at = &clock(st.at), total = &clock(duration));
+    ui_kit::text(ui, &line, ui_kit::Text::Note("cam_playback_at"));
+    let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
+    // Nothing here looks for trouble, and the panel says so where it is read, not only on hover.
+    ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
+    if !player.skipped().is_empty() {
+        let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
+        ui_kit::text(ui, &tr!("ui.cam.playback_skipped", names = &names), ui_kit::Text::Report("cam_playback_skipped", true));
+    }
+    for (k, note) in player.notes().iter().enumerate() {
+        ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));
+    }
+}
+
+/// Where the operations lie along the setup's time, as parts of the whole from 0 to 1: each
+/// played operation's start and end, and each skipped one's place. Times that are no number or
+/// outside the setup are brought in.
+pub(crate) fn lanes(duration: f64, played: &[(f64, f64)], skipped: &[f64]) -> (Vec<(f32, f32)>, Vec<f32>) {
+    let part = |t: f64| {
+        let f = if duration.is_finite() && duration > 0.0 && t.is_finite() { (t / duration).clamp(0.0, 1.0) } else { 0.0 };
+        f as f32
+    };
+    (played.iter().map(|&(a, b)| (part(a), part(b).max(part(a)))).collect(), skipped.iter().map(|&t| part(t)).collect())
+}
+
+/// The bar under the slider: one block for each played operation (every other one lighter, the
+/// one being played in the accent color) and a warning mark where an operation is skipped.
+/// Hovering a block names its operation.
+fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64) {
+    let t = Tokens::get();
+    let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::hover());
+    crate::scenario::publish_target("cam:playback-operations", bar);
+    let ops = player.operations();
+    let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
+    let places: Vec<f64> = player.skipped().iter().map(|k| k.at).collect();
+    let (blocks, marks) = lanes(player.duration(), &played, &places);
+    let x = |f: f32| bar.left() + f * bar.width();
+    let now = player.operation(at).map(|o| o.id.as_str());
+    let painter = ui.painter();
+    let mut named = None;
+    for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
+        // A hair's gap between blocks, so two operations never read as one.
+        let block = egui::Rect::from_min_max(egui::pos2(x(a), bar.top() + 2.0), egui::pos2((x(b) - 1.0).max(x(a) + 1.0), bar.bottom()));
+        let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.text, 0.0, if k % 2 == 0 { 110 } else { 60 }) };
+        painter.rect_filled(block, 1.0, colour);
+        if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
+            named = Some(format!("{} \u{b7} {}", op.name, clock(op.end - op.start)));
+        }
+    }
+    for (&f, skip) in marks.iter().zip(player.skipped()) {
+        let mark = egui::Rect::from_min_max(egui::pos2(x(f) - 1.5, bar.top()), egui::pos2(x(f) + 1.5, bar.bottom()));
+        painter.rect_filled(mark, 0.0, t.warning);
+        if hover.hover_pos().is_some_and(|p| (p.x - x(f)).abs() <= 4.0) {
+            named = Some(tr!("ui.cam.playback_skipped", names = &format!("'{}'", skip.name)).to_string());
+        }
+    }
+    if let Some(named) = named {
+        hover.on_hover_text(named);
+    }
+}
+
+fn shade(c: Color32, by: f32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied((f32::from(c.r()) * by) as u8, (f32::from(c.g()) * by) as u8, (f32::from(c.b()) * by) as u8, alpha)
+}
+
+/// Two unit vectors square to `axis` and to each other.
+pub(crate) fn across(axis: Vec3) -> (Vec3, Vec3) {
+    let pick = if axis.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let u = axis.cross(pick);
+    let l = u.len();
+    let u = if l > 0.0 { u * (1.0 / l) } else { Vec3::new(1.0, 0.0, 0.0) };
+    (u, axis.cross(u))
+}
+
+/// Draws one part of the tool: its profile turned about the axis, as flat strips shaded by how
+/// squarely they face the eye, the far side first.
+fn paint_part(painter: &egui::Painter, proj: &Proj, tip: Vec3, axis: Vec3, eye: Vec3, profile: &[[f64; 2]], colour: Color32) {
+    let (u, w) = across(axis);
+    let ring = |p: [f64; 2], k: usize| {
+        let a = std::f64::consts::TAU * k as f64 / TOOL_SIDES as f64;
+        tip + axis * p[0] + (u * a.cos() + w * a.sin()) * p[1]
+    };
+    let mut strips: Vec<(f64, [Vec3; 4], f32)> = Vec::new();
+    for pair in profile.windows(2) {
+        let [p, q] = [pair[0], pair[1]];
+        for k in 0..TOOL_SIDES {
+            let quad = [ring(p, k), ring(p, k + 1), ring(q, k + 1), ring(q, k)];
+            let mid = (quad[0] + quad[1] + quad[2] + quad[3]) * 0.25;
+            let n = (quad[1] - quad[0]).cross(quad[3] - quad[0]);
+            let n = if n.len() > 0.0 { n } else { (quad[2] - quad[1]).cross(quad[0] - quad[1]) };
+            let l = n.len();
+            let facing = if l > 0.0 { (n.dot(eye) / l).abs() as f32 } else { 0.0 };
+            strips.push((mid.dot(eye), quad, facing));
+        }
+    }
+    strips.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut mesh = egui::Mesh::default();
+    for (_, quad, facing) in strips {
+        let pts: Vec<egui::Pos2> = quad.iter().filter_map(|p| proj.to_screen(*p)).collect();
+        let [a, b, c, d] = pts[..] else { continue };
+        let base = mesh.vertices.len() as u32;
+        for p in [a, b, c, d] {
+            mesh.colored_vertex(p, shade(colour, 0.45 + 0.55 * facing, 235));
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_tool(painter: &egui::Painter, proj: &Proj, tip: Vec3, axis: Vec3, outline: &ToolOutline) {
+    let t = Tokens::get();
+    let (_, eye) = proj.ray(proj.rect.center());
+    // The parts stack along the axis: the one farthest from the eye is drawn first.
+    let mut parts = [(&outline.flutes, t.warning), (&outline.shank, t.text), (&outline.holder, t.border)];
+    if axis.dot(eye) < 0.0 {
+        parts.reverse();
+    }
+    for (profile, colour) in parts {
+        paint_part(painter, proj, tip, axis, eye, profile, colour);
+    }
+    // The tool's centre line, so its tip reads on a busy stock.
+    if let (Some(a), Some(b)) = (proj.to_screen(tip), proj.to_screen(tip + axis * outline.flutes.last().map_or(0.0, |p| p[0]))) {
+        painter.line_segment([a, b], Stroke::new(1.0, t.text));
+    }
+}
+
+/// Draws the played stock and the tool where it is now.
+pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+    if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
+        return;
+    }
+    let shared = state(painter.ctx());
+    let (stock, player, at) = {
+        let Ok(st) = shared.lock() else { return };
+        if !st.on {
+            return;
+        }
+        let Some((_, player)) = st.player.clone() else { return };
+        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at)
+    };
+    if let Some(stock) = stock {
+        crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
+    }
+    if let (Some(at), Some(outline)) = (player.pose(at), player.tool(at)) {
+        let (tip, axis) = (at.pose.tip, at.pose.axis);
+        paint_tool(painter, proj, Vec3::new(tip.x, tip.y, tip.z), Vec3::new(axis.x, axis.y, axis.z), &outline);
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_playback_view_tests.rs"]
+mod tests;

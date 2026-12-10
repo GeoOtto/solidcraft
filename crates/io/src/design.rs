@@ -1403,6 +1403,41 @@ pub fn read_design_link_paths(path: &str) -> Result<Vec<String>> {
     Ok(links.links.into_values().map(|link| link.path).filter(|path| !path.is_empty()).collect())
 }
 
+/// Read only a design's machining tools (`manufacture.tools`, each as its JSON), for using another
+/// job as a tool library. No geometry, blob or other part of the design is read, and nothing is
+/// evaluated; the caller checks each tool. A drawing has none.
+pub fn read_design_tools(path: &str) -> Result<Vec<serde_json::Value>> {
+    use serde::Deserialize;
+    /// The part of a design's JSON that holds its machining tools.
+    #[derive(Deserialize)]
+    struct Design {
+        #[serde(default)]
+        manufacture: Tools,
+    }
+    #[derive(Default, Deserialize)]
+    struct Tools {
+        #[serde(default)]
+        tools: Vec<serde_json::Value>,
+    }
+    let mut source = open_regular_file(path)?;
+    let design: Design = if is_container_source(&mut source)? {
+        let mut reader = PackageReader::new(source)?;
+        if drawing::container_kind(&mut reader)? == FileKind::Drawing {
+            return Ok(Vec::new());
+        }
+        let document = reader.document(max_design())?;
+        serde_json::from_slice(&document).map_err(invalid)?
+    } else {
+        let mut bytes = Vec::new();
+        source.take((max_design() as u64).saturating_add(1)).read_to_end(&mut bytes).map_err(invalid)?;
+        if bytes.len() > max_design() {
+            return Err(invalid("design too large"));
+        }
+        serde_json::from_slice(&bytes).map_err(invalid)?
+    };
+    Ok(design.manufacture.tools)
+}
+
 /// [`read_design_file`] for opening a design: the document, model, signature presence,
 /// provenance records and (with `verify`) the signature check all come from one open file, so
 /// they describe the same bytes.
