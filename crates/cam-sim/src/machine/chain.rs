@@ -31,9 +31,13 @@ pub struct MachineChain {
 
 impl MachineChain {
     /// # Errors
-    /// An axis with no usable direction or pivot.
+    /// An axis with no usable direction or pivot, or a rotary head axis (not placed yet), so a
+    /// caller names the bodies not placed and still checks travel.
     pub fn new(m: &Machine) -> Result<Self, KinematicsError> {
         let heads = m.head_axes.len();
+        if let Some(a) = m.head_axes.iter().find(|a| a.kind == AxisKind::Rotary) {
+            return Err(KinematicsError::Machine(format!("{}: a rotary head axis ({}) is not placed yet", m.name, a.address)));
+        }
         let mut axes = Vec::new();
         for a in m.head_axes.iter().chain(&m.table_axes) {
             let n = norm(a.direction);
@@ -264,6 +268,10 @@ mod tests {
         let mut m = umc();
         m.table_axes[0].direction = [0.0; 3];
         assert!(MachineChain::new(&m).is_err());
+        // A rotary head axis is refused when the chain is built, so callers name the bodies.
+        let mut m = umc();
+        m.head_axes[0].kind = AxisKind::Rotary;
+        assert!(MachineChain::new(&m).is_err_and(|e| e.to_string().contains("rotary head axis (Z)")));
     }
 
     #[test]
