@@ -1197,7 +1197,15 @@ fn stock_before(
                 continue;
             };
             match toolpath_with(s, st, &o.id, only_flag(stop)) {
-                Ok((t, _, _)) => runs.push((t, tool)),
+                // Generate never refuses: one it could not make is an empty toolpath saying why,
+                // and it is skipped the same way.
+                Ok((t, _, _)) => match t.findings.iter().find_map(|f| match &f.kind {
+                    FindingKind::NotGenerated { why } => Some(why.clone()),
+                    _ => None,
+                }) {
+                    Some(why) => skipped.push((o.name.clone(), why)),
+                    None => runs.push((t, tool)),
+                },
                 Err(_) if stopped(stop) => return Err(STOPPED.into()),
                 Err(e) => skipped.push((o.name.clone(), e)),
             }
