@@ -1,0 +1,234 @@
+//! The posted program checked on its machine, in one call for the Post command: the full check
+//! when the setup says where its work offsets sit on the machine, else what [`super::fit`] can
+//! check without them.
+//!
+//! - Tool lengths come from the tool list: each length offset (H) is the tool's stick-out plus its
+//!   holder's height, gauge line to tip. They are nominal until measured lengths are read (plan
+//!   call 3), and a line says so.
+//! - With every offset the program uses given ([`PostedOffsets`]), the program is replayed
+//!   ([`super::replay`]) and checked by [`super::check_path`]: travel on every axis, and the
+//!   machine's bodies when a kinematics for the machine is given. Without one, a machine that has
+//!   bodies has them listed as not checked; travel is still checked.
+//! - Without them, or with one the program uses missing, the windows are worked out instead.
+
+use solidcraft_cam_model::{Machine, NcMode, NcReadBack, Tool, Vec3, WorkOffset};
+
+use super::fit::{PostedFit, WINDOWS_ASSUME, fit};
+use super::replay::{NotChecked, ReplayOptions, replay};
+use super::scene::{MachineCheck, SceneOptions, check_path};
+use crate::kinematics::{KinematicsError, MachineKinematics, RigidPose};
+
+/// Where each work offset sits on the machine (mm, machine coordinates, probed at B0 C0), as the
+/// setup gives it. `None` when the setup does not say.
+pub type PostedOffsets = Option<Vec<(WorkOffset, Vec3)>>;
+
+/// What was checked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PostedCheck {
+    /// Every offset's place was known: the whole machine check, on every line it could follow.
+    Full { check: MachineCheck, not_checked: Vec<NotChecked> },
+    /// Some offset's place was not known: the rotaries and machine moves exactly, and the
+    /// window each offset must be probed in.
+    Windows(PostedFit),
+}
+
+/// The check, and the plain lines to show beside it (what it rests on).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostedReport {
+    pub check: PostedCheck,
+    pub notes: Vec<String>,
+}
+
+/// Each length offset's tool length from the tool list: stick-out plus the holder's height (mm).
+/// A tool with a length that is not a number is left out (its moves are then not checked, by
+/// name).
+pub fn tool_lengths(tools: &[Tool]) -> Vec<(u32, f64)> {
+    let mut out: Vec<(u32, f64)> = Vec::new();
+    for t in tools {
+        let holder: f64 = t.holder.as_ref().map_or(0.0, |h| h.segments.iter().map(|s| s.height).sum());
+        let l = t.body_length + holder;
+        if l.is_finite() && l > 0.0 && !out.iter().any(|(h, _)| *h == t.length_offset) {
+            out.push((t.length_offset, l));
+        }
+    }
+    out
+}
+
+/// No machine bodies: travel needs no poses.
+struct JointsOnly;
+
+impl MachineKinematics for JointsOnly {
+    fn joints(&self, _: [f64; 3], _: [f64; 3], _: Option<&[f64]>) -> Result<Vec<f64>, KinematicsError> {
+        Err(KinematicsError::Unreachable("joints only".into()))
+    }
+    fn body_transforms(&self, j: &[f64]) -> Result<Vec<RigidPose>, KinematicsError> {
+        Ok(vec![RigidPose::IDENTITY; j.len()])
+    }
+}
+
+/// Checks `program` (read back from what was posted) on `machine` with the job's `tools`.
+/// `kinematics` places the machine's bodies; `None` checks travel only.
+///
+/// # Errors
+/// A machine the replay cannot model, or a check that was stopped.
+pub fn check_posted(
+    program: &NcReadBack,
+    machine: &Machine,
+    tools: &[Tool],
+    offsets: &PostedOffsets,
+    kinematics: Option<&dyn MachineKinematics>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PostedReport, String> {
+    let lengths = tool_lengths(tools);
+    let mut notes = vec!["Tool lengths are taken from the tool list (stick-out plus holder), not measured on the machine.".to_owned()];
+    let used: Vec<WorkOffset> = program
+        .motions
+        .iter()
+        .filter_map(|m| match m.mode {
+            NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => Some(offset),
+            NcMode::Machine => None,
+        })
+        .collect();
+    let given = offsets.as_ref().filter(|o| used.iter().all(|u| o.iter().any(|(w, _)| w == u)));
+    let Some(given) = given else {
+        let options = ReplayOptions { tool_lengths: lengths, ..ReplayOptions::default() };
+        notes.push(WINDOWS_ASSUME.to_owned());
+        return Ok(PostedReport { check: PostedCheck::Windows(fit(program, machine, &options, cancel)?), notes });
+    };
+    let options = ReplayOptions { offsets: given.clone(), tool_lengths: lengths, ..ReplayOptions::default() };
+    notes.push("Work offsets are taken as the setup places them, probed with the table at B0 C0.".to_owned());
+    let r = replay(program, machine, &options, cancel)?;
+    let check = match kinematics {
+        Some(k) => check_path(machine, k, &r.samples, None, SceneOptions::default(), cancel),
+        None => {
+            // Bodies with no kinematics to place them: travel alone, and every body named.
+            let bare = Machine { models: Vec::new(), ..machine.clone() };
+            check_path(&bare, &JointsOnly, &r.samples, None, SceneOptions::default(), cancel).map(|mut c| {
+                c.not_checked.extend(machine.models.iter().map(|b| format!("{} ({}): no machine model to place it yet", b.id, b.name)));
+                c
+            })
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(PostedReport { check: PostedCheck::Full { check, not_checked: r.not_checked }, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_cam_model::{Axis, AxisKind, NcAxes, NcMotion, NcMotionKind, RotaryLimits};
+
+    use super::*;
+    use crate::machine::MachineFinding;
+
+    const G54: WorkOffset = WorkOffset::Standard { number: 54 };
+
+    fn vertical() -> Machine {
+        let lin = |address, direction: Vec3, t: f64| Axis {
+            address,
+            kind: AxisKind::Linear,
+            direction,
+            pivot: [0.0; 3],
+            limits: RotaryLimits { min: Some(-t), max: Some(0.0) },
+            model: None,
+            near_limit: None,
+        };
+        Machine {
+            id: "v".into(),
+            name: "vertical".into(),
+            post: "haas-ngc".into(),
+            head_axes: vec![lin('Z', [0.0, 0.0, 1.0], 508.0), lin('Y', [0.0, 1.0, 0.0], 508.0), lin('X', [1.0, 0.0, 0.0], 762.0)],
+            table_axes: Vec::new(),
+            max_spindle_rpm: 8100.0,
+            max_feed: 16510.0,
+            rapid_feed: 25400.0,
+            tool_change_position: None,
+            tcpc: false,
+            dynamic_work_offset: false,
+            models: Vec::new(),
+            rapid: Default::default(),
+            spindle_gauge: [0.0; 3],
+            pivot_measured: false,
+            post_defaults: solidcraft_cam_model::PostOptions::default(),
+            proshop_resources: Vec::new(),
+            tool_library: None,
+        }
+    }
+
+    fn tool(h: u32, stick_out: f64, holder: &[f64]) -> Tool {
+        let mut t = crate::tests::tool(solidcraft_cam_model::ToolKind::FlatEndMill, 10.0, 0.0, 20.0, stick_out, 10.0);
+        t.length_offset = h;
+        t.holder = None;
+        if !holder.is_empty() {
+            t.holder = Some(solidcraft_cam_model::Holder {
+                description: String::new(),
+                product_id: None,
+                segments: holder
+                    .iter()
+                    .map(|&height| solidcraft_cam_model::HolderSegment { height, lower_diameter: 30.0, upper_diameter: 30.0 })
+                    .collect(),
+            });
+        }
+        t
+    }
+
+    fn mv(line: usize, x: f64, z: f64) -> NcMotion {
+        NcMotion {
+            line,
+            section: None,
+            kind: NcMotionKind::Linear,
+            target: NcAxes { x: Some(x), y: Some(0.0), z: Some(z), ..NcAxes::default() },
+            mode: NcMode::Work { offset: G54 },
+            h: Some(1),
+            feed: 500.0,
+            spindle: 5000.0,
+            spindle_on: true,
+            tool: Some(1),
+            unknown: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tool_length_is_the_stick_out_plus_the_holder() {
+        assert_eq!(tool_lengths(&[tool(1, 40.0, &[30.0, 25.0]), tool(2, 50.0, &[]), tool(1, 99.0, &[])]), vec![(1, 95.0), (2, 50.0)]);
+    }
+
+    #[test]
+    fn with_the_offset_placed_the_full_check_runs_and_without_it_the_windows() {
+        // G54 at X −700, Z −300; the tool is 40 + 55 = 95 mm. X−100 reaches −800: past X travel.
+        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0), mv(2, -100.0, 10.0)], findings: Vec::new() };
+        let tools = [tool(1, 40.0, &[30.0, 25.0])];
+        let placed = Some(vec![(G54, [-700.0, -200.0, -300.0])]);
+        let r = check_posted(&p, &vertical(), &tools, &placed, None, &|| false).unwrap();
+        let PostedCheck::Full { check, not_checked } = &r.check else { panic!("{:?}", r.check) };
+        assert!(not_checked.is_empty());
+        assert_eq!(check.findings, vec![MachineFinding::OutOfTravel { axis: 'X', value: -800.0, line: 2 }]);
+        assert!(r.notes.iter().any(|n| n.contains("tool list")));
+        // Not placed: the window, with the Z reach 10 + 95 = 105.
+        let r = check_posted(&p, &vertical(), &tools, &None, None, &|| false).unwrap();
+        let PostedCheck::Windows(f) = &r.check else { panic!("{:?}", r.check) };
+        let z = f.windows.iter().find(|w| w.axis == 'Z').unwrap();
+        assert!((z.highest - (-105.01)).abs() < 1e-9, "{z:?}");
+        assert!(r.notes.iter().any(|n| n == WINDOWS_ASSUME));
+        // Placed, but not the offset the program uses: the windows too.
+        let other = Some(vec![(WorkOffset::Standard { number: 55 }, [0.0; 3])]);
+        assert!(matches!(check_posted(&p, &vertical(), &tools, &other, None, &|| false).unwrap().check, PostedCheck::Windows(_)));
+    }
+
+    #[test]
+    fn machine_bodies_with_no_kinematics_are_named_not_passed() {
+        let mut m = vertical();
+        m.models.push(solidcraft_cam_model::MachineBody {
+            id: "table".into(),
+            name: "Table".into(),
+            source: String::new(),
+            on: solidcraft_cam_model::BodyMount::Frame,
+            role: solidcraft_cam_model::BodyRole::Table,
+            shape: solidcraft_cam_model::BodyShape::Primitives { shapes: Vec::new() },
+            envelope: Vec::new(),
+        });
+        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0)], findings: Vec::new() };
+        let r = check_posted(&p, &m, &[tool(1, 40.0, &[])], &Some(vec![(G54, [-700.0, -200.0, -300.0])]), None, &|| false).unwrap();
+        let PostedCheck::Full { check, .. } = &r.check else { panic!() };
+        assert!(check.not_checked.iter().any(|n| n.starts_with("table (Table)")), "{:?}", check.not_checked);
+    }
+}
