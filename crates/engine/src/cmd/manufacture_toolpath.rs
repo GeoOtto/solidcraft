@@ -1025,6 +1025,9 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // The heights links clear: the setup's part, fixture bodies and stock, and for stock left by
+    // an earlier setup that setup's stock and zero, down its chain (Verify Vera on #365).
+    super::manufacture_ceiling::hash_ceiling_inputs(&mfg.setups, setup, &mut h);
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
     if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
@@ -1326,6 +1329,11 @@ fn strategy_toolpath(
     match kept_raw {
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
+            if let Some(tool) = tool
+                && let Some(made) = surface_toolpath(s, st, setup, op, tool)?
+            {
+                return Ok(made);
+            }
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
@@ -1353,6 +1361,26 @@ fn strategy_toolpath(
             Ok((Arc::new(raw), used, None))
         }
     }
+}
+
+/// A 3D strategy's toolpath (`manufacture_surface`), made from `op` as it is given: the toolpath
+/// command passes the operation with its heights resolved (Verify Vera, 2026-12-09: a top or
+/// bottom typed as a reference is the one cut). `None` for every other strategy. Rest roughing
+/// (reading the stock the operations before leave) comes with the 3D adaptive's rest switch
+/// (#100); until then every 3D strategy clears everything inside its boundary.
+#[allow(clippy::type_complexity)]
+fn surface_toolpath(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> std::result::Result<Option<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>)>, String> {
+    // Generate has no stop for one operation yet; the flag is never set.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let stop = solidcraft_cam_surface::Stop::on(&never);
+    Ok(super::manufacture_surface::generate_3d(st, &s.doc.manufacture.setups, setup, op, tool, None, stop)?
+        .map(|(toolpath, used)| (Arc::new(toolpath), used, None)))
 }
 
 /// The toolpath of an operation nothing could be made for: no moves, and one
