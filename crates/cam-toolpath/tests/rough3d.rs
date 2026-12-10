@@ -852,3 +852,50 @@ fn a_roughing_that_cuts_nothing_says_why() {
     }).collect();
     assert!(said.iter().any(|t| t.starts_with("Nothing was cut") && t.contains("of 3 levels")), "{said:?}");
 }
+
+fn facets_of(bodies: &[&solidcraft_kernel::Body], chord: f64) -> solidcraft_cam_surface::facets::Facets {
+    let mut tris = Vec::new();
+    for body in bodies {
+        let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)));
+        tris.extend(m.triangles.iter().map(|t| {
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0usize,
+            )
+        }));
+    }
+    solidcraft_cam_surface::facets::Facets::new(tris, chord).unwrap()
+}
+
+fn cut_length(moves: &[solidcraft_cam_model::Move]) -> f64 {
+    moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid).map(|w| (0..3).map(|k| (w[1].to[k] - w[0].to[k]).powi(2)).sum::<f64>().sqrt()).sum()
+}
+
+/// Roughing on facets takes each level's outline from every cell at once (the quick way); on the
+/// exact part it is found place by place. The facets' path is proved clear of the exact part and
+/// cuts about as far.
+#[test]
+fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_far() {
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 16.0)));
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    for (name, exact, facets) in [("dome", dome_on_plate(), facets_of(&[&sphere, &plate], 0.0125)), ("boss", boss_on_plate(16.0), facets_of(&[&boss, &plate], 0.0125))] {
+        let s = settings();
+        let on_exact = rough(&K, &exact, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        let on_facets = rough(&K, &facets, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        if let Err(e) = verify(&exact, &stack, None, &on_facets.moves, None, s.tolerance, Stop::NEVER) {
+            panic!("{name}: the path made on facets is not clear of the exact part: {e:?}");
+        }
+        let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
+        eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
+        assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
+        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached { .. })).count();
+        assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
+    }
+}

@@ -1156,3 +1156,93 @@ fn parallel_passes_drop_into_a_pocket_that_lies_off_the_middle_of_the_pass() {
         }
     }
 }
+
+/// The facets of `body` within `chord`, every triangle in surface group `group`.
+fn facets_of(body: &solidcraft_kernel::Body, chord: f64, group: usize) -> solidcraft_cam_surface::facets::Facets {
+    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+    solidcraft_cam_surface::facets::Facets::new(
+        m.triangles.iter().map(|t| {
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                group,
+            )
+        }),
+        chord,
+    )
+    .unwrap()
+}
+
+/// The area inside `loops` (holes run the other way and take theirs off) and their length.
+fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
+    let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
+    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
+    (area, length)
+}
+
+/// Roughing's quick level (every cell at once from the facets) beside the place-by-place one on
+/// the same facets: it never allows more, and at most about two cells less along the outline.
+fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface, stack: &Stack, z: f64, half: f64, cell: f64, what: &str) -> waterline::Level {
+    let by_place = waterline::level(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
+    let quick = waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
+    assert!(quick.unsettled.is_empty(), "{what}: the quick way leaves no cell unsettled");
+    assert_eq!(quick.drops, 0, "{what}: the quick way was not taken");
+    let ((a_place, len), (a_quick, _)) = (area_and_length(&by_place.loops), area_and_length(&quick.loops));
+    assert!(a_quick <= a_place + 1e-6, "{what}: the quick way allows {a_quick} mm2, more than {a_place}");
+    assert!(a_quick >= a_place - 2.0 * cell * len - 1e-6, "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm");
+    assert_eq!(quick.loops.len(), by_place.loops.len(), "{what}: as many loops");
+    quick
+}
+
+#[test]
+fn the_quick_level_on_facets_allows_no_more_than_the_place_by_place_one_on_a_dome_and_a_boss() {
+    let cell = 0.25;
+    // Ball R 5 at 10 over a sphere of radius 20: only where rho >= 20 (see the exact test above).
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0));
+    let facets = facets_of(&sphere, 0.005, 0);
+    for (stack, name) in [(ball(10.0), "ball"), (bull(10.0, 1.0), "bull"), (flat(10.0), "flat")] {
+        let quick = assert_quick_level_within(&facets, &stack, 10.0, 40.0, cell, name);
+        let exact = waterline::level(&sphere_part(20.0), &stack, 10.0, [-40.0, -40.0], [40.0, 40.0], cell, TOL, Stop::NEVER).unwrap();
+        let (a_exact, len) = area_and_length(&exact.loops);
+        let (a_quick, _) = area_and_length(&quick.loops);
+        assert!(a_quick <= a_exact + 1e-6 && a_quick >= a_exact - 2.5 * cell * len, "{name}: {a_quick} on facets, {a_exact} on the exact sphere");
+    }
+    for p in along_loops(&assert_quick_level_within(&facets, &ball(10.0), 10.0, 40.0, cell, "ball").loops) {
+        assert!(p[0].hypot(p[1]) >= 20.0 - 1e-9, "({}, {}) is inside the true hole", p[0], p[1]);
+    }
+    // A box boss 20 square and 16 tall on a plate: a flat tool of radius 5 at 4 stays 5 off its
+    // walls (the corners rounded), and no more than three cells farther.
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 16.0)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let body = ok(solidcraft_kernel::boolean(&boss, &plate, BoolOp::Union)).unwrap();
+    let quick = assert_quick_level_within(&facets_of(&body, 0.005, 0), &flat(10.0), 4.0, 30.0, cell, "boss");
+    let hole: Vec<_> = quick.loops.iter().filter(|lp| signed_area2(lp) < 0.0).cloned().collect();
+    assert_eq!(hole.len(), 1, "one hole round the boss");
+    for p in along_loops(&hole) {
+        let (dx, dy) = ((p[0].abs() - 10.0).max(0.0), (p[1].abs() - 10.0).max(0.0));
+        let off = if p[0].abs() <= 10.0 || p[1].abs() <= 10.0 { (p[0].abs() - 10.0).max(p[1].abs() - 10.0) } else { dx.hypot(dy) };
+        assert!(off >= 5.0 - 1e-9 && off <= 5.0 + 3.0 * cell, "({}, {}) stands {off} off the boss", p[0], p[1]);
+    }
+}
+
+#[test]
+fn the_quick_level_keeps_each_surface_group_s_own_offset() {
+    use solidcraft_cam_surface::Offset;
+    // A hole of radius 5 whose faces are a group cut with 0.5 left across: a ball of radius 3 at
+    // -5 goes where its centre is within 1.5 of the axis (2 with nothing left).
+    let body = block_with_hole();
+    let t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    let cell = 0.05;
+    let reach = |stack: &Stack, group: usize, what: &str| {
+        let quick = assert_quick_level_within(&facets_of(&body, 0.002, group), stack, -5.0, 6.0, cell, what);
+        assert_eq!(quick.loops.len(), 1, "{what}: one loop in the hole");
+        along_loops(&quick.loops).iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max)
+    };
+    let grouped = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 0.5, axial: 0.2, holder: 0.0 }]).unwrap();
+    let kept = reach(&grouped, 1, "group 1");
+    assert!(kept <= 1.5 + 1e-9 && kept >= 1.5 - 3.0 * cell, "the group's faces keep the ball's centre within 1.5: {kept}");
+    let plain = reach(&grouped, 0, "group 0");
+    assert!(plain <= 2.0 + 1e-9 && plain >= 2.0 - 3.0 * cell, "the same faces in group 0 let it out to 2: {plain}");
+}
