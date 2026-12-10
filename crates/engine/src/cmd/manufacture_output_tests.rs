@@ -878,9 +878,22 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
     assert!(check.cancelled, "{check:?}");
     assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("stopped partway")), "{check:?}");
-    // Post: stopped, nothing written.
+    // Post: stopped, nothing written. The post asks before the part check too (the machine check
+    // of #436), so its asks count only once the part check has started its operation.
+    let started = Cell::new(false);
     asks.set(0);
-    let w = Watch { cancel: &cancel, progress: &|_| {} };
+    let cancel_in_check = || {
+        if started.get() {
+            asks.set(asks.get() + 1);
+        }
+        asks.get() > 1
+    };
+    let progress = |step: OutputStep| {
+        if matches!(step, OutputStep::Part { .. }) {
+            started.set(true);
+        }
+    };
+    let w = Watch { cancel: &cancel_in_check, progress: &progress };
     let r = post_with(&mut s, &json!({"setup": setup}), &w).unwrap();
     assert_eq!(r["held"], json!(true), "{r}");
     assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped partway")), "{r}");
