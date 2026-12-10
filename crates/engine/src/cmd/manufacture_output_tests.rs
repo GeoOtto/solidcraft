@@ -1,0 +1,1041 @@
+//! Simulate, post and the job: what they report, where they file, and hostile input.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Stock, Toolpath};
+
+use super::*;
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, &params) {
+        Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn end_mill() -> Value {
+    json!({
+        "id": "em10", "number": 1, "length_offset": 1, "diameter_offset": 1,
+        "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+        "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": []
+    })
+}
+
+fn face() -> Value {
+    json!({"kind": "three_axis", "strategy": "face", "passes": {"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0,
+        "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0,
+        "ramp_angle": null, "lead_radius": 1.0}})
+}
+
+/// A 40 x 30 x 20 mm part, one setup named `name` with one face operation; returns the
+/// setup's and the operation's ids. The setup checks against no part body: the exact part check
+/// takes minutes in a test build, and these tests are about the rest (the plate tests below
+/// check the part).
+fn session_with_setup(name: &str) -> (Session, String, String) {
+    let (mut s, setup, op) = session_with_part(name);
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    (s, setup, op)
+}
+
+/// [`session_with_setup`] with the part checked.
+fn session_with_part(name: &str) -> (Session, String, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"name": name}))["setup"].as_str().unwrap().to_string();
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (s, setup, op)
+}
+
+/// Puts the VF-2SS in the design and on `setup`, so it can be posted and timed.
+fn with_machine(s: &mut Session, setup: &str) {
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    run(s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
+}
+
+fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
+    Move { kind, to, axis: [0.0, 0.0, 1.0], feed }
+}
+
+/// Rapid to (0,0,10), feed down 10 mm to (0,0,0), then 30 mm along X, both at 600 mm/min.
+fn hand_path(op: &str) -> Toolpath {
+    Toolpath {
+        operation: op.into(),
+        tool: "em10".into(),
+        spindle_rpm: 9000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        findings: Vec::new(),
+        moves: vec![
+            mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0),
+            mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
+            mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
+        ],
+        control_profile: None,
+    }
+}
+
+/// A folder of its own under the system's temp folder, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("solidcraft-cam-post-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_job_is_set_read_and_checked_like_the_command_line() {
+    let (mut s, _, _) = session_with_setup("OP20");
+    assert_eq!(run(&mut s, "cam.job", json!({}))["title"], Value::Null);
+    let set =
+        run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "rev": "B", "op": 20, "sheet_folder": "K:/parts/G-Code"}));
+    assert_eq!(set["title"], json!("WO 26-1177 · ACME-1234 rev B · OP20"));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["sheet_folder"], json!("K:/parts/G-Code"));
+    // A control character or an over-long value is refused and the job is kept.
+    let e = refused(&mut s, "cam.job.set", json!({"work_order": "26-1177\u{7}"}));
+    assert!(e.contains("work-order"), "{e}");
+    refused(&mut s, "cam.job.set", json!({"part": "x".repeat(200)}));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+    // Fields left out are cleared.
+    assert_eq!(run(&mut s, "cam.job.set", json!({}))["title"], Value::Null);
+}
+
+#[test]
+fn the_job_stays_when_another_design_is_opened() {
+    let (mut s, _, _) = session_with_setup("OP20");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177"}));
+    run(&mut s, "file.new", json!({}));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+}
+
+#[test]
+fn simulating_reports_each_operation_and_says_what_was_not_checked() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    // The face is generated on the way (Generate's own toolpath), so it is reported as cut.
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert_eq!(r["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(r["operations"][0]["operation"], json!(op));
+    assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
+    // No machine: no cycle time, and the report says so.
+    assert_eq!(r["cycle_time"], Value::Null);
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("no machine")), "{r}");
+    let e = refused(&mut s, "cam.simulate", json!({"setup": "nope"}));
+    assert!(e.contains("no setup"), "{e}");
+    refused(&mut s, "cam.simulate", json!({}));
+}
+
+#[test]
+fn a_report_adds_up_a_toolpath_exactly() {
+    let (s, setup, op) = session_with_setup("OP20");
+    assert_eq!(s.doc.manufacture.setup(&setup).unwrap().machine, None);
+    let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let paths = vec![hand_path(&op)];
+    let sheet = build_sheet(&s, &setup, &paths, None);
+    let r = report(&setup, &sheet, &paths, crate::cmd::manufacture_stock_check::StockCheck::default());
+    let o = &r.operations[0];
+    assert!(o.generated);
+    // The first rapid only places the tool; then 10 mm down and 30 mm across at 600 mm/min = 4 s.
+    assert!((o.cutting_distance - 40.0).abs() < 1e-9, "{o:?}");
+    assert!(o.rapid_distance.abs() < 1e-9, "{o:?}");
+    assert!((o.feed_time - 4.0).abs() < 1e-9, "{o:?}");
+    assert_eq!((o.min_z, o.max_z), (Some(0.0), Some(10.0)));
+    assert!((r.feed_time - 4.0).abs() < 1e-9);
+    assert!(r.issues.iter().all(|i| i.kind != "not_generated"));
+    // No machine on the setup: no rapid or cycle time, and the report says so.
+    assert_eq!(r.cycle_time, None);
+    assert!(r.warnings.iter().any(|w| w.contains("no machine")), "{:?}", r.warnings);
+}
+
+#[test]
+fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
+    let (mut s, setup, _) = session_with_setup("OP20 rough");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("op-folder");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let folder = gcode.join("OP20");
+    // The setup has no part body to check against: said in red at the top, and posted all the
+    // same (George, 2026-12-08: the programmer takes responsibility).
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert_eq!(r["held"], json!(false), "{r}");
+    assert!(r["unchecked"][0].as_str().unwrap().contains("no part body"), "{r}");
+    assert!(r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("no part body")), "{r}");
+    assert!(folder.is_dir(), "the OP folder is made");
+    let sheet = folder.join("OP20 ACME-1234 26-1177.sheet.json");
+    assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
+    assert_eq!(r["folder"], json!(folder.to_string_lossy()));
+    // The program goes beside it, named the same.
+    let program = folder.join("OP20 ACME-1234 26-1177.nc");
+    assert_eq!(r["program"], json!(program.to_string_lossy()));
+    assert!(std::fs::read_to_string(&program).unwrap().contains("O00020"));
+    let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
+    assert_eq!(read.job.work_order.as_deref(), Some("26-1177"));
+    assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
+    assert_eq!(read.setups.len(), 1);
+    assert!(read.warnings.first().is_some_and(|w| w.starts_with("WARNING: ") && w.contains("no part body")), "{:?}", read.warnings);
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn an_operation_with_no_toolpath_is_left_out_in_red_and_the_rest_is_posted() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // A second operation whose tool is not in the program: its toolpath can't be made.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    let mut ghost = su.operations.iter().find(|o| o.id == op).unwrap().clone();
+    ghost.id = "ghost".into();
+    ghost.name = "Ghost face".into();
+    ghost.tool = "not-here".into();
+    su.operations.push(ghost);
+    let dir = scratch("left-out");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(r["held"], json!(false), "{r}");
+    assert!(r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Ghost face has no toolpath, so it is left out")), "{r}");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("O00020"), "the rest is posted");
+    // Simulate says the same and checks the rest.
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(sim["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("Ghost face has no toolpath")), "{sim}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setup_whose_stock_cannot_be_made_is_said_in_red_and_posted() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // A box stock with no height: the simulation can't make it, so nothing is cut.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    match &mut su.stock {
+        Stock::Box { min, max, .. } => max[2] = min[2],
+        other => *other = Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 0.0], tenon: None },
+    }
+    let said =
+        |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("OP20 could not be simulated against the stock"));
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(said(&sim), "{sim}");
+    let dir = scratch("stock-not-run");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert!(said(&r), "{r}");
+    assert!(path.is_file(), "written all the same");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted() {
+    use solidcraft_doc::manufacture::model::Compensation;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // A second face, compensated at the control: the Haas post has no G41/G42 yet, so it is left
+    // out with a comment where it would have been (#314), and the first face is posted.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    let mut comp = su.operations.iter().find(|o| o.id == op).unwrap().clone();
+    comp.id = "comp".into();
+    comp.name = "Control comp face".into();
+    comp.compensation = Compensation::Control;
+    su.operations.push(comp);
+    let dir = scratch("post-left-out");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(alerts.first().is_some_and(|a| a.starts_with("Control comp face is left out of the program: cutter compensation")), "{r}");
+    let program = std::fs::read_to_string(&path).unwrap();
+    assert!(program.contains("O00020") && program.contains("LEFT OUT"), "{program}");
+    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
+    let said =
+        |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Fixture vise-1 is not in the fixture library"));
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(said(&sim), "{sim}");
+    let dir = scratch("setup-finding");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert!(said(&r), "{r}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn posting_to_a_path_writes_beside_it() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    with_machine(&mut s, &setup);
+    let dir = scratch("path");
+    let file = dir.join("first try.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
+    assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
+    assert!(dir.join("first try.sheet.json").is_file());
+    assert!(std::fs::read_to_string(dir.join("first try.nc")).unwrap().contains("O01234"));
+    // A folder named in `path` is never made.
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("new").join("a.nc").to_string_lossy(), "program_number": 1}));
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(!dir.join("new").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn posting_refuses_what_it_cannot_file() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    // No machine on the setup: refused, saying how to fix it.
+    let dir = scratch("no-machine");
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy(), "program_number": 1}));
+    assert!(e.contains("no machine"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
+    let _ = std::fs::remove_dir_all(&dir);
+    with_machine(&mut s, &setup);
+    // No sheet folder and no path.
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
+    assert!(e.contains("sheet folder"), "{e}");
+    // A sheet folder but no op number anywhere.
+    let gcode = scratch("no-op");
+    run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
+    assert!(e.contains("op number"), "{e}");
+    // A sheet folder that does not exist is never made.
+    let missing = gcode.join("not here");
+    run(&mut s, "cam.job.set", json!({"sheet_folder": missing.to_string_lossy(), "op": 30}));
+    let e = refused(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(!missing.exists());
+    // Hostile numbers and paths.
+    for n in [0u32, 100_000] {
+        let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": n}));
+        assert!(e.contains("program_number"), "{e}");
+    }
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": "a\u{0}b.nc"}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": ""}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "path": gcode.join("x.sheet.json").to_string_lossy()}));
+    refused(&mut s, "cam.post", json!({"setup": setup, "machine": "nope", "path": gcode.join("x.nc").to_string_lossy()}));
+    refused(&mut s, "cam.post", json!({"setup": "nope"}));
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn a_setup_with_nothing_to_cut_is_not_posted() {
+    let (mut s, setup, op) = session_with_setup("OP10");
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let dir = scratch("suppressed");
+    let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert!(e.contains("no operations"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_op_number_comes_from_the_setup_then_its_name_then_the_job() {
+    let (s, setup, _) = session_with_setup("Op50 finish");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let job = JobContext { op_number: Some(70), ..JobContext::default() };
+    assert_eq!(op_number(&setup, &job), Some(50));
+    setup.op_number = Some(40);
+    assert_eq!(op_number(&setup, &job), Some(40));
+    setup.op_number = None;
+    setup.name = "Rough".into();
+    assert_eq!(op_number(&setup, &job), Some(70));
+    assert_eq!(op_number(&setup, &JobContext::default()), None);
+}
+
+#[test]
+fn toolpaths_come_back_whole_from_their_shared_copies() {
+    let p = hand_path("op-1");
+    assert_eq!(owned(vec![("op-1".into(), Arc::new(p.clone()))]), vec![p]);
+}
+
+#[test]
+fn the_sheet_is_stamped_in_utc() {
+    assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
+    // 2000-02-29 12:34:56 UTC, a leap day in a century leap year.
+    assert_eq!(iso_utc(951_827_696), "2000-02-29T12:34:56Z");
+    assert_eq!(iso_utc(1_796_428_800), "2026-12-05T00:00:00Z");
+}
+
+/// A Haas VF-2SS as the post's own tests describe it (three linear axes, `haas-ngc`).
+fn vf2() -> solidcraft_doc::manufacture::model::Machine {
+    use solidcraft_doc::manufacture::model::{Axis, AxisKind, Machine, RotaryLimits};
+    let axis = |address, direction| Axis {
+        address,
+        kind: AxisKind::Linear,
+        direction,
+        pivot: [0.0; 3],
+        limits: RotaryLimits { min: None, max: None },
+        model: None,
+        near_limit: None,
+    };
+    Machine {
+        id: "vf2ss".into(),
+        name: "Haas VF-2SS".into(),
+        post: "haas-ngc".into(),
+        head_axes: vec![],
+        table_axes: vec![axis('X', [1.0, 0.0, 0.0]), axis('Y', [0.0, 1.0, 0.0]), axis('Z', [0.0, 0.0, 1.0])],
+        max_spindle_rpm: 12_000.0,
+        max_feed: 25_400.0,
+        rapid_feed: 35_560.0,
+        tool_change_position: None,
+        tcpc: false,
+        dynamic_work_offset: false,
+        models: vec![],
+        rapid: Default::default(),
+        spindle_gauge: [0.0; 3],
+        pivot_measured: false,
+        post_defaults: Default::default(),
+        proshop_resources: vec![],
+        tool_library: None,
+    }
+}
+
+#[test]
+fn simulating_finds_a_rapid_through_the_stock() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    // A 40 x 30 x 20 box of stock from the origin up; the hand path rapids to Z 10 and then feeds.
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    let fine = vec![hand_path(&op)];
+    let mut through = hand_path(&op);
+    // A rapid straight across the stock 5 mm below its top.
+    through.moves.push(mv(MoveKind::Rapid, [30.0, 20.0, 15.0], 0.0));
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, vec![through]);
+    assert!(found.issues.iter().any(|i| i.kind == "rapid_into_stock" && i.operation == op), "{found:?}");
+    assert!(found.unchecked.is_empty() && found.notes.is_empty(), "{found:?}");
+    // The feed moves alone cut what they meet and report nothing about rapids.
+    let found = stock_of(&s, &setup, fine.clone());
+    assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
+    // A stock body that is not in the design: nothing is claimed checked.
+    setup.stock = Stock::Body { body: "Gone".into() };
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, fine);
+    assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
+}
+
+/// Writes `setup` (changed in a test) back into the design.
+fn put_setup(s: &mut Session, setup: &solidcraft_doc::manufacture::model::Setup) {
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(x) = m.setups.iter_mut().find(|x| x.id == setup.id) {
+        *x = setup.clone();
+    }
+}
+
+/// The stock check of `setup` (as it is in the design) with `paths` as its toolpaths.
+fn stock_of(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, paths: Vec<Toolpath>) -> crate::cmd::manufacture_stock_check::StockCheck {
+    let own: Vec<(String, Arc<Toolpath>)> = paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect();
+    crate::cmd::manufacture_stock_check::stock_check(s, &[(setup.id.clone(), own)], &|| false)
+}
+
+#[test]
+fn posting_writes_a_haas_program_for_the_setups_machine() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let paths = vec![hand_path(&op)];
+    // No machine on the setup: refused, saying how to fix it.
+    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err();
+    assert!(e.contains("no machine"), "{e}");
+    setup.machine = Some("vf2ss".into());
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20 ACME-1234", &paths).unwrap();
+    assert_eq!(programs.len(), 1);
+    let text = &programs[0].text;
+    assert!(text.contains("O00020"), "{text}");
+    assert!(text.contains("T1") && text.contains("M06"), "{text}");
+    assert!(text.contains("G54"), "{text}");
+    // A post the program doesn't have is refused by name.
+    let mut other = vf2();
+    other.id = "x".into();
+    other.post = "nope".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(other);
+    setup.machine = Some("x".into());
+    assert!(post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err().contains("nope"));
+}
+
+#[test]
+fn an_operation_that_cannot_be_generated_is_left_out_named_and_the_rest_posts() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let bad = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Pocket 9", "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F999:nowhere"], "passes": face()["passes"].clone()}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dir = scratch("cannot-generate");
+    // Posted all the same (George, 2026-12-08), the one left out named in red.
+    let left_out =
+        |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Pocket 9 has no toolpath, so it is left out"));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert!(left_out(&r), "{r}");
+    assert!(dir.join("a.nc").is_file(), "the rest is written");
+    // Simulate says the same.
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(left_out(&sim), "{sim}");
+    // Suppressed, it is not said any more.
+    run(&mut s, "cam.operation.update", json!({"operation": bad, "suppressed": true}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
+    assert!(!left_out(&r), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hand path turned onto the stock's +X face: plane X along WCS +Y, plane Z along WCS +X,
+/// origin on that face (X 45) halfway up the stock; it rapids 5 mm off the face and feeds 1 mm in.
+fn side_path(op: &str) -> Toolpath {
+    let mut t = hand_path(op);
+    // Within the UMC's 8,100 rpm (the post refuses more).
+    t.spindle_rpm = 6000.0;
+    t.work_plane = Some(([45.0, 0.0, 10.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    t.moves = vec![
+        mv(MoveKind::Rapid, [15.0, 0.0, 5.0], 0.0),
+        mv(MoveKind::Linear, [15.0, 0.0, -1.0], 300.0),
+        mv(MoveKind::Linear, [25.0, 0.0, -1.0], 300.0),
+    ];
+    t
+}
+
+#[test]
+fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::umc_750());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("haas-umc-750".into());
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    let paths = vec![side_path(&op)];
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap();
+    let text = &programs[0].text;
+    // The table turns B a quarter turn (its sign is the machine's B direction), then G254 runs the
+    // plane's program in machine-aligned axes, and G255 cancels it before the rotaries go home.
+    assert!(text.contains("G254") && text.contains("G255"), "{text}");
+    assert!(text.contains("B90.") || text.contains("B-90."), "{text}");
+    // Simulated in its plane: the 1 mm cut into the face is a cut, not a rapid into the stock.
+    put_setup(&mut s, &setup);
+    let found = stock_of(&s, &setup, paths);
+    assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
+}
+
+#[test]
+fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[side_path(&op)]).unwrap_err();
+    assert_eq!(e, "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine");
+}
+
+#[test]
+fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let cut = g["generated"][0]["stats"]["cutting_length"].as_f64().unwrap();
+    assert!(cut > 0.0, "{g}");
+    // Simulate reads the same toolpath Generate made: its cutting length, a time, and no
+    // "has no toolpath yet".
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert_eq!(r["operations"][0]["operation"], json!(op));
+    assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
+    assert!((r["cutting_distance"].as_f64().unwrap() - cut).abs() < 1e-6, "{r}");
+    assert!(r["cycle_time"].as_f64().unwrap() > 0.0, "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().all(|i| i["kind"] != json!("not_generated")), "{r}");
+    // Post writes the program beside its sheet, and the sheet names it.
+    let dir = scratch("generated");
+    let path = dir.join("OP20.nc");
+    let p = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(p["programs"].as_array().unwrap().len(), 1, "{p}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
+    let sheet = std::fs::read_to_string(dir.join("OP20.sheet.json")).unwrap();
+    assert!(sheet.contains("OP20.nc"), "{sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
+/// the toolpath goes into the part under the floor.
+fn too_deep_pocket() -> (Session, String) {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
+    with_machine(&mut s, &setup);
+    (s, setup)
+}
+
+#[test]
+fn a_gouge_into_the_part_is_listed_first_with_where_it_is() {
+    let (mut s, setup) = too_deep_pocket();
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let first = &r["issues"][0];
+    assert_eq!(first["kind"], json!("gouge"), "{r}");
+    let depth = |i: &Value| i["depth"].as_f64().unwrap_or(0.0);
+    assert!(depth(first) > 0.5, "{first}");
+    let gouges: Vec<&Value> = r["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "gouge").collect();
+    assert!(gouges.iter().all(|g| depth(g) <= depth(first)), "the deepest first: {r}");
+    // Where it is, in the design: inside the plate. The floor passes below the pocket's floor are
+    // among them (the deepest can tie with a wall pass, which is listed first by move order).
+    let z = |i: &Value| i["design_at"][2].as_f64().unwrap_or(f64::NAN);
+    assert!(z(first) < 20.0 && z(first) > 0.0, "{first}");
+    assert!(gouges.iter().any(|g| z(g) < 15.0 - 0.5), "{r}");
+    assert!(first["message"].as_str().unwrap().contains("cuts into the part"), "{first}");
+}
+
+#[test]
+fn a_gouge_is_said_in_red_and_the_program_is_written() {
+    let (mut s, setup) = too_deep_pocket();
+    let dir = scratch("gouge");
+    let path = dir.join("OP10.nc");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(posted["held"], json!(false), "{posted}");
+    assert_eq!(posted["part_hits"][0]["kind"], json!("gouge"), "{posted}");
+    assert!(path.is_file() && dir.join("OP10.sheet.json").is_file());
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
+    let sheet = std::fs::read_to_string(dir.join("OP10.sheet.json")).unwrap();
+    assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    let s_setup = |s: &Session| s.doc.manufacture.setup(&setup).unwrap().clone();
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "nc", "no machine yet");
+    with_machine(&mut s, &setup);
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "nc");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = "mazak-smooth".into();
+    assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
+}
+
+#[test]
+fn a_part_check_that_cannot_run_is_said_and_the_program_is_written() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    // The setup names a part body the design no longer has.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
+    let dir = scratch("cannot-check");
+    let path = dir.join("a.nc");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(posted["held"], json!(false), "{posted}");
+    assert!(posted["part_hits"].as_array().unwrap().is_empty(), "{posted}");
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{posted}");
+    assert!(path.is_file(), "written all the same");
+    // Simulate lists the same, in its own `unchecked`.
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not checked against the part")), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `setup` with a 50 x 40 x 20 box of stock from Z 0 up (X -5 to 45, Y -5 to 35), written into
+/// the design.
+fn boxed(s: &mut Session, setup: &str) -> solidcraft_doc::manufacture::model::Setup {
+    let mut su = s.doc.manufacture.setup(setup).unwrap().clone();
+    su.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(s, &su);
+    su
+}
+
+/// A toolpath of `moves` with tool `tool`.
+fn path_of(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { tool: tool.into(), moves, ..hand_path(op) }
+}
+
+fn holding(found: &crate::cmd::manufacture_stock_check::StockCheck) -> Vec<&SimulationIssue> {
+    found.holding().collect()
+}
+
+#[test]
+fn a_rapid_through_a_stock_corner_holds_and_the_same_rapid_above_the_top_does_not() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = boxed(&mut s, &setup);
+    // Across the stock's -X -Y corner, 10 mm down.
+    let corner = |z: f64| path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 10.0, z], 0.0), mv(MoveKind::Rapid, [10.0, -20.0, z], 0.0)]);
+    let found = stock_of(&s, &su, vec![corner(10.0)]);
+    let held = holding(&found);
+    assert!(held.iter().any(|i| i.kind == "rapid_into_stock" && i.depth.is_some_and(|d| d > 1.0)), "{found:?}");
+    assert!(held[0].message.contains("move 2"), "names the move: {}", held[0].message);
+    assert!(found.unchecked.is_empty(), "{found:?}");
+    let found = stock_of(&s, &su, vec![corner(25.0)]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut thin = end_mill();
+    thin["id"] = json!("em6");
+    thin["number"] = json!(2);
+    thin["diameter"] = json!(6.0);
+    thin["flute_length"] = json!(12.0);
+    thin["shoulder_length"] = json!(14.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [thin]}));
+    let su = boxed(&mut s, &setup);
+    // A 6 mm hole plunged 18 mm deep: past the flutes, the 10 mm shank rubs the hole's wall.
+    let plunge = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 2.0], 300.0)]);
+    let found = stock_of(&s, &su, vec![plunge]);
+    assert!(holding(&found).iter().any(|i| i.kind == "holder_hits_stock"), "{found:?}");
+    // Only 8 mm deep, within the flutes: nothing holds.
+    let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
+    assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
+}
+
+#[test]
+fn a_stopped_stock_check_holds() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = boxed(&mut s, &setup);
+    let own = vec![(op.clone(), Arc::new(hand_path(&op)))];
+    let found = crate::cmd::manufacture_stock_check::stock_check(&s, &[(su.id.clone(), own)], &|| true);
+    assert!(found.unchecked.iter().any(|w| w.contains("stopped")), "{found:?}");
+}
+
+#[test]
+fn the_stock_follows_the_setup_it_comes_from() {
+    let (mut s, first, op) = session_with_setup("OP20");
+    let first = boxed(&mut s, &first).id;
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut su = s.doc.manufacture.setup(&second).unwrap().clone();
+    su.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    put_setup(&mut s, &su);
+    // The first setup cuts a 16 mm slot 10 mm deep along X (two passes 6 mm apart).
+    let slot = path_of(
+        &op,
+        "em10",
+        vec![
+            mv(MoveKind::Rapid, [-20.0, 12.0, 25.0], 0.0),
+            mv(MoveKind::Linear, [-20.0, 12.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [60.0, 12.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [60.0, 18.0, 10.0], 600.0),
+            mv(MoveKind::Linear, [-20.0, 18.0, 10.0], 600.0),
+        ],
+    );
+    // The second rapids along the middle of that slot, 5 mm above its floor.
+    let along = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, 15.0], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, 15.0], 0.0)]);
+    let one = |paths: Vec<Toolpath>| -> Vec<(String, Arc<Toolpath>)> { paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect() };
+    let check = |chain: &[(String, Vec<(String, Arc<Toolpath>)>)]| crate::cmd::manufacture_stock_check::stock_check(&s, chain, &|| false);
+    let carried = check(&[(first.clone(), one(vec![slot])), (second.clone(), one(vec![along.clone()]))]);
+    assert!(holding(&carried).is_empty() && carried.unchecked.is_empty(), "through the slot the first setup cut: {carried:?}");
+    // Its stock is the first setup's whole box when the first cut nothing: the rapid hits it.
+    let uncut = check(&[(first.clone(), Vec::new()), (second.clone(), one(vec![along]))]);
+    assert!(!holding(&uncut).is_empty(), "{uncut:?}");
+    // A stock taken from a setup that does not run before is refused by name.
+    let m = &s.doc.manufacture;
+    let si = m.setups.iter().position(|x| x.id == second).unwrap();
+    assert!(crate::cmd::manufacture_stock_check::stock_chain(m, si).unwrap().len() == 2);
+    let mut back = m.setup(&first).unwrap().clone();
+    back.stock = Stock::FromSetup { setup: second.clone(), cuts: Vec::new() };
+    put_setup(&mut s, &back);
+    let fi = s.doc.manufacture.setups.iter().position(|x| x.id == first).unwrap();
+    assert!(crate::cmd::manufacture_stock_check::stock_chain(&s.doc.manufacture, fi).unwrap_err().contains("does not run before"));
+}
+
+#[test]
+fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
+    use solidcraft_doc::manufacture::model::SawCut;
+    let (mut s, first, op) = session_with_setup("OP20");
+    let first = boxed(&mut s, &first);
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut su = s.doc.manufacture.setup(&second).unwrap().clone();
+    su.wcs = first.wcs.clone();
+    // Sawn flat 12 mm up the first setup's stock, the top 8 mm taken away. The cut is in design
+    // coordinates, so it is put through the first setup's WCS.
+    let w = &first.wcs;
+    let at = |k: usize| w.origin[k] + 12.0 * w.z_axis[k];
+    let cut = SawCut { point: [at(0), at(1), at(2)], normal: w.z_axis, note: String::new() };
+    su.stock = Stock::FromSetup { setup: first.id.clone(), cuts: vec![cut] };
+    put_setup(&mut s, &su);
+    let along = |z: f64| path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, z], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, z], 0.0)]);
+    let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];
+    let check =
+        |t: Toolpath| crate::cmd::manufacture_stock_check::stock_check(&s, &[(first.id.clone(), Vec::new()), (second.clone(), one(t))], &|| false);
+    // 15 mm up, through what the saw took away: nothing holds.
+    let sawn = check(along(15.0));
+    assert!(holding(&sawn).is_empty() && sawn.unchecked.is_empty(), "{sawn:?}");
+    // 8 mm up, through what the saw left: it still holds.
+    let left = check(along(8.0));
+    assert!(holding(&left).iter().any(|i| i.kind == "rapid_into_stock"), "{left:?}");
+}
+
+#[test]
+fn a_stop_writes_nothing_and_each_step_is_said() {
+    use std::cell::RefCell;
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("stopped");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let steps = RefCell::new(Vec::new());
+    let progress = |step: OutputStep| steps.borrow_mut().push(step);
+    // Stopped as the part check starts its first operation.
+    let cancel = || steps.borrow().iter().any(|x| matches!(x, OutputStep::Part { .. }));
+    let w = Watch { cancel: &cancel, progress: &progress };
+    let r = post_with(&mut s, &json!({"setup": setup}), &w).unwrap();
+    assert_eq!(r["held"], json!(true), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped before the program was written")), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    let steps = steps.into_inner();
+    assert_eq!(steps.first(), Some(&OutputStep::Toolpaths), "{steps:?}");
+    let op_name = s.doc.manufacture.setup(&setup).unwrap().operations[0].name.clone();
+    assert!(steps.contains(&OutputStep::Part { done: 0, of: 1, operation: op_name }), "{steps:?}");
+    assert!(steps.contains(&OutputStep::Stock), "{steps:?}");
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_post() {
+    use std::cell::Cell;
+    let (mut s, setup, op) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("stopped-inside");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    // The first ask (before the operation) says go on; every ask after it, inside the operation's
+    // check, says stop.
+    let asks = Cell::new(0u32);
+    let cancel = || {
+        asks.set(asks.get() + 1);
+        asks.get() > 1
+    };
+    let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
+    let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
+    assert!(check.cancelled, "{check:?}");
+    assert!(check.unchecked.iter().any(|(o, why)| *o == op && why.contains("stopped partway")), "{check:?}");
+    // Post: stopped, nothing written.
+    asks.set(0);
+    let w = Watch { cancel: &cancel, progress: &|_| {} };
+    let r = post_with(&mut s, &json!({"setup": setup}), &w).unwrap();
+    assert_eq!(r["held"], json!(true), "{r}");
+    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped partway")), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
+    use solidcraft_doc::manufacture::model::{Finding, FindingKind};
+    let (s, setup, op) = session_with_setup("OP20");
+    let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let mut t = hand_path(&op);
+    let missing = Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp-1".into(), reason: "its model is missing".into() } };
+    // Two findings for the same fixture read as one line.
+    t.findings = vec![missing.clone(), missing];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(t))], DisplayUnits::Millimetres);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
+    // A height given as a reference that could not be worked out is said too.
+    let mut lost = hand_path(&op);
+    lost.findings = vec![Finding {
+        at: [0.0; 3],
+        kind: FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is no longer on the part".into() },
+    }];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(lost))], DisplayUnits::Millimetres);
+    assert!(found.len() == 1 && found[0].contains("top") && found[0].contains("no longer on the part"), "{found:?}");
+    // Other findings are not red lines.
+    let mut fine = hand_path(&op);
+    fine.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::TooNarrow { needs: 3.0 } }];
+    assert!(finding_holds(&su, &[(op.clone(), Arc::new(fine))], DisplayUnits::Millimetres).is_empty());
+    // Zero picks that moved are the setup's: one line however many toolpaths carry it, in the
+    // design's units, and the same line Post's own fresh check gives.
+    let moved = Finding { at: [0.0; 3], kind: FindingKind::ZeroPicksMoved { by: 2.54, why: String::new() } };
+    let mut a = hand_path(&op);
+    a.findings = vec![moved.clone()];
+    let b = a.clone();
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(a)), ("other".into(), Arc::new(b))], DisplayUnits::Inches);
+    assert_eq!(found, vec![zero_line(&moved.kind, DisplayUnits::Inches).unwrap()]);
+    assert!(found[0].contains("0.1000\"") && found[0].contains("set the zero again"), "{found:?}");
+    let unread = FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() };
+    assert!(zero_line(&unread, DisplayUnits::Millimetres).unwrap().contains("vise-1 is no longer in the setup"));
+    assert_eq!(zero_line(&FindingKind::Unreached, DisplayUnits::Millimetres), None);
+    // An imported toolpath that was not checked holds, named by its operation.
+    let mut locked = hand_path(&op);
+    locked.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::LockedHolderUnproved { reason: "no holder given".into() } }];
+    let found = finding_holds(&su, &[(op, Arc::new(locked))], DisplayUnits::Millimetres);
+    assert!(found.len() == 1 && found[0].contains("no holder given") && found[0].contains("imported"), "{found:?}");
+}
+
+#[test]
+fn zero_picks_that_moved_are_said_once_in_red_and_setting_the_zero_again_clears_it() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, passes, plate};
+    let (mut s, setup) = plate();
+    // Zero picked on the stock's top corner, then the stock grows: the zero stays where it was
+    // stored, and the corner it was picked on is now elsewhere.
+    let corner = json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(0.0, -0.5)}));
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    // Only the zero is looked at: the part check is left out (it is slow on the plate in a debug
+    // build until the kernel answers many points at once). The stock box stays as stored.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    let zero_lines = |v: &Value| v["alerts"].as_array().unwrap().iter().filter(|u| u.as_str().unwrap().contains("the zero is not confirmed")).count();
+    let dir = scratch("zero-moved");
+    let path = dir.join("OP10.nc");
+    // Said once: the toolpath's finding and Post's own fresh check give the same line. Written.
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(posted["held"], json!(false), "{posted}");
+    assert_eq!(zero_lines(&posted), 1, "{posted}");
+    assert!(path.is_file(), "the program is written");
+    // Zero set again from the same picks: nothing about the zero is said any more.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
+    let again = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    assert_eq!(zero_lines(&again), 0, "{again}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, passes, plate};
+    let (mut s, setup) = plate();
+    // A face from the top of a face that is not in the design: the toolpath is made from its typed
+    // heights and carries a HeightUnresolved finding.
+    let from = |kind: &str, offset: f64| json!({"from": {"kind": kind}, "offset": offset});
+    let refs = json!({"top": {"from": {"kind": "face", "face": "Gone::Top"}, "offset": 0.0}, "bottom": from("top", -1.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let mut p = passes(21.0, 20.0);
+    p["height_refs"] = refs;
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": p}));
+    // Only the held finding is looked at: the part check is left out (it is slow on the plate).
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
+        su.part_bodies.clear();
+    }
+    with_machine(&mut s, &setup);
+    let gcode = scratch("height-unresolved");
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    let posted = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert_eq!(posted["held"], json!(false), "{posted}");
+    let says = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("height could not be worked out"));
+    assert!(says(&posted), "{posted}");
+    assert!(posted["program"].as_str().is_some_and(|p| std::path::Path::new(p).is_file()), "written: {posted}");
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(says(&sim), "{sim}");
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
+#[test]
+fn the_sheet_names_only_the_pictures_written_beside_it() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("pictures");
+    let path = dir.join("a.nc");
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+    let su = &sheet["setups"][0];
+    let mut named: Vec<&str> = [&su["picture"], &su["plan_picture"]].into_iter().filter_map(Value::as_str).collect();
+    named.extend(su["tools"].as_array().into_iter().flatten().filter_map(|t| t["picture"].as_str()));
+    for name in &named {
+        let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(bytes.starts_with(b"\x89PNG"), "{name} is a PNG");
+    }
+    // Whatever renderer this test process has: drawn pictures are named with the sheet's stem, and
+    // none drawn is said.
+    if named.is_empty() {
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("No ")), "{r}");
+    } else {
+        assert!(named.iter().all(|n| n.starts_with("a ")), "{named:?}");
+    }
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Speed, not a check (run by hand, in a release build): how long a post takes without the
+/// pictures, and how long the pictures then add, on a small and a big plate built here. Prints
+/// one line per plate. The pictures are timed with the CPU rasterizer, the slowest renderer
+/// (the app draws them on the graphics card); the post alone is timed with no renderer
+/// installed, so it draws none. Meshing the part is in the pictures' time (a fresh session has
+/// no display mesh yet; in the app the view has usually made it already).
+///
+/// `cargo test --release -p solidcraft-engine --lib time_a_post_with_and_without_pictures -- --ignored --nocapture`
+#[test]
+#[ignore = "timing, run by hand in a release build"]
+fn time_a_post_with_and_without_pictures() {
+    for (plate, size) in [("4 x 3 x 1 in", [101.6, 76.2, 25.4]), ("24 x 12 x 2 in", [609.6, 304.8, 50.8])] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "body_name": "Part"}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+        let setup = run(&mut s, "cam.setup.create", json!({"name": "OP10"}))["setup"].as_str().unwrap().to_string();
+        run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+        );
+        with_machine(&mut s, &setup);
+        {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            su.wcs.origin = [-10.0, -10.0, size[2] + 2.0];
+            su.wcs.x_axis = [1.0, 0.0, 0.0];
+            su.wcs.z_axis = [0.0, 0.0, 1.0];
+            su.stock = Stock::Box { min: [0.0, 0.0, -size[2] - 4.0], max: [size[0] + 20.0, size[1] + 20.0, 0.0], tenon: None };
+        }
+        // The post alone: the part check off (its own time is not the pictures'), no renderer.
+        let part = {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            std::mem::take(&mut su.part_bodies)
+        };
+        assert!(crate::capture::installed().is_none(), "run this test alone: another test installed a renderer");
+        let dir = scratch("timing");
+        let path = dir.join("t.nc");
+        run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let started = std::time::Instant::now();
+        run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let post = started.elapsed();
+        // The pictures, part drawn. Nothing has meshed the part yet (the post above had no part
+        // to check and drew nothing), so the first call meshes it, as a first post would.
+        let su = {
+            let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+            let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+            su.part_bodies = part;
+            su.clone()
+        };
+        let started = std::time::Instant::now();
+        let first = crate::cmd::manufacture_pictures::make_with(&s, &su, "t", &|| false, None);
+        let pictures_first = started.elapsed();
+        let started = std::time::Instant::now();
+        let again = crate::cmd::manufacture_pictures::make_with(&s, &su, "t", &|| false, None);
+        let pictures_again = started.elapsed();
+        assert!(first.setup.is_some() && again.setup.is_some(), "{:?}", first.warnings);
+        let bytes: usize = again.files.iter().map(|(_, b)| b.len()).sum();
+        println!(
+            "{plate}: post without pictures {:.3} s; pictures (CPU) add {:.3} s on a first post, {:.3} s once the part is meshed; {} PNGs, {} KB",
+            post.as_secs_f64(),
+            pictures_first.as_secs_f64(),
+            pictures_again.as_secs_f64(),
+            again.files.len(),
+            bytes / 1024
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

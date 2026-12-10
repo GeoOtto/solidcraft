@@ -11,6 +11,7 @@ use egui::{ColorImage, TextureHandle};
 use crate::{SolveApp, dialogs, help};
 
 mod form;
+mod shop_box;
 pub mod ticket;
 
 /// The most an answer keeps, in characters (as `TextEdit::char_limit` counts them, not bytes).

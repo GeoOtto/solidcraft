@@ -125,6 +125,7 @@ mod finish_field;
 #[cfg(test)]
 mod font_literals_tests;
 pub mod fonts;
+pub mod fork_options;
 pub mod forms_prototype;
 pub use solidcraft_ui_kit::frame;
 pub mod frame_rate;
@@ -186,6 +187,7 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
@@ -984,6 +986,8 @@ pub struct SolveApp {
     /// The Inspect Design window, when it is open (#20662).
     pub design_report: Option<design_report::DesignReport>,
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
+    /// The Manufacture window's last Simulate or Post answer.
+    pub(crate) manufacture_actions: manufacture_actions::State,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1470,6 +1474,7 @@ impl SolveApp {
             sketch_report: None,
             design_report: None,
             manufacture: None,
+            manufacture_actions: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,

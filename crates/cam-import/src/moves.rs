@@ -118,6 +118,7 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
             | MoveKind::Section { .. }
             | MoveKind::ProbeMove
             | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. }
             | MoveKind::Compensation { .. } => {
                 return Err(format!("move {n} is not a rapid, line, arc or drilling cycle"));
             }
