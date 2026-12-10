@@ -32,6 +32,7 @@ mod graphics;
 #[path = "ground_shadow_settings_tests.rs"]
 mod ground_shadow_tests;
 mod interface;
+mod manufacture;
 mod mouse3d;
 mod navbar;
 pub(crate) mod navigation;
@@ -642,6 +643,7 @@ pub const PAGES: &[&str] = &[
     "Security",
     "Sketch",
     "Tools",
+    "Manufacture",
     "Navigation",
     "3D mouse",
     "Pen & Touch",
@@ -658,13 +660,14 @@ pub const PAGE_DESIGN: usize = 4;
 pub const PAGE_SECURITY: usize = 5;
 pub const PAGE_SKETCH: usize = 6;
 pub const PAGE_TOOLS: usize = 7;
-pub const PAGE_NAVIGATION: usize = 8;
-pub const PAGE_MOUSE3D: usize = 9;
-pub const PAGE_PEN: usize = 10;
-pub const PAGE_SHORTCUTS: usize = 11;
-pub const PAGE_ASSISTANT: usize = 12;
-pub const PAGE_PLUGINS: usize = 13;
-pub const PAGE_PRIVACY: usize = 14;
+pub const PAGE_MANUFACTURE: usize = 8;
+pub const PAGE_NAVIGATION: usize = 9;
+pub const PAGE_MOUSE3D: usize = 10;
+pub const PAGE_PEN: usize = 11;
+pub const PAGE_SHORTCUTS: usize = 12;
+pub const PAGE_ASSISTANT: usize = 13;
+pub const PAGE_PLUGINS: usize = 14;
+pub const PAGE_PRIVACY: usize = 15;
 /// What Preferences accepts for `parameter_list_rows`: `parameters.complete` answers at most 200.
 pub const PARAMETER_LIST_ROWS: std::ops::RangeInclusive<u16> = 5..=200;
 const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
@@ -740,6 +743,15 @@ const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
         scroll: true,
         draw: page_draw::<PAGE_TOOLS>,
         defaults: page_defaults::<PAGE_TOOLS>,
+    }),
+    prefs_window::Page::Host(prefs_window::HostPage {
+        icon: ui_kit::Icon::Kit("cam"),
+        label: "prefs.structure.manufacture",
+        group: None,
+        handle: "prefs:page:Manufacture",
+        scroll: true,
+        draw: page_draw::<PAGE_MANUFACTURE>,
+        defaults: page_defaults::<PAGE_MANUFACTURE>,
     }),
     prefs_window::Page::Host(prefs_window::HostPage {
         icon: ui_kit::Icon::Kit("prefs_navigation"),
@@ -3156,6 +3168,7 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
         PAGE_APPEARANCE => interface::appearance(app, ui),
         PAGE_LAYOUT => interface::layout(app, ui),
         PAGE_TOOLS => tools::show(app, ui),
+        PAGE_MANUFACTURE => manufacture::show(app, ui),
         PAGE_MOUSE3D => {
             space_mouse_section(app, ui);
         }
@@ -4584,6 +4597,7 @@ pub fn migrate(mut p: Prefs) -> Prefs {
     if !accepted::mass_decimals(&p) {
         p.mass_decimals = Prefs::default().mass_decimals;
     }
+    manufacture::accept(&mut p);
     if p.orbit_cursor {
         p.orbit_around = OrbitAround::Cursor;
         p.orbit_cursor = false;
@@ -4904,6 +4918,9 @@ fn prepare_preferences(
     }
     if !accepted::mass_decimals(&new) {
         return Err(format!("`mass_decimals` must be 0…{}", solidcraft_engine::doc::display_units::MAX_DECIMALS));
+    }
+    if let Some(why) = manufacture::refused(&new) {
+        return Err(why);
     }
     // A saved unit that isn't a mass reads as kilograms (`show_mass`); one asked for is refused.
     if p.get("mass_unit").is_some() && !mass_units().contains(&new.mass_unit.as_str()) {
@@ -8342,6 +8359,7 @@ mod tests {
                 "Security",
                 "Sketch",
                 "Tools",
+                "Manufacture",
                 "Navigation",
                 "3D mouse",
                 "Pen & Touch",
