@@ -17,7 +17,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{SimOptions, SimReport, simulate_eroded};
+use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -162,21 +162,55 @@ pub enum StockModel {
     #[default]
     Centre,
     /// A column loses only what the tool covers across its whole cell: each cut is made with the
-    /// flutes shrunk all round by half the cell's diagonal ([`conservative_erosion`]). So no
-    /// material the tool left is ever taken out, and a [`StockView`] of it (with its sections
-    /// grown by a cell and a half) holds all of the real material: this is the copy for
-    /// decisions such as turning a feed into a rapid or staying down. It shows more stock than
-    /// is there (about a cell more on every cut face), and its findings are measured against
-    /// that larger stock, so they can list contacts the centre copy does not.
+    /// flutes shrunk by half the cell's diagonal ([`conservative_erosion`]): across only for a
+    /// flat or bull end mill standing straight along Z (so floors stay exact), all round for
+    /// every other cutter or tool axis. So no material the tool left is ever taken out, and a
+    /// [`StockView`] of it holds all of the real material (its sections grown by half a cell,
+    /// square, in a view straight down the stock's Z; by a cell and a half across and a cell
+    /// along in a tilted view): this is the copy for decisions such as turning a feed into a
+    /// rapid or staying down. It shows more stock than is there (see [`conservative_skin`]),
+    /// and its findings are measured against that larger stock, so they can list contacts the
+    /// centre copy does not.
     Conservative,
 }
 
-/// How far [`StockModel::Conservative`] shrinks the flutes: half a cell's 3D diagonal, √3·cell/2
-/// (more than the half diagonal of its square, cell/√2, which is what covering a whole cell's
-/// cross-section needs).
+/// How far [`StockModel::Conservative`] shrinks the flutes: the half diagonal of a column's
+/// square, cell/√2. A column's intervals are exact along Z, so covering its cell needs the tool
+/// to cover only the square across: shrunk by a disk of that radius square to Z (flat and bull
+/// end mills standing along Z, so floors stay exact), else by a ball of it (which holds the disk).
 #[must_use]
 pub fn conservative_erosion(cell: f64) -> f64 {
-    3.0_f64.sqrt() * cell / 2.0
+    std::f64::consts::FRAC_1_SQRT_2 * cell
+}
+
+/// How far a [`StockModel::Conservative`] stock's material can reach past the real material, mm
+/// (with no `grow`; a grown run adds its growth to both). For a rest strategy that wants to know
+/// how thick a leftover can be and still be only this skin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConservativeSkin {
+    /// Across the stock's Z, from a cut wall.
+    pub across: f64,
+    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill that stood along the
+    /// stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
+    /// with the flutes shrunk across only); every other cut can leave this much.
+    pub along: f64,
+}
+
+/// The [`ConservativeSkin`] of a Conservative stock of `cell`, read in a view straight down the
+/// stock's Z (`straight_down`, turned about Z at most) or a tilted one. Straight down: a column
+/// kept only when the shrunk tool missed its centre is within [`conservative_erosion`] of the
+/// cut, and its cell reaches that much again at a corner, so √2·cell across; along Z the shrink
+/// all round, cell/√2. A tilted view grows each cell by a cell more across and a cell along, so
+/// cell/√2 + 1.5·√2·cell across and cell/√2 + cell along. A sampled cut (a tilted tool, an arc)
+/// can add the small gap between two poses half a cell apart.
+#[must_use]
+pub fn conservative_skin(cell: f64, straight_down: bool) -> ConservativeSkin {
+    let d = conservative_erosion(cell);
+    if straight_down {
+        ConservativeSkin { across: std::f64::consts::SQRT_2 * cell, along: d }
+    } else {
+        ConservativeSkin { across: d + 1.5 * std::f64::consts::SQRT_2 * cell, along: d + cell }
+    }
 }
 
 /// The columns an automatic grid aims for.
@@ -294,6 +328,10 @@ pub(crate) fn start_stock(
     };
     let frame = wcs_frame(&setup.wcs)?;
     let g = crate::finite("grow", options.grow)?.max(0.0);
+    // A Conservative stock's columns hold all the material of their cells: a round stock or a
+    // body is sampled at the column centres, so it is padded by the cell's half diagonal (and a
+    // body by its sampling step too). A box and the saw cuts are whole cells already.
+    let conservative = options.model == StockModel::Conservative;
     match &setup.stock {
         // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
         Stock::Box { min, max, .. } => {
@@ -303,17 +341,15 @@ pub(crate) fn start_stock(
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
-            let dexels = DexelStock::cylinder(*center, radius + g, z_min - g, z_max + g, cell).map_err(named_err)?;
+            let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
+            let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
-            let dexels = if inner_radius - g > 0.0 {
-                DexelStock::tube(*center, outer_radius + g, inner_radius - g, z_min - g, z_max + g, cell)
-            } else {
-                DexelStock::cylinder(*center, outer_radius + g, z_min - g, z_max + g, cell)
-            }
-            .map_err(named_err)?;
+            let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
+            let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
+            let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
         Stock::Body { body } => {
@@ -333,7 +369,9 @@ pub(crate) fn start_stock(
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
-            let grown = Grown(solid, g);
+            let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
+            let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
+            let grown = Grown(solid, g + pad);
             let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
@@ -451,10 +489,15 @@ pub fn run(
             }
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
-                    let erode = match options.model {
+                    let cell = match options.model {
                         StockModel::Centre => 0.0,
                         StockModel::Conservative => conservative_erosion(current.dexels.cell()),
-                    } + options.grow.max(0.0);
+                    };
+                    let grow = options.grow.max(0.0);
+                    // Across only while the tool stands along the stock's Z on every move: then
+                    // a column's cell is square to the tool and its Z is exact.
+                    let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
+                    let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
                     simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
                 })
                 .map_err(|e| e.to_string());
@@ -489,15 +532,25 @@ impl StockView<'_> {
         self.stock.line(self.to_stock.point(p), self.to_stock.vector(d))
     }
 
-    /// Each material box of the model (a column's cell times one interval), grown by one cell
-    /// on every side: what [`StockView::top`] and [`StockView::section_at`] cover.
+    /// How far each column's material is grown (across from its centre, along Z) for what this
+    /// view reads. A Conservative column holds all the material of its square cell, exactly along
+    /// Z, so in a view whose Z is the stock's (turned about Z at most) its cell is enough: half a
+    /// cell across, as a square about the centre, and nothing along Z. A tilted view keeps a cell
+    /// and a half across and a cell along Z.
+    fn growth(&self) -> (f64, f64) {
+        let cell = self.stock.cell();
+        if (self.to_stock.vector(Vec3::Z) - Vec3::Z).len() < 1e-9 { (cell * 0.5 * (1.0 + 1e-9), 0.0) } else { (cell * 1.5, cell) }
+    }
+
+    /// Each material box of the model (a column's cell times one interval), grown by
+    /// [`StockView::growth`]: what [`StockView::top`] and [`StockView::section_at`] cover.
     fn grown_boxes(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
         let s = self.stock;
         let (nx, ny) = s.dims();
-        let g = s.cell() * 1.5;
+        let (g, gz) = self.growth();
         (0..ny).flat_map(move |j| (0..nx).map(move |i| (i, j))).flat_map(move |(i, j)| {
             let (x, y) = s.center(i, j);
-            s.column(i, j).iter().map(move |&(a, b)| (Vec3::new(x - g, y - g, a - s.cell()), Vec3::new(x + g, y + g, b + s.cell())))
+            s.column(i, j).iter().map(move |&(a, b)| (Vec3::new(x - g, y - g, a - gz), Vec3::new(x + g, y + g, b + gz)))
         })
     }
 
@@ -537,7 +590,7 @@ impl StockView<'_> {
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
         let cell = s.cell();
-        let g = cell * 1.5;
+        let (g, gz) = self.growth();
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
@@ -552,7 +605,7 @@ impl StockView<'_> {
             for i in i0..i1 {
                 let col = s.column(i, j);
                 // Up the view is up the stock: the highest top; flipped: the lowest bottom.
-                let v = if up { col.last().map(|iv| iv.1 + cell - p.z) } else { col.first().map(|iv| p.z - (iv.0 - cell)) };
+                let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };
                 if let Some(v) = v {
                     best = Some(best.map_or(v, |b: f64| b.max(v)));
                 }
@@ -642,8 +695,8 @@ impl StockView<'_> {
                         qhi = qhi.max(p);
                     }
                 }
-                // Columns whose grown box can overlap it: centres within 1.5 cells of it.
-                let g = cell * 1.5;
+                // Columns whose grown box can overlap it: centres within the growth of it.
+                let (g, gz) = self.growth();
                 let (c0, _) = s.center(0, 0);
                 let (_, d0) = s.center(0, 0);
                 let ri = |v: f64, o: f64, n: usize, up: bool| -> usize {
@@ -664,7 +717,7 @@ impl StockView<'_> {
                             continue;
                         }
                         for &(za, zb) in s.column(i, j) {
-                            if za - cell <= qhi.z && zb + cell >= qlo.z {
+                            if za - gz <= qhi.z && zb + gz >= qlo.z {
                                 hit = true;
                                 break 'cols;
                             }
