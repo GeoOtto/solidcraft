@@ -22,6 +22,7 @@ Plain serde data, no geometry code, no dependencies but serde. The one language 
 | `Machine`, `Axis` | D (kinematics) | B, E |
 | `PostOptions`, `Units`, `ControlSmoothing` | B (post), G (NC Program form) | B |
 | `FixtureDef`, `FixtureUse`, `FixtureConfig`, `Frame`, `Tenon`, `SetupFinding` | I (fixtures) | C, E, F, G |
+| `NcReadBack`, `NcMotion`, `NcMotionKind`, `NcAxes`, `NcMode`, `NcFinding` (a posted program read back: `cam-post` `haas::read_back`) | B (post) | E (machine simulation, playback) |
 
 Fixed conventions (from AGENTS.md and the crate docs): millimetres and radians internally, Z up,
 right-handed, tool axis from tip to shank, toolpaths in their setup's WCS (or work plane for 3+2).

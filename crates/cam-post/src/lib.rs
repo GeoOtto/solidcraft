@@ -23,6 +23,7 @@
 mod arc;
 mod format;
 pub mod haas;
+mod haas_read;
 mod kinematics;
 pub mod mazak;
 mod writer;

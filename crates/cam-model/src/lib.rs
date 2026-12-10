@@ -21,6 +21,7 @@ pub mod edit;
 pub mod fixture;
 pub mod machine;
 pub mod manual;
+pub mod nc;
 pub mod operation;
 pub mod post;
 pub mod pre_op;
@@ -37,6 +38,7 @@ pub use fixture::{
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
+pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
     Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs,
     HoleChamfer, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights,
