@@ -284,3 +284,40 @@ fn a_reference_print_reads_back_as_numbered_callouts() {
     let again = run_list();
     assert!(!again.status.success(), "the list was written over");
 }
+
+/// A print's biggest picture comes out for reading as a scan (here a reference print's logo), as
+/// PNG beside the name asked for, with where its pixels sit, and never over a file.
+#[test]
+fn a_prints_picture_comes_out_for_reading() {
+    let scratch = Scratch::new();
+    let model = scratch.design("Block.sc", &[("solid.box", json!({"length": 60, "width": 40, "height": 20}))]);
+    let logo = scratch.path("logo.png");
+    image::RgbImage::from_fn(8, 4, |x, _| if x < 4 { image::Rgb([200, 30, 30]) } else { image::Rgb([30, 30, 200]) }).save(&logo).unwrap();
+    let pdf = scratch.path("Block.pdf");
+    report(&print(&model, &["--out", &pdf, "--logo", &logo]));
+    let picture_out =
+        |out: &str| Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("print-callouts").arg(&pdf).args(["--picture-out", out]).output().unwrap();
+    let all = report(&picture_out(&scratch.path("page1.picture")));
+    assert_eq!(all["page"], 1, "{all}");
+    let got = all["pictures"][0].clone();
+    assert_eq!((got["picture"].as_u64(), got["format"].as_str()), (Some(1), Some("png")), "{got}");
+    let file = got["file"].as_str().unwrap();
+    assert!(file.ends_with("page1.png"), "{got}");
+    let img = image::open(file).unwrap().to_rgb8();
+    assert_eq!((img.width(), img.height()), (got["width_px"].as_u64().unwrap() as u32, got["height_px"].as_u64().unwrap() as u32));
+    let m: Vec<f64> = got["to_sheet_mm"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    // The picture's top-left sits on the sheet, its rows run down the sheet.
+    assert!(m[4] > 0.0 && m[4] < got["width_mm"].as_f64().unwrap() && m[5] > 0.0 && m[5] < got["height_mm"].as_f64().unwrap() && m[3] < 0.0, "{got}");
+    // Written once: the same name again is refused and the file stays.
+    assert!(!picture_out(&scratch.path("page1.picture")).status.success());
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_solidcraft-cli"))
+            .arg("print-callouts")
+            .arg(&pdf)
+            .args(["--picture-out", &scratch.path("p"), "--page", "x"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
