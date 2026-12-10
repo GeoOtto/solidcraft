@@ -1197,7 +1197,7 @@ fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface,
     // from the place-by-place one.
     let far = farthest_from(&quick.loops, &by_place.loops);
     eprintln!("{what}: the quick outline is at most {:.2} cells from the place-by-place one", far / cell);
-    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than a cell's diagonal ({cell} square)");
+    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)");
     // The same on one core and on many.
     for cores in [1, 5] {
         let again = solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER)).unwrap();

@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, WALL_SKIN_NOTE, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, WALL_SKIN_NOTE, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, levels, rough, rough_outside, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -688,6 +688,8 @@ struct Walled {
     thick: f64,
     top: f64,
     skin: f64,
+    /// What a section adds on top of the skin.
+    spread: f64,
 }
 
 impl Remaining for Walled {
@@ -705,6 +707,9 @@ impl Remaining for Walled {
     }
     fn wall_skin(&self) -> f64 {
         self.skin
+    }
+    fn section_spread(&self, _tol: f64) -> f64 {
+        self.spread
     }
 }
 
@@ -732,22 +737,38 @@ fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
     let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
     let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
     for named in [0.3, MAX_WALL_SKIN] {
-        let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: named });
+        let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: named, spread: 0.0 });
         assert!(near(&skin) > 0, "the lump is cut");
         assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
         assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
         // A real layer on the walls, well over the skin, is still cut, and nothing is said.
-        let layer = rest_round_the_boss(&Walled { thick: named + 0.5, top: 16.0, skin: named });
+        let layer = rest_round_the_boss(&Walled { thick: named + 0.5, top: 16.0, skin: named, spread: 0.0 });
         assert!(far(&layer) > 0, "a real layer on the far wall is left uncut: {:?}", layer.findings);
         assert_eq!(notes(&layer), 0, "nothing is left out: {:?}", layer.findings);
     }
     // No skin named, or one above the most allowed (a coarse stock): any touch counts, as before.
-    let plain = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0 });
+    let plain = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0, spread: 0.0 });
     assert!(far(&plain) > 0, "with no skin named, any touch counts");
     assert_eq!(notes(&plain), 0);
-    let coarse = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: MAX_WALL_SKIN + 0.01 });
+    let coarse = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: MAX_WALL_SKIN + 0.01, spread: 0.0 });
     assert_eq!(coarse.moves, plain.moves, "a skin above the most allowed must count as none");
     assert_eq!(notes(&coarse), 0);
+    // The section's own squares ride on top of the stock's skin (Vera, 2026-12-10): 0.366 of the
+    // stock's own and 0.141 of the section's is 0.507 in all, and gets its skin whole (a layer
+    // 0.45 thick, under it, is left; one well over it is cut).
+    let on_top = rest_round_the_boss(&Walled { thick: 0.45, top: 16.0, skin: 0.366, spread: 0.141 });
+    assert_eq!(far(&on_top), 0, "0.507 in all is allowed for: the far wall was gone over");
+    assert_eq!(notes(&on_top), 1, "{:?}", on_top.findings);
+    let layer = rest_round_the_boss(&Walled { thick: 1.0, top: 16.0, skin: 0.366, spread: 0.141 });
+    assert!(far(&layer) > 0, "a real layer is left uncut: {:?}", layer.findings);
+    // Just over the most in all (0.45 + 0.16 = 0.61 > 0.6): none, though the stock's own is
+    // under its ceiling.
+    let over = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.45, spread: 0.16 });
+    assert_eq!(over.moves, plain.moves, "over {MAX_WALL_SKIN_WITH_SECTION} in all must count as no skin");
+    assert_eq!(notes(&over), 0);
+    // And a spread with no skin of the stock's own is no skin.
+    let bare = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0, spread: 0.141 });
+    assert_eq!(bare.moves, plain.moves);
 }
 
 /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): round a dome the levels 4 mm

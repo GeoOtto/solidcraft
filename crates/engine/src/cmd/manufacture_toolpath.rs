@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, ProcessStock, SetupRun, StockModel};
+use solidcraft_cam_sim::process::{OperationRun, ProcessEnds, ProcessOptions, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
@@ -1174,9 +1174,80 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     Some(chain)
 }
 
+/// One answer of [`stock_before`] kept: everything it was made from, and each setup's stock at
+/// its end.
+struct KeptStock {
+    session: u64,
+    /// The setup the stock is before an operation of.
+    setup: String,
+    /// Each setup of the chain whole, its operations left out, as text.
+    setups: Vec<String>,
+    /// The stock bodies read, with the shapes they had.
+    bodies: Vec<(String, Body)>,
+    /// Per setup of the chain, each operation simulated: its id, its tool as text, its toolpath.
+    runs: Vec<Vec<(String, String, Arc<Toolpath>)>>,
+    skipped: Vec<(String, String)>,
+    options: ProcessOptions,
+    ends: Arc<ProcessEnds>,
+}
+
+impl KeptStock {
+    /// How many operations it simulated.
+    fn ran(&self) -> usize {
+        self.runs.iter().map(Vec::len).sum()
+    }
+
+    /// Whether it is the start of a job of `setups`, `shapes` and `runs`, exactly: its setups
+    /// the first of them, each whole and the same; its stock bodies the first of them, the same
+    /// shapes; every operation it simulated the same (id, tool, toolpath), all of each setup's
+    /// but its last one's, where it may have stopped earlier. Then the stock it ends with is the
+    /// stock a run of the whole job has at that point (`cam_sim::run_from`).
+    fn starts(&self, setups: &[String], shapes: &[(String, Body)], runs: &[Vec<(String, String, Arc<Toolpath>)>]) -> bool {
+        let same = |was: &[(String, String, Arc<Toolpath>)], is: &[(String, String, Arc<Toolpath>)]| {
+            was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+        };
+        !self.runs.is_empty()
+            && self.runs.len() == self.setups.len()
+            && self.setups.len() <= setups.len()
+            && self.runs.len() <= runs.len()
+            && self.setups.iter().zip(setups).all(|(a, b)| a == b)
+            && self.bodies.len() <= shapes.len()
+            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && self.runs.iter().zip(runs).enumerate().all(|(i, (was, is))| {
+                let last = i + 1 == self.runs.len();
+                (if last { was.len() <= is.len() } else { was.len() == is.len() }) && same(was, is)
+            })
+    }
+}
+
+/// How many stocks are kept for each open design (each is one in-process stock for every setup
+/// of its chain).
+const MAX_KEPT_STOCKS: usize = 2;
+
+/// The in-process stocks rest roughing last read, newest last: an operation generated again with
+/// nothing before it changed (every value of its own form that is tried) reads the same stock
+/// without the earlier operations being simulated again. In memory only, never in the design.
+static STOCKS: Mutex<Vec<KeptStock>> = Mutex::new(Vec::new());
+
+fn stocks() -> std::sync::MutexGuard<'static, Vec<KeptStock>> {
+    STOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether two toolpaths are the same: the very same one, or equal move for move.
+fn same_toolpath(a: &Arc<Toolpath>, b: &Arc<Toolpath>) -> bool {
+    Arc::ptr_eq(a, b) || **a == **b
+}
+
 /// The conservative in-process stock after the operations before `oi` of setup `si` (those of
 /// the setups in `chain` before it whole), made from their toolpaths, and the operations left out
 /// because they could not be made (name, why).
+///
+/// The stock is kept ([`STOCKS`]) and handed out again only while everything it was made from is
+/// the same: the chain's setups whole (their operations aside), the stock bodies' shapes, every
+/// operation simulated with its tool and its toolpath move for move, those left out, and the
+/// simulation's options. Failing that, a kept stock that is exactly the start of this job
+/// ([`KeptStock::starts`], same options) is gone on from, so only the operations after it are
+/// simulated. Anything else simulates again from the start.
 fn stock_before(
     s: &Session,
     st: &ModelState,
@@ -1184,10 +1255,11 @@ fn stock_before(
     si: usize,
     oi: usize,
     stop: Stop<'_>,
-) -> std::result::Result<(ProcessStock, Vec<(String, String)>), String> {
+) -> std::result::Result<(Arc<ProcessEnds>, Vec<(String, String)>), String> {
     let mfg = &s.doc.manufacture;
+    let asked = mfg.setups.get(si).ok_or("the setup is not in the program")?.id.clone();
     let mut skipped = Vec::new();
-    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool)>)> = Vec::new();
+    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)> = Vec::new();
     for &k in chain {
         let Some(su) = mfg.setups.get(k) else { continue };
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
@@ -1207,7 +1279,7 @@ fn stock_before(
                     _ => None,
                 }) {
                     Some(why) => skipped.push((o.name.clone(), why)),
-                    None => runs.push((t, tool)),
+                    None => runs.push((t, tool, o.id.as_str())),
                 },
                 Err(_) if stopped(stop) => return Err(STOPPED.into()),
                 Err(e) => skipped.push((o.name.clone(), e)),
@@ -1216,28 +1288,103 @@ fn stock_before(
         made.push((k, runs));
     }
     let mut solids = Vec::new();
+    let mut shapes = Vec::new();
     for &k in chain {
         if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
             let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
             let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
             solids.push((body.clone(), solid));
+            shapes.push((body.clone(), b.body.clone()));
         }
     }
+    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    // What this stock is made from, whole, for keeping it. A part of it that cannot be written
+    // out keeps nothing.
+    let from = (|| {
+        let mut setups = Vec::new();
+        let mut runs = Vec::new();
+        for (k, ops) in &made {
+            let mut bare = mfg.setups.get(*k)?.clone();
+            bare.operations.clear();
+            setups.push(serde_json::to_string(&bare).ok()?);
+            runs.push(
+                ops.iter()
+                    .map(|(t, tool, id)| Some(((*id).to_string(), serde_json::to_string(tool).ok()?, t.clone())))
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+        Some((setups, runs))
+    })();
+    if let Some((setups, runs)) = &from {
+        let mut kept = stocks();
+        let found = kept.iter().position(|e| {
+            e.session == s.uid
+                && e.setup == asked
+                && e.options == options
+                && e.skipped == skipped
+                && &e.setups == setups
+                && e.bodies.len() == shapes.len()
+                && e.bodies.iter().zip(&shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+                && e.runs.len() == runs.len()
+                && e.runs.iter().zip(runs).all(|(was, is)| {
+                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+                })
+        });
+        if let Some(i) = found {
+            // The newest last.
+            let e = kept.remove(i);
+            let ends = e.ends.clone();
+            kept.push(e);
+            return Ok((ends, skipped));
+        }
+    }
+    // The kept stock that is the longest exact start of this job, to go on from.
+    let prior = from.as_ref().and_then(|(setups, runs)| {
+        stocks()
+            .iter()
+            .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, &shapes, runs))
+            .max_by_key(|e| e.ran())
+            .map(|e| e.ends.clone())
+    });
     let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
         solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
     let setups: Vec<SetupRun<'_>> = made
         .iter()
         .filter_map(|(k, runs)| {
             let setup = mfg.setups.get(*k)?;
-            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() })
+            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() })
         })
         .collect();
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = solidcraft_cam_sim::process::run(&setups, &bodies, &options, &|| stopped(stop));
+    let cancel = || stopped(stop);
+    let stock = match prior.map(|p| solidcraft_cam_sim::run_from(&p, &setups, &bodies, &options, &cancel)) {
+        Some(Ok(ends)) => Ok(ends),
+        // Not a start of this job after all (the simulation checks ids and order itself), or it
+        // could not go on: from the start.
+        _ if stopped(stop) => return Err(STOPPED.into()),
+        _ => solidcraft_cam_sim::run_ends(&setups, &bodies, &options, &cancel),
+    };
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    Ok((stock.map_err(|e| e.to_string())?, skipped))
+    let stock = stock.map_err(|e| e.to_string())?;
+    // A run that did not finish, or did not reach the setup, is never kept.
+    if stock.after_setup(&asked).is_none() {
+        return Err("the simulation did not reach this setup".into());
+    }
+    let stock = Arc::new(stock);
+    if stock.complete
+        && let Some((setups, runs)) = from
+    {
+        let mut kept = stocks();
+        let mine = kept.iter().filter(|e| e.session == s.uid).count();
+        if mine >= MAX_KEPT_STOCKS
+            && let Some(oldest) = kept.iter().position(|e| e.session == s.uid)
+        {
+            kept.remove(oldest);
+        }
+        kept.push(KeptStock { session: s.uid, setup: asked, setups, bodies: shapes, runs, skipped: skipped.clone(), options, ends: stock.clone() });
+    }
+    Ok((stock, skipped))
 }
 
 /// Hash of operation `op_id`'s hand edits.

@@ -44,7 +44,15 @@ pub trait Remaining: Sync {
     /// reaching material only where it overlaps a section by more than this, so a wall the
     /// operation before finished is not gone round again in the air; what it may leave on a wall
     /// is a layer no thicker than this. 0, the default: any touch counts.
+    /// The reader's own skin only: what its sections add on top is [`Remaining::section_spread`].
     fn wall_skin(&self) -> f64 {
+        0.0
+    }
+    /// How much farther out than [`Remaining::wall_skin`] a section asked at `tol` may show
+    /// material (mm, not negative): a reader whose section takes each sample square of `tol`
+    /// whole where it touches material says how far that reaches. 0, the default: nothing more.
+    fn section_spread(&self, tol: f64) -> f64 {
+        let _ = tol;
         0.0
     }
 }
