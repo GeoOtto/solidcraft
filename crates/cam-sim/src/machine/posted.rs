@@ -81,6 +81,13 @@ pub fn tool_lengths(tools: &[Tool]) -> (Vec<(u32, f64)>, Vec<String>) {
 
 const INCH: f64 = 25.4;
 
+/// A machine body whose `source` starts with this is a rough stand-in, not measured.
+pub const NOMINAL: &str = "Nominal";
+
+/// The note shown when any machine body checked is a rough stand-in.
+pub const ROUGH_SHAPES: &str =
+    "Checked against rough machine shapes (spindle nose, head, trunnion), not the shop's measured machine: a clear result is not proof.";
+
 /// No machine bodies: travel needs no poses.
 struct JointsOnly;
 
@@ -147,6 +154,9 @@ pub fn check_posted_with(
     let options = ReplayOptions { offsets: given.clone(), tool_lengths: lengths, ..ReplayOptions::default() };
     notes.push("Work offsets are taken as the setup places them, probed with the table at B0 C0.".to_owned());
     let r = replay(program, machine, &options, cancel)?;
+    if machine.models.iter().any(|b| b.source.starts_with(NOMINAL)) {
+        notes.push(ROUGH_SHAPES.to_owned());
+    }
     let chain;
     let placer: Result<&dyn MachineKinematics, String> = match kinematics {
         Some(k) => Ok(k),
@@ -202,6 +212,9 @@ fn each_tool(
     check.not_checked.retain(|s| !s.starts_with("tool:"));
     let mut shapes: HashMap<u32, Option<(Cutter, f64)>> = HashMap::new();
     let mut missing: Vec<u32> = Vec::new();
+    let mut untooled: Vec<String> = Vec::new();
+    // The head's Z joint and its home (the top of its travel), for naming tool-less stretches.
+    let head_z = machine.head_axes.iter().position(|a| a.address == 'Z').map(|z| (z, machine.head_axes[z].limits.max.unwrap_or(0.0)));
     let mut i = 0;
     while i < samples.len() {
         let t = tool_at(&samples[i]);
@@ -226,9 +239,17 @@ fn each_tool(
                 None if !missing.contains(&n) => missing.push(n),
                 None => {}
             }
+        } else if let Some((z, home)) = head_z {
+            // No tool known: name the stretch when the head comes down from Z home in it.
+            if samples[i..=j].iter().any(|s| s.joints.get(z).is_some_and(|v| *v < home - 1e-6)) {
+                let (a, b) = (samples[i].line, samples[j].line);
+                let lines = if a == b { format!("line {a}") } else { format!("lines {a}-{b}") };
+                untooled.push(format!("{lines}: no tool known in the spindle; the tool is not checked there"));
+            }
         }
         i = j + 1;
     }
+    check.not_checked.extend(untooled);
     check
         .not_checked
         .extend(missing.into_iter().map(|n| format!("T{n}: not in the tool list or its shape can't be drawn; not checked against the machine")));
@@ -485,5 +506,47 @@ mod tests {
         let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
         assert!(check.findings.iter().all(|f| !matches!(f, MachineFinding::Collision { .. })), "{:?}", check.findings);
         assert!(check.not_checked.iter().any(|s| s.starts_with("T2: not in the tool list")), "{:?}", check.not_checked);
+    }
+
+    #[test]
+    fn rough_machine_shapes_get_a_note_and_a_stretch_with_no_tool_known_is_named() {
+        let placed = Some(vec![(G54, [-300.0, -200.0, -500.0])]);
+        let bare = |l| {
+            let mut m = mv(l, -50.0, 10.0);
+            m.tool = None;
+            m.h = None;
+            m
+        };
+        let p = NcReadBack { motions: vec![bare(1), bare(2)], findings: Vec::new() };
+        // A body whose source says Nominal: the note. A measured one: none.
+        let mut m = vertical();
+        m.models = vec![body(
+            "head",
+            solidcraft_cam_model::BodyMount::Axis { address: 'Z' },
+            solidcraft_cam_model::BodyRole::Head,
+            [-60.0, -60.0, 50.0],
+            [60.0, 60.0, 400.0],
+        )];
+        m.models[0].source = "Nominal: a guess.".into();
+        let r = check_posted(&p, &m, &[], &placed, None, &|| false).unwrap();
+        assert!(r.notes.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.notes);
+        m.models[0].source = "Measured off the shop's model.".into();
+        let r = check_posted(&p, &m, &[], &placed, None, &|| false).unwrap();
+        assert!(!r.notes.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.notes);
+        // No tool known on lines 1-2, with the head down at Z −490: named.
+        let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
+        assert!(
+            check.not_checked.iter().any(|s| s == "lines 1-2: no tool known in the spindle; the tool is not checked there"),
+            "{:?}",
+            check.not_checked
+        );
+        // At Z home it is not.
+        let mut up = p.clone();
+        for m in &mut up.motions {
+            m.target.z = Some(500.0);
+        }
+        let r = check_posted(&up, &vertical(), &[], &placed, None, &|| false).unwrap();
+        let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
+        assert!(!check.not_checked.iter().any(|s| s.contains("no tool known")), "{:?}", check.not_checked);
     }
 }
