@@ -38,6 +38,7 @@ solidcraft-feature-cell-grid = { workspace = true }
 solidcraft-feature-drawing = { workspace = true }
 # The engraving text box the Engrave form drags in the view
 solidcraft-cam-engrave = { workspace = true }
+solidcraft-cam-library = { workspace = true }
 craft-plugin = { workspace = true }
 solidcraft-viewport-egui = { workspace = true }
 solidcraft-viewport-gpu = { workspace = true }
