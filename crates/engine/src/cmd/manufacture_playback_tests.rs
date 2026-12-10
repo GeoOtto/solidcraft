@@ -98,3 +98,46 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
     }
     assert!(begin_playback(&s, &setup).is_err());
 }
+
+#[test]
+fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offset_was_put() {
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let go = AtomicBool::new(false);
+    // No machine on the setup: nothing to draw, and nothing said about it.
+    let bare = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(bare.machine(0.0, None).is_none());
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.machines.push(solidcraft_cam_kinematics::umc_750());
+        mfg.setup_mut(&setup).unwrap().machine = Some("haas-umc-750".into());
+    }
+    let player = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(player.notes().iter().any(|n| n.contains("made-up place")), "{:?}", player.notes());
+    let t = player.duration() * 0.5;
+    let at = player.machine(t, None).unwrap().unwrap();
+    assert!(!at.bodies.is_empty(), "{at:?}");
+    // An upright tool stands B at 0, and the next moment keeps the C it was handed.
+    assert!(at.joints[3].abs() < 1e-9, "{:?}", at.joints);
+    let mut prev = at.joints.clone();
+    prev[4] = 0.7;
+    let next = player.machine(t, Some(&prev)).unwrap().unwrap();
+    assert!((next.joints[4] - 0.7).abs() < 1e-9, "{:?}", next.joints);
+    // With the offset typed in the setup, the machine is drawn there and the note goes.
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.setup_mut(&setup).unwrap().offset_place = Some(OffsetPlace { at: [-400.0, -200.0, -500.0], from: OffsetFrom::Typed });
+    }
+    let typed = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(!typed.notes().iter().any(|n| n.contains("made-up place")), "{:?}", typed.notes());
+    let pose = typed.pose(t).unwrap().pose;
+    let placed = typed.machine(t, None).unwrap().unwrap();
+    // Upright, the rotaries stay at 0 and X and Y are the offset plus the tip in the setup's WCS.
+    let wcs = solidcraft_cam_sim::process::wcs_frame(&s.doc.manufacture.setup(&setup).unwrap().wcs).unwrap();
+    let tip = wcs.inverse().point(pose.tip);
+    let j = &placed.joints;
+    assert!(j.len() == 5 && j[3].abs() < 1e-9 && j[4].abs() < 1e-9, "{j:?}");
+    assert!((j[2] - (-400.0 + tip.x)).abs() < 1e-6 && (j[1] - (-200.0 + tip.y)).abs() < 1e-6, "{j:?} {tip:?}");
+}
