@@ -244,6 +244,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
     let (_tx, rx) = std::sync::mpsc::channel();
     let mut state = State {
         last: None,
+        check_after: None,
         running: Some(Running {
             setup: "s".into(),
             command: "cam.simulate".into(),
