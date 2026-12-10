@@ -139,6 +139,14 @@ pub struct Feature {
     pub lower: Option<f64>,
     #[serde(default)]
     pub default_applied: bool,
+    /// The title block's default limits that apply, as signed deviations from the nominal in
+    /// the print's units, when `default_applied` (`upper`/`lower` stay null then). Added within
+    /// version 1: a reader uses `upper`/`lower` when set, else these when `default_applied`,
+    /// else writes no tolerance (never zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_upper: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_lower: Option<f64>,
     #[serde(default)]
     pub gdt: Option<Gdt>,
     /// The thread's designation (`1/4-20 UNC-2B`), from the thread service.
@@ -245,10 +253,29 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
         if !seen.insert(f.number) {
             warnings.push(format!("{n}: the balloon number is used more than once"));
         }
-        for (name, v) in [("nominal", &mut f.nominal), ("upper", &mut f.upper), ("lower", &mut f.lower), ("model value", &mut f.model_value)] {
+        for (name, v) in [
+            ("nominal", &mut f.nominal),
+            ("upper", &mut f.upper),
+            ("lower", &mut f.lower),
+            ("default upper", &mut f.default_upper),
+            ("default lower", &mut f.default_lower),
+            ("model value", &mut f.model_value),
+        ] {
             if v.is_some_and(|x| !x.is_finite()) {
                 *v = None;
                 warnings.push(format!("{n}: the {name} is not a number, so it was left out"));
+            }
+        }
+        // The default limits stand only for a row the default applies to, low below high.
+        if f.default_upper.is_some() || f.default_lower.is_some() {
+            if !f.default_applied {
+                warnings.push(format!("{n}: default limits on a row the title block default does not apply to, so they were left out"));
+                (f.default_upper, f.default_lower) = (None, None);
+            } else if let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
+                && l > u
+            {
+                warnings.push(format!("{n}: the default lower limit is above the upper, so both were left out"));
+                (f.default_upper, f.default_lower) = (None, None);
             }
         }
         if let Some(g) = &mut f.gdt
