@@ -194,3 +194,25 @@ fn a_folder_of_models_with_no_library_list_says_so() {
     assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_empty").as_ref()));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Parallels ticked with no height take the shop's height (Preferences > Manufacture); a typed
+/// one stays through off and on, and with no shop height the row is left to type.
+#[test]
+fn ticking_parallels_fills_in_the_shops_height() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    u.parallels = false;
+    u.parallel_height.clear();
+    tick_parallels(&mut u, "1.5");
+    assert!(u.parallels);
+    assert_eq!(u.parallel_height, "1.5");
+    u.parallel_height = "2".into();
+    tick_parallels(&mut u, "1.5");
+    tick_parallels(&mut u, "1.5");
+    assert_eq!(u.parallel_height, "2");
+    let mut none = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    none.parallels = false;
+    none.parallel_height.clear();
+    tick_parallels(&mut none, "");
+    assert!(none.parallels && none.parallel_height.is_empty());
+}
