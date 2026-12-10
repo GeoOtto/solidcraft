@@ -576,8 +576,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 if reach < cutter.radius {
                     skinned = Some((
                         wall,
-                        crate::remaining::grown_quick(&section, cutter.radius)
-                            .and_then(|g| kernel.region_boolean(boundary, &g, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).ok()),
+                        crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| crate::remaining::meet(kernel, boundary, &g).ok()),
                     ));
                 }
                 if rest.is_empty() {
@@ -620,12 +619,12 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
-            let Ok(area) = kernel.region_boolean(&here, bounds, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
+            let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
             // Said once (the levels' notes are joined) where the shortened reach left out a place
             // the whole radius would have had the tool cut: a place of the whole reach's area
             // farther than the skin from what is cleared here.
             if let Some((wall, whole)) = skinned.take() {
-                let left_out = match whole.map(|w| kernel.region_boolean(&here, &w, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE)) {
+                let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
                     Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE)
                         .map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE))
