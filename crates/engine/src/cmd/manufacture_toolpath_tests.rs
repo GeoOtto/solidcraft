@@ -697,6 +697,56 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
     Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
 }
 
+/// Sam (2026-12-10): a thread mill on a picked hole said there was no geometry to cut. The hole
+/// (by its wall or its top edge) reaches the strategy as a thread hole with its diameter, and
+/// Generate threads it.
+#[test]
+fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
+    let (mut s, setup) = plate();
+    let wall = hole_face(&s);
+    let rim = edge_where(&s, |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    for pick in [&wall, &rim] {
+        let st = s.world_state().unwrap();
+        let su = &s.doc.manufacture.setups[0];
+        let frame = Frame::of_wcs(&su.wcs).unwrap();
+        let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
+        let (g, used) = geometry(&st, su, &frame, &strategy).unwrap();
+        assert!(g.holes.is_empty() && used == ["Part"]);
+        let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
+        assert!(
+            t.at.dist(Vec2::new(45.0, 20.0)) < 1e-9
+                && (t.top - 20.0).abs() < 1e-9
+                && (t.depth - 10.0).abs() < 1e-9
+                && (t.diameter - 6.0).abs() < 1e-9,
+            "{t:?}"
+        );
+    }
+    // Through Generate with a 4 mm single-tooth thread mill: helical moves inside the hole.
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("thread_mill");
+    mill["diameter"] = json!(4.0);
+    mill["shaft_diameter"] = json!(4.0);
+    mill["thread_pitch"] = json!(1.0);
+    mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let kind = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [wall], "internal": true, "pitch": 1.0, "major_diameter": 7.0});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 300.0, "plunge_feed": 100.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert!(
+        moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && Vec2::new(m.to[0], m.to[1]).dist(Vec2::new(45.0, 20.0)) < 3.0),
+        "{moves:?}"
+    );
+}
+
 /// George (2026-12-07): a drill that chamfers holes takes a hole's round top edge as well as its
 /// wall, and over a modelled countersink sizes the chamfer at the top face.
 #[test]
