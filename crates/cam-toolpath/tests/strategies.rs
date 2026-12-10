@@ -1469,6 +1469,7 @@ fn op(strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 

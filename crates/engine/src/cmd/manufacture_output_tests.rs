@@ -1121,6 +1121,26 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
         assert!(found.notes.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
     }
     assert!(found.notes.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
+    // With the offset's place on the machine typed (#433) the program is checked there in full:
+    // mid-travel fits with no range left to probe, and a place past X's travel is said in red.
+    let machine = s.doc.manufacture.machines.iter().find(|m| m.id == "vf2ss").unwrap().clone();
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let at = [mid('X'), mid('Y'), mid('Z')];
+    setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace { at, from: solidcraft_doc::manufacture::model::OffsetFrom::Typed });
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    assert!(found.notes.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ") && n.contains(" in, Y ")), "{found:?}");
+    setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace {
+        at: [at[0] + 2000.0, at[1], at[2]],
+        from: solidcraft_doc::manufacture::model::OffsetFrom::Typed,
+    });
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+    setup.offset_place = None;
     // A post that can't be read back is said not checked, never silent.
     let mut mazak = cam_kinematics::mazak_vc_ez_16x();
     mazak.id = "mz".into();
@@ -1128,4 +1148,45 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     setup.machine = Some("mz".into());
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
+}
+
+/// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that
+/// makes or posts a toolpath reads `shop-defaults.json`, so changing every default leaves a saved
+/// job's toolpaths and G-code byte for byte the same.
+#[test]
+fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_same() {
+    let dir = scratch("shop-defaults");
+    let folder = dir.to_string_lossy().into_owned();
+    // A fresh session each time, so the second job is generated again, not taken from a cache.
+    let job = |name: &str| {
+        let (mut s, setup, _) = session_with_setup("OP20");
+        with_machine(&mut s, &setup);
+        let generated = run(&mut s, "cam.operation.generate", json!({"setup": setup}))["generated"].clone();
+        let moves: Vec<_> = generated
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|g| run(&mut s, "cam.toolpath", json!({"operation": g["operation"], "moves": true})))
+            .collect();
+        let path = dir.join(name);
+        run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+        (generated, moves, std::fs::read_to_string(&path).unwrap())
+    };
+    let before = job("before.nc");
+    assert!(!before.1.is_empty(), "the job makes a toolpath");
+    let changed = json!({
+        "clearance_above": 30.0, "retract_above": 20.0, "lead_radius": 3.0, "ramp_angle": 10.0, "finish_stepover": 1.0,
+        "chamfer_tip_offset": 1.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
+        "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
+        "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
+        "tenon_height": 4.0, "parallels_height": 25.0
+    });
+    let (mut s, _, _) = session_with_setup("OP20");
+    run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));
+    assert_eq!(run(&mut s, "cam.shop_defaults", json!({"folder": folder}))["defaults"], changed);
+    let after = job("after.nc");
+    assert_eq!(before.0, after.0, "generated");
+    assert_eq!(before.1, after.1, "toolpath moves");
+    assert_eq!(before.2, after.2, "G-code");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -282,7 +282,22 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.manual_pass_through_moves", lines = &lines.to_string()).to_string()
         }
         FindingKind::ManualPassThrough { lines, moves: false } => tr!("ui.cam.finding.manual_pass_through", lines = &lines.to_string()).to_string(),
-        FindingKind::NotGenerated { why } => tr!("ui.cam.finding.not_generated", why = why).to_string(),
+        FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
+        FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
+        FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
+            tr!("ui.cam.finding.import_cuts_deeper", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least: true } => {
+            tr!("ui.cam.finding.import_cuts_deeper_at_least", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least: false } => {
+            tr!("ui.cam.finding.import_leaves_more", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least: true } => {
+            tr!("ui.cam.finding.import_leaves_more_at_least", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportCompareCoarse { cell } => tr!("ui.cam.finding.import_compare_coarse", cell = &length(*cell)).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }

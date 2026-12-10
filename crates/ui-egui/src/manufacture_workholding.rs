@@ -81,6 +81,9 @@ pub struct WorkholdingFields {
     pub design: Vec<String>,
     /// What they were when the form opened, so an edit sends them only when changed.
     pub design_was: Option<Vec<String>>,
+    /// The shop's parallels height as shown, filled in when parallels are ticked with no height
+    /// yet; empty: left for the person to type.
+    pub parallels_height: String,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -355,6 +358,15 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
     }
 }
 
+/// Parallels ticked on or off; ticked on with no height yet, the shop's height is filled in
+/// (`shop`, as shown; empty: left for the person to type).
+pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
+    u.parallels = !u.parallels;
+    if u.parallels && u.parallel_height.trim().is_empty() {
+        u.parallel_height = shop.to_string();
+    }
+}
+
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     let doc = &app.session.doc;
@@ -404,7 +416,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
         if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-            u.parallels = !u.parallels;
+            tick_parallels(u, &f.parallels_height);
         }
         if u.parallels {
             ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
