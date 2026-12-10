@@ -639,8 +639,18 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
-        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
-        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
+        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces } => check_3d(faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, cusp, .. } => {
+            if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
+                return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
+        }
         Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, cap_openings, .. } => {
             check_cap(*cap_openings)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {

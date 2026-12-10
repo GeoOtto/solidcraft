@@ -222,6 +222,16 @@ fn split(part: &dyn Surface, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &St
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
 /// centre may be in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
 pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
+    plan(part, stack, region, s, true, stop)
+}
+
+/// Contour (waterline) passes only: the steep side of [`steep_shallow`], every wall steeper than
+/// `s.slope` cut at `s.stepdown` a level, the flatter areas left alone (a 3D Contour finish).
+pub fn contours(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
+    plan(part, stack, region, s, false, stop)
+}
+
+fn plan(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, shallow: bool, stop: Stop) -> Result<Planned, SurfaceError> {
     for (name, v) in [
         ("slope", s.slope),
         ("stepdown", s.stepdown),
@@ -268,7 +278,9 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
     let from = out.moves.len();
     steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
     named(&mut out, from, "Steep contours");
-    shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    if shallow {
+        shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    }
     if let Some(end) = at
         && end[2] < link_z
     {
