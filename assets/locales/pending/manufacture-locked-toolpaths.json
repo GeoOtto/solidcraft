@@ -1,8 +1,18 @@
 {
   "en": {
-    "ui.cam.finding.locked_not_checked": "This imported toolpath has not been checked against the part, fixtures and stock. Check it before posting.",
+    "cmd.cam.job.import": "Import CAM Job",
+    "cmd.cam.operation.compare_import": "Compare With Original",
+    "ui.cam.finding.import_compare_coarse": "Matches the original imported toolpath, but only checked on a {cell} grid, coarser than the tolerance.",
+    "ui.cam.finding.import_cuts_deeper": "Cuts up to {by} deeper or wider than the original imported toolpath ({cell} grid).",
+    "ui.cam.finding.import_cuts_deeper_at_least": "Cuts at least {by} deeper or wider than the original imported toolpath ({cell} grid).",
+    "ui.cam.finding.import_gap": "Not carried over from the imported job: {text}",
+    "ui.cam.finding.import_leaves_more": "Leaves up to {by} more than the original imported toolpath ({cell} grid).",
+    "ui.cam.finding.import_leaves_more_at_least": "Leaves at least {by} more than the original imported toolpath ({cell} grid).",
+    "ui.cam.finding.import_not_compared": "Rebuilt from an imported job. Not yet compared with its original toolpath.",
+    "ui.cam.finding.import_original_active": "The original imported toolpath {original} is also on. Both would cut.",
+    "ui.cam.finding.locked_holder_unproved": "The holder can't be proved clear ({reason}).",
     "ui.cam.finding.locked_model_changed": "This imported toolpath was made for an older version of {model}. It has not been checked against this model.",
     "ui.cam.finding.locked_moves_missing": "This imported toolpath's moves are missing or damaged. Import the job again.",
-    "ui.cam.finding.locked_holder_unproved": "The holder can't be proved clear ({reason})."
+    "ui.cam.finding.locked_not_checked": "This imported toolpath has not been checked against the part, fixtures and stock."
   }
 }

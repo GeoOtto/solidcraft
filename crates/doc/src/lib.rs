@@ -77,6 +77,7 @@ pub mod json_budget;
 pub mod json_layout;
 mod lineage;
 pub mod manufacture;
+pub mod manufacture_locked;
 mod mesh_reconstruct;
 pub mod metadata;
 pub mod midsurface;
