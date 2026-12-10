@@ -37,6 +37,8 @@ use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
 
+use solidcraft_cam_library::shop_defaults::ShopDefaults;
+
 use crate::SolveApp;
 use crate::length_input;
 use crate::ui_kit;
@@ -264,8 +266,16 @@ const RETRACT_ABOVE: f64 = 5.0;
 const CLEARANCE_ABOVE_INCH: f64 = 0.4 * 25.4;
 const RETRACT_ABOVE_INCH: f64 = 0.2 * 25.4;
 
-/// How far above the top a new operation's clearance and retract heights start, mm: round
-/// numbers in the design's unit.
+/// How far above the top a new operation's clearance and retract heights start, mm: the shop's
+/// values when it has a file, else round numbers in the design's unit.
+fn above_for(doc: &Document, shop: Option<&ShopDefaults>) -> (f64, f64) {
+    if let Some(d) = shop {
+        return (d.clearance_above, d.retract_above);
+    }
+    above(doc)
+}
+
+/// The built-in heights above the top, mm: round numbers in the design's unit.
 fn above(doc: &Document) -> (f64, f64) {
     if length_input::unit(doc) == "in" { (CLEARANCE_ABOVE_INCH, RETRACT_ABOVE_INCH) } else { (CLEARANCE_ABOVE, RETRACT_ABOVE) }
 }
@@ -306,6 +316,10 @@ pub(crate) fn format_geometry_ref(body: &str, name: &str) -> String {
 /// The form's state: text fields as typed, in the design's unit.
 #[derive(Clone, Debug)]
 pub struct OperationForm {
+    /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture) a new
+    /// operation was seeded from; `None`: the shop has no file, so the built-in values. Only new
+    /// values come from it: what the form sends is always the numbers it shows.
+    pub(crate) shop: Option<ShopDefaults>,
     /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
     /// library name (it reads the shared drive), so the tool list can offer them under the job's.
     pub(crate) library: Option<(String, Vec<Value>)>,
@@ -648,6 +662,7 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         let (bottom, top) = p.setup(setup).and_then(stock_z).unwrap_or((0.0, 0.0));
         let mut form = OperationForm {
+            shop: None,
             library: None,
             setup: setup.to_string(),
             editing: None,
@@ -790,6 +805,48 @@ impl OperationForm {
         // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
         // preset gives none (George, 2026-12-07).
         form
+    }
+
+    /// A new operation's form seeded from the shop's starting values (`None`: the shop has no
+    /// file, and the form keeps its built-in values, which are the same numbers). Every value
+    /// lands in a box the form shows and sends as it stands, so a saved operation never depends
+    /// on the file (Verify Vera, plan "Lean forms and shop defaults").
+    pub(crate) fn seeded(mut self, doc: &Document, program: &Value, shop: Option<ShopDefaults>) -> OperationForm {
+        let Some(d) = shop else { return self };
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let deg = |v: f64| format!("{} deg", trim_number(v));
+        // The same top `new` started the heights from.
+        let (_, top) = program_of(program).setup(&self.setup).and_then(stock_z).unwrap_or((0.0, 0.0));
+        self.clearance = len(top + d.clearance_above);
+        self.retract = len(top + d.retract_above);
+        self.filled.clearance = Some(self.clearance.clone());
+        self.filled.retract = Some(self.retract.clone());
+        // The lead radius follows the tool (a quarter of its diameter, `take_tool`), so the
+        // shop's fixed one is not used here (asked of Verify Vera on #416).
+        self.ramp_angle = deg(d.ramp_angle);
+        self.finish_stepover = len(d.finish_stepover);
+        self.tip_offset = len(d.chamfer_tip_offset);
+        self.dwell = trim_number(d.drill_dwell);
+        self.rigid = d.rigid_tap;
+        self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.bore_finish = d.bore_finish_turns.to_string();
+        self.spring_pass = d.spring_pass;
+        self.slope = deg(d.steep_angle);
+        self.probe_clearance = len(d.probe_clearance);
+        self.letter_height = len(d.engrave_height);
+        self.depth = len(d.engrave_depth);
+        self.engrave_clearance = len(d.engrave_clearance);
+        if self.strategy == StrategyChoice::Engrave {
+            self.cutting_feed = mm_per_min(doc, d.engrave_feed);
+            self.plunge_feed = mm_per_min(doc, d.engrave_plunge);
+        }
+        self.shop = Some(d);
+        self
+    }
+
+    /// An engraving's feed and plunge, mm/min: the shop's, else George's built-in values.
+    fn engrave_feeds(&self) -> (f64, f64) {
+        self.shop.as_ref().map_or((ENGRAVE_FEED, ENGRAVE_PLUNGE), |d| (d.engrave_feed, d.engrave_plunge))
     }
 
     /// The form for the operation `op` of the program, as it is saved.
@@ -1084,8 +1141,9 @@ impl OperationForm {
             return;
         }
         if self.strategy == StrategyChoice::Engrave {
-            self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-            self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+            let (feed, plunge) = self.engrave_feeds();
+            self.cutting_feed = mm_per_min(doc, feed);
+            self.plunge_feed = mm_per_min(doc, plunge);
         }
         let d = tool.diameter;
         if d > 0.0 {
@@ -1166,8 +1224,9 @@ impl OperationForm {
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
             match (choice, tool.and_then(|t| t.presets.first())) {
                 (StrategyChoice::Engrave, _) => {
-                    self.cutting_feed = mm_per_min(doc, ENGRAVE_FEED);
-                    self.plunge_feed = mm_per_min(doc, ENGRAVE_PLUNGE);
+                    let (feed, plunge) = self.engrave_feeds();
+                    self.cutting_feed = mm_per_min(doc, feed);
+                    self.plunge_feed = mm_per_min(doc, plunge);
                 }
                 (_, Some(p)) => {
                     self.cutting_feed = mm_per_min(doc, p.cutting_feed);
@@ -1202,8 +1261,9 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + above(doc).0));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + above(doc).1));
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
@@ -1617,8 +1677,9 @@ impl OperationForm {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);
             self.engrave_top = len(0.0);
-            self.clearance = len(above(doc).0);
-            self.retract = len(above(doc).1);
+            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            self.clearance = len(clearance);
+            self.retract = len(retract);
         }
     }
 
