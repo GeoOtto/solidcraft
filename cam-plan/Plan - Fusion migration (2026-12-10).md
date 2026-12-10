@@ -48,7 +48,7 @@ To confirm on George's Fusion version, read-only, before the exporter is built (
 | NC programs | `cam.ncPrograms`: which ops each holds, name, number, comment, post properties | Program grouping and options (step 3) |
 | Probe ops, Manual NC | Probe type and settings; pass-through text | Millmold probe ops (Paul's types) and Manual NC (#312) |
 
-Toolpaths that are out of date in Fusion can't be posted without regenerating, and regenerating changes the open document (in memory, never saved). The default is no regeneration. Such an op comes over rebuilt from its settings only, with no original moves to compare against, and a red "Fusion's toolpath was out of date: not compared". George decides (question 2) whether the exporter may regenerate in memory.
+Toolpaths that are out of date in Fusion can't be posted without regenerating, and regenerating changes the open document. **George, 2026-12-10 (card): bring it over flagged.** The exporter never regenerates. Such an op comes over rebuilt from its settings only, with no original moves to compare against, and a red "Fusion's toolpath was out of date: not compared".
 
 ## What can't carry over
 
@@ -111,10 +111,12 @@ Each step is its own PR (Millmold) or its own Bugs-reviewed change (proshop-proj
 - Stock from the preceding setup is never trusted as a box. It is the previous setup's conservative stock, as Millmold already does, or a gap.
 - Nothing posts to a machine from a migrated job until a programmer has opened it, regenerated it and posted it under the usual rules.
 
-## Questions for George (plain words, one card)
+## Questions for George
+
+Defaults until he says otherwise (told 2026-12-10): every design with CAM, counts shown first; converted jobs to the staging folder.
 
 1. **Which designs:** every design in Fusion, or only jobs with programs in them? Or only Ongoing Jobs plus the last N years of Done Jobs?
-2. **Toolpaths that are out of date in Fusion:** bring them over from their settings only, flagged? Or let the export recalculate them inside Fusion (never saved) so they can be compared? Recalculating can take hours on big 3D jobs.
+2. ~~Toolpaths that are out of date in Fusion~~: answered 2026-12-10, bring them over flagged, never recalculated.
 3. **Where converted jobs go:** a separate migration folder on K: until a programmer checks each one, or straight into each part's `CAM_Data` folder?
 
 ## Not in this plan
