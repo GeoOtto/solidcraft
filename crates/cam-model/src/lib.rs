@@ -45,9 +45,9 @@ pub use operation::{
     OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand,
     TraceChamfer, UnresolvedHeight,
 };
-pub use post::{ControlSmoothing, PostOptions, Units};
+pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
-pub use probe::{Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
+pub use probe::{AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{

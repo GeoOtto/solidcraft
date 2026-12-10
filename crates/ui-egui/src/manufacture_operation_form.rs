@@ -59,6 +59,7 @@ pub enum StrategyChoice {
     Adaptive3d,
     Parallel,
     SteepShallow,
+    Contour3d,
 }
 
 impl StrategyChoice {
@@ -78,6 +79,7 @@ impl StrategyChoice {
         StrategyChoice::Adaptive3d,
         StrategyChoice::Parallel,
         StrategyChoice::SteepShallow,
+        StrategyChoice::Contour3d,
     ];
 
     fn label(self) -> &'static str {
@@ -97,6 +99,7 @@ impl StrategyChoice {
             StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
             StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
             StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
+            StrategyChoice::Contour3d => tr!("ui.cam_op_strategy_contour3d"),
         }
     }
 
@@ -109,7 +112,11 @@ impl StrategyChoice {
             StrategyChoice::Engrave => Geometry::Surface,
             // A bore's round wall: a hole's or a boss's (George, 2026-12-07).
             StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
-            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
+            StrategyChoice::Adaptive3d
+            | StrategyChoice::Parallel
+            | StrategyChoice::SteepShallow
+            | StrategyChoice::Contour3d
+            | StrategyChoice::Probe => Geometry::Surfaces,
         }
     }
 
@@ -144,14 +151,14 @@ impl StrategyChoice {
             StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
             StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
             StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
-            StrategyChoice::Parallel | StrategyChoice::SteepShallow => &[K::BallEndMill, K::BullNoseEndMill],
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => &[K::BallEndMill, K::BullNoseEndMill],
         };
         kinds.contains(&tool.kind)
     }
 
     /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
     pub(crate) fn is_3d(self) -> bool {
-        matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow)
+        matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d)
     }
 
     /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
@@ -176,6 +183,7 @@ impl StrategyChoice {
             Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
             Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
             Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
+            Strategy::Contour3d { .. } => StrategyChoice::Contour3d,
             _ => return None,
         })
     }
@@ -969,6 +977,11 @@ impl OperationForm {
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
+            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, .. } => {
+                self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.spiral = *spiral;
+                self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
             Strategy::Probe(probe) => {
                 self.geometry = probe.target.clone();
                 self.probe_kind = PROBE_KINDS.iter().position(|k| *k == probe.probe).unwrap_or(0);
@@ -1385,6 +1398,27 @@ impl OperationForm {
                     spiral: self.spiral,
                 }
             }
+            StrategyChoice::Contour3d => {
+                if self.slope.trim().is_empty() {
+                    return Err(tr!("ui.cam_op_need_slope").to_string());
+                }
+                let slope = self
+                    .eval(doc, &self.slope, ValueKind::Angle)
+                    .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
+                let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                Strategy::Contour3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    slope,
+                    cusp: None,
+                    spiral: self.spiral,
+                }
+            }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
                 edges: geometry,
@@ -1447,6 +1481,8 @@ impl OperationForm {
             from_stock: self.from_stock,
             // The form doesn't show what the measurement updates yet: the work offset.
             update: Default::default(),
+            // Nor the angle settings: the default, check only.
+            angle: Default::default(),
         })
     }
 
@@ -1966,6 +2002,7 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
         StrategyChoice::Adaptive3d => tr!("ui.cam_op_name_adaptive3d"),
         StrategyChoice::Parallel => tr!("ui.cam_op_name_parallel"),
         StrategyChoice::SteepShallow => tr!("ui.cam_op_name_steep_shallow"),
+        StrategyChoice::Contour3d => tr!("ui.cam_op_name_contour3d"),
         StrategyChoice::Probe => tr!("ui.cam_op_name_probe"),
     }
 }
@@ -3376,7 +3413,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         StrategyChoice::Parallel => {
             tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
         }
-        StrategyChoice::SteepShallow => {
+        StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
         }
         _ => {}
@@ -3405,7 +3442,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     ui_kit::hint_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown, tr!("ui.cam_op_one_pass"))
                 });
             }
-            StrategyChoice::SteepShallow => {
+            StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
                 if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown)) {
                     form.wall_cusp_typed = false;
                 }
@@ -3417,7 +3454,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
         }
         match form.strategy {
-            StrategyChoice::Slot => {}
+            // Contour levels are spaced by the stepdown alone.
+            StrategyChoice::Slot | StrategyChoice::Contour3d => {}
             StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
                 tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
             }
@@ -3657,11 +3695,14 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
         tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
-        tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
-        if form.cap_holes {
-            tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
+        // Contours never cross an opening's mouth: nothing to ride over.
+        if form.strategy != StrategyChoice::Contour3d {
+            tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
+            if form.cap_holes {
+                tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
+            }
         }
-        if form.strategy == StrategyChoice::SteepShallow {
+        if matches!(form.strategy, StrategyChoice::SteepShallow | StrategyChoice::Contour3d) {
             tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral));
         }
     } else {

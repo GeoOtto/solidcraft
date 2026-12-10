@@ -598,3 +598,30 @@ fn adaptive_with_flats_clears_just_above_the_boss_top() {
     assert!((20.0..=20.0 + 2.0 * 0.1 + 1e-6).contains(&z), "a level just above the boss top: {z}");
     assert!(!t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9), "nothing below the bottom");
 }
+
+/// 3D Contour round the boss: Steep and shallow's contours on the boss's sides, a radius off
+/// them, and nothing on the flat plate or the boss's top (those are left for another finish).
+#[test]
+fn contour3d_cuts_only_the_boss_sides() {
+    let (mut s, setup) = boss();
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let tol = 0.0004 * 25.4;
+    let mut contour = 0;
+    for m in &t.moves {
+        if !matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) {
+            continue;
+        }
+        let d = off_boss(m.to);
+        assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol + 1e-6, "{:?} at {:?} is {d} off the boss: only its sides are contoured", m.kind, m.to);
+        contour += 1;
+    }
+    assert!(contour > 8, "only {contour} contour moves");
+    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    let both = add_op(&mut s, &setup, steep_shallow());
+    let (ss, _) = made(&s, &both).unwrap().expect("a 3D strategy");
+    let cuts = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
+    assert!(cuts(&ss) > cuts(&t), "steep and shallow {} vs contour {}", cuts(&ss), cuts(&t));
+}
