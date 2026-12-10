@@ -459,25 +459,28 @@ fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids
 }
 
 #[test]
-fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
-    // A coarse stock grid would say 1.9 mm; the band is still read from at most 0.25 mm (or a
-    // quarter of the stepdown) above each level.
+fn the_stock_s_own_floor_skin_is_used_whole_up_to_the_most_allowed_and_not_at_all_above_it() {
+    // A stock grid that says 0.4 mm: each band is read from 0.4 above its level (a quarter of
+    // the stepdown is more). A coarse one that says 1.9 mm gets no skin: the bands are read from
+    // the levels themselves, as with no skin named.
     let part = dome_on_plate();
     let tool = flat_tool(10.0);
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
-    let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
-    ring.skin = 1.9;
     let s = settings();
-    if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
-        panic!("{e}");
-    }
-    let cap = MAX_FLOOR_SKIN.min(0.25 * s.stepdown);
-    let asked = ring.asked.lock().unwrap();
-    assert!(!asked.is_empty());
     let zs = levels(s.top, s.bottom, s.stepdown).unwrap();
-    for &(low, high) in asked.iter() {
-        assert!(zs.iter().any(|z| (low - (z + cap).min(high)).abs() < 1e-12), "band {low}..{high} not read from a level plus {cap}");
+    for (skin, used) in [(0.4, 0.4), (MAX_FLOOR_SKIN, MAX_FLOOR_SKIN), (MAX_FLOOR_SKIN + 0.01, 0.0), (1.9, 0.0)] {
+        let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+        ring.skin = skin;
+        if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
+            panic!("{e}");
+        }
+        let used: f64 = f64::min(used, 0.25 * s.stepdown);
+        let asked = ring.asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        for &(low, high) in asked.iter() {
+            assert!(zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12), "skin {skin}: band {low}..{high} not read from a level plus {used}");
+        }
     }
 }
 
@@ -719,28 +722,32 @@ fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Rough
 /// Rest roughing beside a boss an earlier tool finished: a real lump is left on one wall, and the
 /// stock still shows a 0.25 mm skin on the others (George's plate, 2026-12-10: the rest operation
 /// went round every finished wall, and did the same again when run twice). With the reader's wall
-/// skin only the lump is cut, and the toolpath says so once; with no skin named the tool goes
-/// round the boss as before; a real 0.5 mm layer on the walls is still cut, with nothing said.
+/// skin only the lump is cut, and the toolpath says so once; with no skin named, or one above
+/// the most allowed, the tool goes round the boss as before; a real layer on the walls is still
+/// cut, with nothing said.
 #[test]
 fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
     let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count();
     // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
     let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
     let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
-    let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.19 });
-    assert!(near(&skin) > 0, "the lump is cut");
-    assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
-    assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
-    let before = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0 });
-    assert!(far(&before) > 0, "with no skin named, any touch counts");
-    assert_eq!(notes(&before), 0);
-    for layer in [Walled { thick: 0.5, top: 16.0, skin: 0.19 }, Walled { thick: 0.5, top: 16.0, skin: 1.5 }] {
-        // (A skin the reader puts above the cap counts as the cap.)
-        let got = rest_round_the_boss(&layer);
-        assert!(far(&got) > 0, "a real layer on the far wall is left uncut: {:?}", got.findings);
-        assert_eq!(notes(&got), 0, "nothing is left out: {:?}", got.findings);
+    for named in [0.3, MAX_WALL_SKIN] {
+        let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: named });
+        assert!(near(&skin) > 0, "the lump is cut");
+        assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
+        assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
+        // A real layer on the walls, well over the skin, is still cut, and nothing is said.
+        let layer = rest_round_the_boss(&Walled { thick: named + 0.5, top: 16.0, skin: named });
+        assert!(far(&layer) > 0, "a real layer on the far wall is left uncut: {:?}", layer.findings);
+        assert_eq!(notes(&layer), 0, "nothing is left out: {:?}", layer.findings);
     }
-    assert!(MAX_WALL_SKIN <= 0.2);
+    // No skin named, or one above the most allowed (a coarse stock): any touch counts, as before.
+    let plain = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0 });
+    assert!(far(&plain) > 0, "with no skin named, any touch counts");
+    assert_eq!(notes(&plain), 0);
+    let coarse = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: MAX_WALL_SKIN + 0.01 });
+    assert_eq!(coarse.moves, plain.moves, "a skin above the most allowed must count as none");
+    assert_eq!(notes(&coarse), 0);
 }
 
 /// Step up (George, 2026-12-10: "Our 3d adaptive lacks the step up"): round a dome the levels 4 mm

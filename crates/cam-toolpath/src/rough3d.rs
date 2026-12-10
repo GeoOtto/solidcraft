@@ -34,12 +34,22 @@ const STEPS: f64 = 1.5;
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
 
-/// Most material a rest level may leave on a floor an earlier operation cut, mm (Verify Vera,
-/// 2026-12-06: at most this or a quarter of the stepdown, so the finisher's load stays small).
-pub const MAX_FLOOR_SKIN: f64 = 0.25;
-/// The most rest roughing leaves on a wall an earlier tool cut (mm): the stock's wall skin
-/// ([`Remaining::wall_skin`]) is capped at this (Verify Vera, 2026-12-10).
-pub const MAX_WALL_SKIN: f64 = 0.2;
+/// The largest stock skin rest roughing allows for, mm (Verify Vera, 2026-12-10). The stock
+/// reader's own bound ([`Remaining::floor_skin`], [`Remaining::wall_skin`]) is used whole up to
+/// this, so a floor or wall an earlier tool cut is not gone over again; a coarser stock, whose
+/// bound is above it, gets no skin at all and its floors and walls are cut over again in the air
+/// (safe, only slower) rather than more than this being left. It never rises without her OK; a
+/// finer stock model brings the bound, and so what is left, down by itself.
+pub const MAX_SKIN: f64 = 0.5;
+/// Most material a rest level may leave on a floor an earlier operation cut, mm: the skin, and
+/// never more than a quarter of the stepdown (Verify Vera, 2026-12-06).
+pub const MAX_FLOOR_SKIN: f64 = MAX_SKIN;
+/// The most rest roughing leaves on a wall an earlier tool cut (mm).
+pub const MAX_WALL_SKIN: f64 = MAX_SKIN;
+/// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].
+fn skin_allowed(bound: f64) -> f64 {
+    if bound <= MAX_SKIN { bound } else { 0.0 }
+}
 /// A cutter's radius must be more than the wall skin by this (mm) for the skin to be taken off
 /// its reach; a smaller cutter reaches as far as its radius.
 const MIN_OVER_WALL_SKIN: f64 = 0.05;
@@ -48,7 +58,7 @@ const WALL_SKIN_NOTE_AREA: f64 = 0.01;
 /// How far past the skin a place still counts as beside what is cleared, for the same note.
 const WALL_SKIN_NOTE_EDGE: f64 = 0.02;
 /// The note where rest roughing left a wall's skin alone.
-pub const WALL_SKIN_NOTE: &str = "Walls an earlier tool already cut are not gone over again: up to {} may be left on them";
+pub const WALL_SKIN_NOTE: &str = "Walls and floors an earlier tool already cut are not gone over again: up to {} may be left beside them";
 
 /// What a 3D adaptive roughing asks for, in the toolpath frame (mm, radians).
 #[derive(Clone, Debug, PartialEq)]
@@ -650,14 +660,14 @@ impl<K: Regions + Sync> Job<'_, K> {
                 // A floor cut at this height before shows as a skin up to `floor_skin` above it,
                 // so the band is read from there. The skin only decides which band is read: the
                 // area, the engagement, every rapid and every stay-down still come from that
-                // section alone, so it can only make the level cut less. Capped, so it never
-                // leaves more than MAX_FLOOR_SKIN or a quarter of the stepdown as a floor layer
-                // (a coarser stock grid then clears its skin again in the air, which is safe).
+                // section alone, so it can only make the level cut less. It never leaves more
+                // than MAX_SKIN or a quarter of the stepdown as a floor layer (a coarser stock
+                // grid gets no skin and clears its floors again in the air, which is safe).
                 let skin = r.floor_skin();
                 if !(skin.is_finite() && skin >= 0.0) {
                     return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
                 }
-                let skin = skin.min(MAX_FLOOR_SKIN).min(0.25 * s.stepdown);
+                let skin = skin_allowed(skin).min(0.25 * s.stepdown);
                 let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
                 // A wall an earlier tool cut shows a skin beside it too, joined to the part's own
                 // body in the section. So the cutter counts as reaching material only where it
@@ -670,7 +680,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 if !(wall.is_finite() && wall >= 0.0) {
                     return Err(ToolpathError::Parameter { name: "stock wall skin", value: wall }.into());
                 }
-                let wall = wall.min(MAX_WALL_SKIN);
+                let wall = skin_allowed(wall);
                 let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
                 let rest = to_clear(kernel, boundary, &section, reach)?;
                 // What the whole radius would have reached, for the note below.
