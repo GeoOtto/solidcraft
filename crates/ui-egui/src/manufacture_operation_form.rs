@@ -463,6 +463,9 @@ pub struct OperationForm {
     /// flat for a new operation).
     pub tolerance: String,
     pub cut_direction: usize,
+    /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
+    pub cap_holes: bool,
+    pub cap_width: String,
     pub parallel_angle: String,
     pub slope: String,
     /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
@@ -734,6 +737,8 @@ impl OperationForm {
             // 3D finishing cuts both ways on a new operation (George, 2026-12-09: "when we do
             // 3d stuff we use both ways"); one way stays a choice.
             cut_direction: 2,
+            cap_holes: false,
+            cap_width: len(25.4),
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
             boundary: 0,
@@ -936,12 +941,14 @@ impl OperationForm {
                 self.optimal_load = len(*optimal_load);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings } => {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
+                self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
             Strategy::Probe(probe) => {
@@ -1321,7 +1328,8 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction }
+                let cap_openings = self.cap(doc)?;
+                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction, cap_openings }
             }
             StrategyChoice::SteepShallow => {
                 if self.slope.trim().is_empty() {
@@ -1344,6 +1352,7 @@ impl OperationForm {
                     overlap: None,
                     shallow_angle: None,
                     edge_band: 0.15,
+                    cap_openings: self.cap(doc)?,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -1413,6 +1422,28 @@ impl OperationForm {
 
     /// A 3D operation's tolerance, boundary and surface groups as the form describes them. A
     /// boundary of faces with none picked, or a group with no faces, is refused with what to do.
+    /// The ride-over-openings box and width as saved.
+    fn read_cap(&mut self, doc: &Document, cap: Option<f64>) {
+        self.cap_holes = cap.is_some();
+        if let Some(w) = cap {
+            self.cap_width = length_input::shown(doc, w);
+        }
+    }
+
+    /// The widest opening to ride over, when the box is ticked.
+    fn cap(&self, doc: &Document) -> Result<Option<f64>, String> {
+        if !self.cap_holes {
+            return Ok(None);
+        }
+        let w = self
+            .eval(doc, &self.cap_width, ValueKind::Length)
+            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_cap_width"), reason = &e.to_string()))?;
+        if !(w.is_finite() && w > 0.0) {
+            return Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_cap_width"), reason = &trim_number(w)).to_string());
+        }
+        Ok(Some(w))
+    }
+
     fn surfaces(&self, doc: &Document) -> Result<(f64, Boundary3d, Vec<SurfaceGroup>), String> {
         let len = |text: &str, label: &str| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
@@ -3596,6 +3627,10 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
         tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
+        tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
+        if form.cap_holes {
+            tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
+        }
     }
     let mut boundaries =
         vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];

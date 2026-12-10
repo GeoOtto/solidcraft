@@ -500,6 +500,14 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
 }
 
 /// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
+/// A widest opening to ride over, when one is given: a width above 0.
+fn check_cap(cap: Option<f64>) -> Result<(), String> {
+    match cap {
+        Some(w) if !(w.is_finite() && w > 0.0) => Err("`cap_openings` must be a width above 0".into()),
+        _ => Ok(()),
+    }
+}
+
 /// points that are finite and at most `MAX_TABS`.
 fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     use solidcraft_cam_model::{MAX_TABS, TabPlacement};
@@ -622,14 +630,16 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, cap_openings, .. } => {
             finite("angle", *angle)?;
+            check_cap(*cap_openings)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, .. } => {
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, cap_openings, .. } => {
+            check_cap(*cap_openings)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
@@ -1858,6 +1868,7 @@ mod tests {
             overlap: None,
             shallow_angle: None,
             edge_band: 0.0,
+            cap_openings: None,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -1884,6 +1895,7 @@ mod tests {
                 overlap,
                 shallow_angle,
                 edge_band: 0.0,
+                cap_openings: None,
             },
             other => other,
         };
@@ -1905,6 +1917,7 @@ mod tests {
                 overlap: None,
                 shallow_angle: None,
                 edge_band: band,
+                cap_openings: None,
             },
             other => other,
         };

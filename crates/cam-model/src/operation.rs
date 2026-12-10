@@ -280,6 +280,12 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// Ride over every closed opening in the part's top (a hole's or a pocket's mouth,
+        /// whatever faces its rim runs over) no wider than this (mm), on a cap that follows the
+        /// surface round it, instead of dropping in (George, 2026-12-09: "avoid holes if i
+        /// want", "stitch weird holes and go over those"). `None` drops into them.
+        #[serde(default)]
+        cap_openings: Option<f64>,
     },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
@@ -356,6 +362,12 @@ pub enum Strategy {
         /// only. At most [`MAX_EDGE_BAND`].
         #[serde(default)]
         edge_band: f64,
+        /// Ride over every closed opening in the part's top (a hole's or a pocket's mouth,
+        /// whatever faces its rim runs over) no wider than this (mm), on a cap that follows the
+        /// surface round it, instead of dropping in (George, 2026-12-09: "avoid holes if i
+        /// want", "stitch weird holes and go over those"). `None` drops into them.
+        #[serde(default)]
+        cap_openings: Option<f64>,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:

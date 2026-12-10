@@ -532,3 +532,41 @@ fn the_around_boundary_takes_the_tool_round_every_side_of_the_stock() {
         assert!(lo[k] <= -7.0 + 0.2 && hi[k] >= 47.0 - 0.2, "the cuts span {lo:?}..{hi:?}");
     }
 }
+
+/// Riding over openings (George, 2026-12-09: "id like to be able to have the 3d toolpaths avoid
+/// holes if i want"): a 14 mm square hole through a 40 mm plate. Without the option the 10 mm
+/// tool drops into it; with openings up to 20 mm capped no cut goes below the plate's top over
+/// it, and the toolpath says one opening was ridden over.
+#[test]
+fn finishing_rides_over_a_capped_hole_instead_of_dropping_in() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 14, "width": 14, "height": 10, "corner": [13, 13, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = |cap: Value| {
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.1, "surfaces": [],
+               "boundary": {"boundary": "stock"}, "cap_openings": cap,
+               "passes": {"top": 11.0, "bottom": 0.0, "stepdown": 2.0, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                          "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let in_hole = |t: &Toolpath| {
+        t.moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Linear && (16.0..24.0).contains(&m.to[0]) && (16.0..24.0).contains(&m.to[1]))
+            .map(|m| m.to[2])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let open = add_op(&mut s, &setup, op(Value::Null));
+    let (t, _) = made(&s, &open).unwrap().expect("a 3D strategy");
+    assert!(in_hole(&t) < 9.0, "without caps the tool goes into the hole: lowest {}", in_hole(&t));
+    let capped = add_op(&mut s, &setup, op(json!(20.0)));
+    let (t, _) = made(&s, &capped).unwrap().expect("a 3D strategy");
+    assert!(in_hole(&t) >= 10.0 - 1e-6, "capped, nothing goes below the top over the hole: lowest {}", in_hole(&t));
+    let said = t.findings.iter().any(|f| format!("{:?}", f.kind).contains("Rode over 1 opening"));
+    assert!(said, "{:?}", t.findings);
+}

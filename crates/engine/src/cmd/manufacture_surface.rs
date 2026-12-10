@@ -149,11 +149,28 @@ fn make_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    // Openings to ride over (George, 2026-12-09: "avoid holes if i want"): capped among the
+    // facets, in a group of their own that is ridden on.
+    let cap = match strategy {
+        Strategy::Parallel3d { cap_openings, .. } | Strategy::SteepShallow3d { cap_openings, .. } => *cap_openings,
+        _ => None,
+    };
+    let mut with_caps = surfaces.clone();
+    if cap.is_some() {
+        with_caps.push(SurfaceGroup { faces: Vec::new(), role: SurfaceRole::Ride { offset: 0.0 } });
+    }
+    let surfaces = &with_caps;
+    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance, cap.map(|w| (w, surfaces.len())))?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named)) => {
+        Ok((mixed, bare, named, capped)) => {
+            if let Some(w) = cap {
+                asked.push(match capped {
+                    0 => format!("No closed openings up to {w:.3} mm wide were found to ride over"),
+                    n => format!("Rode over {n} opening(s) up to {w:.3} mm wide instead of dropping in"),
+                });
+            }
             if *bare > 0 {
                 asked.push(format!(
                     "{bare} face(s) of the part got no facets and were read the slower exact way ({named}); the rest ({} facets) ran fast",
@@ -164,6 +181,9 @@ fn make_3d(
         }
         Err(why) => {
             asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            if cap.is_some() {
+                asked.push("Openings could not be capped without facets: the tool drops into them".to_string());
+            }
             &exact
         }
     };
@@ -372,7 +392,8 @@ fn read_part(
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
-) -> Result<(Part3d, Result<(Mixed, usize, String), String>, Vec<String>), String> {
+    cap: Option<(f64, usize)>,
+) -> Result<(Part3d, Result<(Mixed, usize, String, usize), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -425,7 +446,7 @@ fn read_part(
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
     // The faces with no facets stay exact beside the facets: only they cost the slow search.
-    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare)| {
+    let fast = facets_of(&records, &surface_frame, bound, cap).map(|(facets, bare, capped)| {
         let mut rest = part.clone();
         rest.patches.retain(|p| bare.contains(&p.face));
         rest.unread.retain(|u| bare.contains(&u.face));
@@ -447,7 +468,7 @@ fn read_part(
                 format!("face {f} ({kind}{size})")
             })
             .collect();
-        (Mixed { facets, rest }, bare.len(), named.join("; "))
+        (Mixed { facets, rest }, bare.len(), named.join("; "), capped)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
@@ -459,7 +480,14 @@ const FACET_SHARE: f64 = 0.125;
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
 /// when a body could not be meshed at all.
-fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>), String> {
+/// With `cap` (the widest opening, its group), caps over the part's openings join the facets in
+/// that group (see [`solidcraft_cam_surface::caps`]), and how many openings were capped.
+fn facets_of(
+    bodies: &[(&solidcraft_kernel::Body, Vec<usize>)],
+    frame: &SurfaceFrame,
+    bound: f64,
+    cap: Option<(f64, usize)>,
+) -> Result<(Facets, Vec<usize>, usize), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -489,7 +517,14 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare))
+    let mut capped = 0;
+    if let Some((width, group)) = cap {
+        let part: Vec<[[f64; 3]; 3]> = triangles.iter().map(|(t, _)| *t).collect();
+        let (caps, n) = solidcraft_cam_surface::caps::openings_counted(&part, width, 0.05 * bound);
+        capped = n;
+        triangles.extend(caps.into_iter().map(|t| (t, group)));
+    }
+    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare, capped))
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.
