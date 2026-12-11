@@ -246,7 +246,11 @@ pub fn rings_rounded<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter
     let mut round = ROUND_SHARE * 2.0 * cutter.radius;
     for _ in 0..ROUND_TRIES {
         let rounded = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, sharp.stepover_used, round, stop)?;
-        if leftover(kernel, &rounded, cutter.radius, stop)? <= LEFTOVER_AREA {
+        let left = match leftover(kernel, &rounded, cutter.radius, stop) {
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            other => other.unwrap_or(f64::INFINITY),
+        };
+        if left <= LEFTOVER_AREA {
             return Ok(Rings { rings: rounded, stepover_used: sharp.stepover_used });
         }
         round *= 0.5;
@@ -281,8 +285,16 @@ fn rings_at<K: Regions>(
         // Opened: inside the plain ring, and inside the ring before it (opening keeps nesting).
         // A ring too thin to open stays as it is.
         let ring = if k > 0 && round > 0.0 {
-            let core = offset_regions_until(kernel, regions, -(d + round), stop)?;
-            if core.is_empty() { shrunk } else { offset_regions_until(kernel, &core, round, stop)? }
+            // The kernel may refuse a grown loop's edges: then this ring stays sharp.
+            match offset_regions_until(kernel, regions, -(d + round), stop) {
+                Ok(core) if !core.is_empty() => match crate::remaining::grown(kernel, &core, round) {
+                    Ok(open) if !open.is_empty() => open,
+                    Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                    _ => shrunk,
+                },
+                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                _ => shrunk,
+            }
         } else {
             shrunk
         };
