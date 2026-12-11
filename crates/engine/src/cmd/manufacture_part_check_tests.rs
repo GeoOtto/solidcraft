@@ -8,7 +8,7 @@ use solidcraft_doc::manufacture::model::{
 
 use solidcraft_cam_sim::PartCheckOptions;
 
-use super::{PartCheck, check_with, part_gouges};
+use super::{PartCheck, check_tolerance_for, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
 use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, mv, passes, plate, run};
 
@@ -248,4 +248,23 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(!super::made_against_the_part(&edited));
     edited.edits[0].on = false;
     assert!(super::made_against_the_part(&edited));
+}
+
+/// A part looser than the check (a STEP body good to 0.01 mm against a 0.01 mm check, George's
+/// 102936) is checked to 3.2 × its own tolerance, where facets can clear a tool beside a wall;
+/// never wider, and a part as tight as the check keeps the check's (Vera's stopgap, 2026-12-10).
+#[test]
+fn a_part_looser_than_the_check_is_checked_to_three_point_two_times_its_own_tolerance() {
+    assert!((check_tolerance_for(0.01, 0.01) - 0.032).abs() < 1e-12);
+    assert!((check_tolerance_for(0.05, 0.01) - 0.05).abs() < 1e-12, "a check already wide enough stays");
+    assert!((check_tolerance_for(0.01, 1e-6) - 0.01).abs() < 1e-12, "a tight body keeps the check's");
+    for odd in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!((check_tolerance_for(0.01, odd) - 0.01).abs() < 1e-12, "{odd}");
+    }
+    // A modelled box is tight: nothing widened, nothing said.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    assert_eq!(coarse(&s, &setup, &toolpaths, &never).loose_part, None);
 }

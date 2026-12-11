@@ -161,6 +161,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+    let loose_part = check.loose_part;
+    let not_checked: std::collections::BTreeSet<String> = check.unchecked.iter().map(|(op, _)| op.clone()).collect();
     let mut hits = check.hits;
     hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     let total = hits.len();
@@ -207,6 +209,19 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             "{} was made against the part, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
             name_of(op)
         ));
+    }
+    // A plain note on each operation checked: the part's own tolerance sets how closely it can
+    // be checked (Vera's stopgap, 2026-12-10).
+    if let Some((body, checked)) = loose_part {
+        let units = display_units(s);
+        for (op, _) in toolpaths.iter().filter(|(op, _)| !not_checked.contains(op)) {
+            warnings.push(format!(
+                "{} was checked to {}: the part is a body good only to {}",
+                name_of(op),
+                length_words(checked, units),
+                length_words(body, units)
+            ));
+        }
     }
     PartIssues { hits: issues, notes: warnings, unchecked }
 }

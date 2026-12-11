@@ -51,6 +51,22 @@ pub struct PartCheck {
     /// their holder, shank, rapids and fixtures were. Said as a plain note, not in red: George
     /// (2026-12-10) "We don't have to gouge check if we never gouge".
     pub made_against_part: Vec<String>,
+    /// The part's bodies are looser than the check (a STEP body good only to a coarser
+    /// tolerance), so every operation was checked to a wider one: (the bodies' own tolerance,
+    /// the tolerance checked to), in mm. Said on each operation as a plain note (Vera's stopgap
+    /// for 102936, 2026-12-10, until the per-face cylinder test lands).
+    pub loose_part: Option<(f64, f64)>,
+}
+
+/// How many times the part's own tolerance the check must allow for facets to clear a tool
+/// running beside a wall: the facets stand up to 2 × ([`FACET_SHARE`] × check + body) below the
+/// true part, and a pose clears only while that is under 0.9 × check, so check ≥ 3.08 × body.
+const LOOSE_PART_FACTOR: f64 = 3.2;
+
+/// The tolerance a part whose bodies are good to `body` mm is checked to, when the check asks
+/// `check` mm: never tighter than the check, never wider than [`LOOSE_PART_FACTOR`] × `body`.
+fn check_tolerance_for(check: f64, body: f64) -> f64 {
+    if body.is_finite() && body > 0.0 { check.max(LOOSE_PART_FACTOR * body) } else { check }
 }
 
 /// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
@@ -247,6 +263,19 @@ fn check_inner(
     let mut out = PartCheck::default();
     // Every named body that is not in the design is said, never skipped quietly: an operation
     // checked against fewer bodies than the setup names must not read as clear.
+    // A part looser than the check is checked to a wider tolerance it can be measured to, and
+    // says so (Vera, 2026-12-10: max(check, 3.2 × body), never wider; dropped once the per-face
+    // cylinder test lands).
+    let body_tolerance = su.part_bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.tolerance()).fold(0.0, f64::max);
+    let widened = check_tolerance_for(base.tolerance, body_tolerance);
+    let wide;
+    let base = if widened > base.tolerance {
+        out.loose_part = Some((body_tolerance, widened));
+        wide = PartCheckOptions { tolerance: widened, clearance_limit: base.clearance_limit.max(widened), ..base.clone() };
+        &wide
+    } else {
+        base
+    };
     let missing: Vec<String> = su.part_bodies.iter().chain(&su.fixture_bodies).filter(|n| st.body(n).is_none()).cloned().collect();
     // Measured on facets within a small share of the check's tolerance (George, 2026-12-08:
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
