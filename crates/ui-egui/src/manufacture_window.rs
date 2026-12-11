@@ -1238,22 +1238,24 @@ fn program_view(
     if let Some(a) = asked {
         row_action(app, program, w, a, run);
     }
-    // The Generate being made: which operation, how far, and Stop.
+    // The Generate being made: which operation, how far, and Stop beside it.
     if let Some(job) = &w.generating {
         let now = job.now();
-        if job.stopping() {
-            // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
-            ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
-        } else if !now.working.is_empty() {
-            let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
-            let line = crate::manufacture_generate::progress_text(&now, name);
-            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
-        }
-        let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
-        crate::scenario::publish_target("cam:generate-stop", stop.rect);
-        if stop.clicked() {
-            job.stop();
-        }
+        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        ui.horizontal_wrapped(|ui| {
+            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+            crate::scenario::publish_target("cam:generate-stop", stop.rect);
+            if stop.clicked() {
+                job.stop();
+            }
+            if job.stopping() {
+                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if !now.working.is_empty() {
+                let line = crate::manufacture_generate::progress_text(&now, name);
+                ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+            }
+        });
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
