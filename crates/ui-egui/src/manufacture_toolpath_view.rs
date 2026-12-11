@@ -25,8 +25,8 @@ fn picked_id() -> egui::Id {
     egui::Id::unique("manufacture_toolpath_view.picked")
 }
 
-fn kept_id() -> egui::Id {
-    egui::Id::unique("manufacture_toolpath_view.kept")
+fn hidden_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.hidden")
 }
 
 fn selected_id() -> egui::Id {
@@ -51,7 +51,7 @@ type Ops = std::collections::BTreeSet<String>;
 
 /// The operations whose toolpaths show because they are selected in the Manufacture tree: the
 /// picked operations, or every operation of the picked setup. A toolpath is hidden until its
-/// operation is selected (or its eye is opened).
+/// operation is selected, and stays hidden while its eye is off.
 pub(crate) fn set_selected(ctx: &egui::Context, operations: &[String]) {
     ctx.data_mut(|d| d.insert_temp(selected_id(), operations.iter().cloned().collect::<Ops>()));
 }
@@ -60,53 +60,53 @@ fn selected(ctx: &egui::Context) -> Ops {
     ctx.data(|d| d.get_temp::<Ops>(selected_id()).unwrap_or_default())
 }
 
-fn kept(ctx: &egui::Context) -> Ops {
-    ctx.data(|d| d.get_temp::<Ops>(kept_id()).unwrap_or_default())
+fn hidden(ctx: &egui::Context) -> Ops {
+    ctx.data(|d| d.get_temp::<Ops>(hidden_id()).unwrap_or_default())
 }
 
-/// Operation `op`'s eye in the Manufacture tree: open keeps its toolpath showing whatever is
-/// selected; closed (as every eye starts) shows it only while the operation is selected. Kept
-/// for the session, not saved in the design.
+/// Operation `op`'s eye in the Manufacture tree. On (as every eye starts): its toolpath shows
+/// while the operation (or its setup) is selected. Off: hidden, selected or not (George,
+/// 2026-12-10: "when i have the eyeball off it should hide everything"). Kept for the session,
+/// not saved in the design.
 pub(crate) fn op_shown(ctx: &egui::Context, op: &str) -> bool {
-    kept(ctx).contains(op)
+    !hidden(ctx).contains(op)
 }
 
-/// Opens or closes the eyes of `ops` (one operation's eye, or every operation of a setup).
+/// Turns the eyes of `ops` on or off (one operation's eye, or every operation of a setup).
 pub(crate) fn set_ops_shown(ctx: &egui::Context, ops: &[&str], shown: bool) {
-    let mut k = kept(ctx);
+    let mut h = hidden(ctx);
     for op in ops {
         if shown {
-            k.insert((*op).to_string());
+            h.remove(*op);
         } else {
-            k.remove(*op);
+            h.insert((*op).to_string());
         }
     }
-    ctx.data_mut(|d| d.insert_temp(kept_id(), k));
+    ctx.data_mut(|d| d.insert_temp(hidden_id(), h));
 }
 
-/// A setup's eye: open while any of its operations' eyes is open, so a click on it closes them
-/// all; closed once all are closed, and a click opens them all.
+/// A setup's eye: on while any of its operations' eyes is on, so a click on it turns them all
+/// off and hides everything under it; off once all are off, and a click turns them all on.
 pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
-    let k = kept(ctx);
-    ops.iter().any(|op| k.contains(*op))
+    let h = hidden(ctx);
+    ops.is_empty() || ops.iter().any(|op| !h.contains(*op))
 }
 
-/// The toolpaths drawn now: the current ones whose operations are selected or have their eyes
-/// open. Anything that picks or measures toolpaths in the view uses this set, so a hidden one
+/// The toolpaths drawn now: the current ones whose operations are selected, eyes off left out. Anything that picks or measures toolpaths in the view uses this set, so a hidden one
 /// can't be clicked.
 pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
     if picking_on_model(ctx) {
         return Vec::new();
     }
-    let (k, s) = (kept(ctx), selected(ctx));
+    let (h, s) = (hidden(ctx), selected(ctx));
     // An open operation form's toolpath is drawn in place of the saved one.
     let draft = draft_shown(app);
     let mut drawn: Vec<ShownToolpath> = shown_toolpaths(&app.session)
         .into_iter()
         .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation))
-        .filter(|tp| k.contains(&tp.operation) || s.contains(&tp.operation))
+        .filter(|tp| s.contains(&tp.operation) && !h.contains(&tp.operation))
         .collect();
-    drawn.extend(draft.map(|(d, _)| d));
+    drawn.extend(draft.filter(|(d, _)| !h.contains(&d.operation)).map(|(d, _)| d));
     drawn
 }
 

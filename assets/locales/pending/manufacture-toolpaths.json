@@ -31,9 +31,9 @@
     "ui.cam.generating_draft": "Generating this operation's toolpath: {percent}%",
     "ui.cam.generating_many": "Generating {working} operations at once ({done} of {count} done): {percent}%",
     "ui.cam.generating_row": "Generating: {percent}%",
-    "ui.cam.hide_toolpaths": "Shown always: click to show only while selected",
+    "ui.cam.hide_toolpaths": "Shown while selected: click to hide",
     "ui.cam.live_toolpaths": "Live toolpath updates",
-    "ui.cam.show_toolpaths": "Shown only while selected: click to keep showing",
+    "ui.cam.show_toolpaths": "Hidden: click to show while selected",
     "ui.cam.stop_generate": "Stop",
     "ui.cam.toolpath_failed": "Toolpath not made: {error}"
   },
