@@ -33,6 +33,8 @@ const THIN_TOL: f64 = 0.002;
 const LEFTOVER_AREA: f64 = 1e-4;
 /// The shortest side a level loop keeps (mm).
 const MIN_SIDE: f64 = 1e-3;
+/// How close (mm) a level crossing is put to the exact level set: far inside [`THIN_TOL`].
+const REFINE_TOL: f64 = 1e-5;
 /// The most passes made in one piece.
 const MAX_PASSES: usize = 2_000;
 /// The closest two levels may be (in `f`) when one is added between them.
@@ -454,21 +456,33 @@ fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathEr
     Ok(loops)
 }
 
-/// The point on `a`-`b` where `f = t`, by bisection on the exact `f` (`fa` and `fb` either side).
+/// The point on `a`-`b` where `f = t`, by regula falsi on the exact `f` (`fa` and `fb` either side).
 fn refine(field: &Field, a: Vec2, b: Vec2, fa: f64, fb: f64, t: f64) -> Vec2 {
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    let a_above = fa > t;
-    let _ = fb;
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        let p = a + (b - a) * mid;
-        if (value(field.piece, p).0 > t) == a_above {
-            lo = mid
-        } else {
-            hi = mid
+    // Regula falsi, Illinois style: `f` is smooth along a cell edge, so a few steps put the
+    // crossing within REFINE_TOL of the exact level; the bracket keeps it on the edge.
+    let (mut lo, mut hi, mut glo, mut ghi) = (0.0_f64, 1.0_f64, fa - t, fb - t);
+    let mut side = 0;
+    let len = a.dist(b).max(1e-12);
+    for _ in 0..60 {
+        let mid = if (ghi - glo).abs() > 0.0 { (lo - glo * (hi - lo) / (ghi - glo)).clamp(lo, hi) } else { 0.5 * (lo + hi) };
+        let g = value(field.piece, a + (b - a) * mid).0 - t;
+        if g == 0.0 || (hi - lo) * len < REFINE_TOL {
+            return a + (b - a) * mid;
         }
-        if (hi - lo) * field.cell < 1e-8 {
-            break;
+        if (g > 0.0) == (glo > 0.0) {
+            lo = mid;
+            glo = g;
+            if side == -1 {
+                ghi *= 0.5;
+            }
+            side = -1;
+        } else {
+            hi = mid;
+            ghi = g;
+            if side == 1 {
+                glo *= 0.5;
+            }
+            side = 1;
         }
     }
     a + (b - a) * (0.5 * (lo + hi))
