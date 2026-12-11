@@ -100,16 +100,19 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) ->
             _ => {
                 step *= 0.5;
                 if step < MIN_LEVEL_STEP || levels.len() >= MAX_PASSES {
+                    eprintln!("DBG step fail at t={ta} levels={}", levels.len());
                     return Ok(None);
                 }
             }
         }
     }
     if passes_cross(&field, &levels, s, stop)? {
+        eprintln!("DBG cross");
         return Ok(None);
     }
     let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect();
     if cover_left(&field, &made, r, stop)? > LEFTOVER_AREA {
+        eprintln!("DBG cover");
         return Ok(None);
     }
     Ok(Some(made))
@@ -152,9 +155,12 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
         rings.push(lb);
     }
     let last = rings.pop().and_then(|mut l| l.pop());
+    eprintln!("DBG rings {}", rings.len());
     let Some(inner_outer) = last.filter(|_| !rings.is_empty()) else { return passes(piece, r, s, round, stop) };
     let inner = Region2 { outer: inner_outer.clone(), holes: piece.holes.clone() };
-    let Some(blend) = passes(&inner, r, s, round, stop)? else { return passes(piece, r, s, round, stop) };
+    // The blend from a rounded ring is smooth where the ring is; rounding its close levels again
+    // can make them cross where they crowd.
+    let Some(blend) = passes(&inner, r, s, 0.0, stop)? else { return passes(piece, r, s, round, stop) };
     let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
     let first_blend = out.len();
     out.extend(blend);
