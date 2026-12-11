@@ -433,7 +433,13 @@ fn piece_plan<K: Regions>(
         if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
             for p in inner {
                 let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
-                let chains = p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect();
+                let chains: Vec<Chain> = match &p.runs {
+                    None => p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect(),
+                    Some(runs) => runs.iter().map(|r| Chain { segs: merge_runs(r, false), closed: false }).collect(),
+                };
+                if chains.is_empty() {
+                    continue;
+                }
                 push(&mut fronts, &mut pos, region, chains, ae, 0.0);
             }
             let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();

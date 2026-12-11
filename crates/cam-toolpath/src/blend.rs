@@ -50,6 +50,9 @@ const STEP_GROWTH: f64 = 1.25;
 pub(crate) struct Pass {
     pub bounded: Vec<Region2>,
     pub loops: Vec<Loop2>,
+    /// The stretches of `loops` cut, when not all of them ([`rings_then_blend`]): open runs in
+    /// cutting order. `None`: every loop is cut whole.
+    pub runs: Option<Vec<Vec<Seg2>>>,
 }
 
 impl Pass {
@@ -153,8 +156,112 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
     let inner = Region2 { outer: inner_outer.clone(), holes: piece.holes.clone() };
     let Some(blend) = passes(&inner, r, s, round, stop)? else { return passes(piece, r, s, round, stop) };
     let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
+    let first_blend = out.len();
     out.extend(blend);
+    trim_blend(&field, &mut out, first_blend, s, stop)?;
     Ok(Some(out))
+}
+
+/// A blended pass's stretch nearer what is already cut than this share of the stepover cuts
+/// little; it is left out unless the pass after it needs it ([`trim_blend`]).
+const LIGHT_SHARE: f64 = 0.5;
+
+/// A left-out stretch shorter than this many stepovers is cut anyway (fewer, longer runs).
+const FILL_STEPOVERS: f64 = 8.0;
+
+/// The blended passes after `first` (the last offset ring) cut only where they take a real cut:
+/// where the blend from a ring to the islands runs through a narrow gap every pass crowds into
+/// it a sliver apart. A stretch of a pass is left out where it lies within [`LIGHT_SHARE`] of the
+/// stepover of what is cut already, unless the next pass (the islands' loops for the last) lies
+/// further than the stepover from what is cut within a stepover of it: so every point of every
+/// pass stays within the stepover of what was cut before it, as without the trim. Short gaps
+/// are cut anyway. A pass left whole keeps `runs` `None`.
+fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, stop: Stop) -> Result<(), ToolpathError> {
+    if passes.len() < first + 3 {
+        return Ok(());
+    }
+    let h = 0.25 * s;
+    let mut cut = Sides::new(field, 1.5 * s, passes[..=first].iter().flat_map(|p| p.loops.iter()).map(|lp| (0, lp)));
+    let pieces = |lp: &Loop2| -> Vec<Seg2> {
+        lp.segs
+            .iter()
+            .flat_map(|seg| {
+                let n = (seg.length() / h).ceil().max(1.0) as usize;
+                (0..n).map(move |i| Seg2::Line { a: seg.point_at(i as f64 / n as f64), b: seg.point_at((i + 1) as f64 / n as f64) })
+            })
+            .collect()
+    };
+    for k in first + 1..passes.len() - 1 {
+        stop.check()?;
+        // The next pass's points further than the stepover from what is cut: the frontier near
+        // them must move on now.
+        let mut far = Sides::new(field, 1.5 * s, std::iter::empty());
+        for lp in &passes[k + 1].loops {
+            for seg in pieces(lp) {
+                let q = seg.start();
+                if !cut.near(q, s - 0.5 * h) {
+                    far.push(0, Seg2::Line { a: q, b: q });
+                }
+            }
+        }
+        let mut runs: Vec<Vec<Seg2>> = Vec::new();
+        let mut whole = true;
+        for lp in &passes[k].loops {
+            let bits = pieces(lp);
+            let mut need: Vec<bool> =
+                bits.iter().map(|b| { let m = b.point_at(0.5); !cut.near(m, LIGHT_SHARE * s) || far.near(m, s) }).collect();
+            fill_gaps(&mut need, FILL_STEPOVERS * s / h);
+            if need.iter().all(|&n| n) {
+                runs.push(lp.segs.clone());
+                continue;
+            }
+            whole = false;
+            // Runs of needed bits, the loop's wrap joined.
+            let n = need.len();
+            let Some(start) = (0..n).find(|&i| !need[i]) else { continue };
+            let mut run: Vec<Seg2> = Vec::new();
+            for j in 1..=n {
+                let i = (start + j) % n;
+                if need[i] {
+                    run.push(bits[i]);
+                } else if !run.is_empty() {
+                    runs.push(std::mem::take(&mut run));
+                }
+            }
+            if !run.is_empty() {
+                runs.push(run);
+            }
+        }
+        for run in &runs {
+            for seg in run {
+                cut.push(0, *seg);
+            }
+        }
+        if !whole {
+            passes[k].runs = Some(runs);
+        }
+    }
+    Ok(())
+}
+
+/// Left-out stretches of the closed loop `need` shorter than `most` bits made needed.
+fn fill_gaps(need: &mut [bool], most: f64) {
+    let n = need.len();
+    let Some(start) = (0..n).find(|&i| need[i]) else { return };
+    let mut gap: Vec<usize> = Vec::new();
+    for j in 1..=n {
+        let i = (start + j) % n;
+        if need[i] {
+            if !gap.is_empty() && (gap.len() as f64) < most {
+                for &g in &gap {
+                    need[g] = true;
+                }
+            }
+            gap.clear();
+        } else {
+            gap.push(i);
+        }
+    }
 }
 
 /// `f` on a grid over the piece, and the widest wall-to-island gap seen.
