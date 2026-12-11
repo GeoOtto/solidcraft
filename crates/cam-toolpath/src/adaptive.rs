@@ -1389,9 +1389,7 @@ fn cut_plan_spread<K: Regions>(
                     {
                         path.line(v3(q, z), feeds.cutting);
                         path.segs_at_slowed(&chain.segs, z, slowed);
-                    } else if down
-                        && stay_down_reach(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds, reach)?
-                    {
+                    } else if down && stay_down_reach(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds, reach)? {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.

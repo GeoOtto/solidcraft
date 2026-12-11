@@ -71,7 +71,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, s
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let Some(field) = Field::new(piece, s, false, smooth, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, smooth, stop)? else { return Ok(None) };
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -115,55 +115,6 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, s
     Ok(Some(made))
 }
 
-/// The passes of `piece` (with islands) from its outer loop in: rings, each the outer loop moved
-/// in by one more stepover `s` (its corners rounded to `round`), for as long as a ring still runs
-/// whole round every island without touching one; then [`passes`] from the last ring to the
-/// islands. Rings cost less path than levels of the blend, which keep every pass going round the
-/// islands from the start; the blend only where the rings would split round an island. As
-/// [`passes`]: the outer loop first, the islands' last, `None` when it can't be had.
-pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
-    if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
-        return Ok(None);
-    }
-    let Some(field) = Field::new(piece, s, true, 0.0, stop)? else { return Ok(None) };
-    let h = (s / 16.0).min(field.cell);
-    let mut rings: Vec<Vec<Loop2>> = vec![vec![piece.outer.clone()]];
-    let mut d = 0.0;
-    while rings.len() < MAX_PASSES {
-        stop.check()?;
-        // The next ring a stepover in, a little less if its rounding pulls it further.
-        let mut step = s;
-        let mut next = None;
-        while step >= 0.25 * s {
-            let Some(lb) = level(piece, &field, d + step, round, stop)? else { break };
-            let one = lb.len() == 1;
-            let la = rings.last().map(|l| l.as_slice()).unwrap_or(&[]);
-            if one && within(&field, la, &lb, s, h) && within(&field, &lb, la, s, h) {
-                next = Some(lb);
-                break;
-            }
-            if !one {
-                break;
-            }
-            step *= 0.8;
-        }
-        let Some(lb) = next else { break };
-        d += step;
-        rings.push(lb);
-    }
-    let last = rings.pop().and_then(|mut l| l.pop());
-    let Some(inner_outer) = last.filter(|_| !rings.is_empty()) else { return passes(piece, r, s, round, 0.0, stop) };
-    let inner = Region2 { outer: inner_outer.clone(), holes: piece.holes.clone() };
-    // The blend from a rounded ring is smooth where the ring is; rounding its close levels again
-    // can make them cross where they crowd.
-    let Some(blend) = passes(&inner, r, s, 0.0, 0.0, stop)? else { return passes(piece, r, s, round, 0.0, stop) };
-    let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
-    let first_blend = out.len();
-    out.extend(blend);
-    trim_blend(&field, &mut out, first_blend, s, &[], stop)?;
-    Ok(Some(out))
-}
-
 /// The passes of `piece` (with islands) blended from its outer edge from the first one on
 /// (George 2026-12-11: "you have to blend from the beginning"), each level's corners rounded to
 /// `round` (unrounded when the rounded levels cross), then trimmed where they crowd
@@ -180,7 +131,7 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: 
         }
     }
     let Some(mut made) = made else { return Ok(None) };
-    let Some(field) = Field::new(piece, s, false, 0.0, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, 0.0, stop)? else { return Ok(None) };
     trim_blend(&field, &mut made, 0, s, cut, stop)?;
     Ok(Some(made))
 }
@@ -192,7 +143,7 @@ const LIGHT_SHARE: f64 = 0.75;
 /// A left-out stretch shorter than this many stepovers is cut anyway (fewer, longer runs).
 const FILL_STEPOVERS: f64 = 10.0;
 
-/// The blended passes after `first` (the last offset ring) cut only where they take a real cut:
+/// The blended passes after `first` cut only where they take a real cut:
 /// where the blend from a ring to the islands runs through a narrow gap every pass crowds into
 /// it a sliver apart. A stretch of a pass is left out where it lies within [`LIGHT_SHARE`] of the
 /// stepover of what is cut already, unless the next pass (the islands' loops for the last) lies
@@ -231,8 +182,13 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
         let mut whole = true;
         for lp in &passes[k].loops {
             let bits = pieces(lp);
-            let mut need: Vec<bool> =
-                bits.iter().map(|b| { let m = b.point_at(0.5); !cut.near(m, LIGHT_SHARE * s) || far.near(m, s) }).collect();
+            let mut need: Vec<bool> = bits
+                .iter()
+                .map(|b| {
+                    let m = b.point_at(0.5);
+                    !cut.near(m, LIGHT_SHARE * s) || far.near(m, s)
+                })
+                .collect();
             fill_gaps(&mut need, FILL_STEPOVERS * s / h);
             if need.iter().all(|&n| n) {
                 runs.push(lp.segs.clone());
@@ -300,14 +256,12 @@ struct Field<'a> {
     ny: usize,
     values: Vec<f64>,
     widest: f64,
-    /// The plain distance in from the outer loop instead of the blend (see [`rings_then_blend`]).
-    offset: bool,
     /// The grid values were smoothed: `f` between nodes is read off the grid, not the exact sides.
     smoothed: bool,
 }
 
 impl<'a> Field<'a> {
-    fn new(piece: &'a Region2, s: f64, offset: bool, smooth: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
+    fn new(piece: &'a Region2, s: f64, smooth: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
         let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
         for seg in &piece.outer.segs {
             let b = seg.bounds();
@@ -337,7 +291,7 @@ impl<'a> Field<'a> {
             stop.check()?;
             for i in 0..nx {
                 let p = Vec2::new(origin.x + i as f64 * cell, origin.y + j as f64 * cell);
-                let (v, gap) = value(piece, &outer_ring, &hole_rings, p, offset);
+                let (v, gap) = value(piece, &outer_ring, &hole_rings, p);
                 values[j * nx + i] = v;
                 if let Some(g) = gap {
                     widest = widest.max(g);
@@ -363,7 +317,7 @@ impl<'a> Field<'a> {
                 }
             }
         }
-        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, offset, smoothed }))
+        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, smoothed }))
     }
 
     /// The grid's width and height.
@@ -374,7 +328,7 @@ impl<'a> Field<'a> {
     /// `f` at `p`.
     fn value(&self, p: Vec2) -> f64 {
         if !self.smoothed {
-            return value(self.piece, &self.outer_ring, &self.hole_rings, p, self.offset).0;
+            return value(self.piece, &self.outer_ring, &self.hole_rings, p).0;
         }
         // Bilinear between the four nodes round `p`.
         let u = ((p.x - self.origin.x) / self.cell).clamp(0.0, (self.nx - 1) as f64);
@@ -446,7 +400,7 @@ fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64
 
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
 /// and, inside the piece, the wall-to-island gap `dO + dI` there.
-fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2, offset: bool) -> (f64, Option<f64>) {
+fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2) -> (f64, Option<f64>) {
     let d_out = piece.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
     if !outer.contains(p) {
         return (-d_out, None);
@@ -455,15 +409,12 @@ fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcra
     for (hole, ring) in piece.holes.iter().zip(holes) {
         let d = hole.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
         if ring.contains(p) {
-            // Inside an island: above every level (an offset ring meeting it is refused).
-            return (if offset { d_out + 1e3 * d } else { 1.0 + d }, None);
+            // Inside an island: above every level.
+            return (1.0 + d, None);
         }
         d_in = d_in.min(d);
     }
     let gap = d_out + d_in;
-    if offset {
-        return (d_out, Some(gap));
-    }
     if !(gap > 0.0) {
         return (0.0, None);
     }
