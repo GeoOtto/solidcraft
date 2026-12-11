@@ -130,6 +130,15 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
         Some(made) => made,
         None => levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect(),
     };
+    {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::File::create(format!("/tmp/made-{}.txt", made.len())) {
+            for (k, p) in made.iter().enumerate() {
+                for lp in &p.loops { let _ = writeln!(f, "pass {k} loop {:?}", lp.segs.iter().map(|g| g.start()).collect::<Vec<_>>()); }
+                for r in &p.runs { let _ = writeln!(f, "pass {k} run {:?}", r.iter().map(|g| g.start()).collect::<Vec<_>>()); }
+            }
+        }
+    }
     eprintln!("BLENDDBG full {full_len:.1} kept {:.1}", made.iter().flat_map(|p| p.sides()).map(|sg| sg.length()).sum::<f64>());
     let t4 = std::time::Instant::now();
     let left = cover_left(piece, &field, &made, r, stop)?;
