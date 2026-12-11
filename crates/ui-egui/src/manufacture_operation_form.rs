@@ -1932,6 +1932,8 @@ fn trim_number(v: f64) -> String {
 pub(crate) struct Picked {
     pub refs: Vec<String>,
     pub skipped: usize,
+    /// Why the first item left out was left out, in shop words, when that can be said.
+    pub why: Option<String>,
 }
 
 /// Where picks are judged: the session, its model, the setup and the tool orientation's work
@@ -1967,6 +1969,9 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                     Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
                     _ => level == FaceLevel::Along,
                 };
+                if !fits && out.why.is_none() && want != Geometry::Holes {
+                    out.why = Some(floor_why(at, body, *index));
+                }
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
             _ => None,
@@ -1980,6 +1985,23 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
         }
     }
     out
+}
+
+/// Why a clicked face is not a floor the tool looks straight down on: not flat, underneath, or
+/// how many degrees it is turned from the tool axis (George, 2026-12-10: a click that was not
+/// taken said nothing about why).
+fn floor_why(at: &Level, body: &str, face: usize) -> String {
+    use solidcraft_engine::cmd::manufacture_plane::face_tilt;
+    match face_tilt(at.state, at.session, at.setup, at.plane, body, face) {
+        None => tr!("ui.cam_op_why_not_flat").to_string(),
+        Some(t) if t > std::f64::consts::PI - 1e-6 => tr!("ui.cam_op_why_underneath").to_string(),
+        Some(t) => {
+            let deg = (t.to_degrees() * 100.0).round() / 100.0;
+            // A face a hair off square still says so, rather than "0°".
+            let deg = if deg == 0.0 { "under 0.01".to_string() } else { trim_number(deg) };
+            tr!("ui.cam_op_why_tilted", angle = &deg).to_string()
+        }
+    }
 }
 
 /// The selected edges that are a hole's rim: level to the tool orientation and along a round
@@ -2556,6 +2578,11 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             let change = if form.pick_into == PickInto::PlaneFace { PlaneChange::Face } else { PlaneChange::Edge };
             form.pick_into = PickInto::Geometry;
             pick_plane(app, form, change);
+            // Say where the next click goes (George, 2026-12-10: with nothing said, the form looked
+            // stuck picking the tool orientation).
+            if form.plane_note.is_none() && form.strategy.geometry() != Geometry::None {
+                form.note = Some(tr!("ui.cam_op_plane_now_geometry").to_string());
+            }
         }
         PickInto::Height(which) => {
             form.pick_into = PickInto::Geometry;
@@ -2947,10 +2974,13 @@ pub(crate) fn face_colours(app: &SolveApp, setup: &str) -> Vec<([u8; 3], Vec<Sel
 fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, want: Geometry) {
     let into_geometry = form.pick_into == PickInto::Geometry;
     if picked.refs.is_empty() {
-        form.note = Some(need_note(want));
+        form.note = Some(picked.why.unwrap_or_else(|| need_note(want)));
         return;
     }
-    form.note = (picked.skipped > 0).then(|| tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()));
+    form.note = (picked.skipped > 0).then(|| match &picked.why {
+        Some(why) => format!("{} {why}", tr!("ui.cam_op_skipped", count = &picked.skipped.to_string())),
+        None => tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()).to_string(),
+    });
     let list = match form.pick_into {
         PickInto::Boundary => &mut form.boundary_faces,
         PickInto::Group(i) => match form.groups.get_mut(i) {

@@ -919,6 +919,21 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.pick_into, PickInto::Geometry);
     assert!(app.session.selection.is_empty());
+    // The form says the next click goes to what to cut (George, 2026-12-10).
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_now_geometry").as_ref()));
+}
+
+#[test]
+fn a_floor_click_not_square_to_the_tool_says_how_far_it_is_turned() {
+    let (app, setup) = job();
+    let st = app.session.world_state().unwrap();
+    let side =
+        faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).map(|(p, _)| p).unwrap();
+    let picked = refs_from_selection(&wcs(&app, &st, &setup), &[side], Geometry::Floors);
+    assert!(picked.refs.is_empty());
+    assert_eq!(picked.why.as_deref(), Some(tr!("ui.cam_op_why_tilted", angle = "90").as_ref()));
+    let picked = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors);
+    assert_eq!((picked.refs.len(), picked.why), (1, None));
 }
 
 #[test]

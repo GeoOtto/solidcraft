@@ -202,6 +202,16 @@ fn points_rays_and_levels_follow_the_plane() {
     let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
     assert!(edge_is_level(&st, &s, &setup, Some(&plane), "Part", upright));
     assert!(!edge_is_level(&st, &s, &setup, None, "Part", upright));
+    // Why a click was not taken (George, 2026-12-10): with the tool on the side plane the top is
+    // turned a right angle from it, the right side faces it, the left side points away, and a
+    // hole's wall is not flat.
+    let left = face_index(&s, plane_facing([-1.0, 0.0, 0.0]));
+    let tilt = |plane: Option<&Plane>, f: usize| face_tilt(&st, &s, &setup, plane, "Part", f);
+    assert!((tilt(Some(&plane), top).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    assert!(tilt(Some(&plane), right).unwrap().abs() < 1e-9);
+    assert!((tilt(Some(&plane), left).unwrap() - std::f64::consts::PI).abs() < 1e-9);
+    assert!(tilt(None, top).unwrap().abs() < 1e-9);
+    assert_eq!(tilt(None, top_hole), None);
 }
 
 #[test]
