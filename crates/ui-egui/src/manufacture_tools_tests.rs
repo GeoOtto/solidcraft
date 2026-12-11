@@ -29,16 +29,17 @@ fn a_new_inch_end_mill_is_sent_in_millimetres_with_its_feeds() {
     f.diameter = "0.5".into();
     f.flute_length = "1".into();
     f.stick_out = "1.5".into();
-    f.overall_length = "3".into();
-    f.spindle_rpm = "9000".into();
-    f.cutting_feed = "90".into();
+    f.feeds.rpm = "9000".into();
+    f.feeds.feed = "90".into();
     f.plunge_feed = "20".into();
     let t = params(&f, &program);
     assert_eq!(t["id"], "tool-5");
     assert_eq!((t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()), (json!(5), json!(5), json!(5)));
     assert_eq!(t["kind"], "flat_end_mill");
     assert!(close(&t["diameter"], 12.7) && close(&t["shaft_diameter"], 12.7), "{t}");
-    assert!(close(&t["flute_length"], 25.4) && close(&t["body_length"], 38.1) && close(&t["overall_length"], 76.2), "{t}");
+    assert!(close(&t["flute_length"], 25.4) && close(&t["body_length"], 38.1), "{t}");
+    // The form asks only for the stick-out; a new tool's overall length is 0, not known.
+    assert_eq!(t["overall_length"], json!(0.0));
     assert_eq!(t["tip_angle"], Value::Null);
     assert_eq!(t["coolant"], "flood");
     let p = &t["presets"][0];
@@ -108,12 +109,12 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     });
     let program = json!({"tools": [tool.clone()]});
     let mut f = ToolForm::edit(&doc, &tool);
-    assert_eq!((f.number.as_str(), f.spindle_rpm.as_str()), ("7", "4000"));
+    assert_eq!((f.number.as_str(), f.feeds.rpm.as_str()), ("7", "4000"));
     assert_eq!(f.diameter, length_input::shown(&doc, 9.525));
     f.number = "8".into();
-    f.spindle_rpm = "4500".into();
+    f.feeds.rpm = "4500".into();
     // A new cutting feed changes only the cutting feed; a blank plunge box keeps the stored one.
-    f.cutting_feed = "30".into();
+    f.feeds.feed = "30".into();
     f.plunge_feed = String::new();
     let t = params(&f, &program);
     assert!(close(&t["presets"][0]["cutting_feed"], 762.0), "{t}");
@@ -132,8 +133,8 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     assert!(close(&t["presets"][0]["stepdown"], 5.0));
     assert_eq!(t["presets"][1], tool["presets"][1]);
     // Blank speed boxes on an edit leave the stored speed and feeds alone.
-    f.spindle_rpm = String::new();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = String::new();
     f.plunge_feed = "5".into();
     let t = params(&f, &program);
     assert!(close(&t["presets"][0]["spindle_rpm"], 4000.0), "{t}");
@@ -146,19 +147,179 @@ fn a_tools_first_preset_needs_a_speed_and_a_cutting_feed() {
     let program = json!({"tools": []});
     let mut f = ToolForm::new(&inch_doc(), &program);
     f.diameter = "0.5".into();
-    f.spindle_rpm = "8000".into();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = "8000".into();
+    f.feeds.feed = String::new();
     assert!(f.command(&inch_doc(), &program).is_err(), "no cutting feed");
-    f.spindle_rpm = String::new();
-    f.cutting_feed = "40".into();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = "40".into();
     assert!(f.command(&inch_doc(), &program).is_err(), "no speed");
-    f.spindle_rpm = "8000".into();
+    f.feeds.rpm = "8000".into();
     let t = params(&f, &program);
     let p = &t["presets"][0];
     assert!(close(&p["cutting_feed"], 1016.0) && close(&p["entry_feed"], 1016.0) && close(&p["ramp_feed"], 1016.0), "{t}");
     // No speeds at all: the tool is saved with no preset.
-    f.spindle_rpm = String::new();
-    f.cutting_feed = String::new();
+    f.feeds.rpm = String::new();
+    f.feeds.feed = String::new();
     f.plunge_feed = String::new();
     assert_eq!(params(&f, &program)["presets"], json!([]));
+}
+
+#[test]
+fn a_tip_angle_or_pitch_the_form_does_not_show_is_kept_until_the_kind_changes() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "engraver", "number": 30, "length_offset": 30, "diameter_offset": 30,
+        "kind": "tapered_mill", "description": "60 deg engraver", "diameter": 3.175, "corner_radius": 0.0,
+        "tip_angle": 1.0471975511965976, "thread_pitch": 1.0, "flute_length": 6.0, "shoulder_length": 6.0,
+        "body_length": 20.0, "overall_length": 50.0, "shaft_diameter": 3.175, "flutes": 1, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    f.description = "60 deg engraving point".into();
+    let t = params(&f, &program);
+    assert_eq!(t["tip_angle"], tool["tip_angle"], "{t}");
+    assert_eq!(t["thread_pitch"], tool["thread_pitch"], "{t}");
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::FlatEndMill).unwrap();
+    let t = params(&f, &program);
+    assert_eq!((t["tip_angle"].clone(), t["thread_pitch"].clone()), (Value::Null, Value::Null), "{t}");
+}
+
+#[test]
+fn tool_kinds_get_icons_by_their_cutting_end() {
+    assert_eq!(kind_icon(ToolKind::Drill), "hole");
+    assert_eq!(kind_icon(ToolKind::BallEndMill), "sphere");
+    assert_eq!(kind_icon(ToolKind::Tap), "thread");
+    assert_ne!(kind_icon(ToolKind::FlatEndMill), kind_icon(ToolKind::ChamferMill));
+}
+
+#[test]
+fn a_chamfer_mills_tip_flat_and_centre_cutting_go_through_the_form() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "ch", "number": 12, "length_offset": 12, "diameter_offset": 12,
+        "kind": "chamfer_mill", "description": "1/2 90 chamfer", "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": std::f64::consts::FRAC_PI_2, "tip_diameter": 0.508, "centre_cutting": false,
+        "flute_length": 6.0, "shoulder_length": 6.0, "body_length": 30.0, "overall_length": 60.0,
+        "shaft_diameter": 12.7, "flutes": 4, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    assert_eq!(f.centre_cutting, 2);
+    let t = params(&f, &program);
+    assert!(close(&t["tip_diameter"], 0.508), "{t}");
+    assert_eq!(t["centre_cutting"], json!(false));
+    f.centre_cutting = 0;
+    assert_eq!(params(&f, &program)["centre_cutting"], Value::Null);
+    f.tip_diameter = "1".into();
+    assert!(f.command(&doc, &program).is_err(), "a 1 inch flat on a 1/2 inch tool");
+    // An end mill doesn't show the box, so the stored flat stays while the kind doesn't change.
+    let mut mill = tool.clone();
+    mill["kind"] = json!("flat_end_mill");
+    let program = json!({"tools": [mill.clone()]});
+    let f = ToolForm::edit(&doc, &mill);
+    assert!(close(&params(&f, &program)["tip_diameter"], 0.508));
+}
+
+#[test]
+fn an_edited_tool_keeps_its_overall_length_and_a_pointed_kind_drops_a_side_taper() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "tm", "number": 7, "length_offset": 7, "diameter_offset": 7,
+        "kind": "tapered_mill", "description": "3 deg taper", "diameter": 6.0, "corner_radius": 0.0,
+        "taper_angle": 0.05235987755982988, "flute_length": 20.0, "shoulder_length": 20.0, "body_length": 30.0,
+        "overall_length": 75.0, "shaft_diameter": 6.0, "flutes": 2, "coolant": "flood"
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&doc, &tool);
+    f.stick_out = "1.5".into();
+    let t = params(&f, &program);
+    assert!(close(&t["body_length"], 38.1) && close(&t["overall_length"], 75.0), "{t}");
+    assert_eq!(t["taper_angle"], tool["taper_angle"], "{t}");
+    // A stick-out past the stored overall length clears it to 0, not known.
+    f.stick_out = "3.5".into();
+    assert_eq!(params(&f, &program)["overall_length"], json!(0.0));
+    f.stick_out = "1.5".into();
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::ChamferMill).unwrap();
+    f.tip_angle = "90 deg".into();
+    let t = params(&f, &program);
+    assert_eq!(t["taper_angle"], Value::Null, "{t}");
+}
+
+#[test]
+fn one_end_mill_choice_saves_flat_bull_nose_or_ball_by_its_corner_radius() {
+    let doc = inch_doc();
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&doc, &program);
+    assert!(!KINDS.contains(&ToolKind::BullNoseEndMill));
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::FlatEndMill).unwrap();
+    f.diameter = "0.5".into();
+    for (radius, kind) in [("", "flat_end_mill"), ("0", "flat_end_mill"), ("0.03", "bull_nose_end_mill"), ("0.25", "ball_end_mill")] {
+        f.corner_radius = radius.into();
+        assert_eq!(params(&f, &program)["kind"], kind, "{radius}");
+    }
+    // A stored bull nose opens as the end mill choice and saves back as a bull nose.
+    let bull = json!({
+        "id": "b", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "bull_nose_end_mill",
+        "description": "1/2 .03R", "diameter": 12.7, "corner_radius": 0.762, "flute_length": 25.0,
+        "shoulder_length": 25.0, "body_length": 38.0, "overall_length": 76.0, "shaft_diameter": 12.7,
+        "flutes": 4, "coolant": "flood"
+    });
+    let f = ToolForm::edit(&doc, &bull);
+    assert_eq!(KINDS[f.kind], ToolKind::FlatEndMill);
+    assert_eq!(params(&f, &json!({"tools": [bull.clone()]}))["kind"], "bull_nose_end_mill");
+}
+
+#[test]
+fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
+    use crate::ui_kit::Sort;
+    let tool =
+        |n: u32, kind: &str, d: f64, text: &str| json!({ "id": format!("t{n}"), "number": n, "kind": kind, "diameter": d, "description": text });
+    let mut tools = vec![
+        tool(12, "drill", 5.0, "DR #7"),
+        tool(2, "flat_end_mill", 12.7, "EM 1/2"),
+        tool(10, "ball_end_mill", 3.175, "BM 1/8"),
+        tool(1, "flat_end_mill", 6.35, "EM 1/4"),
+    ];
+    let none = Default::default();
+    let numbers = |tools: &[Value]| tools.iter().map(|t| t["number"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
+    sort_tools(&mut tools, ToolOrder::default(), &none);
+    assert_eq!(numbers(&tools), [1, 2, 10, 12]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Number, sort: Sort::Descending }, &none);
+    assert_eq!(numbers(&tools), [12, 10, 2, 1]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Ascending }, &none);
+    assert_eq!(numbers(&tools), [10, 12, 1, 2]);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Description, sort: Sort::Ascending }, &none);
+    assert_eq!(numbers(&tools), [10, 12, 2, 1]);
+    // The same type keeps tool number order inside it, either way.
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Kind, sort: Sort::Descending }, &none);
+    let kinds: Vec<_> = tools.iter().map(|t| t["kind"].as_str().unwrap_or_default()).collect();
+    let mut sorted = kinds.clone();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 3, "{kinds:?}");
+    let em: Vec<_> = tools.iter().filter(|t| t["kind"] == "flat_end_mill").map(|t| t["number"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(em, [1, 2]);
+    // Clicking a sorted column a third time is back to number order.
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Listed }, &none);
+    assert_eq!(numbers(&tools), [1, 2, 10, 12]);
+    // Sorting by how many operations use each tool.
+    let program = json!({"operations": [{"tool": "t10"}, {"tool": "t10"}, {"tool": "t2"}, {"tool": null}]});
+    let used = uses(&program);
+    assert_eq!(used.get("t10"), Some(&2));
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Uses, sort: Sort::Descending }, &used);
+    assert_eq!(numbers(&tools), [10, 2, 1, 12]);
+}
+
+#[test]
+fn the_operation_form_lists_job_tools_first_then_the_library() {
+    let tool = |id: &str, n: u32| json!({ "id": id, "number": n, "kind": "drill", "diameter": 5.0, "description": id });
+    let job = [tool("b", 4), tool("a", 1)];
+    let library = [tool("z", 3), tool("a", 1), tool("y", 2)];
+    let choices = job_then_library(&job, &library);
+    let order: Vec<(&str, bool)> = choices.iter().map(|c| (c.tool["id"].as_str().unwrap_or_default(), c.in_job)).collect();
+    assert_eq!(order, [("a", true), ("b", true), ("y", false), ("z", false)]);
+    let program = json!({ "tools": job });
+    assert_eq!(free_number(&program, 2), 2);
+    assert_eq!(free_number(&program, 4), 5);
+    assert_eq!(free_number(&program, 1), 2);
+    assert_eq!(free_number(&json!({}), 7), 7);
 }

@@ -578,3 +578,73 @@ fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
         r.findings
     );
 }
+
+/// `tp` turned about Z through the work offset's origin by `deg` (counter-clockwise from +Z).
+fn turned_about_z(tp: &Toolpath, deg: f64) -> Toolpath {
+    let (s, c) = deg.to_radians().sin_cos();
+    let q = |v: [f64; 3]| [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+    let mut t = tp.clone();
+    for m in &mut t.moves {
+        m.to = q(m.to);
+        if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
+            *center = q(*center);
+            *normal = q(*normal);
+        }
+    }
+    t
+}
+
+#[test]
+fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
+    use solidcraft_cam_model::AngleUse;
+    let contour = path(
+        "Contour B",
+        "em",
+        5000.0,
+        vec![
+            rapid(p(1.0, 0.5, 1.0)),
+            rapid(p(1.0, 0.5, 0.1)),
+            line(p(1.0, 0.5, -0.1), 10.0),
+            line(p(2.0, 0.5, -0.1), 20.0),
+            arc(p(3.0, 1.5, -0.1), p(2.0, 1.5, -0.1), UP, true, 20.0),
+            rapid(p(3.0, 1.5, 1.0)),
+        ],
+    );
+    let paths = [super::angle_probe("Probe angle", 2.0, AngleUse::Rotate), super::face("Face A"), contour];
+    let (text, _) = super::run_warned(&vf2(), &super::setup(54), &super::probe_tools(), &paths, crate::PostOptions::default(), None).unwrap();
+    let ops: Vec<&str> = paths.iter().map(|t| t.operation.as_str()).collect();
+    // Within the check's 0.5 degrees: the ops after G68 read turned about the WCS origin, the
+    // way the control turns them (+R counter-clockwise), arcs with them.
+    for deg in [0.3, -0.45] {
+        let r = crate::haas::read_back_probed(&text, &vf2(), &ops, &[(520, deg)]);
+        assert!(!r.findings.iter().any(|f| matches!(f, NcFinding::Unread { .. })), "{deg}: {:?}", r.findings);
+        assert!(
+            r.findings.iter().any(|f| matches!(f, NcFinding::NotFollowed { what, .. } if what.contains(&format!("taken here as {deg} degrees"))))
+        );
+        round_trip(&r, &turned_about_z(&paths[1], deg));
+        round_trip(&r, &turned_about_z(&paths[2], deg));
+        let arc = r.motions.iter().find(|m| matches!(m.kind, NcMotionKind::Arc { .. })).unwrap();
+        let want = turned_about_z(&paths[2], deg).moves[4].kind.clone();
+        match (&arc.kind, want) {
+            (NcMotionKind::Arc { center, .. }, MoveKind::Arc { center: c, .. }) => assert!(near(*center, c, WORD), "{deg}: {center:?} {c:?}"),
+            (got, want) => panic!("{got:?} {want:?}"),
+        }
+        // The probing cycle itself is never turned (G69 is in force for it).
+        let probe = r.motions.iter().find(|m| m.kind == NcMotionKind::Probe { program: 9843 }).unwrap();
+        let plain = read(&vf2(), &text, &paths);
+        let probe0 = plain.motions.iter().find(|m| m.kind == NcMotionKind::Probe { program: 9843 }).unwrap();
+        assert_eq!(probe.target, probe0.target);
+    }
+    // A variable not given reads unturned, as before.
+    let r = crate::haas::read_back_probed(&text, &vf2(), &ops, &[(521, 0.3)]);
+    round_trip(&r, &paths[1]);
+    // Past the check: the control stops at its alarm, so what follows is not known.
+    let r = crate::haas::read_back_probed(&text, &vf2(), &ops, &[(520, 0.6)]);
+    assert!(
+        r.findings.iter().any(|f| matches!(f, NcFinding::Unread { why, .. } if why.contains("#3000 alarm") && why.contains("0.6 degrees"))),
+        "{:?}",
+        r.findings
+    );
+    let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
+    assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
+}

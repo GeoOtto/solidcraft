@@ -340,3 +340,23 @@ fn a_pilot_smaller_than_the_tool_never_puts_a_ring_past_the_wall() {
         }
     }
 }
+
+/// A hole already drilled to the bore's own size (Bench Ben and Verify Vera on #468): one ring at
+/// the wall, which takes no stock and so is never over the engagement limit; with radial stock
+/// left, the ring is inside the hole and still takes none.
+#[test]
+fn a_hole_drilled_to_size_gets_one_ring_and_no_engagement_warning() {
+    let mut s = spec(true);
+    s.ae_limit = Some(1.0);
+    let (moves, findings) = run(&[hole(20.0, Some(20.0))], &s, &passes(), &mill(10.0));
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(rings(&moves).len(), 1);
+    let mut p = passes();
+    p.radial_stock_to_leave = 0.5;
+    let (moves, findings) = run(&[hole(20.0, Some(20.0))], &s, &p, &mill(10.0));
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(rings(&moves).len(), 1);
+    // A smaller pilot still counts the stock the first ring takes: 8 to 10 is 2 over a 1 mm limit.
+    let (_, findings) = run(&[hole(20.0, Some(16.0))], &s, &passes(), &mill(10.0));
+    assert!(findings.iter().any(|f| matches!(f.kind, solidcraft_cam_model::FindingKind::EngagementOverLimit { .. })), "{findings:?}");
+}

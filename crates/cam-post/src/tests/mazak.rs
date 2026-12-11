@@ -368,7 +368,8 @@ fn what_the_control_has_no_code_for_is_left_out_and_the_rest_is_posted() {
 #[test]
 fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
     // Options this control has no code for are not used, and the program says nothing else.
-    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
+    let smooth =
+        PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01), face: None }), ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], smooth, Some(&TestTable));
     assert!(why.contains("G187") && text.contains("G01 Z-0.25"), "{why}");
     let park = PostOptions { park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
@@ -425,10 +426,11 @@ fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let w = &warnings[0];
         assert!(w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(&format!("{comp:?}")) && w.text.contains("G41"), "{w:?}");
-        assert!(text.contains("(CONTOUR LEFT OUT: "), "{text}");
+        // The comment names the operation by its name ("Contour name"), the warning by its id.
+        assert!(text.contains("(CONTOUR NAME LEFT OUT: "), "{text}");
         let code: Vec<&str> = text.lines().filter(|l| !l.starts_with('(')).collect();
         assert!(!text.contains("G01 Z-0.25") && !code.iter().any(|l| l.contains("G41") || l.contains("G42")), "{text}");
-        assert!(text.contains("(SPOT)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
+        assert!(text.contains("(SPOT NAME)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
     }
 }
 
@@ -676,7 +678,7 @@ fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
     let mut b = contour();
     b.operation = "Contour 2".into();
     b.moves.insert(0, section("Finish 2", true));
-    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }), ..PostOptions::default() };
     let text = match run_with(&mill(), 54, &[a.clone(), b.clone()], options, None) {
         Ok(t) => t,
         Err(e) => panic!("post failed: {e}"),

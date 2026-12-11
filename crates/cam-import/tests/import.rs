@@ -533,3 +533,44 @@ fn an_out_of_date_toolpath_needs_a_rebuild_block_and_brings_no_moves() {
     current.as_object_mut().unwrap().remove("moves");
     assert!(only_op(&migrated(vec![current], vec![setup("s1", json!(null))]), &[]).unwrap_err().contains("no moves file"));
 }
+
+/// A misspelled key is never silently dropped: a 3+2 operation whose `work_plane` is misspelled
+/// would otherwise import as 3-axis in the setup's frame, its locked moves placed wrong.
+#[test]
+fn a_misspelled_key_is_refused_never_dropped() {
+    let mut tilted = op("o1", "em", "m.json");
+    tilted["workplane"] = json!({"origin": [0, 0, 1], "x_axis": [1, 0, 0], "z_axis": [0, -1, 1]});
+    let why = only_op(&job("inch", vec![tilted]), &[("m.json", contour())]).unwrap_err();
+    assert!(why.contains("workplane"), "{why}");
+
+    let mut plane = op("o1", "em", "m.json");
+    plane["work_plane"] = json!({"origin": [0, 0, 1], "x_axis": [1, 0, 0], "z_axis": [0, -1, 1], "y_axis": [0, 1, 1]});
+    assert!(only_op(&job("inch", vec![plane]), &[("m.json", contour())]).is_err());
+
+    // A setup, its stock, a body or a program with an unknown key refuses the whole job.
+    for (at, key) in [("/setups/0", "wrk_offset"), ("/setups/0/stock", "maximum")] {
+        let mut j = job("inch", vec![]);
+        j.pointer_mut(at).unwrap()[key] = json!(1);
+        assert!(read(&bundle(&j, &[])).is_err(), "{at} {key}");
+    }
+    let mut j = job("inch", vec![]);
+    j["setups"][0]["stock"] = json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 1, "z_min": -1, "z_max": 0, "height": 1});
+    assert!(read(&bundle(&j, &[])).is_err());
+    let mut j = job("inch", vec![]);
+    j["bodies"] = json!([{"name": "Part", "role": "part", "colour": "red"}]);
+    assert!(read(&bundle(&j, &[])).is_err());
+    let mut j = job("inch", vec![]);
+    j["programs"] = json!([{"name": "1001", "operations": [], "post": "haas"}]);
+    assert!(read(&bundle(&j, &[])).is_err());
+    let mut j = job("inch", vec![]);
+    j["setups"][0]["fixtures"] = json!([{"library": "kurt-dx6", "place": [0, 0, 0]}]);
+    assert!(read(&bundle(&j, &[])).is_err());
+}
+
+/// O0 is not a program.
+#[test]
+fn a_program_numbered_0_refuses_the_job() {
+    let mut j = job("inch", vec![]);
+    j["programs"] = json!([{"name": "zero", "number": 0, "operations": []}]);
+    assert!(read(&bundle(&j, &[])).unwrap_err().0.contains("1 to"));
+}

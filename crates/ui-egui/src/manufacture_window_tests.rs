@@ -126,27 +126,30 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let menu = setup_menu(&s);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
-        ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]
+        ["cam:edit", "cam:new_operation", "cam:generate", "cam:simulate", "cam:save_template", "cam:delete"]
     );
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
-    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::Simulate { setup: s.clone(), operation: None });
+    assert_eq!(menu[4].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[5].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[4].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[5].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].id, s);
     // An operation's menu moves it only where it can go.
-    let first = operation_menu("op-1", false, &["op-1", "op-2"]);
+    let first = operation_menu("op-1", "s1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
-    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:simulate", "cam:suppress", "cam:move_down", "cam:delete"]);
     assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1" })));
-    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
-    let last = operation_menu("op-2", true, &["op-1", "op-2"]);
-    assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
-    assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    // Simulate on an operation plays its setup from that operation (George: right click and simulate).
+    assert_eq!(first[2].1, RowAction::Simulate { setup: "s1".into(), operation: Some("op-1".into()) });
+    assert_eq!(first[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    let last = operation_menu("op-2", "s1", true, &["op-1", "op-2"]);
+    assert_eq!(last[3].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
     // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();
@@ -526,6 +529,56 @@ fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it(
     assert_eq!(offset_place_text(&doc, &Value::Null), "");
 }
 
+/// A new setup starts from the shop's file (plan "Lean forms and shop defaults", PR 3): stock
+/// round-to, dovetail tenon height, and the parallels height filled in when parallels are ticked.
+/// The built-ins seed the same form as before, and an edited setup keeps its own stock.
+#[test]
+fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-setup-shop-defaults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    let prog = program(&mut h.app);
+    let plain = new_setup_form(&h.app, &prog, 0);
+    let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
+    assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
+
+    h.app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    assert!(shop_defaults(&mut h.app).is_none(), "no file yet");
+    let d = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        stock_round_to: 0.125 * 25.4,
+        tenon_height: 0.1 * 25.4,
+        parallels_height: 1.5 * 25.4,
+        ..Default::default()
+    };
+    let folder_text = h.app.preferences.cam_tool_library.clone();
+    h.app.run("cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null})).unwrap();
+    assert!(shop_defaults(&mut h.app).is_none(), "read once a minute: the forms keep the last read");
+    forget_shop_defaults();
+    let shop = shop_defaults(&mut h.app);
+    assert_eq!(shop.as_ref(), Some(&d));
+    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
+    assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
+    f.machine = Some(String::new());
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert!((p["stock_around"]["round_to"].as_f64().unwrap() - 3.175).abs() < 1e-9, "{p}");
+
+    assert_eq!(f.workholding.parallels_height, "1.5 in", "filled in when parallels are ticked");
+    assert!(built_in.workholding.parallels_height.is_empty());
+
+    // An edited setup keeps its own stock; only the parallels height is offered.
+    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let prog = program(&mut h.app);
+    let s = prog["setups"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
+    let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
+    assert!(edit.stock.round_to.is_empty());
+    assert_eq!(edit.workholding.parallels_height, "1.5 in");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
 /// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
 /// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
@@ -579,54 +632,4 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
-}
-
-/// A new setup starts from the shop's file (plan "Lean forms and shop defaults", PR 3): stock
-/// round-to, dovetail tenon height, and the parallels height filled in when parallels are ticked.
-/// The built-ins seed the same form as before, and an edited setup keeps its own stock.
-#[test]
-fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
-    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-setup-shop-defaults-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut h = Harness::new();
-    h.app.home.open = false;
-    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
-    h.app.run("document.units", json!({"units": "in"})).unwrap();
-    let prog = program(&mut h.app);
-    let plain = new_setup_form(&h.app, &prog, 0);
-    let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
-    assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
-
-    h.app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
-    assert!(shop_defaults(&mut h.app).is_none(), "no file yet");
-    let d = solidcraft_cam_library::shop_defaults::ShopDefaults {
-        stock_round_to: 0.125 * 25.4,
-        tenon_height: 0.1 * 25.4,
-        parallels_height: 1.5 * 25.4,
-        ..Default::default()
-    };
-    let folder_text = h.app.preferences.cam_tool_library.clone();
-    h.app.run("cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null})).unwrap();
-    assert!(shop_defaults(&mut h.app).is_none(), "read once a minute: the forms keep the last read");
-    forget_shop_defaults();
-    let shop = shop_defaults(&mut h.app);
-    assert_eq!(shop.as_ref(), Some(&d));
-    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
-    assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
-    f.machine = Some(String::new());
-    let p = setup_params(&h.app.session.doc, &f).unwrap();
-    assert!((p["stock_around"]["round_to"].as_f64().unwrap() - 3.175).abs() < 1e-9, "{p}");
-
-    assert_eq!(f.workholding.parallels_height, "1.5 in", "filled in when parallels are ticked");
-    assert!(built_in.workholding.parallels_height.is_empty());
-
-    // An edited setup keeps its own stock; only the parallels height is offered.
-    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
-    let prog = program(&mut h.app);
-    let s = prog["setups"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
-    let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
-    assert!(edit.stock.round_to.is_empty());
-    assert_eq!(edit.workholding.parallels_height, "1.5 in");
-    let _ = std::fs::remove_dir_all(&folder);
 }

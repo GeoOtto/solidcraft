@@ -56,6 +56,13 @@ pub struct PostJob<'a> {
     pub program_names: Vec<(u32, String)>,
 }
 
+/// The name an operation is shown by in the program (its comment, the left-out lines): the
+/// operation's own name in the setup that holds it, else the toolpath's operation as it is (a
+/// toolpath posted with no operations, such as a test's, names itself).
+pub(crate) fn op_name<'a>(setups: &'a [PostSetup<'a>], id: &'a str) -> &'a str {
+    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id).map_or(id, |o| o.name.as_str())
+}
+
 /// One setup and the toolpaths generated for it.
 pub struct PostSetup<'a> {
     pub setup: &'a Setup,
