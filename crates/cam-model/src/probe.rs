@@ -288,7 +288,7 @@ pub enum ProbeLeftOut {
     WallTooShort,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
-    /// The feature is too narrow for the stylus and twice the overtravel.
+    /// The feature is too narrow for the stylus.
     TooNarrow,
     /// A cycle no post emits yet. No toolpath makes it now (the angle cycles are planned, and the
     /// post leaves them out until P9843 is cited); kept so findings saved earlier still read.

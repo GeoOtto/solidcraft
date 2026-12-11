@@ -27,8 +27,10 @@
 //!   each end. A wall too short for two touches more than a ball apart is left out
 //!   ([`ProbeLeftOut::TooNarrow`]). The post leaves the cycle out until the manual's P9843 page
 //!   is cited.
-//! - **A pocket or bore** starts at its centre at the measuring height. One narrower than the
-//!   ball plus twice the overtravel is left out ([`ProbeLeftOut::TooNarrow`]).
+//! - **A pocket or bore** starts at its centre at the measuring height. One with less than
+//!   [`WALL_MARGIN`] across to spare round the ball is left out ([`ProbeLeftOut::TooNarrow`]).
+//!   The overtravel runs past the wall into the material, so it needs no room inside: the shop
+//!   probes a .5 in bore with a 6 mm ball and Q.4 (`G65 P9814 D0.5 Q0.4`, trial part 2-10865).
 //!
 //! Moves per cycle: a rapid at the clearance height over the start, a protected move
 //! (`ProbeMove`) down to it, the cycle (`MoveKind::Probe`), a protected move back up. Each is
@@ -248,7 +250,6 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
 
 /// The cycles `settings` asks for, on `targets`.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
-    let q = settings.overtravel;
     let rc = settings.clearance;
     let equator_under = |top: f64| top - r - WALL_MARGIN;
     let mut steps = Vec::new();
@@ -319,7 +320,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 )));
             }
             for &axis in axes {
-                steps.push(pair(&sides(axis), axis, external, r, q, rc)?);
+                steps.push(pair(&sides(axis), axis, external, r, rc)?);
             }
         }
         ProbeKind::Bore | ProbeKind::Boss => {
@@ -339,7 +340,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 let tip = equator - r;
                 let at = [center.x, center.y, equator];
                 let names = t.name.clone();
-                if internal && diameter < 2.0 * r + 2.0 * q {
+                if internal && diameter < 2.0 * r + WALL_MARGIN {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
                 } else if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
@@ -408,7 +409,7 @@ pub fn top_of(f: &ProbeFeature) -> f64 {
 }
 
 /// A web (two walls facing away from each other) or a pocket (two facing each other) on `axis`.
-fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
     let mut w: Vec<(f64, f64, (f64, f64), f64, f64)> = walls
         .iter()
         .filter_map(|t| match t.feature {
@@ -443,7 +444,7 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64,
     let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
     let at = point(centre, equator);
     let bottom = bottom_lo.max(bottom_hi);
-    if !external && width < 2.0 * r + 2.0 * q {
+    if !external && width < 2.0 * r + WALL_MARGIN {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
     }
     if bottom > equator - WALL_MARGIN || (!external && bottom > tip) {

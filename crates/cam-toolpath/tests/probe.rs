@@ -215,9 +215,21 @@ fn a_pocket_starts_at_its_centre_at_the_measuring_height() {
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 40.0 });
-    // 26 mm wide is under 2r + 2Q = 26.32: too narrow, left out.
+    // 6 mm wide is under 2r + WALL_MARGIN = 7: too narrow, left out. (The overtravel runs into
+    // the material, so it does not count: 26 mm, under 2r + 2Q, is measured.)
     let narrow =
-        [target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))];
+        [target("a", side(ProbeAxis::X, 1.0, 37.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 43.0, (10.0, 40.0), -15.0, 0.0))];
+    let (moves, findings) = probe(
+        &K,
+        &settings(ProbeKind::PocketX),
+        &[target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))],
+        &[],
+        &ball(),
+        SAFE,
+    )
+    .unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 26.0 });
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::TooNarrow)]);
