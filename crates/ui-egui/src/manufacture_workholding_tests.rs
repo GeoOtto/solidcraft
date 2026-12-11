@@ -128,7 +128,7 @@ fn a_new_setup_starts_with_no_fixture_and_the_add_list_on_the_librarys_default()
     assert_eq!(f.library.get(f.add).map(|d| d.id.as_str()), Some("kurt6"), "Add starts on the default");
     // Picked, it goes in the setup.
     let def = f.library[f.add].clone();
-    f.uses.push(fresh_use(&h.app.session.doc, &def));
+    f.uses.push(fresh_use(&h.app.session.doc, &def, &f));
     let mut p = json!({});
     p["workholding"] = workholding_param(&h.app.session.doc, &f).unwrap().unwrap();
     h.app.run("cam.setup.create", p).unwrap();
