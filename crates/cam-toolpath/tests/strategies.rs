@@ -577,7 +577,7 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     }
     // Engagement: every point cut, sampled every 0.1 mm in cutting order, lies within the
     // stepover (and the sampling's half step) of the floor cut before it, read as every point
-    // cut more than 3 mm of path earlier (nearer ones are the same stretch of cut). The first
+    // cut more than a stepover of path earlier (nearer ones are the same stretch of cut). The first
     // pass slots.
     let seq = cut_points_at(&moves, -2.0, 0.1);
     let mut along = vec![0.0; seq.len()];
@@ -590,7 +590,7 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let key = |q: Vec2| ((q.x / cell).floor() as i64, (q.y / cell).floor() as i64);
     let mut added = 0;
     for i in 0..seq.len() {
-        while added < i && along[i] - along[added] > 3.0 {
+        while added < i && along[i] - along[added] > step + 0.1 {
             grid.entry(key(seq[added])).or_default().push(seq[added]);
             added += 1;
         }
