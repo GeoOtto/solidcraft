@@ -45,6 +45,9 @@ const MIN_LEVEL_STEP: f64 = 1e-6;
 const STEP_GROWTH: f64 = 1.25;
 /// A dropped stretch of a pass shorter than this many stepovers is cut after all.
 const SHORT_GAP: f64 = 4.0;
+/// A side of a blended pass is cut when some point of it stands further than this share of the
+/// stepover off the floor already cut.
+const KEEP_SHARE: f64 = 0.75;
 
 /// One pass: the closed loops cut, the open runs cut (stretches of a blended pass where it takes
 /// real material, the rest of it lying close to floor already cut), and, for an offset ring, the
@@ -389,7 +392,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
             let keep: Vec<bool> = if whole {
                 vec![true; n]
             } else {
-                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
+                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > KEEP_SHARE * s)).collect();
                 let mut keep: Vec<bool> = (0..n).map(|i| far[i] || needed.contains(&(li, i)) || far[(i + 1) % n] || far[(i + n - 1) % n]).collect();
                 // A short dropped stretch between kept ones is cut too: one longer run beats a
                 // lift and a new entry.
