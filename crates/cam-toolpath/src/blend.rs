@@ -57,7 +57,10 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
+    let t0 = std::time::Instant::now();
     let Some(field) = Field::new(piece, s, stop)? else { return Ok(None) };
+    eprintln!("BLENDDBG field {:.3}s nodes {}", t0.elapsed().as_secs_f64(), field.nx * field.ny);
+    let (mut t_level, mut t_within, mut probes) = (0.0, 0.0, 0);
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -76,9 +79,15 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
             break;
         }
         let tb = (ta + step).min(1.0);
+        let t1 = std::time::Instant::now();
+        probes += 1;
         let lb = if tb >= 1.0 { Some(piece.holes.clone()) } else { level(piece, &field, tb, stop)? };
+        t_level += t1.elapsed().as_secs_f64();
+        let t2 = std::time::Instant::now();
+        let ok = lb.as_ref().is_some_and(|lb| within(&field, la, lb, s, h) && within(&field, lb, la, s, h));
+        t_within += t2.elapsed().as_secs_f64();
         match lb {
-            Some(lb) if within(&field, la, &lb, s, h) && within(&field, &lb, la, s, h) => {
+            Some(lb) if ok => {
                 levels.push((tb, lb));
                 step *= STEP_GROWTH;
             }
@@ -90,11 +99,18 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
             }
         }
     }
-    if passes_cross(&field, &levels, s, stop)? {
+    eprintln!("BLENDDBG probes {probes} level {t_level:.3}s within {t_within:.3}s");
+    let t3 = std::time::Instant::now();
+    let crossed = passes_cross(&field, &levels, s, stop)?;
+    eprintln!("BLENDDBG cross {:.3}s", t3.elapsed().as_secs_f64());
+    if crossed {
         return Ok(None);
     }
     let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { bounded: Vec::new(), loops }).collect();
-    if cover_left(piece, &field, &made, r, stop)? > LEFTOVER_AREA {
+    let t4 = std::time::Instant::now();
+    let left = cover_left(piece, &field, &made, r, stop)?;
+    eprintln!("BLENDDBG cover {:.3}s", t4.elapsed().as_secs_f64());
+    if left > LEFTOVER_AREA {
         return Ok(None);
     }
     Ok(Some(made))
