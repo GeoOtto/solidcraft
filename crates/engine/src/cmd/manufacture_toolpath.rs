@@ -1341,8 +1341,6 @@ fn strategy_toolpath(
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
                 Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
-                // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
-                Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
                 Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {

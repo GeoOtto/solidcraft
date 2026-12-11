@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.neck_rubs_tenon": "The dovetail cutter's body above its flutes rubs {width} into the tenon over its top {height}, for {run} along both flanks. It cannot cut there: use a cutter whose flutes reach the whole tenon, or check it at the machine."
+  }
+}

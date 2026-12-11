@@ -172,6 +172,12 @@ pub enum FindingKind {
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
     /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
+    /// A dovetail cutter's body above its flutes (`Tool.flute_length`), which cannot cut, reaches
+    /// into the tenon along both flanks: `width` how far in (mm, across the tenon), `height` over
+    /// how much of the tenon's top (mm), `length` how far along it (mm). The flanks are cut all the
+    /// same. It holds Post when wider than [`NECK_RUB_HOLD`]. Decided 2026-12-09 (Verify Vera, plan
+    /// "Dovetail pre-op OP 40"; the shop's 1/4" cutter rubs 0.017").
+    NeckRubsTenon { width: f64, height: f64, length: f64 },
     /// A rebuilt operation's line of what did not carry over from the source job
     /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
     ImportGap { text: String },
@@ -209,6 +215,10 @@ pub enum FindingKind {
     Other,
 }
 
+/// How far a dovetail cutter's body above its flutes may rub into the tenon and post with a
+/// warning, mm (0.5 mm, 0.020"); wider holds Post ([`FindingKind::NeckRubsTenon`]).
+pub const NECK_RUB_HOLD: f64 = 0.5;
+
 impl FindingKind {
     /// A [`FindingKind::Note`]: `text` with one `{}` for each of `lengths` (mm).
     #[must_use]
@@ -230,6 +240,7 @@ impl FindingKind {
     #[must_use]
     pub fn holds_post(&self) -> bool {
         match self {
+            Self::NeckRubsTenon { width, .. } => !(*width <= NECK_RUB_HOLD),
             Self::FixtureUnchecked { .. }
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }

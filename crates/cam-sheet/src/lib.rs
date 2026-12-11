@@ -729,6 +729,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 format!("{lines} typed NC lines posted as typed, not checked or simulated")
             },
         ),
+        FindingKind::NeckRubsTenon { width, height, length: run } => (
+            "neck_rubs_tenon",
+            format!(
+                "The dovetail cutter's body above its flutes rubs {} into the tenon over its top {}, for {} along both flanks",
+                length(*width, units, true),
+                length(*height, units, true),
+                length(*run, units, true)
+            ),
+        ),
         FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
         FindingKind::ImportNotCompared => {
             ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string())

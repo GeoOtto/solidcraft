@@ -31,6 +31,7 @@ pub mod chamfer;
 mod clip;
 pub mod contour;
 mod dilate;
+pub mod dovetail;
 pub mod drill;
 pub mod engagement;
 mod error;
@@ -388,6 +389,50 @@ fn made<K: Regions>(
         return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
     }
     let feeds = Feeds::of(op, tool)?;
+    // A dovetail cutter is tapered, so the flanks are made before the straight cutter is read;
+    // they never refuse (findings say what stopped them).
+    if let Strategy::DovetailFlanks { tenon, at, radial_stock, axial_stock, radial_passes, stepover, direction, passes } = strategy {
+        let (moves, findings) = match (work_plane.is_some(), direction) {
+            (true, _) => (
+                Vec::new(),
+                vec![Finding {
+                    at: [0.0; 3],
+                    kind: FindingKind::NotMade { why: "dovetail flanks on a tilted work plane are not made yet".into(), lengths: Vec::new() },
+                }],
+            ),
+            (false, CutDirection::Both) => (
+                Vec::new(),
+                vec![Finding {
+                    at: *at,
+                    kind: FindingKind::NotMade { why: "a dovetail flank is cut one way: choose climb or conventional".into(), lengths: Vec::new() },
+                }],
+            ),
+            (false, d) => {
+                let spec = dovetail::Flanks {
+                    tenon: *tenon,
+                    at: *at,
+                    radial_stock: *radial_stock,
+                    axial_stock: *axial_stock,
+                    radial_passes: *radial_passes,
+                    stepover: *stepover,
+                    climb: *d == CutDirection::Climb,
+                    clearance: passes.clearance_height,
+                    retract: passes.retract_height,
+                    compensation: op.compensation,
+                };
+                dovetail::flanks(&spec, &setup.stock, tool, &feeds)
+            }
+        };
+        return Ok(Toolpath {
+            operation: op.id.clone(),
+            tool: tool.id.clone(),
+            spindle_rpm: feeds.spindle_rpm,
+            coolant: feeds.coolant,
+            work_plane,
+            moves,
+            findings,
+        });
+    }
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
@@ -777,7 +822,7 @@ fn made<K: Regions>(
         Strategy::Probe(_) => return Err(ToolpathError::Unsupported("probing here (made above)")),
         // Scribing drops imported curves onto the part's surface: `solidcraft-cam-scribe` makes it.
         Strategy::Scribe { .. } => return Err(ToolpathError::Unsupported("scribing here (the scribing crate makes it)")),
-        Strategy::DovetailFlanks { .. } => return Err(ToolpathError::Unsupported("dovetail flanks (not built yet: plan \"Dovetail pre-op OP 40\")")),
+        Strategy::DovetailFlanks { .. } => return Err(ToolpathError::Unsupported("dovetail flanks here (made above)")),
         Strategy::ManualNc(_) => return Err(ToolpathError::Unsupported("a Manual NC entry here (cam-model's `ManualNc::toolpath` makes it)")),
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
