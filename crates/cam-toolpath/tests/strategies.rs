@@ -1662,19 +1662,123 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
 }
 
 #[test]
-fn a_contour_with_several_roughing_or_finishing_passes_is_refused_until_it_is_built() {
+fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
+    // Outside a 40 square with tool radius r, three roughing passes 2 apart and two finishing
+    // passes 0.25 apart: the right-hand sides of the tool-centre loops run at
+    // x = 40 + r + 0.5 + {4, 2, 0} at both depths, then 40 + r + {0.25, 0} at the last only.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    for (stepovers, finish_passes) in [(3, 0), (1, 1)] {
-        let s = Strategy::Contour2d {
-            edges: vec![],
-            passes: passes(0.0, -5.0, 5.0, 1.0),
-            side: Side::Outside,
-            stepovers,
-            finish_passes,
-            finish_stepover: 0.1,
-        };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 2,
+        finish_stepover: 0.25,
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let r = tool().diameter / 2.0;
+    // The x of each straight right-hand side cut (a line from x to the same x, going +Y or -Y).
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Linear) && m.to[0] > 40.0 && (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() > 1.0 && m.to[2] < 0.0 {
+            let x = (m.to[0] * 1e6).round() / 1e6;
+            if seen.last() != Some(&(x, m.to[2])) {
+                seen.push((x, m.to[2]));
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
     }
+    let rough = [4.5, 2.5, 0.5].map(|d| (40.0 + r + d, 0.0));
+    let want: Vec<(f64, f64)> =
+        [-2.5, -5.0].iter().flat_map(|&z| rough.iter().map(move |&(x, _)| (x, z))).chain([0.25, 0.0].iter().map(|d| (40.0 + r + d, -5.0))).collect();
+    assert_eq!(seen.len(), want.len(), "{seen:?}");
+    for (g, w) in seen.iter().zip(&want) {
+        assert!((g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-9, "{seen:?} vs {want:?}");
+    }
+    // One pass and no finishing pass is the plain contour.
+    let one = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+    };
+    let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
+    let plain = contour::contour(&K, &geo.regions, Cutter { radius: r }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
+}
+
+#[test]
+fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
+    let contour = |side: Side, stepovers: u32| Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side,
+        stepovers,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+    };
+    // Inside a 40 square with a 10 mm tool and no radial stock, nine passes 2 apart: the
+    // outermost (16 from the edge, centres 21 in) has no room and is dropped with one finding;
+    // the other eight are cut, the innermost 1 from the middle.
+    let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let tp = generate(&K, &setup(), &op(contour(Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() }).unwrap();
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 contour pass left out")) && (f.at[2] + 5.0).abs() < 1e-9),
+        "{:?}",
+        tp.findings
+    );
+    let deepest_in =
+        tp.moves.iter().filter(|m| m.to[2] < 0.0).map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(f64::INFINITY, f64::min);
+    assert!((deepest_in - (20.0 - 5.0 - 14.0)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
+    // Outside the same square in the 100 x 50 stock: two passes leave stock standing past the
+    // outermost; a part filling the stock does not.
+    let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: square, ..Default::default() }).unwrap();
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Stock stands"))),
+        "{:?}",
+        tp.findings
+    );
+    let full = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: full, ..Default::default() }).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_finish_lead_fits_in_what_the_roughing_cleared() {
+    // Outside a 40 square, one roughing pass and one finish pass 0.5 in from it, lead radius 5:
+    // the roughing cleared only 0.5 past the finish path, so the finish lead is cut down to fit
+    // and no finish move strays farther than r + 0.5 from the square (Ben, #168).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let r = tool().diameter / 2.0;
+    let contour = |finish_stepover: f64| {
+        let mut p = passes(0.0, -5.0, 5.0, 2.0);
+        p.lead_radius = 5.0;
+        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let off = |m: &Move| {
+        let dx = ((m.to[0] - 20.0).abs() - 20.0).max(0.0);
+        let dy = ((m.to[1] - 20.0).abs() - 20.0).max(0.0);
+        dx.hypot(dy)
+    };
+    let tp = contour(0.5);
+    let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let finish: Vec<&Move> = tp.moves[start..].iter().filter(|m| m.to[2] < -5.0 + 1e-9 && !matches!(m.kind, MoveKind::Section { .. })).collect();
+    assert!(!finish.is_empty());
+    assert!(finish.iter().all(|m| off(m) <= r + 0.5 + 1e-6), "{:?}", finish.iter().map(|m| off(m)).fold(0.0, f64::max));
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // No room at all (the finish pass on the roughing pass's own path): it plunges, and says so.
+    let tp = contour(0.0);
+    assert!(
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Finish pass plunges"))),
+        "{:?}",
+        tp.findings
+    );
 }
 
 #[test]

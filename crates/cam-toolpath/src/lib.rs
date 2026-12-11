@@ -199,11 +199,41 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
-        // Not built yet (cam-plan MD995101S gap 6): refused when set, never ignored.
-        Strategy::Contour2d { stepovers, finish_passes, .. } if *stepovers != 1 || *finish_passes != 0 => {
-            return Err(ToolpathError::Unsupported("2D contour with several roughing or finishing passes"));
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, .. } => {
+            let (moves, found) = contour::contour_passes(
+                kernel,
+                &geometry.regions,
+                cutter,
+                *side,
+                passes,
+                *stepovers,
+                *finish_passes,
+                *finish_stepover,
+                &feeds,
+                stop,
+            )?;
+            findings = found;
+            // Roughing passes asked for: say so when they leave stock standing past the outermost.
+            if *stepovers > 1
+                && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())
+            {
+                let outermost =
+                    passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
+                let z = passes.bottom + passes.axial_stock_to_leave;
+                findings.extend(contour::stock_past_outermost(
+                    kernel,
+                    &geometry.regions,
+                    cutter,
+                    *side,
+                    outline,
+                    outermost,
+                    passes.stepover,
+                    z,
+                    stop,
+                )?);
+            }
+            moves
         }
-        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
