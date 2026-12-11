@@ -4,8 +4,8 @@
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1254,11 +1254,18 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 }
 
 #[test]
-fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
+fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let outside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default() };
-    assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
+    // sections arrive).
+    let inside = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default() };
+    let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
+    let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
+    assert_eq!(a.moves, b.moves);
+    assert_eq!(a.findings.len(), b.findings.len() + 1);
+    assert!(matches!(&a.findings.last().unwrap().kind, FindingKind::Note { text, .. } if text.starts_with("Entered by helix")));
     // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
     for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
@@ -1676,12 +1683,88 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
 }
 
 #[test]
-fn drilling_deeper_than_the_hole_is_refused_until_it_is_built() {
+fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
+    // A 10 mm 135° drill: its point is 5 / tan(67.5°) = 2.0711 long. A 5 mm deep hole with tip
+    // through and 0.5 break through is drilled 7.5711 deep; a tap ignores the tip (its depth is
+    // the thread's) but still takes the break through; a drill with no tip angle is refused.
     let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0 }], ..Default::default() };
-    for (tip_through, break_through) in [(true, 0.0), (false, 0.5)] {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, tip_through, break_through };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
-    }
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.diameter = 10.0;
+    t.tip_angle = Some(135f64.to_radians());
+    let depth = |cycle: DrillCycle, tip_through: bool, break_through: f64, t: &Tool| {
+        let s = Strategy::Drill { holes: vec![], cycle, tip_through, break_through };
+        let tp = generate(&K, &setup(), &op(s), t, &geo)?;
+        Ok::<f64, ToolpathError>(
+            tp.moves
+                .iter()
+                .find_map(|m| match m.kind {
+                    MoveKind::Cycle { depth, .. } => Some(depth),
+                    _ => None,
+                })
+                .unwrap(),
+        )
+    };
+    let point = 5.0 / 67.5f64.to_radians().tan();
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    assert!((depth(drill, false, 0.0, &t).unwrap() - 5.0).abs() < 1e-9);
+    assert!((depth(drill, true, 0.5, &t).unwrap() - (5.0 + point + 0.5)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Peck { peck: 2.0 }, true, 0.0, &t).unwrap() - (5.0 + point)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Tap { rigid: true }, true, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    t.tip_angle = None;
+    assert!(matches!(depth(drill, true, 0.0, &t), Err(ToolpathError::Parameter { .. })));
+    assert!((depth(drill, false, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    assert!(matches!(depth(drill, false, -0.5, &t), Err(ToolpathError::Parameter { .. })));
+}
+
+#[test]
+fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled() {
+    // Stock bottom at -20. A 10 mm 135° drill.
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.diameter = 10.0;
+    t.tip_angle = Some(135f64.to_radians());
+    let point = 5.0 / 67.5f64.to_radians().tan();
+    let run = |s: &Setup, cycle: DrillCycle, depth: f64, tip_through: bool, break_through: f64| {
+        let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth }], ..Default::default() };
+        let st = Strategy::Drill { holes: vec![], cycle, tip_through, break_through };
+        generate(&K, s, &op(st), &t, &geo).unwrap()
+    };
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let note = |f: &Finding, words: &str| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words));
+    // Blind hole (floor -5 above the stock bottom), tip through: a note at the hole's floor, and
+    // the cycle still goes the point deeper.
+    let tp = run(&setup(), drill, 5.0, true, 0.0);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole") && f.at == [10.0, 10.0, -5.0]), "{:?}", tp.findings);
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - (5.0 + point)).abs() < 1e-9)));
+    // A break through alone on a blind hole goes deeper too: named the same (Ben).
+    let tp = run(&setup(), drill, 5.0, false, 0.5);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("past the floor of a blind hole") && lengths.len() == 1 && (lengths[0] - 0.5).abs() < 1e-9)),
+        "{:?}",
+        tp.findings
+    );
+    // A tap ignores tip through but takes the break through: named (Ben).
+    let tp = run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.5);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
+    // A tap with tip through only goes no deeper: nothing to say.
+    assert!(run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.0).findings.is_empty());
+    // Through hole, nothing under the stock modelled: a note at the cycle's bottom.
+    let tp = run(&setup(), drill, 20.0, true, 0.5);
+    let bottom = -20.0 - point - 0.5;
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "nothing under the part") && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
+    // The same with a fixture body in the setup: what is under the part is modelled.
+    let mut s = setup();
+    s.fixture_bodies = vec!["vise".into()];
+    assert!(run(&s, drill, 20.0, true, 0.5).findings.is_empty());
+    // Nothing deeper: no findings.
+    assert!(run(&setup(), drill, 20.0, false, 0.0).findings.is_empty());
+    // A flat-bottom (180°) drill has no point: tip through adds nothing and is allowed (Ben).
+    t.tip_angle = Some(PI);
+    let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0 }], ..Default::default() };
+    let st = Strategy::Drill { holes: vec![], cycle: drill, tip_through: true, break_through: 0.0 };
+    let tp = generate(&K, &setup(), &op(st), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty() && tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - 5.0).abs() < 1e-9)));
 }
 
 #[test]
@@ -1717,6 +1800,63 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
     let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016 });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
+    // A 20 mm hole at (30, 20), 10 deep, from solid, with the 10 mm mill: the tool centre never
+    // goes past radius 5 from the hole's centre, and it reaches it at the bottom.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let geo = Geometry {
+        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        ..Default::default()
+    };
+    let bore = |direction| Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction,
+    };
+    let tp = generate(&K, &setup(), &op(bore(CutDirection::Climb)), &tool(), &geo).unwrap();
+    let reach = |m: &Move| (m.to[0] - 30.0).hypot(m.to[1] - 20.0);
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    assert!(!cuts.is_empty());
+    assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
+    assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
+    assert!(matches!(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+}
+
+#[test]
+fn generate_traces_picked_curves() {
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
+    let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
+}
+
+#[test]
+fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
+    // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
+    // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the
+    // tip 0.5 deep; nothing is refused or named.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = [region(rect(-20.0, -20.0, 20.0, 20.0), vec![])];
+    let hole = [region(circle(v(0.0, 0.0), 3.0), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.5, 0.0, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
+    assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
+    let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0 }), &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 

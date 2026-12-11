@@ -51,7 +51,9 @@ pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath};
+use solidcraft_cam_model::{
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+};
 use solidcraft_kernel_api::regions::Regions;
 
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
@@ -73,6 +75,10 @@ pub struct Geometry {
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
     /// other way round: material inside, chamfered from outside.
     pub openings: Vec<Region2>,
+    /// Round holes or bosses to bore, from the picked round wall faces: centre, finished
+    /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
+    /// them).
+    pub bores: Vec<bore::BoreHole>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -156,6 +162,12 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// Whether the setup models anything under or around the stock (design fixture bodies or
+/// library workholding).
+fn has_workholding(setup: &Setup) -> bool {
+    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -201,14 +213,14 @@ pub fn generate_until<K: Regions>(
         }
         Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
-        Strategy::Drill { tip_through, break_through, .. } if *tip_through || *break_through != 0.0 => {
-            return Err(ToolpathError::Unsupported("drilling deeper than the hole (tip through, break through)"));
-        }
-        Strategy::Drill { cycle, .. } => {
+        Strategy::Drill { cycle, tip_through, break_through, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            drill::drill(&geometry.holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
+            let extra = drill::extra_depth(*cycle, *tip_through, *break_through, tool)?;
+            let holes: Vec<drill::Hole> = geometry.holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings =
+                drill::through_findings(&geometry.holes, extra, face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2], has_workholding(setup));
+            drill::drill(&holes, *cycle, top + drill::DEFAULT_CLEARANCE_ABOVE, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge)?
         }
         Strategy::Slot { passes, .. } => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         Strategy::Chamfer2d { width, tip_offset, .. } => {
@@ -224,10 +236,6 @@ pub fn generate_until<K: Regions>(
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, .. } => {
-            // INTERFACES: an entry setting this crate does not honour yet is refused, never ignored.
-            if *from_outside {
-                return Err(ToolpathError::Unsupported("2D adaptive entry from outside the stock"));
-            }
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
@@ -244,6 +252,21 @@ pub fn generate_until<K: Regions>(
             };
             let (moves, found) = adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?;
             findings = found;
+            // From outside needs the setup's fixture sections to prove the side clear (plan "2D
+            // adaptive from outside the stock"; Vera: never beside the stock unchecked). Until the
+            // engine passes them, it cuts as the helix entry does and says so (George's rule:
+            // a toolpath, never a refusal).
+            if *from_outside {
+                let at =
+                    moves.iter().find(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
+                findings.push(Finding {
+                    at,
+                    kind: FindingKind::note(
+                        "Entered by helix, not from outside the stock: entering from outside needs the setup's fixtures checked first",
+                        &[],
+                    ),
+                });
+            }
             moves
         }
         Strategy::ThreadMill {
@@ -284,8 +307,31 @@ pub fn generate_until<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Bore { .. } => return Err(ToolpathError::Unsupported("helical boring")),
-        Strategy::Trace { .. } => return Err(ToolpathError::Unsupported("trace")),
+        Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, direction, .. } => {
+            let climb = match direction {
+                CutDirection::Climb => true,
+                CutDirection::Conventional => false,
+                // The model refuses Both for a bore (`doc::manufacture`); here too, by name.
+                CutDirection::Both => return Err(ToolpathError::Unsupported("a bore cutting both ways")),
+            };
+            let spec = bore::BoreSpec {
+                internal: *internal,
+                pitch: *pitch,
+                finishing_passes: *finishing_passes,
+                spring_pass: *spring_pass,
+                climb,
+                ae_limit: preset_stepover(op, tool),
+            };
+            let (moves, found) = bore::bore(&geometry.bores, &spec, passes, tool, &feeds, stop)?;
+            findings = found;
+            moves
+        }
+        Strategy::Trace { passes, axial_offset, chamfer, .. } => {
+            let spec = trace::TraceSpec { axial_offset: *axial_offset, chamfer: chamfer.map(|c| (c.width, c.tip_offset)) };
+            let (moves, found) = trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?;
+            findings = found;
+            moves
+        }
         // Engraving's toolpath is made by `solidcraft-cam-engrave` (its own font and the
         // control's engraving cycle), not here.
         Strategy::Engrave(_) => return Err(ToolpathError::Unsupported("engraving here (the engraving crate makes it)")),
@@ -306,6 +352,12 @@ pub fn generate_until<K: Regions>(
         moves,
         findings,
     })
+}
+
+/// The radial width the operation's tool preset names (its stepover, mm), the limit a bore ring
+/// is held to; `None` without a preset or a stepover in it.
+fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
+    op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
