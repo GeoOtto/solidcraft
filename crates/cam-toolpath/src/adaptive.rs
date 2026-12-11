@@ -157,12 +157,26 @@ pub fn plan<K: Regions>(
 /// last grown by the width, meeting a wall at a sharp turn, the engagement there up to the limit
 /// plus that turn, reported as findings. `Rounded` keeps the engagement at the walls within the
 /// limit everywhere, at 55 to 155% more path on the reference pockets.
+///
+/// `Blend` (George 2026-12-11: adaptive passes that blend from the outside to the inside
+/// profiles, the load free to float a little below the width, corners rounded by the tool's
+/// size, no thin stock left standing): a piece entered from outside the stock that has islands
+/// is cut in whole loops from its outer edge in to its islands, each loop a level of the blend
+/// from the outer edge to the islands ([`crate::blend`]), within the width of the one before
+/// both ways, its corners rounded to [`BLEND_ROUND_SHARE`] of the diameter. What is left uncut is
+/// always one band round the islands, never a wall between two cut areas. Any other piece, or
+/// one the blend can't be made for, is cut as `Sharp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrontStyle {
     #[default]
     Sharp,
     Rounded,
+    Blend,
 }
+
+/// The corner radius of [`FrontStyle::Blend`]'s loops as a share of the tool diameter (George
+/// 2026-12-11: sharp corners slow the control; radii driven by the tool diameter).
+pub const BLEND_ROUND_SHARE: f64 = 0.25;
 
 /// [`plan`] with the fronts' style chosen.
 #[allow(clippy::too_many_arguments)]
@@ -406,6 +420,32 @@ fn piece_plan<K: Regions>(
         let chains = order(chains, pos);
         fronts.push(Front { region, chains, width, rounding });
     };
+
+    // Blended (from outside the stock, round islands): whole loops from the outer edge in.
+    if style == FrontStyle::Blend
+        && seed.is_some()
+        && !piece.holes.is_empty()
+        && let Some(levels) = crate::blend::passes(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, stop)?
+        && levels.len() >= 2
+    {
+        let outer_ccw = piece.outer.is_ccw();
+        let inner = &levels[1..levels.len() - 1];
+        if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
+            for p in inner {
+                let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
+                let chains = p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect();
+                push(&mut fronts, &mut pos, region, chains, ae, 0.0);
+            }
+            let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
+            let loops = match &seed {
+                Some(s) => out_of_air(kernel, loops, s)?,
+                None => loops,
+            };
+            let ring = order(loops, &mut pos);
+            reached(area_of(&piece));
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed });
+        }
+    }
 
     // Phase 1: discs round the helix while they stay inside the piece (exact, no booleans).
     let room = piece.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(centre)).fold(f64::INFINITY, f64::min);

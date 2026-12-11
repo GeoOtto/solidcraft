@@ -177,7 +177,7 @@ fn part_passes(
         if blend
             && let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
-            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, stop)?
+            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, 0.0, stop)?
         {
             out.push((true, blended));
             continue;

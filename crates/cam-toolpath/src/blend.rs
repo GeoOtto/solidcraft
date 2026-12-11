@@ -64,7 +64,7 @@ impl Pass {
 /// level added between two that stand further apart anywhere, corners included), no two passes
 /// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
 /// caller cuts the piece in offset rings).
-pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
@@ -87,7 +87,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
             break;
         }
         let tb = (ta + step).min(1.0);
-        let lb = if tb >= 1.0 { Some(piece.holes.clone()) } else { level(piece, &field, tb, stop)? };
+        let lb = if tb >= 1.0 { Some(piece.holes.clone()) } else { level(piece, &field, tb, round, stop)? };
         let ok = lb.as_ref().is_some_and(|lb| within(&field, la, lb, s, h) && within(&field, lb, la, s, h));
         match lb {
             Some(lb) if ok => {
@@ -213,10 +213,13 @@ fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcra
 /// crosses or touches the wall's loop or an island's, and a corner of it lies on the floor, so
 /// the whole loop does; every island lies inside the loops round the islands. `None` when a loop
 /// leaves the piece or an island is left out.
-fn level(piece: &Region2, field: &Field, t: f64, stop: Stop) -> Result<Option<Vec<Loop2>>, ToolpathError> {
+fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Result<Option<Vec<Loop2>>, ToolpathError> {
     stop.check()?;
     let outer_ccw = piece.outer.is_ccw();
-    let loops = level_set(field, t, stop)?;
+    let mut loops = level_set(field, t, stop)?;
+    if round > 0.0 {
+        loops = loops.iter().flat_map(|lp| rounded(lp, round).unwrap_or_else(|| vec![lp.clone()])).collect();
+    }
     if loops.is_empty() {
         return Ok(None);
     }
@@ -244,6 +247,46 @@ fn level(piece: &Region2, field: &Field, t: f64, stop: Stop) -> Result<Option<Ve
         }
     }
     Ok(Some(loops))
+}
+
+/// `lp`'s sharp corners on the side of what it encloses rounded to `rho`: the region it bounds
+/// opened (shrunk by `rho`, grown back), its turn kept, as lines within [`THIN_TOL`]. `None` when
+/// the exact growth is unsure or nothing is left; a loop may come back as several.
+fn rounded(lp: &Loop2, rho: f64) -> Option<Vec<Loop2>> {
+    let ccw = lp.is_ccw();
+    let inner = if ccw { lp.clone() } else { lp.reversed() };
+    let pts: Vec<Vec2> = inner.polyline(THIN_TOL).iter().copied().collect();
+    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for p in &pts {
+        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let m = 2.0 * rho + 1.0;
+    let (a, b, c, d) = (Vec2::new(lo.x - m, lo.y - m), Vec2::new(hi.x + m, lo.y - m), Vec2::new(hi.x + m, hi.y + m), Vec2::new(lo.x - m, hi.y + m));
+    let frame = Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] };
+    let grow = |g: &[Region2]| crate::grow::grow_exactly(g, rho).or_else(|| crate::dilate::grow_any(g, rho));
+    let outside = grow(&[Region2 { outer: frame, holes: vec![inner.reversed()] }])?;
+    let cores: Vec<Region2> = outside.iter().flat_map(|g| g.holes.iter()).map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }).collect();
+    if cores.is_empty() {
+        return None;
+    }
+    let open = grow(&cores)?;
+    let out: Vec<Loop2> = open
+        .iter()
+        .map(|g| {
+            let mut pts: Vec<Vec2> = g.outer.polyline(THIN_TOL).iter().copied().collect();
+            pts.dedup_by(|b, a| a.dist(*b) < MIN_SIDE);
+            while pts.len() > 1 && pts[0].dist(pts[pts.len() - 1]) < MIN_SIDE {
+                pts.pop();
+            }
+            let pts = thinned(&pts, THIN_TOL);
+            let n = pts.len();
+            let lpn = Loop2 { segs: (0..n).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % n] }).collect() };
+            if ccw { lpn } else { lpn.reversed() }
+        })
+        .filter(|l| l.segs.len() >= 3)
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Every side of `loops` in buckets `size` wide over the field's grid: a side within `size` of a
@@ -549,7 +592,7 @@ mod tests {
         // of a pass after the first, sampled every 0.05 mm, within the stepover of a side cut
         // before it.
         let s = 2.4;
-        let made = passes(&boss_piece(), 3.0, s, Stop::NEVER).unwrap().unwrap();
+        let made = passes(&boss_piece(), 3.0, s, 0.0, Stop::NEVER).unwrap().unwrap();
         let last = made.len() - 1;
         let order: Vec<usize> = (0..last).rev().chain([last]).collect();
         let mut cut: Vec<Seg2> = Vec::new();
