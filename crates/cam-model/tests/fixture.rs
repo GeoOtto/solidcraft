@@ -115,8 +115,9 @@ fn workholding_and_a_tenon_round_trip() {
                     parallels: None,
                 },
                 at: Some(Frame::IDENTITY),
+                offset: None,
             },
-            FixtureUse { id: String::new(), def: vise(), config, at: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -175,7 +176,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -195,6 +196,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        offset: None,
     };
     // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
@@ -306,6 +308,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        offset: None,
     };
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
     s.operations = vec![pocket, engrave];
@@ -359,7 +362,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
 
 #[test]
 fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
-    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None };
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None };
     let text = serde_json::to_string(&old).unwrap();
     assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
     let read: FixtureUse = serde_json::from_str(&text).unwrap();
@@ -374,7 +377,7 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
     let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
     let def = vise();
     let config = def.configs[0].clone();
-    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None };
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None };
     let mut s = setup(stock, vec![one.clone()]);
     let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
     s.findings = vec![twice.clone()];
@@ -416,6 +419,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         def: vise(),
         config: vise().configs[0].clone(),
         at: None,
+        offset: None,
     }]);
     let text = serde_json::to_string(&old).unwrap();
     for key in ["centering", "gripper", "grips"] {
@@ -439,7 +443,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![] });
     let mut config = def.configs[0].clone();
     config.gripper = true;
-    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None }]);
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }]);
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
@@ -647,4 +651,43 @@ fn a_setup_turned_with_operations_drops_its_offset_place_and_names_the_operation
         "{:?}",
         s.findings
     );
+}
+
+#[test]
+fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
+    use solidcraft_cam_model::holding_use;
+    let g = |number| WorkOffset::Standard { number };
+    let plain: FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap();
+    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)) };
+    let mut s = setup(box_stock(), vec![]);
+    s.workholding = vec![
+        one("kurt", 54, Some(Frame { origin: [-200.0, 0.0, 0.0], ..Frame::IDENTITY })),
+        one("kurt-2", 55, None),
+        one("kurt-3", 56, Some(Frame { origin: [200.0, 0.0, 0.0], ..Frame::IDENTITY })),
+    ];
+    assert_eq!(holding_use(&s.workholding).map(FixtureUse::use_id), Some("kurt-2"));
+    // Typed G54 while the middle vise (G55) holds the stock: said in red.
+    let found = s.offset_findings();
+    assert_eq!(found, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "kurt-2".into(), fixture_offset: g(55), setup_offset: g(54) }]);
+    assert!(found[0].is_red());
+    assert!(s.with_pre_op_findings(&[]).findings.contains(&found[0]));
+    // Following the holding vise clears it.
+    assert_eq!(s.follow_holding_offset(), Some(g(54)), "what it replaced, for the reply");
+    assert_eq!(s.wcs.offset, g(55));
+    assert!(s.offset_findings().is_empty());
+    assert_eq!(s.follow_holding_offset(), None);
+    // No offset on the holding vise, or no vise holding: nothing said, nothing changed.
+    s.workholding[1].offset = None;
+    s.wcs.offset = g(57);
+    assert!(s.offset_findings().is_empty());
+    assert_eq!(s.follow_holding_offset(), None);
+    s.workholding[1].at = Some(Frame::IDENTITY);
+    assert!(holding_use(&s.workholding).is_none());
+    assert!(s.offset_findings().is_empty());
+    // Written only when set, read back the same.
+    let json = serde_json::to_value(&s.workholding).unwrap();
+    assert!(json[1].get("offset").is_none());
+    assert_eq!(json[0]["offset"], serde_json::json!({"kind": "standard", "number": 54}));
+    let back: Vec<FixtureUse> = serde_json::from_value(json).unwrap();
+    assert_eq!(back, s.workholding);
 }

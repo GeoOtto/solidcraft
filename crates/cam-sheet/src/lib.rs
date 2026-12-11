@@ -144,6 +144,10 @@ pub struct SheetFixture {
     /// picked for the stock; `None` for the plain jaws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jaws: Option<String>,
+    /// The work offset its parts run in, as the control reads it ("G55", "G154 P3"), when the
+    /// setup gives it one (three vises on one table, one offset each).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<String>,
 }
 
 /// What a caller adds to a setup that only the model or the screen knows.
@@ -594,6 +598,14 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
                 length(*stock, units, true)
             ),
         ),
+        SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
+            "offset_differs_from_fixture",
+            format!(
+                "Fixture {fixture} holds the stock and runs in {}, but this setup's program uses {}",
+                work_offset_code(*fixture_offset).unwrap_or_else(|| "an offset that does not exist".into()),
+                work_offset_code(*setup_offset).unwrap_or_else(|| "an offset that does not exist".into())
+            ),
+        ),
         SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
         SetupFinding::ParallelsLeftOut { fixture } => {
             ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
@@ -680,7 +692,8 @@ fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> 
     e
 }
 
-fn work_offset_code(offset: WorkOffset) -> Option<String> {
+/// A work offset as the control reads it ("G55", "G154 P3"); `None` for one that does not exist.
+pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
     if !offset.is_valid() {
         return None;
     }
@@ -710,6 +723,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::HolderLimited { lift } => {
+            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;
@@ -946,6 +962,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
+        Strategy::SteepShallow3d { .. } => "Steep and shallow",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",

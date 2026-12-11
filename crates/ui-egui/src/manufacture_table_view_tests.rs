@@ -57,9 +57,9 @@ fn only_the_fixtures_standing_on_the_table_in_a_saved_setup_have_a_handle() {
     let setup = app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let at = Frame { origin: [200.0, 10.0, -30.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     let uses = vec![
-        FixtureUse { id: String::new(), def: vise(), config: plain(), at: None },
-        FixtureUse { id: "kurt6-2".into(), def: vise(), config: plain(), at: Some(at) },
-        FixtureUse { id: "kurt6-3".into(), def: vise(), config: plain(), at: Some(at) },
+        FixtureUse { id: String::new(), def: vise(), config: plain(), at: None, offset: None },
+        FixtureUse { id: "kurt6-2".into(), def: vise(), config: plain(), at: Some(at), offset: None },
+        FixtureUse { id: "kurt6-3".into(), def: vise(), config: plain(), at: Some(at), offset: None },
     ];
     let mut workholding = template_fields(&app.session.doc, &uses);
     // The third still waits for its place beside the second: no handle yet.

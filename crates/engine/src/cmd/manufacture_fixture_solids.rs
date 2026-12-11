@@ -560,6 +560,22 @@ pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str,
     Ok(Frame { origin: [at.origin[0] + step, at.origin[1], at.origin[2]], ..at })
 }
 
+/// The workholding of the setup the form's `params` make, with the stock moved into fixture
+/// `holder` (one standing idle on the table) and the table left as it stood
+/// ([`solidcraft_cam_fixture::hold_stock_in`]): what the setup form shows when a person picks
+/// "Holds the stock" on another vise.
+///
+/// # Errors
+/// The setup can't be made from `params`, or the fixtures can't be placed, in words.
+pub fn hold_stock_in(s: &crate::Session, params: &serde_json::Value, holder: &str) -> Result<Vec<FixtureUse>, String> {
+    let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    solidcraft_cam_fixture::hold_stock_in(&setup.workholding, &setup.stock, stock_box, holder).map_err(|e| e.to_string())
+}
+
 /// The workholding as `cam-sim` obstacles: one per fixture (the union of its bodies), then one
 /// per parallel, each with the fixture's id.
 ///

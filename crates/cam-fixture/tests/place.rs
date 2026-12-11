@@ -1,6 +1,6 @@
 //! Placing workholding around fixed stock: hand-made fixtures, every frame worked out by hand.
 
-use solidcraft_cam_fixture::{PlaceError, Placement, place};
+use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, mount_place, place};
 use solidcraft_cam_model::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels,
     PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
@@ -97,7 +97,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -456,7 +456,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at }
+    FixtureUse { id: id.into(), def, config, at, offset: None }
 }
 
 #[test]
@@ -585,7 +585,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
     // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
     let mut c = config(QuarterTurn::R0, None);
     c.opening = Opening::Value { mm: 100.0 };
-    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)) };
+    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
     assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
@@ -692,7 +692,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
-    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)) };
+    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
 }
@@ -849,7 +849,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
     let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)) };
+        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);
@@ -863,4 +863,38 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     let mut centred = centering_vise();
     centred.configs = vec![FixtureConfig { name: "flipped".into(), ..c }];
     assert!(solidcraft_cam_fixture::check_fixture(&centred).is_ok(), "{:?}", solidcraft_cam_fixture::check_fixture(&centred));
+}
+
+#[test]
+fn moving_the_stock_to_another_vise_leaves_the_table_as_it_stood() {
+    // Three vises on the table (G54, G55, G56); the job moves from the first to the second.
+    let idle = |x: f64| Some(f([x, 0.0, -100.0], X, Z));
+    let three = vec![
+        used_as("vise", vise(), config(QuarterTurn::R0, Some(20.0)), None),
+        used_as("vise-2", vise(), config(QuarterTurn::R0, None), idle(240.0)),
+        used_as("vise-3", vise(), config(QuarterTurn::R0, None), idle(440.0)),
+    ];
+    let before = place(&three, &stock(), None).unwrap();
+    let mount = |w: &[FixtureUse], p: &Placement, id: &str| mount_place(w, p, id).unwrap().origin;
+    let first_was = mount(&three, &before, "vise");
+    let moved = hold_stock_in(&three, &stock(), None, "vise-2").unwrap();
+    assert_eq!(moved[1].at, None, "the second holds the stock now");
+    assert!(moved[0].at.is_some(), "the first stands idle where it was");
+    let after = place(&moved, &stock(), None).unwrap();
+    assert!(after.findings.is_empty(), "{:?}", after.findings);
+    // The second sits around the stock as a vise alone would.
+    let alone = place(&[used_as("vise-2", vise(), config(QuarterTurn::R0, None), None)], &stock(), None).unwrap();
+    assert_frame(&after.fixtures[1].frame, alone.fixtures[0].frame.origin, X);
+    // Every vise keeps its place against the others.
+    let gap = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let second_now = mount(&moved, &after, "vise-2");
+    for (k, v) in gap([240.0, 0.0, -100.0], first_was).into_iter().zip(gap(second_now, mount(&moved, &after, "vise"))) {
+        assert!((k - v).abs() < 1e-9, "{k} {v}");
+    }
+    for (k, v) in [200.0, 0.0, 0.0].into_iter().zip(gap(second_now, mount(&moved, &after, "vise-3"))) {
+        assert!((k - v).abs() < 1e-9, "{k} {v}");
+    }
+    // Already holding, or no seat, or not there.
+    assert_eq!(hold_stock_in(&three, &stock(), None, "vise").unwrap(), three);
+    assert!(hold_stock_in(&three, &stock(), None, "nothing").is_err());
 }
