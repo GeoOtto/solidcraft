@@ -35,6 +35,8 @@ const LEFTOVER_AREA: f64 = 1e-4;
 const MIN_SIDE: f64 = 1e-3;
 /// How close (mm) a level crossing is put to the exact level set: far inside [`THIN_TOL`].
 const REFINE_TOL: f64 = 1e-5;
+/// The polygons the inside tests read, as [`Loop2Geom::contains`] makes them (mm).
+const INSIDE_TOL: f64 = 1e-3;
 /// The most passes made in one piece.
 const MAX_PASSES: usize = 2_000;
 /// The closest two levels may be (in `f`) when one is added between them.
@@ -121,6 +123,10 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
 /// `f` on a grid over the piece, and the widest wall-to-island gap seen.
 struct Field<'a> {
     piece: &'a Region2,
+    /// The piece's loops as polygons for the inside tests (as [`Loop2Geom::contains`] makes them,
+    /// once).
+    outer_ring: solidcraft_math::Ring<Vec2>,
+    hole_rings: Vec<solidcraft_math::Ring<Vec2>>,
     origin: Vec2,
     cell: f64,
     nx: usize,
@@ -148,6 +154,8 @@ impl<'a> Field<'a> {
             cell *= 1.5;
         }
         let origin = Vec2::new(lo.x - 2.0 * cell, lo.y - 2.0 * cell);
+        let outer_ring = piece.outer.polyline(INSIDE_TOL);
+        let hole_rings: Vec<_> = piece.holes.iter().map(|h| h.polyline(INSIDE_TOL)).collect();
         let (nx, ny) = ((w / cell).ceil() as usize + 5, (h / cell).ceil() as usize + 5);
         let mut values = vec![0.0; nx * ny];
         let mut widest: f64 = 0.0;
@@ -155,7 +163,7 @@ impl<'a> Field<'a> {
             stop.check()?;
             for i in 0..nx {
                 let p = Vec2::new(origin.x + i as f64 * cell, origin.y + j as f64 * cell);
-                let (v, gap) = value(piece, p);
+                let (v, gap) = value(piece, &outer_ring, &hole_rings, p);
                 values[j * nx + i] = v;
                 if let Some(g) = gap {
                     widest = widest.max(g);
@@ -165,12 +173,17 @@ impl<'a> Field<'a> {
         if widest <= 0.0 {
             return Ok(None);
         }
-        Ok(Some(Field { piece, origin, cell, nx, ny, values, widest }))
+        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest }))
     }
 
     /// The grid's width and height.
     fn span(&self) -> Vec2 {
         Vec2::new((self.nx - 1) as f64 * self.cell, (self.ny - 1) as f64 * self.cell)
+    }
+
+    /// `f` at `p`.
+    fn value(&self, p: Vec2) -> f64 {
+        value(self.piece, &self.outer_ring, &self.hole_rings, p).0
     }
 
     fn at(&self, i: usize, j: usize) -> f64 {
@@ -184,15 +197,15 @@ impl<'a> Field<'a> {
 
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
 /// and, inside the piece, the wall-to-island gap `dO + dI` there.
-fn value(piece: &Region2, p: Vec2) -> (f64, Option<f64>) {
+fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2) -> (f64, Option<f64>) {
     let d_out = piece.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-    if !piece.outer.contains(p) {
+    if !outer.contains(p) {
         return (-d_out, None);
     }
     let mut d_in = f64::INFINITY;
-    for hole in &piece.holes {
+    for (hole, ring) in piece.holes.iter().zip(holes) {
         let d = hole.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-        if hole.contains(p) {
+        if ring.contains(p) {
             return (1.0 + d, None);
         }
         d_in = d_in.min(d);
@@ -350,7 +363,7 @@ fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Sto
         stop.check()?;
         for i in 0..nx {
             let q = Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
-            if !piece.outer.contains(q) || piece.holes.iter().any(|hole| hole.contains(q)) {
+            if !field.outer_ring.contains(q) || field.hole_rings.iter().any(|hole| hole.contains(q)) {
                 continue;
             }
             if !sides.near(q, need) {
@@ -397,7 +410,7 @@ fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathEr
             // the higher side on its left. At a saddle the cell's middle says which pairs join.
             let middle = || {
                 let c = field.node(i, j) + Vec2::new(0.5 * field.cell, 0.5 * field.cell);
-                value(field.piece, c).0 > t
+                field.value(c) > t
             };
             let m = cs.len();
             if m == 2 {
@@ -465,7 +478,7 @@ fn refine(field: &Field, a: Vec2, b: Vec2, fa: f64, fb: f64, t: f64) -> Vec2 {
     let len = a.dist(b).max(1e-12);
     for _ in 0..60 {
         let mid = if (ghi - glo).abs() > 0.0 { (lo - glo * (hi - lo) / (ghi - glo)).clamp(lo, hi) } else { 0.5 * (lo + hi) };
-        let g = value(field.piece, a + (b - a) * mid).0 - t;
+        let g = field.value(a + (b - a) * mid) - t;
         if g == 0.0 || (hi - lo) * len < REFINE_TOL {
             return a + (b - a) * mid;
         }
