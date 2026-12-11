@@ -527,6 +527,12 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let moves = pocket::pocket(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), Stop::NEVER).unwrap();
     let loops = cut_loops_at(&moves, -2.0, 0.1);
     assert!(!loops.is_empty());
+    {
+        let plan = pocket::rings(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), Stop::NEVER).unwrap();
+        let ring_len: f64 = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).flat_map(|g| g.loops()).map(|lp| lp.segs.iter().map(|s| s.length()).sum::<f64>()).sum();
+        let ring_n: usize = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).map(|g| 1 + g.holes.len()).sum();
+        eprintln!("CMP loops {} cut {:.1} mm (all moves at floor {:.1}) | rings {} loops {:.1} mm", loops.len(), loops.iter().map(|l| l.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>()).sum::<f64>(), cut_length_at(&moves, -2.0), ring_n, ring_len);
+    }
     let allowed = offset_regions(&K, floor, -(3.0 - 1e-6)).unwrap();
     for q in loops.iter().flatten() {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
