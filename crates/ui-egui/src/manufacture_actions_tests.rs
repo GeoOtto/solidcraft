@@ -390,9 +390,15 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
         marked_on: fingerprint(&now),
+        every: false,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
+    // Preferences' "Check every operation for gouges" turned on: the check made without it
+    // answered another question (Bench Ben on #481).
+    c.every = true;
+    assert!(should_start(&c, Some("s"), true, rev, 20.0), "checked again with every operation");
+    c.every = false;
     // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
     let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
     c.now = again.clone();
@@ -403,7 +409,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "the switch is off");
     c.off = false;
     let (run, _tx) = waiting("cam.simulate");
-    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new() });
+    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new(), every: false });
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
 }
 
@@ -437,7 +443,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
     // in the tree, and the outcome is still its words.
     let (run, tx) = waiting("cam.simulate");
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [{"operation": "op1", "kind": "gouge", "message": "m", "move_index": 1}], "checked": true}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     let c = &h.app.manufacture_actions.check;
@@ -460,7 +466,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // Stop: it ends and is not started again on the same design.
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     check_stopped(&mut h.app);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
@@ -468,7 +474,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // An answer for a design that has since changed is let go.
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check::default();
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
