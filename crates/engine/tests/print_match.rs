@@ -78,7 +78,7 @@ fn a_prints_callouts_find_the_sizes_they_call_out() {
     assert_eq!(row(&reply, 5)["status"], "unmatched");
     assert_eq!(row(&reply, 6)["status"], "not_a_size");
     assert_eq!(row(&reply, 7)["status"], "not_a_size");
-    assert_eq!(row(&reply, 8)["status"], "not_matched_yet");
+    assert_eq!(row(&reply, 8)["status"], "unmatched", "the block has no chamfer");
 
     let r = row(&reply, 9);
     assert_eq!(r["status"], "matched", "{r}");
@@ -396,4 +396,30 @@ fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 95.0).abs() < 1e-6, "{r}");
     let r = row(&reply, 2);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("distance")), "{r}");
+}
+
+/// A chamfer callout is matched to the model's chamfer faces by leg and angle: a flat chamfer on
+/// a block's edge and a cone on a pin's end; an angle that does not agree is no match.
+#[test]
+fn chamfers_are_matched_by_leg_and_angle() {
+    let chamfer = |n: u64, leg: f64, deg: f64| json!({"number": n, "page": 1, "kind": "chamfer", "value": leg, "places": 1, "degrees": deg, "lines": [format!("{leg:.1} X {deg}\u{00B0}")]});
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 2}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 45.0), chamfer(2, 2.0, 30.0), chamfer(3, 3.0, 45.0)], "units": "mm"}));
+    assert!(reply["measured"]["chamfers"].as_u64().is_some_and(|n| n >= 1), "{reply}");
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{r}");
+    assert!((r["candidates"][0]["degrees"].as_f64().unwrap() - 45.0).abs() < 1e-6, "{r}");
+    assert_eq!(row(&reply, 2)["status"], "unmatched", "{reply}");
+    assert_eq!(row(&reply, 3)["status"], "outside", "{reply}");
+
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 50, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 50]], "distance": 1}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 1.0, 45.0)], "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{r}");
 }
