@@ -11,9 +11,9 @@ use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::link;
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
+use crate::{blend, link};
 
 /// Pocket moves clearing `regions` (pocket floors, islands as holes), climb milling.
 ///
@@ -33,6 +33,22 @@ pub fn pocket<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
+    pocket_with(kernel, regions, cutter, passes, feeds, false, stop)
+}
+
+/// [`pocket`], with `blend` asking for passes that blend from the wall to the islands in each part
+/// with islands ([`crate::blend`], George 2026-12-10): one pass in from the islands first, out to
+/// the wall, the islands' own loops last; every pass within the stepover of what was cut before
+/// it, the straight links between them no longer than the stepover. A part where that can't be had is cut in rings.
+pub fn pocket_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    blend: bool,
+    stop: Stop,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -43,6 +59,7 @@ pub fn pocket<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
+    let parts = part_passes(&plan, order, cutter.radius, blend, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -52,8 +69,14 @@ pub fn pocket<K: Regions>(
             _ => String::new(),
         };
         path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
-        for part in &order {
-            for (n, (ring, lp)) in part.iter().enumerate() {
+        for (blended, part) in &parts {
+            // Rings: the innermost first, out to the wall. Blended: one pass in from the islands
+            // first, out to the wall, then the islands' own loops last as a light pass (Bench Ben
+            // and Vera on the plan: neither the wall's nor an island's finish pass slots).
+            let last = part.len().saturating_sub(1);
+            let ks: Vec<usize> = if *blended { (0..last).rev().chain([last]).collect() } else { (0..part.len()).rev().collect() };
+            let cut = ks.into_iter().flat_map(|k| part[k].loops.iter().map(move |lp| (k, lp)));
+            for (n, (ring, lp)) in cut.enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                 let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
@@ -65,11 +88,31 @@ pub fn pocket<K: Regions>(
                 // one stepover band next to this ring is cut, so the link never buries the tool
                 // deeper than one stepover; the whole tool-centre region would let a link slot
                 // through rings not cut yet (Bench Ben on #145).
-                let bounded = plan.rings.get(*ring).map(|r| r.1.as_slice()).unwrap_or(&[]);
-                if n > 0
+                // Blended: straight across to the next pass, no longer than the stepover and
+                // crossing neither the wall's loop nor an island's; it cuts no more than the pass.
+                if *blended
+                    && n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
-                    && link_inside(kernel, bounded, h, p)?
+                    && h.dist(p) <= plan.stepover_used + TOL
+                    && !part
+                        .first()
+                        .into_iter()
+                        .chain(part.last())
+                        .flat_map(|w| w.loops.iter())
+                        .flat_map(|l| l.segs.iter())
+                        .any(|sg| line_hits_seg(h, p, sg))
+                {
+                    path.line(v3(p, z), feeds.cutting);
+                    path.segs_at(&segs, z);
+                    continue;
+                }
+                let bounded = part.get(ring).map(|r| r.bounded.as_slice()).unwrap_or(&[]);
+                if !*blended
+                    && n > 0
+                    && let (Some(h), Some(zq)) = (here, at)
+                    && (zq - z).abs() <= TOL
+                    && or_lift(link_inside(kernel, bounded, h, p))?
                 {
                     path.line(v3(p, z), feeds.cutting);
                     path.segs_at(&segs, z);
@@ -79,10 +122,11 @@ pub fn pocket<K: Regions>(
                 // its first and last legs inside the region this ring bounds (so across the one
                 // stepover band only), when that beats a lift. Only at a stepover within the tool
                 // radius, where the swept rings' region grown by the radius is surely cut.
-                if n > 0
+                if !*blended
+                    && n > 0
                     && plan.stepover_used <= cutter.radius
-                    && let Some((_, swept)) = plan.rings.get(ring + 1)
-                    && stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds)?
+                    && let Some(swept) = part.get(ring + 1).map(|r| r.bounded.as_slice())
+                    && or_lift(stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds))?
                 {
                     path.segs_at(&segs, z);
                     continue;
@@ -115,6 +159,39 @@ pub fn pocket<K: Regions>(
         z_above = z;
     }
     Ok(path.finish(passes.clearance_height))
+}
+
+/// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
+/// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
+/// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
+fn part_passes(
+    plan: &Rings,
+    order: Vec<Vec<(usize, Loop2)>>,
+    r: f64,
+    blend: bool,
+    stop: Stop,
+) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
+    let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
+    let mut out = Vec::with_capacity(order.len());
+    for (j, list) in order.into_iter().enumerate() {
+        if blend
+            && let Some(piece) = wall.get(j)
+            && !piece.holes.is_empty()
+            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, 0.0, 0.0, stop)?
+        {
+            out.push((true, blended));
+            continue;
+        }
+        let mut rings: Vec<blend::Pass> =
+            plan.rings.iter().map(|(_, regions)| blend::Pass { bounded: regions.clone(), ..blend::Pass::default() }).collect();
+        for (k, lp) in list {
+            if let Some(ring) = rings.get_mut(k) {
+                ring.loops.push(lp);
+            }
+        }
+        out.push((false, rings));
+    }
+    Ok(out)
 }
 
 /// The clearing rings of a pocket and the stepover they are spaced at.
@@ -224,6 +301,15 @@ fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Resul
     Ok(0)
 }
 
+/// A link the kernel can't judge (it refuses some many-sided blended loops) is not taken: the
+/// tool lifts instead.
+fn or_lift(linked: Result<bool, ToolpathError>) -> Result<bool, ToolpathError> {
+    match linked {
+        Err(ToolpathError::Kernel(_)) => Ok(false),
+        other => other,
+    }
+}
+
 /// Feeds from the tool's point to `to` at height `z` along a route inside `swept` (tool centres
 /// already swept at `z`; the first and last legs inside `ends` when given), when the tool is down at
 /// `z` and the route is no longer than a lift's plunge-feed descent is slow
@@ -239,11 +325,27 @@ pub(crate) fn stay_down<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
 ) -> Result<bool, ToolpathError> {
+    stay_down_reach(kernel, path, swept, ends, to, z, passes, feeds, 1.0)
+}
+
+/// [`stay_down`] with the longest route `reach` times the lift's equal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stay_down_reach<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    swept: &[Region2],
+    ends: Option<&[Region2]>,
+    to: Vec2,
+    z: f64,
+    passes: &Passes,
+    feeds: &Feeds,
+    reach: f64,
+) -> Result<bool, ToolpathError> {
     let Some(at) = path.pos() else { return Ok(false) };
     if (at[2] - z).abs() > TOL {
         return Ok(false);
     }
-    let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
+    let budget = reach * link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
     let Some(points) = link::route(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget)? else { return Ok(false) };
     for q in points {
         path.line(v3(q, z), feeds.cutting);

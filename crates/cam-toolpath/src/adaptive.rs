@@ -44,7 +44,7 @@ use crate::build::{Path, v3};
 use crate::engagement::{engagement, engagement_after, side_cut_angle, uncut_area};
 use crate::geom2::{TOL, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
-use crate::pocket::{link_inside, stay_down};
+use crate::pocket::{link_inside, stay_down, stay_down_reach};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
 /// The entry helix's centre-path radius, as fractions of the tool radius, tried in turn.
@@ -94,6 +94,10 @@ pub struct Piece {
     /// region, a part of this piece), which the first front grows from in place of the helix's
     /// disk. `centre` is then where it comes down and `helix` is 0. `None`: entered by the helix.
     pub seed: Option<Vec<Region2>>,
+    /// Cut in blended passes ([`FrontStyle::Blend`]): the passes end where the floor beside them
+    /// is cut already, so the links back to the next pass's start run through that cut floor
+    /// with a longer reach than a lift's ([`BLEND_LINK_REACH`]).
+    pub blended: bool,
 }
 
 /// A piece of the tool-centre region with no room for the entry helix: it is left uncut.
@@ -157,12 +161,37 @@ pub fn plan<K: Regions>(
 /// last grown by the width, meeting a wall at a sharp turn, the engagement there up to the limit
 /// plus that turn, reported as findings. `Rounded` keeps the engagement at the walls within the
 /// limit everywhere, at 55 to 155% more path on the reference pockets.
+///
+/// `Blend` (George 2026-12-11: adaptive passes that blend from the outside to the inside
+/// profiles, the load free to float a little below the width, corners rounded by the tool's
+/// size, no thin stock left standing): a piece entered from outside the stock that has islands
+/// is cut in whole loops from its outer edge in to its islands, each loop a level of the blend
+/// from the outer edge to the islands ([`crate::blend`]), within the width of the one before
+/// both ways, its corners rounded to [`BLEND_ROUND_SHARE`] of the diameter. What is left uncut is
+/// always one band round the islands, never a wall between two cut areas. Any other piece, or
+/// one the blend can't be made for, is cut as `Sharp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrontStyle {
     #[default]
     Sharp,
     Rounded,
+    Blend,
 }
+
+/// The corner radius of [`FrontStyle::Blend`]'s loops as a share of the tool diameter (George
+/// 2026-12-11: sharp corners slow the control; radii driven by the tool diameter).
+pub const BLEND_ROUND_SHARE: f64 = 0.25;
+
+/// The loops of the air seed (where the tool meets the stock's edge): floor beyond them is air,
+/// as good as cut for [`crate::blend::blend_from_edge`]'s trim.
+fn air_edge(seed: Option<&[Region2]>) -> Vec<Loop2> {
+    seed.unwrap_or(&[]).iter().flat_map(|g| g.loops().cloned()).collect()
+}
+
+/// A blended piece's links stay down through cut floor up to this many times the length that
+/// costs as much as a lift (picture runs 2026-12-11: 1 left ~200 lifts a level, each a jump back
+/// round an island to the next pass's start; 5 left 5-17, 20 no fewer).
+pub const BLEND_LINK_REACH: f64 = 5.0;
 
 /// [`plan`] with the fronts' style chosen.
 #[allow(clippy::too_many_arguments)]
@@ -407,6 +436,49 @@ fn piece_plan<K: Regions>(
         fronts.push(Front { region, chains, width, rounding });
     };
 
+    // Blended (from outside the stock, round islands): whole loops from the outer edge in.
+    if style == FrontStyle::Blend
+        && seed.is_some()
+        && !piece.holes.is_empty()
+        && let Some(levels) = crate::blend::blend_from_edge(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, &air_edge(seed.as_deref()), stop)?
+        && levels.len() >= 2
+    {
+        let outer_ccw = piece.outer.is_ccw();
+        let inner = &levels[1..levels.len() - 1];
+        if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
+            // Rings wholly in the air beside the stock cut nothing.
+            let air_at = |q: Vec2| seed.as_deref().is_some_and(|sd| sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
+            let in_air = |p: &crate::blend::Pass| p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| air_at(sg.start()));
+            for p in inner {
+                if p.runs.is_none() && in_air(p) {
+                    continue;
+                }
+                let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
+                let chains: Vec<Chain> = match &p.runs {
+                    None => p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect(),
+                    // A run wholly in the air beside the stock cuts nothing either.
+                    Some(runs) => runs
+                        .iter()
+                        .filter(|r| !r.iter().all(|sg| air_at(sg.start()) && air_at(sg.end())))
+                        .map(|r| Chain { segs: merge_runs(r, false), closed: false })
+                        .collect(),
+                };
+                if chains.is_empty() {
+                    continue;
+                }
+                push(&mut fronts, &mut pos, region, chains, ae, 0.0);
+            }
+            let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
+            let loops = match &seed {
+                Some(s) => out_of_air(kernel, loops, s)?,
+                None => loops,
+            };
+            let ring = order(loops, &mut pos);
+            reached(area_of(&piece));
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true });
+        }
+    }
+
     // Phase 1: discs round the helix while they stay inside the piece (exact, no booleans).
     let room = piece.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(centre)).fold(f64::INFINITY, f64::min);
     let mut reach = helix;
@@ -605,7 +677,7 @@ fn piece_plan<K: Regions>(
                 }
                 Some(_) => Vec::new(),
             };
-            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed });
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false });
         }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
@@ -1303,6 +1375,7 @@ fn cut_plan_spread<K: Regions>(
             if piece.seed.is_none() {
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
             }
+            let reach = if piece.blended { BLEND_LINK_REACH } else { 1.0 };
             for (k, front) in piece.fronts.iter().enumerate() {
                 for (c, chain) in front.chains.iter().enumerate() {
                     stop.check()?;
@@ -1316,7 +1389,7 @@ fn cut_plan_spread<K: Regions>(
                     {
                         path.line(v3(q, z), feeds.cutting);
                         path.segs_at_slowed(&chain.segs, z, slowed);
-                    } else if down && stay_down(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds)? {
+                    } else if down && stay_down_reach(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds, reach)? {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
