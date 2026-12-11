@@ -165,7 +165,7 @@ pub fn pocket<K: Regions>(
 /// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
 /// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
 /// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
-fn part_passes(plan: &Rings, order: Vec<Vec<(usize, Loop2)>>, r: f64, stop: Stop) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
+fn part_passes(plan: &Rings, order: Vec<Vec<(usize, Loop2)>>, r: f64, entry: f64, stop: Stop) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
     let mut out = Vec::with_capacity(order.len());
     for (j, list) in order.into_iter().enumerate() {
