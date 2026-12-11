@@ -601,7 +601,15 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
         let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (kx + dx, ky + dy))).any(|k| {
             grid.get(&k).is_some_and(|pts| pts.iter().any(|c| c.dist(seq[i]) <= step + 0.06))
         });
-        assert!(near, "the cut at {:?} stands more than the stepover off the floor cut before it", seq[i]);
+        if !near {
+            let best = (0..added).map(|j| seq[j].dist(seq[i])).fold(f64::INFINITY, f64::min);
+            for m in &moves {
+                if (m.to[0] - seq[i].x).abs() < 4.0 && (m.to[1] - seq[i].y).abs() < 4.0 && (m.to[2] + 2.0).abs() < 1e-9 {
+                    eprintln!("MV {:?} {:?}", m.kind, m.to);
+                }
+            }
+            panic!("the cut at {:?} (along {:.2}) stands {best:.3} off the floor cut before it", seq[i], along[i]);
+        }
     }
     let cuts: Vec<Vec2> = pieces.concat();
     let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();
