@@ -378,6 +378,8 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
             }
         }
         if !first && pass.sides().copied().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
+            let worst = pass.sides().copied().flat_map(samples).map(|q| cut.distance(q)).fold(0.0, f64::max);
+            eprintln!("BLENDDBG trim fails at pass {k} of {last}: {worst:.3} (loops {} runs {})", pass.loops.len(), pass.runs.len());
             return None;
         }
         for seg in pass.sides() {
