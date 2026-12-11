@@ -44,12 +44,22 @@ const MIN_LEVEL_STEP: f64 = 1e-6;
 /// How much further each level reaches after one that held.
 const STEP_GROWTH: f64 = 1.25;
 
-/// One pass of a blended piece: the loops cut and the region they bound (the floor still to cut
-/// when the tool reaches them, islands as holes; empty for the islands' own pass).
-#[derive(Clone, Debug)]
+/// One pass: the closed loops cut, the open runs cut (stretches of a blended pass where it takes
+/// real material, the rest of it lying close to floor already cut), and, for an offset ring, the
+/// region it bounds (the floor still to cut when the tool reaches it, islands as holes; empty for
+/// a blended pass).
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Pass {
     pub bounded: Vec<Region2>,
     pub loops: Vec<Loop2>,
+    pub runs: Vec<Vec<Seg2>>,
+}
+
+impl Pass {
+    /// Every side the pass cuts.
+    fn sides(&self) -> impl Iterator<Item = &Seg2> {
+        self.loops.iter().flat_map(|lp| lp.segs.iter()).chain(self.runs.iter().flatten())
+    }
 }
 
 /// The passes of `piece` (a piece of the tool-centre region with at least one island), the wall's
@@ -110,7 +120,12 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
     if crossed {
         return Ok(None);
     }
-    let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { bounded: Vec::new(), loops }).collect();
+    let full_len: f64 = levels.iter().flat_map(|(_, l)| l.iter()).flat_map(|lp| lp.segs.iter()).map(|sg| sg.length()).sum();
+    let made = match trimmed(&field, &levels, s, h) {
+        Some(made) => made,
+        None => levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect(),
+    };
+    eprintln!("BLENDDBG full {full_len:.1} kept {:.1}", made.iter().flat_map(|p| p.sides()).map(|sg| sg.length()).sum::<f64>());
     let t4 = std::time::Instant::now();
     let left = cover_left(piece, &field, &made, r, stop)?;
     eprintln!("BLENDDBG cover {:.3}s", t4.elapsed().as_secs_f64());
@@ -272,17 +287,26 @@ impl Sides {
         let mut sides = Sides { origin: field.origin, size, nx, ny, buckets: vec![Vec::new(); nx * ny] };
         for (tag, lp) in loops {
             for seg in &lp.segs {
-                let b = seg.bounds();
-                let (i0, j0) = sides.cell(b.min);
-                let (i1, j1) = sides.cell(b.max);
-                for j in j0..=j1 {
-                    for i in i0..=i1 {
-                        sides.buckets[j * nx + i].push((tag, *seg));
-                    }
-                }
+                sides.push(tag, *seg);
             }
         }
         sides
+    }
+
+    fn push(&mut self, tag: usize, seg: Seg2) {
+        let b = seg.bounds();
+        let (i0, j0) = self.cell(b.min);
+        let (i1, j1) = self.cell(b.max);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                self.buckets[j * self.nx + i].push((tag, seg));
+            }
+        }
+    }
+
+    /// The distance from `p` to the nearest side, or the bucket size when none is nearer.
+    fn distance(&self, p: Vec2) -> f64 {
+        self.around(p).map(|(_, seg)| seg.distance_to(p)).fold(self.size, f64::min)
     }
 
     fn cell(&self, p: Vec2) -> (usize, usize) {
@@ -313,6 +337,56 @@ impl Sides {
     fn near(&self, p: Vec2, d: f64) -> bool {
         self.around(p).any(|(_, seg)| seg.distance_to(p) <= d)
     }
+}
+
+/// The passes cut only where they take real material (Bench Ben on the plan: where the boss
+/// stands near the wall the passes bunch up, every one a whole loop round it). In cutting order,
+/// one pass in from the islands outward, a side of a pass is kept when some point of it stands
+/// more than half the stepover off everything cut before it, and a kept stretch takes one side
+/// more at each end, so it starts and ends next to cut floor. The wall's and the islands' loops
+/// and the first pass are kept whole. Every point kept must be within the stepover of what was cut
+/// before it; `None` when not (the whole loops are cut instead).
+fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Option<Vec<Pass>> {
+    let last = levels.len().checked_sub(1)?;
+    let mut out: Vec<Pass> = levels.iter().map(|_| Pass::default()).collect();
+    let mut cut = Sides::new(field, s, std::iter::empty());
+    let mut first = true;
+    let samples = |seg: &Seg2| {
+        let n = (seg.length() / h).ceil().max(1.0) as usize;
+        (0..=n).map(move |i| seg.point_at(i as f64 / n as f64))
+    };
+    let order: Vec<usize> = (0..last).rev().chain([last]).collect();
+    for k in order {
+        let whole = first || k == 0 || k == last;
+        let mut pass = Pass::default();
+        for lp in &levels[k].1 {
+            let n = lp.segs.len();
+            let keep: Vec<bool> = if whole {
+                vec![true; n]
+            } else {
+                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
+                (0..n).map(|i| far[i] || far[(i + 1) % n] || far[(i + n - 1) % n]).collect()
+            };
+            if keep.iter().all(|k| *k) {
+                pass.loops.push(lp.clone());
+                continue;
+            }
+            // Kept stretches, each from a kept side after a dropped one.
+            for start in (0..n).filter(|&i| keep[i] && !keep[(i + n - 1) % n]) {
+                let run: Vec<Seg2> = (0..n).map(|d| (start + d) % n).take_while(|&i| keep[i]).map(|i| lp.segs[i]).collect();
+                pass.runs.push(run);
+            }
+        }
+        if !first && pass.sides().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
+            return None;
+        }
+        for seg in pass.sides() {
+            cut.push(k, *seg);
+        }
+        out[k] = pass;
+        first = false;
+    }
+    Some(out)
 }
 
 /// Whether every point of `a` lies within `s` of `b`: samples along `a` at most `h` apart, each
@@ -357,7 +431,10 @@ fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Sto
     if nx.saturating_mul(ny) > 4 * MAX_NODES {
         return Ok(f64::INFINITY);
     }
-    let sides = Sides::new(field, r, passes.iter().flat_map(|p| p.loops.iter()).map(|lp| (0, lp)));
+    let mut sides = Sides::new(field, r, std::iter::empty());
+    for seg in passes.iter().flat_map(Pass::sides) {
+        sides.push(0, *seg);
+    }
     let mut missed = 0usize;
     for j in 0..ny {
         stop.check()?;

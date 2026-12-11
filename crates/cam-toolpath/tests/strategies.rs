@@ -507,6 +507,43 @@ fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
     out
 }
 
+/// Every piece cut at `z` in cutting order: each closed loop, and each open stretch between a
+/// descent and a lift (stay-down links included), as points `step` apart.
+fn cut_pieces_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
+    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    let mut run: Vec<Move> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    let flush = |run: &mut Vec<Move>, out: &mut Vec<Vec<Vec2>>| {
+        if run.len() > 1 {
+            out.push(cut_points_at(run, z, step));
+        }
+        run.clear();
+    };
+    for m in moves {
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if on {
+            if run.is_empty() {
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0 });
+            }
+            run.push(m.clone());
+            let end = v(m.to[0], m.to[1]);
+            if let Some(k) = (0..run.len().saturating_sub(2)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6) {
+                let mut lp = run.split_off(k);
+                lp[0].kind = MoveKind::Rapid;
+                flush(&mut run, &mut out);
+                flush(&mut lp, &mut out);
+            }
+        } else if !matches!(m.kind, MoveKind::Section { .. }) {
+            flush(&mut run, &mut out);
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 /// How many times the closed polygon `pts` winds round `c`.
 fn winding(pts: &[Vec2], c: Vec2) -> i32 {
     let mut turn = 0.0;
@@ -526,25 +563,26 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let step = 2.4;
     let moves = pocket::pocket(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), Stop::NEVER).unwrap();
     let loops = cut_loops_at(&moves, -2.0, 0.1);
+    let pieces = cut_pieces_at(&moves, -2.0, 0.1);
     assert!(!loops.is_empty());
     {
         let plan = pocket::rings(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), Stop::NEVER).unwrap();
         let ring_len: f64 = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).flat_map(|g| g.loops()).map(|lp| lp.segs.iter().map(|s| s.length()).sum::<f64>()).sum();
         let ring_n: usize = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).map(|g| 1 + g.holes.len()).sum();
-        eprintln!("CMP loops {} cut {:.1} mm (all moves at floor {:.1}) | rings {} loops {:.1} mm", loops.len(), loops.iter().map(|l| l.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>()).sum::<f64>(), cut_length_at(&moves, -2.0), ring_n, ring_len);
+        eprintln!("CMP loops {} pieces {} (all moves at floor {:.1}) | rings {} loops {:.1} mm", loops.len(), pieces.len(), cut_length_at(&moves, -2.0), ring_n, ring_len);
     }
     let allowed = offset_regions(&K, floor, -(3.0 - 1e-6)).unwrap();
-    for q in loops.iter().flatten() {
+    for q in pieces.iter().flatten() {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
     }
-    // Each loop after the first: sampled every 0.1 mm, within the stepover (and the sampling's
-    // half step) of a loop cut before it.
-    for k in 1..loops.len() {
-        let before: Vec<Vec2> = loops[..k].concat();
-        let worst = loops[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
-        assert!(worst <= step + 0.06, "loop {k} of {} stands {worst:.3} mm off what was cut before it", loops.len());
+    // Each piece after the first: sampled every 0.1 mm, within the stepover (and the sampling's
+    // half step) of a piece cut before it.
+    for k in 1..pieces.len() {
+        let before: Vec<Vec2> = pieces[..k].concat();
+        let worst = pieces[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        assert!(worst <= step + 0.06, "piece {k} of {} stands {worst:.3} mm off what was cut before it", pieces.len());
     }
-    let cuts: Vec<Vec2> = loops.concat();
+    let cuts: Vec<Vec2> = pieces.concat();
     let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();
     let (mut lo, mut hi) = (v(f64::INFINITY, f64::INFINITY), v(f64::NEG_INFINITY, f64::NEG_INFINITY));
     for q in &cuts {
