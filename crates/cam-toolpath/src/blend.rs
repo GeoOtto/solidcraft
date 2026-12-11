@@ -351,7 +351,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
     let mut out: Vec<Pass> = levels.iter().map(|_| Pass::default()).collect();
     let mut cut = Sides::new(field, s, std::iter::empty());
     let mut first = true;
-    let samples = |seg: &Seg2| {
+    let samples = |seg: Seg2| {
         let n = (seg.length() / h).ceil().max(1.0) as usize;
         (0..=n).map(move |i| seg.point_at(i as f64 / n as f64))
     };
@@ -364,7 +364,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
             let keep: Vec<bool> = if whole {
                 vec![true; n]
             } else {
-                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
+                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
                 (0..n).map(|i| far[i] || far[(i + 1) % n] || far[(i + n - 1) % n]).collect()
             };
             if keep.iter().all(|k| *k) {
@@ -377,7 +377,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
                 pass.runs.push(run);
             }
         }
-        if !first && pass.sides().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
+        if !first && pass.sides().copied().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
             return None;
         }
         for seg in pass.sides() {
