@@ -143,6 +143,9 @@ const LIGHT_SHARE: f64 = 0.75;
 /// A left-out stretch shorter than this many stepovers is cut anyway (fewer, longer runs).
 const FILL_STEPOVERS: f64 = 10.0;
 
+/// A run of a pass shorter than this many stepovers that the next pass doesn't need is dropped.
+const MIN_RUN_STEPOVERS: f64 = 8.0;
+
 /// The blended passes after `first` cut only where they take a real cut:
 /// where the blend from a ring to the islands runs through a narrow gap every pass crowds into
 /// it a sliver apart. A stretch of a pass is left out where it lies within [`LIGHT_SHARE`] of the
@@ -182,14 +185,15 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
         let mut whole = true;
         for lp in &passes[k].loops {
             let bits = pieces(lp);
-            let mut need: Vec<bool> = bits
-                .iter()
-                .map(|b| {
-                    let m = b.point_at(0.5);
-                    !cut.near(m, LIGHT_SHARE * s) || far.near(m, s)
-                })
-                .collect();
+            // Bits the next pass needs cut now: skipping them would leave it more than the
+            // stepover from what is cut.
+            let must: Vec<bool> = bits.iter().map(|b| far.near(b.point_at(0.5), s)).collect();
+            let mut need: Vec<bool> = bits.iter().zip(&must).map(|(b, &m)| m || !cut.near(b.point_at(0.5), LIGHT_SHARE * s)).collect();
             fill_gaps(&mut need, FILL_STEPOVERS * s / h);
+            // A short run the next pass doesn't need is dropped (George 2026-12-11: "drop passes
+            // if they get too small"): what it would have cut, the next pass takes, still within
+            // the stepover of what is cut.
+            drop_short(&mut need, &must, MIN_RUN_STEPOVERS * s / h);
             if need.iter().all(|&n| n) {
                 runs.push(lp.segs.clone());
                 continue;
@@ -221,6 +225,27 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
         }
     }
     Ok(())
+}
+
+/// A run of needed bits on the closed loop `need` shorter than `least` bits, none of them in
+/// `must`, made not needed.
+fn drop_short(need: &mut [bool], must: &[bool], least: f64) {
+    let n = need.len();
+    let Some(start) = (0..n).find(|&i| !need[i]) else { return };
+    let mut run: Vec<usize> = Vec::new();
+    for j in 1..=n {
+        let i = (start + j) % n;
+        if need[i] {
+            run.push(i);
+        } else {
+            if !run.is_empty() && (run.len() as f64) < least && !run.iter().any(|&k| must[k]) {
+                for &k in &run {
+                    need[k] = false;
+                }
+            }
+            run.clear();
+        }
+    }
 }
 
 /// Left-out stretches of the closed loop `need` shorter than `most` bits made needed.
