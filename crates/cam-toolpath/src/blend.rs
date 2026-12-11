@@ -334,6 +334,8 @@ impl<'a> Field<'a> {
         let mut values = vec![0.0; nx * ny];
         let mut widest: f64 = 0.0;
         let mut free = vec![false; nx * ny];
+        // How far each free node is from the nearer of wall and island (smoothing fades in over it).
+        let mut clear = vec![0.0; nx * ny];
         for j in 0..ny {
             stop.check()?;
             for i in 0..nx {
@@ -343,6 +345,7 @@ impl<'a> Field<'a> {
                 if let Some(g) = gap {
                     widest = widest.max(g);
                     free[j * nx + i] = true;
+                    clear[j * nx + i] = (v * g).min(g - v * g).max(0.0);
                 }
             }
         }
@@ -351,7 +354,17 @@ impl<'a> Field<'a> {
         }
         let smoothed = smooth > 0.0 && smooth.is_finite();
         if smoothed {
+            let raw = values.clone();
             smoothen(&mut values, &free, nx, ny, smooth / cell, stop)?;
+            // Next to the wall and the islands the levels follow them as before (the first pass
+            // within the stepover of the wall's corners, the last of the island's); the bends
+            // round off from a smoothing radius out.
+            for k in 0..values.len() {
+                if free[k] {
+                    let w = (clear[k] / smooth).clamp(0.0, 1.0);
+                    values[k] = raw[k] + (values[k] - raw[k]) * w;
+                }
+            }
         }
         Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, offset, smoothed }))
     }
