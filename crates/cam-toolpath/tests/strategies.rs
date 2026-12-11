@@ -40,7 +40,7 @@ fn area(regions: &[Region2]) -> f64 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood }
+    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None }
 }
 
 fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
@@ -1256,12 +1256,26 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
 }
 
 #[test]
-fn adaptive_honours_a_set_helix_diameter_and_refuses_entry_from_outside() {
+fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_outside() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], holes: vec![], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let outside =
         Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
-    assert!(matches!(generate(&K, &setup(), &op(outside), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    // From outside cuts what the helix entry cuts, with one note saying why (until the fixture
+    // sections arrive).
+    let inside = Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p.clone(),
+        optimal_load: 1.0,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let a = generate(&K, &setup(), &op(outside), &tool(), &geo).unwrap();
+    let b = generate(&K, &setup(), &op(inside), &tool(), &geo).unwrap();
+    assert_eq!(a.moves, b.moves);
+    assert_eq!(a.findings.len(), b.findings.len() + 1);
+    assert!(matches!(&a.findings.last().unwrap().kind, FindingKind::Note { text, .. } if text.starts_with("Entered by helix")));
     // Not above the tool diameter (10), or above twice it (a core left uncut): refused.
     for bad in [f64::NAN, 10.0, 4.0, 20.5] {
         let mut q = p.clone();
@@ -2069,10 +2083,134 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
 }
 
 #[test]
-fn a_set_feed_height_is_refused_until_the_strategies_are_built_for_it() {
+fn generate_bores_a_picked_hole_and_refuses_cutting_both_ways() {
+    // A 20 mm hole at (30, 20), 10 deep, from solid, with the 10 mm mill: the tool centre never
+    // goes past radius 5 from the hole's centre, and it reaches it at the bottom.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let geo = Geometry {
+        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        ..Default::default()
+    };
+    let bore = |direction| Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction,
+    };
+    let tp = generate(&K, &setup(), &op(bore(CutDirection::Climb)), &tool(), &geo).unwrap();
+    let reach = |m: &Move| (m.to[0] - 30.0).hypot(m.to[1] - 20.0);
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    assert!(!cuts.is_empty());
+    assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
+    assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
+    assert!(matches!(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+}
+
+#[test]
+fn generate_traces_picked_curves() {
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
+    let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
+}
+
+#[test]
+fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
+    // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
+    // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the
+    // tip 0.5 deep; nothing is refused or named.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = [region(rect(-20.0, -20.0, 20.0, 20.0), vec![])];
+    let hole = [region(circle(v(0.0, 0.0), 3.0), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.5, 0.0, heights, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
+    assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
+    let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0 }), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn descents_rapid_to_the_feed_height_then_feed() {
+    // A pocket with its retract 25 above the top; the stock's top is 1 above the top. With no
+    // feed height set, each descent rapids down to 1 + 5.08 and feeds from there; with 2 set,
+    // to 1 + 2. No rapid goes below the stock's top, and the feed down is shorter than from
+    // the retract height. A negative feed height is refused by name.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let run = |feed_height: Option<f64>| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 25.0;
+        p.clearance_height = 30.0;
+        p.feed_height = feed_height;
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p, rest: false }), &tool(), &geo)
+    };
+    // (lowest rapid end, longest run of straight-down feed moves).
+    let measure = |moves: &[Move]| {
+        let mut at = [f64::NAN; 3];
+        let (mut low, mut plunge, mut run) = (f64::INFINITY, 0.0f64, 0.0f64);
+        for m in moves {
+            match m.kind {
+                MoveKind::Rapid => {
+                    low = low.min(m.to[2]);
+                    run = 0.0;
+                }
+                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => {
+                    run += at[2] - m.to[2];
+                    plunge = plunge.max(run);
+                }
+                MoveKind::Section { .. } => {}
+                _ => run = 0.0,
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = m.to;
+            }
+        }
+        (low, plunge)
+    };
+    let (low, plunge) = measure(&run(None).unwrap().moves);
+    assert!((low - (1.0 + 5.08)).abs() < 1e-9, "lowest rapid {low}");
+    assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
+    let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
+    assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
+    assert!(matches!(run(Some(-1.0)), Err(ToolpathError::Parameter { .. })));
+}
+
+#[test]
+fn the_feed_height_stands_above_carried_stock_left_higher_than_the_top() {
+    // OP2's stock comes from OP1, which left a boss up to Z 8 right where the pocket enters; the
+    // pocket's own top is 0 and its retract 25. The rapid down stops at the boss's top + 5.08,
+    // never at the pocket's top + 5.08 (Vera, #184).
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    struct Boss;
+    impl Remaining for Boss {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(8.0)
+        }
+    }
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut s = setup();
+    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![] };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
-    p.feed_height = Some(2.54);
-    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    p.retract_height = 25.0;
+    p.clearance_height = 30.0;
+    let pocket = op(Strategy::Pocket2d { faces: vec![], passes: p, rest: false });
+    let tp = generate_with(&K, &s, &pocket, &tool(), &geo, Some(&Boss), Stop::NEVER).unwrap();
+    let low = tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((low - (8.0 + 5.08)).abs() < 1e-9, "lowest rapid {low}");
+    // With nothing passed for the carried stock, its top is unknown: feed from the retract.
+    let tp = generate(&K, &s, &pocket, &tool(), &geo).unwrap();
+    let low = tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((low - 25.0).abs() < 1e-9, "lowest rapid {low}");
 }
