@@ -786,7 +786,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         // With nothing picked the line speaks for the setup that is running.
         let words = running_words(r, setup.unwrap_or(&r.setup));
-        // How long it has run, counted from the first frame that showed it.
+        // How long it has run, counted from the first frame that showed it (Simulate: from the
+        // press).
         let now = ui.input(|i| i.time);
         let since = ui.data_mut(|d| *d.get_temp_mut_or(since_id(), now));
         // Stop first, on a line of its own: beside a long line in a narrow docked panel it was
@@ -804,7 +805,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         }
         return;
     }
-    ui.data_mut(|d| d.remove::<f64>(since_id()));
+    // A check waiting for its playback keeps the time Simulate was pressed.
+    if app.manufacture_actions.check_after.is_none() {
+        ui.data_mut(|d| d.remove::<f64>(since_id()));
+    }
     let Some(setup) = setup else {
         ui_kit::status_line(ui, tr!("manufacture.output.pick_setup"), ui_kit::StatusTone::Dim);
         return;
@@ -835,6 +839,10 @@ pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     if !checked && !running {
         // Started by `check_tick` once the playback is read, even with the switch off.
         app.manufacture_actions.check_after = Some(setup.to_string());
+        // The check's clock counts from the press, not from when the check starts behind the
+        // playback (Sid, 2026-12-10).
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(since_id(), now));
     }
 }
 
