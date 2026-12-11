@@ -584,7 +584,14 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     for i in 1..seq.len() {
         along[i] = along[i - 1] + seq[i].dist(seq[i - 1]).min(1.0);
     }
-    let first_len = pieces[0].windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
+    // The first pass slots: the leading pieces with nothing cut near them (a first pass may be
+    // several loops) are let off.
+    let mut slots = 0;
+    while slots < pieces.len() && !pieces[slots].iter().any(|q| pieces[..slots].iter().flatten().any(|c| c.dist(*q) <= step + 0.06)) {
+        slots += 1;
+    }
+    let slot_key = |q: &Vec2| ((q.x * 1e6).round() as i64, (q.y * 1e6).round() as i64);
+    let slot_points: std::collections::HashSet<(i64, i64)> = pieces[..slots].iter().flatten().map(slot_key).collect();
     let cell = step;
     let mut grid: std::collections::HashMap<(i64, i64), Vec<Vec2>> = std::collections::HashMap::new();
     let key = |q: Vec2| ((q.x / cell).floor() as i64, (q.y / cell).floor() as i64);
@@ -594,7 +601,7 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
             grid.entry(key(seq[added])).or_default().push(seq[added]);
             added += 1;
         }
-        if along[i] <= first_len + 1e-6 {
+        if slot_points.contains(&slot_key(&seq[i])) {
             continue;
         }
         let (kx, ky) = key(seq[i]);
