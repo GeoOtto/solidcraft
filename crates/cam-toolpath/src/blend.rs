@@ -61,14 +61,13 @@ pub(crate) fn passes<K: Regions>(kernel: &K, piece: &Region2, r: f64, s: f64, st
         // A kernel refusal on the blended loops leaves the piece to the rings.
         let made = match make(kernel, piece, &field, n, stop) {
             Ok(Some(made)) => made,
-            Ok(None) => { eprintln!("BLENDDBG make none n={n}"); return Ok(None) }
-            Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG make kernel {e}"); return Ok(None) }
+            Ok(None) | Err(ToolpathError::Kernel(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
         match cover_left(piece, &field, &made, r, stop) {
             Ok(left) if left <= LEFTOVER_AREA => return Ok(Some(made)),
-            Ok(left) => eprintln!("BLENDDBG cover left {left} n={n}"),
-            Err(ToolpathError::Kernel(e)) => { eprintln!("BLENDDBG cover kernel {e}"); return Ok(None) }
+            Ok(_) => {}
+            Err(ToolpathError::Kernel(_)) => return Ok(None),
             Err(e) => return Err(e),
         }
     }
@@ -206,7 +205,8 @@ fn make<K: Regions>(kernel: &K, piece: &Region2, field: &Field, n: usize, stop: 
         {
             return Ok(None);
         }
-        let inside = kernel.region_boolean(&enclosed, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let inside =
+            kernel.region_boolean(&enclosed, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
         let bounded = if low.is_empty() { inside } else { cut(&inside, &low)? };
         if bounded.is_empty() {
             return Ok(None);
@@ -368,7 +368,11 @@ fn refine(field: &Field, a: Vec2, b: Vec2, fa: f64, fb: f64, t: f64) -> Vec2 {
     for _ in 0..40 {
         let mid = 0.5 * (lo + hi);
         let p = a + (b - a) * mid;
-        if (value(field.piece, p).0 > t) == a_above { lo = mid } else { hi = mid }
+        if (value(field.piece, p).0 > t) == a_above {
+            lo = mid
+        } else {
+            hi = mid
+        }
         if (hi - lo) * field.cell < 1e-8 {
             break;
         }

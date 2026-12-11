@@ -11,9 +11,9 @@ use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::{blend, link};
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
+use crate::{blend, link};
 
 /// Pocket moves clearing `regions` (pocket floors, islands as holes), climb milling.
 ///
