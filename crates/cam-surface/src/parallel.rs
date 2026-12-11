@@ -182,8 +182,13 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     // tool by its chords' sag and widens it as much, so a pass sitting exactly on the part would
     // refuse nearly every arc. On a slope at angle a the widened, lowered tool reaches s(sin a +
     // cos a) into the face along its normal and a raise h moves it out by h cos a, so h must be
-    // at least s(1 + tan a): twice the sag clears slopes up to 45 degrees (Verify Vera). The fit
-    // then keeps the rest of the smoothing tolerance, so lift and fit together stay within it.
+    // at least s(1 + tan a): twice the sag clears slopes up to 45 degrees (Verify Vera).
+    // The bound, for an op tolerance T (Verify Vera's ruling: a distance along the surface's
+    // normal, as every other smoothing reads it): the follow is within T/2 above the drop (so
+    // within T/2 along the normal), the lift is T/4 straight up (at most T/4 along the normal),
+    // and the fit, with the rest of the smoothing tolerance, is within T/4 in 3D of the raised
+    // points. So every smoothed point is within T of the drop path in 3D, and the arc proof and
+    // the verify keep it from ever going below the part.
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
     for (mut f, held) in followed.into_iter().flatten() {
         stop.check()?;

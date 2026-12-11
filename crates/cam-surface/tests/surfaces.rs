@@ -1304,11 +1304,27 @@ fn height_along(pts: &[[f64; 3]], x: f64) -> Option<f64> {
     })
 }
 
-/// Smoothed Parallel passes ride the followed heights, never below them and never more than the
-/// smoothing tolerance above, at every place along them (Verify Vera on the raised passes); with
-/// smoothing off the passes are the followed points themselves, to the bit.
+/// The distance in the plane of a pass along X (from `q` to the polyline `pts`, X and Z).
+fn distance_in_xz(pts: &[[f64; 3]], q: [f64; 3]) -> f64 {
+    pts.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let len2 = dx * dx + dz * dz;
+            let t = if len2 > 0.0 { (((q[0] - a[0]) * dx + (q[2] - a[2]) * dz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            (q[0] - a[0] - t * dx).hypot(q[2] - a[2] - t * dz)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Smoothed Parallel passes against the heights followed, at every place along them (Verify
+/// Vera's ruling on the raised passes: the tolerance is a distance along the surface's normal,
+/// as every other smoothing reads it): (i) within a quarter of the op's tolerance T (in 3D) of
+/// the followed polyline raised by T/4, (ii) so within T of the followed polyline itself, and
+/// (iii) never below the true height of the tool over the part. With smoothing off the passes
+/// are the followed points themselves, to the bit.
 #[test]
-fn smoothed_parallel_passes_stay_between_the_followed_heights_and_the_smoothing_tolerance_above() {
+fn smoothed_parallel_passes_stay_within_the_tolerance_of_the_followed_heights_and_never_below_the_part() {
     use solidcraft_cam_model::{CutDirection, Move, MoveKind};
     use solidcraft_cam_surface::parallel::{self, Parallel};
     let set = |smoothing: Option<f64>, floor: f64| Parallel {
@@ -1327,8 +1343,16 @@ fn smoothed_parallel_passes_stay_between_the_followed_heights_and_the_smoothing_
     let bowl = ok(solidcraft_kernel::sphere(Vec3::ZERO, 15.0));
     let cavity = Part3d::read(&[ok(solidcraft_kernel::boolean(&block, &bowl, BoolOp::Cut)).unwrap().record()], &Frame::IDENTITY).unwrap();
     let sphere = sphere_part(20.0);
-    let cases: [(&Part3d, Stack, f64, f64); 2] = [(&sphere, ball(10.0), 16.0, 0.0), (&cavity, ball(8.0), 7.0, -100.0)];
-    for (part, stack, half, floor) in cases {
+    // The true tip heights: a ball of radius 5 over the sphere of radius 20 (or the floor at 0),
+    // a ball of radius 4 in the cavity of radius 15 (its centre within 11 of the origin; the
+    // square of half side 7 keeps it clear of the rim).
+    let over_sphere = |x: f64, y: f64| on_sphere(20.0, 5.0, 5.0, x.hypot(y)).max(0.0);
+    let in_cavity = |x: f64, y: f64| -(121.0 - x * x - y * y).sqrt() - 4.0;
+    let cases: [(&Part3d, Stack, f64, f64, &dyn Fn(f64, f64) -> f64); 2] =
+        [(&sphere, ball(10.0), 16.0, 0.0, &over_sphere), (&cavity, ball(8.0), 7.0, -100.0, &in_cavity)];
+    // The op's tolerance T: the strategy follows at T/2 and smooths at T/2, of which T/4 is the lift.
+    let t = TOL;
+    for (part, stack, half, floor, truth) in cases {
         let square = vec![vec![[-half, -half], [half, -half], [half, half], [-half, half]]];
         let plain = parallel::parallel(part, &stack, &square, &set(None, floor), Stop::NEVER).unwrap();
         let smooth = parallel::parallel(part, &stack, &square, &set(Some(TOL / 2.0), floor), Stop::NEVER).unwrap();
@@ -1350,10 +1374,17 @@ fn smoothed_parallel_passes_stay_between_the_followed_heights_and_the_smoothing_
                 && let Some((_, pts)) = followed.iter().find(|(y, _)| *y == p[1] && *y == m.to[1])
             {
                 let start = Move { kind: MoveKind::Rapid, to: p, axis: m.axis, feed: 0.0 };
+                let raised: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2] + t / 4.0]).collect();
                 for q in densely(&[start, m.clone()]) {
-                    let Some(h) = height_along(pts, q[0]) else { continue };
-                    assert!(q[2] >= h - 1e-9, "below the followed height {h} at {q:?}");
-                    assert!(q[2] <= h + TOL / 2.0 + 1e-9, "more than the smoothing tolerance above {h} at {q:?}");
+                    if height_along(pts, q[0]).is_none() {
+                        continue;
+                    }
+                    let d = distance_in_xz(&raised, q);
+                    assert!(d <= t / 4.0 + 1e-9, "(i) {d} from the raised followed pass at {q:?}");
+                    let d = distance_in_xz(pts, q);
+                    assert!(d <= t + 1e-9, "(ii) {d} from the followed pass at {q:?}");
+                    let want = truth(q[0], q[1]);
+                    assert!(q[2] >= want - 1e-9, "(iii) {q:?} below the part's true height {want}");
                     checked += 1;
                 }
             }
