@@ -172,10 +172,7 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, stop:
     // The field smoothed over the rounding radius: its levels bend round where the plain blend
     // folds (the chevrons where the wall's corners and the island pull at once).
     let mut made = None;
-    let k: f64 = std::env::var("BLEND_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0); // XXX experiment
-    let sm = round * k;
-    let rr: f64 = std::env::var("BLEND_ROUND").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0); // XXX experiment
-    let round = round * rr;
+    let sm = SMOOTH_ROUNDS * round;
     for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
         made = passes(piece, r, s, rnd, smooth, stop)?;
         if made.is_some() {
@@ -361,7 +358,7 @@ impl<'a> Field<'a> {
             // round off from a smoothing radius out.
             for k in 0..values.len() {
                 if free[k] {
-                    let w = (clear[k] / smooth).clamp(0.0, 1.0);
+                    let w = (clear[k] / (SMOOTH_FADE * smooth)).clamp(0.0, 1.0);
                     values[k] = raw[k] + (values[k] - raw[k]) * w;
                 }
             }
@@ -397,6 +394,16 @@ impl<'a> Field<'a> {
         Vec2::new(self.origin.x + i as f64 * self.cell, self.origin.y + j as f64 * self.cell)
     }
 }
+
+/// The blend's field is smoothed over this many corner-rounding radii ([`blend_from_edge`]):
+/// enough that the folds where wall corners and islands pull at once bend round (picture runs
+/// 2026-12-11: 2 left visible kinks, 6 none).
+const SMOOTH_ROUNDS: f64 = 6.0;
+
+/// The smoothing fades in over this many smoothing radii from the wall and the islands: faster,
+/// and the rounder passes just inside a stock corner take a bite past the engagement limit there
+/// (picture runs 2026-12-11: 1 gave a warning at every stock corner, 2 none).
+const SMOOTH_FADE: f64 = 2.0;
 
 /// Most smoothing sweeps over the grid (nodes times sweeps), so a big piece stays quick.
 const MAX_SMOOTH_WORK: f64 = 2.0e8;
