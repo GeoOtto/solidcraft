@@ -883,7 +883,15 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let w = Watch { cancel: &cancel, progress: &|_| {} };
     let r = post_with(&mut s, &json!({"setup": setup}), &w).unwrap();
     assert_eq!(r["held"], json!(true), "{r}");
-    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped partway")), "{r}");
+    // An operation made against the part is not checked again at Post (#481), so the stop can land
+    // before that operation instead of inside it: either way the post says the check was stopped.
+    assert!(
+        r["unchecked"].as_array().unwrap().iter().any(|u| {
+            let u = u.as_str().unwrap();
+            u.contains("stopped partway") || u.contains("the part check was stopped")
+        }),
+        "{r}"
+    );
     assert!(!gcode.join("OP20").exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&gcode);
 }
