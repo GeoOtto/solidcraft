@@ -134,6 +134,19 @@ pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     }
 }
 
+/// How far (radians, 0 to pi) the outward normal of flat face `face` of `body` is from `plane`'s
+/// tool axis (in `setup`; `None` = its WCS): 0 for a floor the tool looks straight down on, pi
+/// for a face underneath. `None` when the face is not flat or can't be read. For telling a person
+/// why a click was not taken.
+pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Plane { normal, .. } => Some(dot(arr(normal.vec()), f.z).clamp(-1.0, 1.0).acos()),
+        _ => None,
+    }
+}
+
 /// Whether edge `edge` of `body` lies at one height along `plane`'s tool axis (a contour's or a
 /// slot's edge must).
 pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
