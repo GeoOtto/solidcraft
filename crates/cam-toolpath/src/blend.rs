@@ -19,6 +19,7 @@ use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
+use crate::geom2::line_hits_seg;
 use crate::offset::BOOLEAN_TOLERANCE;
 use crate::{Stop, ToolpathError};
 
@@ -35,6 +36,8 @@ const LEFTOVER_AREA: f64 = 1e-4;
 const MIN_SIDE: f64 = 1e-3;
 /// The most passes made in one piece.
 const MAX_PASSES: usize = 2_000;
+/// The closest two levels may be (in `f`) when one is added between them.
+const MIN_LEVEL_STEP: f64 = 1e-6;
 
 /// One pass of a blended piece: the loops cut and the region they bound (the floor still to cut
 /// when the tool reaches them, islands as holes; empty for the islands' own pass).
@@ -45,33 +48,60 @@ pub(crate) struct Pass {
 }
 
 /// The passes of `piece` (a piece of the tool-centre region with at least one island), the wall's
-/// first and the islands' last, at most `s` apart across the floor, with the floor between every
-/// pass and the next within `r` of one of them. `None` when it can't be done (the caller cuts
-/// the piece in offset rings).
+/// first and the islands' last: every pass within the stepover `s` of the next both ways (a
+/// level added between two that stand further apart anywhere, corners included), no two passes
+/// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
+/// caller cuts the piece in offset rings).
 pub(crate) fn passes<K: Regions>(kernel: &K, piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
     let Some(field) = Field::new(piece, s, stop)? else { return Ok(None) };
     let n0 = ((field.widest / s).ceil() as usize).max(1);
-    for n in [n0, 2 * n0] {
-        if n > MAX_PASSES {
+    if n0 > MAX_PASSES {
+        return Ok(None);
+    }
+    // A kernel refusal on a blended loop leaves the piece to the rings.
+    let level_at = |t: f64| match level(kernel, piece, &field, t, stop) {
+        Ok(found) => Ok(found),
+        Err(ToolpathError::Kernel(_)) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let mut levels: Vec<(f64, Vec<Loop2>)> = vec![(0.0, vec![piece.outer.clone()])];
+    for k in 1..n0 {
+        let t = k as f64 / n0 as f64;
+        let Some(loops) = level_at(t)? else { return Ok(None) };
+        levels.push((t, loops));
+    }
+    levels.push((1.0, piece.holes.clone()));
+    // Within one stepover of the next pass, both ways (Vera and Ben on the plan: the spacing of
+    // the level sets is not bounded by the widest gap where the wall and the island don't face
+    // each other, and the wall's sharp corners stand off the rounded passes inside them).
+    let h = (s / 16.0).min(field.cell);
+    let mut k = 0;
+    while k + 1 < levels.len() {
+        stop.check()?;
+        let (a, b) = (&levels[k].1, &levels[k + 1].1);
+        if within(&field, a, b, s, h) && within(&field, b, a, s, h) {
+            k += 1;
+            continue;
+        }
+        let (t0, t1) = (levels[k].0, levels[k + 1].0);
+        if levels.len() >= MAX_PASSES || t1 - t0 < MIN_LEVEL_STEP {
             return Ok(None);
         }
-        // A kernel refusal on the blended loops leaves the piece to the rings.
-        let made = match make(kernel, piece, &field, n, stop) {
-            Ok(Some(made)) => made,
-            Ok(None) | Err(ToolpathError::Kernel(_)) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        match cover_left(piece, &field, &made, r, stop) {
-            Ok(left) if left <= LEFTOVER_AREA => return Ok(Some(made)),
-            Ok(_) => {}
-            Err(ToolpathError::Kernel(_)) => return Ok(None),
-            Err(e) => return Err(e),
-        }
+        let t = 0.5 * (t0 + t1);
+        let Some(loops) = level_at(t)? else { return Ok(None) };
+        levels.insert(k + 1, (t, loops));
     }
-    Ok(None)
+    if crossing(&field, &levels, s, stop)? {
+        return Ok(None);
+    }
+    let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { bounded: Vec::new(), loops }).collect();
+    if cover_left(piece, &field, &made, r, stop)? > LEFTOVER_AREA {
+        return Ok(None);
+    }
+    Ok(Some(made))
 }
 
 /// `f` on a grid over the piece, and the widest wall-to-island gap seen.
@@ -160,63 +190,129 @@ fn value(piece: &Region2, p: Vec2) -> (f64, Option<f64>) {
     (d_out / gap, Some(gap))
 }
 
-/// The `n + 1` passes: the wall's loop, the level sets `k / n` for `k` in `1..n`, the islands'
-/// loops. `None` when a level set leaves the piece or meets an island.
-fn make<K: Regions>(kernel: &K, piece: &Region2, field: &Field, n: usize, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+/// The level set `f = t` (`0 < t < 1`) as loops, each proved inside the piece: the loops round
+/// the islands within the outer loop and every island inside them, the loops round a low point
+/// of `f` on the floor. `None` when a loop leaves the piece or meets an island.
+fn level<K: Regions>(kernel: &K, piece: &Region2, field: &Field, t: f64, stop: Stop) -> Result<Option<Vec<Loop2>>, ToolpathError> {
+    stop.check()?;
     let outer_ccw = piece.outer.is_ccw();
     let filled = Region2 { outer: piece.outer.clone(), holes: vec![] };
     let islands: Vec<Region2> = piece.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: vec![] }).collect();
-    let mut out = vec![Pass { bounded: vec![piece.clone()], loops: vec![piece.outer.clone()] }];
-    for k in 1..n {
-        stop.check()?;
-        let t = k as f64 / n as f64;
-        let loops = level_set(field, t, stop)?;
-        if loops.is_empty() {
-            return Ok(None);
-        }
-        // Higher `f` on each loop's left: a loop round the islands turns as the outer loop does,
-        // one round a low point the other way (a hole of the floor still to cut).
-        let (mut round, mut holes) = (Vec::new(), Vec::new());
-        for lp in loops {
-            if lp.is_ccw() == outer_ccw { round.push(lp) } else { holes.push(lp) }
-        }
-        let as_region = |lp: &Loop2| Region2 { outer: if lp.is_ccw() { lp.clone() } else { lp.reversed() }, holes: vec![] };
-        let union = |list: &[Loop2]| -> Result<Vec<Region2>, ToolpathError> {
-            let mut acc: Vec<Region2> = Vec::new();
-            for lp in list {
-                let one = [as_region(lp)];
-                acc = if acc.is_empty() {
-                    one.to_vec()
-                } else {
-                    kernel.region_boolean(&acc, &one, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-                };
-            }
-            Ok(acc)
-        };
-        let enclosed = union(&round)?;
-        let low = union(&holes)?;
-        // Inside the piece: the loops round the islands within the outer loop, each island wholly
-        // inside them, and the low points' loops on the floor.
-        let area = |r: &[Region2]| r.iter().map(|g| g.area()).sum::<f64>();
-        let cut = |a: &[Region2], b: &[Region2]| kernel.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
-        if area(&cut(&enclosed, std::slice::from_ref(&filled))?) > LEFTOVER_AREA
-            || area(&cut(&islands, &enclosed)?) > LEFTOVER_AREA
-            || (!low.is_empty() && area(&cut(&low, std::slice::from_ref(piece))?) > LEFTOVER_AREA)
-        {
-            return Ok(None);
-        }
-        let inside =
-            kernel.region_boolean(&enclosed, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let bounded = if low.is_empty() { inside } else { cut(&inside, &low)? };
-        if bounded.is_empty() {
-            return Ok(None);
-        }
-        let mut loops = round;
-        loops.extend(holes);
-        out.push(Pass { bounded, loops });
+    let loops = level_set(field, t, stop)?;
+    if loops.is_empty() {
+        return Ok(None);
     }
-    out.push(Pass { bounded: Vec::new(), loops: piece.holes.clone() });
-    Ok(Some(out))
+    // Higher `f` on each loop's left: a loop round the islands turns as the outer loop does,
+    // one round a low point the other way.
+    let (mut round, mut holes) = (Vec::new(), Vec::new());
+    for lp in loops {
+        if lp.is_ccw() == outer_ccw { round.push(lp) } else { holes.push(lp) }
+    }
+    let as_region = |lp: &Loop2| Region2 { outer: if lp.is_ccw() { lp.clone() } else { lp.reversed() }, holes: vec![] };
+    let union = |list: &[Loop2]| -> Result<Vec<Region2>, ToolpathError> {
+        let mut acc: Vec<Region2> = Vec::new();
+        for lp in list {
+            let one = [as_region(lp)];
+            acc = if acc.is_empty() {
+                one.to_vec()
+            } else {
+                kernel.region_boolean(&acc, &one, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+            };
+        }
+        Ok(acc)
+    };
+    let enclosed = union(&round)?;
+    let low = union(&holes)?;
+    let area = |r: &[Region2]| r.iter().map(|g| g.area()).sum::<f64>();
+    let cut = |a: &[Region2], b: &[Region2]| kernel.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    if area(&cut(&enclosed, std::slice::from_ref(&filled))?) > LEFTOVER_AREA
+        || area(&cut(&islands, &enclosed)?) > LEFTOVER_AREA
+        || (!low.is_empty() && area(&cut(&low, std::slice::from_ref(piece))?) > LEFTOVER_AREA)
+    {
+        return Ok(None);
+    }
+    round.extend(holes);
+    Ok(Some(round))
+}
+
+/// Every side of `loops` in buckets `size` wide over the field's grid: a side within `size` of a
+/// point is in the point's bucket or one next to it.
+struct Sides {
+    origin: Vec2,
+    size: f64,
+    nx: usize,
+    ny: usize,
+    buckets: Vec<Vec<(usize, Seg2)>>,
+}
+
+impl Sides {
+    fn new<'l>(field: &Field, size: f64, loops: impl Iterator<Item = (usize, &'l Loop2)>) -> Sides {
+        let span = field.span();
+        let (nx, ny) = (((span.x / size).ceil() as usize + 1).min(4096), ((span.y / size).ceil() as usize + 1).min(4096));
+        let size = size.max(span.x / (nx - 1).max(1) as f64).max(span.y / (ny - 1).max(1) as f64);
+        let mut sides = Sides { origin: field.origin, size, nx, ny, buckets: vec![Vec::new(); nx * ny] };
+        for (tag, lp) in loops {
+            for seg in &lp.segs {
+                let b = seg.bounds();
+                let (i0, j0) = sides.cell(b.min);
+                let (i1, j1) = sides.cell(b.max);
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        sides.buckets[j * nx + i].push((tag, *seg));
+                    }
+                }
+            }
+        }
+        sides
+    }
+
+    fn cell(&self, p: Vec2) -> (usize, usize) {
+        let at = |v: f64, n: usize| ((v.max(0.0) / self.size) as usize).min(n - 1);
+        (at(p.x - self.origin.x, self.nx), at(p.y - self.origin.y, self.ny))
+    }
+
+    /// The sides in `p`'s bucket and those next to it.
+    fn around(&self, p: Vec2) -> impl Iterator<Item = &(usize, Seg2)> {
+        let (ci, cj) = self.cell(p);
+        let (nx, ny) = (self.nx, self.ny);
+        (cj.saturating_sub(1)..=(cj + 1).min(ny - 1))
+            .flat_map(move |y| (ci.saturating_sub(1)..=(ci + 1).min(nx - 1)).map(move |x| y * nx + x))
+            .flat_map(|k| self.buckets[k].iter())
+    }
+
+    /// Whether a side lies within `d` (no more than the bucket size) of `p`.
+    fn near(&self, p: Vec2, d: f64) -> bool {
+        self.around(p).any(|(_, seg)| seg.distance_to(p) <= d)
+    }
+}
+
+/// Whether every point of `a` lies within `s` of `b`: samples along `a` at most `h` apart, each
+/// within `s - h/2` of `b` (a point between two samples is within `h/2` of one).
+fn within(field: &Field, a: &[Loop2], b: &[Loop2], s: f64, h: f64) -> bool {
+    let sides = Sides::new(field, s, b.iter().map(|lp| (0, lp)));
+    let need = s - 0.5 * h;
+    a.iter().flat_map(|lp| lp.segs.iter()).all(|seg| {
+        let n = (seg.length() / h).ceil().max(1.0) as usize;
+        (0..=n).all(|i| sides.near(seg.point_at(i as f64 / n as f64), need))
+    })
+}
+
+/// Whether two passes' level loops cross (fitted loops of close levels can).
+fn crossing(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, stop: Stop) -> Result<bool, ToolpathError> {
+    let inner = levels.len().saturating_sub(1);
+    let tagged = || levels.iter().enumerate().take(inner).skip(1).flat_map(|(k, (_, loops))| loops.iter().map(move |lp| (k, lp)));
+    let sides = Sides::new(field, s, tagged());
+    for (k, lp) in tagged() {
+        stop.check()?;
+        for seg in &lp.segs {
+            let (p, q) = (seg.start(), seg.end());
+            let hit = sides.around(p).chain(sides.around(q)).any(|(other, o)| *other != k && line_hits_seg(p, q, o));
+            if hit {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The floor (mm², sampled) that no pass is proved to reach. Every point of the piece must lie
@@ -232,19 +328,7 @@ fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Sto
     if nx.saturating_mul(ny) > 4 * MAX_NODES {
         return Ok(f64::INFINITY);
     }
-    // Every pass's sides in buckets `r` wide; a side within `r` of a sample is in its bucket or
-    // one next to it.
-    let (bx, by) = ((field.span().x / r).ceil() as usize + 1, (field.span().y / r).ceil() as usize + 1);
-    let mut buckets: Vec<Vec<Seg2>> = vec![Vec::new(); bx * by];
-    let index = |v: f64, n: usize| ((v.max(0.0) / r) as usize).min(n - 1);
-    for seg in passes.iter().flat_map(|p| p.loops.iter()).flat_map(|lp| lp.segs.iter()) {
-        let b = seg.bounds();
-        for j in index(b.min.y - lo.y, by)..=index(b.max.y - lo.y, by) {
-            for i in index(b.min.x - lo.x, bx)..=index(b.max.x - lo.x, bx) {
-                buckets[j * bx + i].push(*seg);
-            }
-        }
-    }
+    let sides = Sides::new(field, r, passes.iter().flat_map(|p| p.loops.iter()).map(|lp| (0, lp)));
     let mut missed = 0usize;
     for j in 0..ny {
         stop.check()?;
@@ -253,11 +337,7 @@ fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Sto
             if !piece.outer.contains(q) || piece.holes.iter().any(|hole| hole.contains(q)) {
                 continue;
             }
-            let (ci, cj) = (index(q.x - lo.x, bx), index(q.y - lo.y, by));
-            let near = (cj.saturating_sub(1)..=(cj + 1).min(by - 1))
-                .flat_map(|y| (ci.saturating_sub(1)..=(ci + 1).min(bx - 1)).map(move |x| y * bx + x))
-                .any(|k| buckets[k].iter().any(|seg| seg.distance_to(q) <= need));
-            if !near {
+            if !sides.near(q, need) {
                 missed += 1;
             }
         }

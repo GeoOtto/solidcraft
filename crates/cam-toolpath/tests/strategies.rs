@@ -517,44 +517,86 @@ fn winding(pts: &[Vec2], c: Vec2) -> i32 {
     (turn / TAU).round() as i32
 }
 
-#[test]
-fn a_pocket_round_a_boss_blends_its_passes_from_the_wall_to_the_boss() {
-    // George, 2026-12-10: "this should blend from the outside to the inside profiles". A 100 x 60
-    // pocket with a round boss of radius 10 off its middle: every pass is one loop round the boss,
-    // the first the wall's ring and the last the boss's, never closer to the wall or the boss than
-    // the tool, and every floor point the tool can reach is within its radius of a pass.
-    let boss = v(62.0, 28.0);
-    let r = [region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(boss, 10.0)])];
+/// Cuts `floor` as a pocket at 2 mm deep with a 6 mm tool and a 2.4 mm stepover, and checks
+/// the loops at the floor: no gouge (every cut point at least the tool radius inside), each loop
+/// within the stepover of what was cut before it (Vera on the blend plan: engagement, corners
+/// included), and every floor point the tool can reach within its radius of a loop.
+fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let cutter = Cutter { radius: 3.0, centre_cutting: None };
-    let p = passes(0.0, -2.0, 2.0, 2.4);
-    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
-    let loops = cut_loops_at(&moves, -2.0, 0.25);
-    assert!(loops.len() >= 8, "{} loops", loops.len());
-    for (k, lp) in loops.iter().enumerate() {
-        assert_eq!(winding(lp, boss).abs(), 1, "loop {k} of {} does not go round the boss", loops.len());
-    }
-    // The boss's own ring first, the wall's last.
-    let first_far = loops[0].iter().map(|q| q.dist(boss)).fold(0.0, f64::max);
-    assert!((first_far - 13.0).abs() < 1e-6, "the first loop is the boss's ring: {first_far}");
-    let last = &loops[loops.len() - 1];
-    assert!(last.iter().all(|q| q.x > 3.0 - 1e-6 && q.x < 97.0 + 1e-6 && q.y > 3.0 - 1e-6 && q.y < 57.0 + 1e-6));
-    assert!(last.iter().any(|q| (q.x - 3.0).abs() < 1e-6) && last.iter().any(|q| (q.y - 57.0).abs() < 1e-6), "the last loop is the wall's ring");
-    let cuts: Vec<Vec2> = loops.concat();
-    let allowed = offset_regions(&K, &r, -(3.0 - 1e-6)).unwrap();
-    for q in &cuts {
+    let step = 2.4;
+    let moves = pocket::pocket(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), Stop::NEVER).unwrap();
+    let loops = cut_loops_at(&moves, -2.0, 0.1);
+    assert!(!loops.is_empty());
+    let allowed = offset_regions(&K, floor, -(3.0 - 1e-6)).unwrap();
+    for q in loops.iter().flatten() {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
     }
-    let reach = offset_regions(&K, &offset_regions(&K, &r, -3.0).unwrap(), 3.0).unwrap();
+    // Each loop after the first: sampled every 0.1 mm, within the stepover (and the sampling's
+    // half step) of a loop cut before it.
+    for k in 1..loops.len() {
+        let before: Vec<Vec2> = loops[..k].concat();
+        let worst = loops[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        assert!(worst <= step + 0.06, "loop {k} of {} stands {worst:.3} mm off what was cut before it", loops.len());
+    }
+    let cuts: Vec<Vec2> = loops.concat();
+    let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();
+    let (mut lo, mut hi) = (v(f64::INFINITY, f64::INFINITY), v(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for q in &cuts {
+        lo = v(lo.x.min(q.x), lo.y.min(q.y));
+        hi = v(hi.x.max(q.x), hi.y.max(q.y));
+    }
     let mut left = Vec::new();
-    for i in 0..=200 {
-        for j in 0..=120 {
-            let q = v(i as f64 * 0.5, j as f64 * 0.5);
+    let (nx, ny) = (((hi.x - lo.x + 6.0) / 0.5) as usize, ((hi.y - lo.y + 6.0) / 0.5) as usize);
+    for i in 0..=nx {
+        for j in 0..=ny {
+            let q = v(lo.x - 3.0 + i as f64 * 0.5, lo.y - 3.0 + j as f64 * 0.5);
             if reach.iter().any(|a| K.region_place(a, q).unwrap() == RegionPlace::Inside) && !cuts.iter().any(|c| c.dist(q) <= 3.0 + 0.01) {
                 left.push(q);
             }
         }
     }
     assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
+    loops
+}
+
+#[test]
+fn a_pocket_round_a_boss_blends_its_passes_from_the_wall_to_the_boss() {
+    // George, 2026-12-10: "this should blend from the outside to the inside profiles". A 100 x 60
+    // pocket with a round boss of radius 10 off its middle: every pass is one loop round the boss,
+    // cut from one pass in from the boss out to the wall, then the boss's own ring last as a light
+    // pass (Bench Ben and Vera on the plan: no finish pass slots).
+    let boss = v(62.0, 28.0);
+    let loops = check_pocket_loops(&[region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(boss, 10.0)])]);
+    assert!(loops.len() >= 8, "{} loops", loops.len());
+    for (k, lp) in loops.iter().enumerate() {
+        assert_eq!(winding(lp, boss).abs(), 1, "loop {k} of {} does not go round the boss", loops.len());
+    }
+    let far = |lp: &Vec<Vec2>| lp.iter().map(|q| q.dist(boss)).fold(0.0, f64::max);
+    let last = &loops[loops.len() - 1];
+    assert!((far(last) - 13.0).abs() < 1e-6, "the last loop is the boss's ring: {}", far(last));
+    assert!(far(&loops[0]) > 13.5, "the first loop is not the boss's ring");
+    let wall = &loops[loops.len() - 2];
+    assert!(wall.iter().all(|q| q.x > 3.0 - 1e-6 && q.x < 97.0 + 1e-6 && q.y > 3.0 - 1e-6 && q.y < 57.0 + 1e-6));
+    assert!(wall.iter().any(|q| (q.x - 3.0).abs() < 1e-6) && wall.iter().any(|q| (q.y - 57.0).abs() < 1e-6), "the wall's ring next to last");
+}
+
+#[test]
+fn a_blended_pocket_keeps_one_stepover_in_an_l_and_beside_a_boss_near_a_corner() {
+    // Vera and Ben on the plan: where the wall and the island don't face each other the level sets
+    // spread, and the wall's sharp corners stand off the rounded passes: a level is added there.
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 80.0, 30.0), vec![])],
+            &[region(rect(0.0, 0.0, 30.0, 80.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let l_island = K.region_boolean(&l_shape, &[region(circle(v(58.0, 15.0), 6.0), vec![])], solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+    check_pocket_loops(&l_island);
+    let corner = v(16.0, 15.0);
+    let loops = check_pocket_loops(&[region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(corner, 6.0)])]);
+    assert!(loops.iter().all(|lp| winding(lp, corner).abs() == 1), "every pass goes round the boss");
 }
 
 #[test]

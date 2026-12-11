@@ -53,8 +53,13 @@ pub fn pocket<K: Regions>(
             _ => String::new(),
         };
         path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
-        for part in &parts {
-            let cut = part.iter().enumerate().rev().flat_map(|(k, ring)| ring.loops.iter().map(move |lp| (k, lp)));
+        for (blended, part) in &parts {
+            // Rings: the innermost first, out to the wall. Blended: one pass in from the islands
+            // first, out to the wall, then the islands' own loops last as a light pass (Bench Ben
+            // and Vera on the plan: neither the wall's nor an island's finish pass slots).
+            let last = part.len().saturating_sub(1);
+            let ks: Vec<usize> = if *blended { (0..last).rev().chain([last]).collect() } else { (0..part.len()).rev().collect() };
+            let cut = ks.into_iter().flat_map(|k| part[k].loops.iter().map(move |lp| (k, lp)));
             for (n, (ring, lp)) in cut.enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
@@ -67,8 +72,28 @@ pub fn pocket<K: Regions>(
                 // one stepover band next to this ring is cut, so the link never buries the tool
                 // deeper than one stepover; the whole tool-centre region would let a link slot
                 // through rings not cut yet (Bench Ben on #145).
+                // Blended: straight across to the next pass, no longer than the stepover and
+                // crossing neither the wall's loop nor an island's; it cuts no more than the pass.
+                if *blended
+                    && n > 0
+                    && let (Some(h), Some(zq)) = (here, at)
+                    && (zq - z).abs() <= TOL
+                    && h.dist(p) <= plan.stepover_used + TOL
+                    && !part
+                        .first()
+                        .into_iter()
+                        .chain(part.last())
+                        .flat_map(|w| w.loops.iter())
+                        .flat_map(|l| l.segs.iter())
+                        .any(|sg| line_hits_seg(h, p, sg))
+                {
+                    path.line(v3(p, z), feeds.cutting);
+                    path.segs_at(&segs, z);
+                    continue;
+                }
                 let bounded = part.get(ring).map(|r| r.bounded.as_slice()).unwrap_or(&[]);
-                if n > 0
+                if !*blended
+                    && n > 0
                     && let (Some(h), Some(zq)) = (here, at)
                     && (zq - z).abs() <= TOL
                     && or_lift(link_inside(kernel, bounded, h, p))?
@@ -81,7 +106,8 @@ pub fn pocket<K: Regions>(
                 // its first and last legs inside the region this ring bounds (so across the one
                 // stepover band only), when that beats a lift. Only at a stepover within the tool
                 // radius, where the swept rings' region grown by the radius is surely cut.
-                if n > 0
+                if !*blended
+                    && n > 0
                     && plan.stepover_used <= cutter.radius
                     && let Some(swept) = part.get(ring + 1).map(|r| r.bounded.as_slice())
                     && or_lift(stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds))?
@@ -119,7 +145,7 @@ pub fn pocket<K: Regions>(
     Ok(path.finish(passes.clearance_height))
 }
 
-/// Each part's passes, the wall's first: today's offset rings (each ring's regions, every part's,
+/// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
 /// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
 /// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
 fn part_passes<K: Regions>(
@@ -128,7 +154,7 @@ fn part_passes<K: Regions>(
     order: Vec<Vec<(usize, Loop2)>>,
     r: f64,
     stop: Stop,
-) -> Result<Vec<Vec<blend::Pass>>, ToolpathError> {
+) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
     let mut out = Vec::with_capacity(order.len());
     for (j, list) in order.into_iter().enumerate() {
@@ -136,7 +162,7 @@ fn part_passes<K: Regions>(
             && !piece.holes.is_empty()
             && let Some(blended) = blend::passes(kernel, piece, r, plan.stepover_used, stop)?
         {
-            out.push(blended);
+            out.push((true, blended));
             continue;
         }
         let mut rings: Vec<blend::Pass> = plan.rings.iter().map(|(_, regions)| blend::Pass { bounded: regions.clone(), loops: Vec::new() }).collect();
@@ -145,7 +171,7 @@ fn part_passes<K: Regions>(
                 ring.loops.push(lp);
             }
         }
-        out.push(rings);
+        out.push((false, rings));
     }
     Ok(out)
 }
