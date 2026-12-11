@@ -408,6 +408,14 @@ fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64
     // Jacobi sweeps spread a fold over about sqrt(sweeps) cells.
     let want = (radius * radius).ceil().max(1.0);
     let sweeps = want.min(MAX_SMOOTH_WORK / (nx * ny).max(1) as f64) as usize;
+    // The held nodes read as the wall's 0 and the islands' 1 while smoothing (their own values
+    // run on in millimetres past the loops, which would drag the floor's levels outward).
+    let held: Vec<f64> = values.to_vec();
+    for (v, &f) in values.iter_mut().zip(free) {
+        if !f {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
     let mut next = values.to_vec();
     for _ in 0..sweeps {
         stop.check()?;
@@ -420,6 +428,11 @@ fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64
             }
         }
         values.copy_from_slice(&next);
+    }
+    for ((v, &f), h) in values.iter_mut().zip(free).zip(held) {
+        if !f {
+            *v = h;
+        }
     }
     Ok(())
 }
