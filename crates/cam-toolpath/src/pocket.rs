@@ -54,12 +54,12 @@ pub fn pocket_with<K: Regions>(
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
-    let plan = if blend { rings_rounded(kernel, regions, cutter, passes, stop)? } else { rings(kernel, regions, cutter, passes, stop)? };
+    let plan = rings_rounded(kernel, regions, cutter, passes, stop)?;
     let Some(allowed) = plan.rings.first().map(|r| r.1.clone()) else {
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
-    let parts = part_passes(&plan, order, cutter.radius, blend && std::env::var_os("MORPH").is_some(), stop)?;
+    let parts = part_passes(&plan, order, cutter.radius, blend, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
