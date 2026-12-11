@@ -68,7 +68,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) ->
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let Some(field) = Field::new(piece, s, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, false, stop)? else { return Ok(None) };
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -112,6 +112,51 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) ->
     Ok(Some(made))
 }
 
+/// The passes of `piece` (with islands) from its outer loop in: rings, each the outer loop moved
+/// in by one more stepover `s` (its corners rounded to `round`), for as long as a ring still runs
+/// whole round every island without touching one; then [`passes`] from the last ring to the
+/// islands. Rings cost less path than levels of the blend, which keep every pass going round the
+/// islands from the start; the blend only where the rings would split round an island. As
+/// [`passes`]: the outer loop first, the islands' last, `None` when it can't be had.
+pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
+        return Ok(None);
+    }
+    let Some(field) = Field::new(piece, s, true, stop)? else { return Ok(None) };
+    let h = (s / 16.0).min(field.cell);
+    let mut rings: Vec<Vec<Loop2>> = vec![vec![piece.outer.clone()]];
+    let mut d = 0.0;
+    while rings.len() < MAX_PASSES {
+        stop.check()?;
+        // The next ring a stepover in, a little less if its rounding pulls it further.
+        let mut step = s;
+        let mut next = None;
+        while step >= 0.25 * s {
+            let Some(lb) = level(piece, &field, d + step, round, stop)? else { break };
+            let one = lb.len() == 1;
+            let la = rings.last().map(|l| l.as_slice()).unwrap_or(&[]);
+            if one && within(&field, la, &lb, s, h) && within(&field, &lb, la, s, h) {
+                next = Some(lb);
+                break;
+            }
+            if !one {
+                break;
+            }
+            step *= 0.8;
+        }
+        let Some(lb) = next else { break };
+        d += step;
+        rings.push(lb);
+    }
+    let last = rings.pop().and_then(|mut l| l.pop());
+    let Some(inner_outer) = last.filter(|_| !rings.is_empty()) else { return passes(piece, r, s, round, stop) };
+    let inner = Region2 { outer: inner_outer.clone(), holes: piece.holes.clone() };
+    let Some(blend) = passes(&inner, r, s, round, stop)? else { return passes(piece, r, s, round, stop) };
+    let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
+    out.extend(blend);
+    Ok(Some(out))
+}
+
 /// `f` on a grid over the piece, and the widest wall-to-island gap seen.
 struct Field<'a> {
     piece: &'a Region2,
@@ -125,10 +170,12 @@ struct Field<'a> {
     ny: usize,
     values: Vec<f64>,
     widest: f64,
+    /// The plain distance in from the outer loop instead of the blend (see [`rings_then_blend`]).
+    offset: bool,
 }
 
 impl<'a> Field<'a> {
-    fn new(piece: &'a Region2, s: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
+    fn new(piece: &'a Region2, s: f64, offset: bool, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
         let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
         for seg in &piece.outer.segs {
             let b = seg.bounds();
@@ -155,7 +202,7 @@ impl<'a> Field<'a> {
             stop.check()?;
             for i in 0..nx {
                 let p = Vec2::new(origin.x + i as f64 * cell, origin.y + j as f64 * cell);
-                let (v, gap) = value(piece, &outer_ring, &hole_rings, p);
+                let (v, gap) = value(piece, &outer_ring, &hole_rings, p, offset);
                 values[j * nx + i] = v;
                 if let Some(g) = gap {
                     widest = widest.max(g);
@@ -165,7 +212,7 @@ impl<'a> Field<'a> {
         if widest <= 0.0 {
             return Ok(None);
         }
-        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest }))
+        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, offset }))
     }
 
     /// The grid's width and height.
@@ -175,7 +222,7 @@ impl<'a> Field<'a> {
 
     /// `f` at `p`.
     fn value(&self, p: Vec2) -> f64 {
-        value(self.piece, &self.outer_ring, &self.hole_rings, p).0
+        value(self.piece, &self.outer_ring, &self.hole_rings, p, self.offset).0
     }
 
     fn at(&self, i: usize, j: usize) -> f64 {
@@ -189,7 +236,7 @@ impl<'a> Field<'a> {
 
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
 /// and, inside the piece, the wall-to-island gap `dO + dI` there.
-fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2) -> (f64, Option<f64>) {
+fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2, offset: bool) -> (f64, Option<f64>) {
     let d_out = piece.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
     if !outer.contains(p) {
         return (-d_out, None);
@@ -198,11 +245,15 @@ fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcra
     for (hole, ring) in piece.holes.iter().zip(holes) {
         let d = hole.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
         if ring.contains(p) {
-            return (1.0 + d, None);
+            // Inside an island: above every level (an offset ring meeting it is refused).
+            return (if offset { d_out + 1e3 * d } else { 1.0 + d }, None);
         }
         d_in = d_in.min(d);
     }
     let gap = d_out + d_in;
+    if offset {
+        return (d_out, Some(gap));
+    }
     if !(gap > 0.0) {
         return (0.0, None);
     }

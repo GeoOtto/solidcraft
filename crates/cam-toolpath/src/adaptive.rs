@@ -425,7 +425,7 @@ fn piece_plan<K: Regions>(
     if style == FrontStyle::Blend
         && seed.is_some()
         && !piece.holes.is_empty()
-        && let Some(levels) = crate::blend::passes(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, stop)?
+        && let Some(levels) = crate::blend::rings_then_blend(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, stop)?
         && levels.len() >= 2
     {
         let outer_ccw = piece.outer.is_ccw();
