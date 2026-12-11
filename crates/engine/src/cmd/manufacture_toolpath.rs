@@ -829,8 +829,11 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
 }
 
+/// A drilled hole this much wider than the bore still counts as the bore's own size.
+const SAME_SIZE: f64 = 1e-6;
+
 /// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
-/// smaller than the bore, that a drilling cycle of an earlier operation in the same frame cut
+/// no wider than the bore, that a drilling cycle of an earlier operation in the same frame cut
 /// on the same centre with a drill, reamer or end mill, read from that operation's current
 /// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
@@ -878,10 +881,12 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
     for b in &mut g.bores {
         let there = made
             .iter()
-            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d < b.diameter)
+            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d <= b.diameter + SAME_SIZE)
             .max_by(|x, y| x.1.total_cmp(&y.1));
         if let Some((_, d, bottom)) = there {
-            b.start_diameter = Some(*d);
+            // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
+            // ring is left to cut.
+            b.start_diameter = Some(d.min(b.diameter));
             b.start_bottom = Some(*bottom);
         }
     }
@@ -1811,8 +1816,8 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
-    // Handed out like every toolpath: with the findings asked afresh each time (zero picks, an
-    // imported original still on).
+    // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
+    // never kept with the toolpath, so they are added here as in `toolpath_of`.
     let t = with_original_finding(s, &r.operation, with_zero_finding(s, &r.operation, t));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)

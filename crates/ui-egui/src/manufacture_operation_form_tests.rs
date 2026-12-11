@@ -1185,7 +1185,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "ball".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Parallel);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "BM .25 Parallel");
+    assert_eq!(form.name, "BM .25 Parallel FN", "a finishing type that leaves nothing is a finish");
     form.tool = "spot".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Drill);
     form.name_by_default(&app.session.doc, &p);
@@ -1193,10 +1193,28 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     form.tool = "m16".into();
     form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM 16mm R1.5 Pocket", "a metric tool in its own wording");
+    assert_eq!(form.name, "EM 16mm R1.5 Pocket FN", "a metric tool in its own wording");
     form.tool = "odd".into();
     form.name_by_default(&app.session.doc, &p);
-    assert_eq!(form.name, "EM .6299 Pocket", "an odd size to four places in inches");
+    assert_eq!(form.name, "EM .6299 Pocket FN", "an odd size to four places in inches");
+
+    // The stage follows the stock to leave (George, 2026-12-06): leaving stock is a semi-finish,
+    // adaptive clearing is a rough, and the hole types take no stage.
+    form.radial_stock = "0.01".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF");
+    form.radial_stock = "0".into();
+    form.axial_stock = "0.005".into();
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Pocket SF", "axial stock counts too");
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Adaptive);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Adaptive RGH");
+    form.axial_stock = "0".into();
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Contour);
+    form.name_by_default(&app.session.doc, &p);
+    assert_eq!(form.name, "EM .6299 Contour FN");
+    assert!(super::made_name(&app.session.doc, None, StrategyChoice::Contour, "Contour SF 2"), "a numbered staged name is the form's");
 
     // A typed name is the person's: a new tool leaves it.
     form.name = "SPOT ALL HOLES".into();
@@ -1247,7 +1265,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     let old = made["operation"].as_str().unwrap().to_string();
     let mut edit = OperationForm::edit(&app.session.doc, &p, &old).unwrap();
     edit.name_by_default(&app.session.doc, &p);
-    assert_eq!(edit.name, "BM .0625 3D Adaptive");
+    assert_eq!(edit.name, "BM .0625 3D Adaptive RGH");
 }
 
 #[test]
@@ -1695,4 +1713,88 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     crate::manufacture_toolpath_view::hide_while_picking(&ctx);
     assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
+}
+
+/// The built-in shop defaults are the numbers a new form started with before the shop file
+/// existed, in an inch design, for every type: seeding from them changes nothing (Verify Vera on
+/// #416).
+#[test]
+fn the_built_in_shop_defaults_seed_the_same_form_as_before() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    for choice in StrategyChoice::ALL {
+        let plain = OperationForm::new(&app.session.doc, &p, &setup, *choice);
+        let mut seeded = plain.clone().seeded(&app.session.doc, &p, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
+        assert!(seeded.shop.is_some());
+        seeded.shop = None;
+        assert_eq!(format!("{seeded:?}"), format!("{plain:?}"), "{choice:?}");
+    }
+}
+
+/// A shop file's values show in a new form, are sent as the numbers shown, and a saved operation
+/// keeps them when the file changes.
+#[test]
+fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-op-shop-defaults-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut app, setup) = job();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no folder: built-ins");
+    app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    assert!(crate::manufacture_window::shop_defaults(&mut app).is_none(), "no file yet: built-ins");
+
+    let mut d = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        clearance_above: 15.0,
+        retract_above: 3.0,
+        ramp_angle: 2.0,
+        engrave_feed: 500.0,
+        ..Default::default()
+    };
+    let folder_text = app.preferences.cam_tool_library.clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": null}));
+    crate::manufacture_window::forget_shop_defaults();
+    let shop = crate::manufacture_window::shop_defaults(&mut app);
+    assert_eq!(shop.as_ref(), Some(&d));
+
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).seeded(&app.session.doc, &p, shop.clone());
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("36 mm", "24 mm"), "21 mm top + the shop's");
+    assert_eq!(form.ramp_angle, "2 deg");
+    let st = app.session.world_state().unwrap();
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.bottom = "12 mm".into();
+    form.ramp = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["passes"]["clearance_height"], 36.0, "{params}");
+    assert!((params["kind"]["passes"]["ramp_angle"].as_f64().unwrap() - 2f64.to_radians()).abs() < 1e-12);
+    run(&mut app, id, params);
+
+    let engrave = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Engrave).seeded(&app.session.doc, &p, shop);
+    assert_eq!(engrave.cutting_feed, "500");
+
+    // Another file afterwards: the saved operation keeps what it was sent.
+    d.clearance_above = 40.0;
+    let base = run(&mut app, "cam.shop_defaults", json!({"folder": folder_text}))["sha256"].clone();
+    run(&mut app, "cam.shop_defaults.save", json!({"folder": folder_text, "defaults": d, "base": base}));
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["passes"]["clearance_height"], 36.0);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A new lead follows the tool at the shop's share of its diameter (Verify Vera on #462); the
+/// file's fixed lead radius seeds nothing.
+#[test]
+fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let plain = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    assert_eq!(plain.lead_radius, "2.5 mm", "a quarter of the 10 mm tool");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { lead_radius_of_diameter: 0.5, lead_radius: 7.0, ..Default::default() };
+    let mut form = plain.seeded(&app.session.doc, &p, Some(shop));
+    assert_eq!(form.lead_radius, "5 mm", "half the diameter; the fixed 7 mm is not used");
+    let tool = program_of(&p).tool("em10").cloned();
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
+    form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
+    assert_eq!(form.lead_radius, "5 mm");
 }

@@ -199,7 +199,7 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
 /// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
 pub(crate) fn new_operation_form(
-    app: &SolveApp,
+    app: &mut SolveApp,
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
@@ -216,7 +216,9 @@ pub(crate) fn new_operation_form(
         return Err(tr!("ui.cam.no_tools").to_string());
     }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
-    Ok(crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy))
+    let shop = shop_defaults(app);
+    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
+    Ok(form.seeded(&app.session.doc, program, shop))
 }
 
 /// How long a read of the shop's file serves the forms before it is read again: the file sits on
@@ -977,12 +979,14 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             if program["tools"].as_array().is_none_or(Vec::is_empty) {
                 w.error = Some(tr!("ui.cam.no_tools").to_string());
             } else {
+                let shop = shop_defaults(app);
                 let form = crate::manufacture_operation_form::OperationForm::new(
                     &app.session.doc,
                     program,
                     &setup,
                     crate::manufacture_operation_form::StrategyChoice::Face,
-                );
+                )
+                .seeded(&app.session.doc, program, shop);
                 w.form = Some(Form::Operation(Box::new(form)));
             }
         }
