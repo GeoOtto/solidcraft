@@ -126,27 +126,30 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let menu = setup_menu(&s);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
-        ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]
+        ["cam:edit", "cam:new_operation", "cam:generate", "cam:simulate", "cam:save_template", "cam:delete"]
     );
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
-    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::Simulate { setup: s.clone(), operation: None });
+    assert_eq!(menu[4].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[5].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[4].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[5].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].id, s);
     // An operation's menu moves it only where it can go.
-    let first = operation_menu("op-1", false, &["op-1", "op-2"]);
+    let first = operation_menu("op-1", "s1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
-    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:simulate", "cam:suppress", "cam:move_down", "cam:delete"]);
     assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1" })));
-    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
-    let last = operation_menu("op-2", true, &["op-1", "op-2"]);
-    assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
-    assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    // Simulate on an operation plays its setup from that operation (George: right click and simulate).
+    assert_eq!(first[2].1, RowAction::Simulate { setup: "s1".into(), operation: Some("op-1".into()) });
+    assert_eq!(first[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    let last = operation_menu("op-2", "s1", true, &["op-1", "op-2"]);
+    assert_eq!(last[3].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
     // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();
@@ -482,7 +485,6 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
         .unwrap()
         .to_string();
     let shown = |h: &mut Harness| {
-        crate::scenario::clear_handles();
         h.frames(2);
         solidcraft_ui_registry::handle_at(&format!("cam:{op}")).is_some()
     };
@@ -581,4 +583,59 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     assert!(edit.stock.round_to.is_empty());
     assert_eq!(edit.workholding.parallels_height, "1.5 in");
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
+/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
+/// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
+/// cam-preview-sim-fix2, where the toolpaths come from live generation.
+#[test]
+fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    for bottom in [20.5, 20.0] {
+        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        h.app
+            .run(
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )
+            .unwrap();
+    }
+    let params = json!({ "setup": setup });
+    let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
+    assert!(made.is_ok(), "{made:?}");
+    crate::manufacture_toolpath_view::note_generate(&h.ctx, &params, &made);
+    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..1200 {
+            h.frames(1);
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+    };
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait(&mut h, "the check done", &|h| {
+        let c = &h.app.manufacture_actions.check;
+        c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
+    });
+    assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }

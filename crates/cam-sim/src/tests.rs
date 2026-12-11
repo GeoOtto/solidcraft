@@ -1634,6 +1634,44 @@ fn an_overlap_is_within_the_erosion_exactly_up_to_its_depth() {
     }
 }
 
+/// A cut along y 20 at Z10 from outside the block (x −10) to x 50, with the flutes eroded by
+/// 0.6 (a skin is left in the columns beside the cut, as Conservative stock keeps it), then
+/// `after`; the stock is `height` tall.
+fn cut_then(after: Vec<Move>, height: f64) -> SimReport {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, height], tenon: None }, 0.5).unwrap();
+    let mut moves = vec![rapid([-10.0, 20.0, height + 40.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0])];
+    moves.extend(after);
+    let tp = path(moves);
+    crate::sim::simulate_eroded(&tp, &flat(10.0), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+}
+
+fn rapids_into_stock(r: &SimReport) -> Vec<usize> {
+    r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })).map(|e| e.move_index).collect()
+}
+
+#[test]
+fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_tool() {
+    // Verify Vera's rule (2026-12-10): 102936's floor retracts read as rapids into stock against
+    // the skin Conservative stock keeps beside a cut. The climb below the tool's top at the start
+    // is that pose's own envelope, which the cut checked.
+    // 1. A cut, then straight up: nothing.
+    let r = cut_then(vec![rapid([50.0, 20.0, 60.0])], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // 2. Material above the tool's top (it is 30 long, its top at 40 at the start; the stock is
+    // 60 tall): the column 40..60 is in it, 20 deep.
+    let r = cut_then(vec![rapid([50.0, 20.0, 80.0])], 60.0);
+    let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { part: ToolPart::Holder })).unwrap();
+    assert_eq!(e.move_index, 3);
+    assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
+    // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
+    // second (after a rapid) meets the skin.
+    let r = cut_then(vec![rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![4], "{:?}", r.events);
+    // 4. Moved 0.01 across while climbing: not straight up, checked whole.
+    let r = cut_then(vec![rapid([50.01, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![3], "{:?}", r.events);
+}
+
 /// A slot 10 deep along X at y 20, then a rapid back along it at `z`.
 fn back_along(model: StockModel, z: f64) -> SimReport {
     let opts = ProcessOptions { cell: Some(0.25), model, ..ProcessOptions::default() };
@@ -2335,6 +2373,60 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     // Ahead of the tool (x = 80) the same spot above the floor is still stock.
     assert!(s.dexels.contains(Vec3::new(80.0, tip.y + 0.75 * axis.y, tip.z + 0.75 * axis.z)));
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
+}
+
+#[test]
+fn a_playback_steps_one_move_at_a_time_both_ways() {
+    // Two slots: each is place (no time), rapid down, feed, rapid up. The moves start at
+    // 0, 0.15, 7.35 | 7.5, 7.68, 14.88, and the playback ends at 15.06. The placing moves take no
+    // time, so they share a stop with the rapid after them.
+    let (p, _) = two_slots(1);
+    let stops = [0.0, 0.15, 7.35, 7.5, 7.68, 14.88, 15.06];
+    let mut t = 0.0;
+    for want in &stops[1..] {
+        t = p.step(t, true);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert!(near(p.step(t, true), 15.06, 1e-9));
+    for want in stops[..6].iter().rev() {
+        t = p.step(t, false);
+        assert!(near(t, *want, 1e-9), "{t} for {want}");
+    }
+    assert_eq!(p.step(t, false), 0.0);
+    // From the middle of a move: forward to the next move's start, back to this one's.
+    assert!(near(p.step(3.0, true), 7.35, 1e-9) && near(p.step(3.0, false), 0.15, 1e-9));
+    // A time a hair off a stop (a slider, a frame clock) counts as on it.
+    assert!(near(p.step(7.35 + 1e-12, false), 0.15, 1e-9) && near(p.step(7.35 - 1e-12, true), 7.5, 1e-9));
+    // Any time is taken and the answer stays in the playback.
+    for t in [f64::NAN, -3.0, f64::NEG_INFINITY] {
+        assert!(near(p.step(t, true), 0.15, 1e-9) && p.step(t, false) == 0.0, "{t}");
+    }
+    for t in [1e99, f64::INFINITY] {
+        assert!(near(p.step(t, true), 15.06, 1e-9) && near(p.step(t, false), 14.88, 1e-9), "{t}");
+    }
+    // Stepping forward always moves on until the end, and the stock there is the stop's stock.
+    let none = || false;
+    let at = p.step(7.5, true);
+    assert_eq!(p.stock_at(at, &none).unwrap().dexels, p.stock_at(7.68, &none).unwrap().dexels);
+}
+
+#[test]
+fn a_move_of_an_operation_has_its_time_on_the_playback_clock() {
+    // The same two slots: in each, move 0 places the tool (no time), 1 is the rapid down, 2 the
+    // feed and 3 the rapid up.
+    let (p, _) = two_slots(1);
+    let at = |op: &str, m: usize| p.time_of(op, m).unwrap();
+    for (m, want) in [(0, 0.0), (1, 0.0), (2, 0.15), (3, 7.35)] {
+        assert!(near(at("a", m), want, 1e-9), "a {m}: {}", at("a", m));
+    }
+    // The second slot starts where the first ends; its placing move takes no time, so it is
+    // marked where the next move starts.
+    for (m, want) in [(0, 7.5), (1, 7.5), (2, 7.68), (3, 14.88)] {
+        assert!(near(at("b", m), want, 1e-9), "b {m}: {}", at("b", m));
+    }
+    // Past its last move: the operation's end. An operation not played has no time.
+    assert!(near(at("a", 99), 7.5, 1e-9) && near(at("b", 99), 15.06, 1e-9));
+    assert_eq!(p.time_of("c", 0), None);
 }
 
 /// A solid that answers only its distance and its box, like a part read from the model: no flat

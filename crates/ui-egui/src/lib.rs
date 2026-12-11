@@ -191,6 +191,7 @@ pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_generate;
+mod manufacture_height_view;
 pub mod manufacture_inspect;
 mod manufacture_live;
 pub mod manufacture_material;

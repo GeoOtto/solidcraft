@@ -903,6 +903,11 @@ pub(crate) enum RowAction {
     EditOperation(String),
     SaveTemplate(String),
     Run(&'static str, Value),
+    /// Simulate the setup, the playback starting at the operation when one is given.
+    Simulate {
+        setup: String,
+        operation: Option<String>,
+    },
 }
 
 /// A setup row's right-click menu.
@@ -914,19 +919,26 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
         ),
+        // Watch the setup cut, from its start (George, 2026-12-09: "right click and simulate").
+        (ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"), RowAction::Simulate { setup: id.into(), operation: None }),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "save"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
 
 /// An operation row's right-click menu; `ops` are its setup's operation ids in order.
-pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(ui_kit::Item, RowAction)> {
+pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&str]) -> Vec<(ui_kit::Item, RowAction)> {
     let at = ops.iter().position(|o| *o == id).unwrap_or(0);
     let mut menu = vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into())),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": id })),
+        ),
+        // Watch it cut: the setup's playback, from the start of this operation (George, 2026-12-09).
+        (
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"),
+            RowAction::Simulate { setup: setup.into(), operation: Some(id.into()) },
         ),
     ];
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
@@ -1004,6 +1016,8 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
+        // Opens the playback, which needs the app to change: done where the tree is drawn.
+        RowAction::Simulate { .. } => {}
     }
 }
 
@@ -1092,11 +1106,10 @@ fn program_view(
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
             }
-            if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
+            if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
-            // While Generate makes it, how far along; else a toolpath's findings show as a badge
-            // under its operation.
+            // While Generate makes it, how far along.
             if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
                 let line = match state {
                     Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
@@ -1106,7 +1119,23 @@ fn program_view(
                     ui.add_space(indent * 2.0);
                     ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
                 });
-            } else if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+            }
+            // What the background check found in it, counted under the operation.
+            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            if problems > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
+                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
+                    if r.interact(egui::Sense::click()).clicked() {
+                        w.pick = Some(Pick::Operation(oid.clone()));
+                    }
+                });
+            }
+            // A toolpath's findings show as a badge under its operation, once it is made.
+            if w.generating.as_ref().and_then(|job| job.row(&oid)).is_none()
+                && crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid)
+            {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -1137,34 +1166,45 @@ fn program_view(
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
-    if let Some(a) = asked {
-        row_action(app, program, w, a, run);
+    match asked {
+        Some(RowAction::Simulate { setup, operation }) => {
+            crate::manufacture_actions::simulate_from(app, ui.ctx(), &setup, operation.as_deref());
+        }
+        Some(a) => row_action(app, program, w, a, run),
+        None => {}
     }
-    // The Generate being made: which operation, how far, and Stop.
+    // The Generate being made: which operation, how far, and Stop beside it.
     if let Some(job) = &w.generating {
         let now = job.now();
-        if job.stopping() {
-            // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
-            ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
-        } else if !now.working.is_empty() {
-            let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
-            let line = crate::manufacture_generate::progress_text(&now, name);
-            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
-        }
-        let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
-        crate::scenario::publish_target("cam:generate-stop", stop.rect);
-        if stop.clicked() {
-            job.stop();
-        }
+        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        ui.horizontal_wrapped(|ui| {
+            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+            crate::scenario::publish_target("cam:generate-stop", stop.rect);
+            if stop.clicked() {
+                job.stop();
+            }
+            if job.stopping() {
+                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if !now.working.is_empty() {
+                let line = crate::manufacture_generate::progress_text(&now, name);
+                ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+            }
+        });
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
-    // The simulation plays the picked setup, the picked operation's setup, or the only setup.
+    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
+    // setup and nothing picked, on that one.
     let target = target_setup(w, &setups);
-    if let Some(setup) = &target {
-        crate::manufacture_actions::show(app, ui, setup);
+    // With several setups and none picked the buttons still show, greyed with the reason, and a
+    // running Simulate or Post keeps its line and Stop.
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        crate::manufacture_actions::show(app, ui, target.as_deref());
     }
-    crate::manufacture_playback_view::panel(app, ui, target.as_deref());
+    // The simulation plays the same setup. Simulate opens it, so the playback has no button of
+    // its own (George, 2026-12-08).
+    crate::manufacture_playback_view::panel(app, ui, target.as_deref(), false);
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         let mut shown = crate::manufacture_toolpath_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_toolpaths"), &mut shown).changed() {

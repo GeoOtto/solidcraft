@@ -18,7 +18,7 @@ fn picture() -> PagePicture {
 }
 
 fn span(text: &str, box_px: [[f64; 2]; 2], turned: i32) -> ScanSpan {
-    ScanSpan { page: 1, picture: 1, text: text.to_owned(), box_px, turned }
+    ScanSpan { page: 1, picture: 1, text: text.to_owned(), box_px, turned, callout: None }
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -92,4 +92,40 @@ fn a_spans_file_is_checked_before_it_is_read() {
     let many = format!(r#"{{"spans": [{}]}}"#, vec![r#"{"page": 1, "text": "1", "box_px": [[1, 1], [9, 9]]}"#; MAX_SCAN_SPANS + 1].join(","));
     assert!(parse_scan_spans(&many).expect_err("too many").to_string().contains("more than"));
     assert!(parse_scan_spans("not json").is_err());
+}
+
+/// A handwritten note beside a printed size: by nearness they join into one wrong callout; with
+/// the reader's callout numbers each is its own, and one callout's pieces join however far apart.
+#[test]
+fn a_note_beside_a_printed_size_stays_its_own_callout_when_numbered() {
+    let near_pair = [
+        span(".8469", [[120.0, 100.0], [180.0, 120.0]], 0),
+        span("\u{00D8} 0.5000", [[190.0, 100.0], [290.0, 120.0]], 0),
+        span("slot width", [[200.0, 300.0], [300.0, 320.0]], 0),
+        span("Depth .365", [[200.0, 380.0], [300.0, 400.0]], 0),
+    ];
+    let joined = callouts(&scan_page(1, &[picture()], &near_pair).expect("placed"), 1);
+    assert!(!joined.iter().any(|c| c.diameter_sign && c.value == Some(0.5)), "joined by nearness: {joined:#?}");
+
+    let mut numbered = near_pair.clone();
+    for (s, n) in numbered.iter_mut().zip([2, 1, 2, 3]) {
+        s.callout = Some(n);
+    }
+    let read = callouts(&scan_page(1, &[picture()], &numbered).expect("placed"), 1);
+    assert_eq!(read.len(), 3, "{read:#?}");
+    assert!(read.iter().any(|c| c.diameter_sign && c.value == Some(0.5)), "{read:#?}");
+    let slot = read.iter().find(|c| c.lines.iter().any(|l| l.contains("slot width"))).unwrap_or_else(|| panic!("{read:#?}"));
+    assert_eq!(slot.value, Some(0.8469), "{slot:#?}");
+    assert!(!slot.diameter_sign, "{slot:#?}");
+    let depth = read.iter().find(|c| c.lines.iter().any(|l| l.contains("Depth"))).unwrap_or_else(|| panic!("{read:#?}"));
+    assert!(depth.value == Some(0.365) || depth.depth == Some(0.365), "{depth:#?}");
+}
+
+#[test]
+fn a_spans_callout_number_rides_to_its_span() {
+    let mut s = span("1.250", [[200.0, 100.0], [300.0, 120.0]], 0);
+    s.callout = Some(7);
+    assert_eq!(scan_page(1, &[picture()], &[s]).expect("placed").spans[0].group, Some(7));
+    let file = parse_scan_spans(r#"{"spans": [{"page": 1, "text": "1.0", "box_px": [[1, 1], [9, 9]], "turned": 270, "callout": 3}]}"#).expect("read");
+    assert_eq!((file.spans[0].turned, file.spans[0].callout), (270, Some(3)));
 }

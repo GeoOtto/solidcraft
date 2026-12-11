@@ -1006,6 +1006,16 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
 }
 
 #[test]
+fn an_issue_at_a_move_carries_the_move_for_the_playback() {
+    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false };
+    let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
+    assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
+    assert!(issue.message.contains("move 7"), "{}", issue.message);
+    let v = serde_json::to_value(&issue).unwrap();
+    assert_eq!(v["move_index"], 6);
+}
+
+#[test]
 fn the_sheet_names_only_the_pictures_written_beside_it() {
     let (mut s, setup, _) = session_with_setup("OP20");
     with_machine(&mut s, &setup);

@@ -426,10 +426,11 @@ fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let w = &warnings[0];
         assert!(w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(&format!("{comp:?}")) && w.text.contains("G41"), "{w:?}");
-        assert!(text.contains("(CONTOUR LEFT OUT: "), "{text}");
+        // The comment names the operation by its name ("Contour name"), the warning by its id.
+        assert!(text.contains("(CONTOUR NAME LEFT OUT: "), "{text}");
         let code: Vec<&str> = text.lines().filter(|l| !l.starts_with('(')).collect();
         assert!(!text.contains("G01 Z-0.25") && !code.iter().any(|l| l.contains("G41") || l.contains("G42")), "{text}");
-        assert!(text.contains("(SPOT)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
+        assert!(text.contains("(SPOT NAME)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
     }
 }
 

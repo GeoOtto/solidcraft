@@ -142,10 +142,14 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
 
 /// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
 /// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
-// Simulate and Post (#24) call it once both are in cam.
-#[allow(dead_code)]
 pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
     app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
+}
+
+/// Whether a Generate is making any operation of `setup`: Simulate waits for it, Post and the
+/// background check don't start meanwhile.
+pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
+    app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| making(app, &o.id)))
 }
 
 impl Generating {
@@ -472,6 +476,20 @@ mod tests {
             w.generating = Some(job);
         }
         assert!(making(&h.app, &op) && !making(&h.app, "other"));
+        assert!(making_setup(&h.app, &setup) && !making_setup(&h.app, "other"));
+        // Simulate pressed meanwhile waits: no playback read and no check started, so nothing
+        // makes the same toolpath a second time.
+        crate::manufacture_actions::simulate_from(&mut h.app, &ctx, &setup, None);
+        assert_eq!(h.app.manufacture_actions.simulate_after, Some((setup.clone(), None)));
+        assert_eq!(crate::manufacture_playback_view::phase(&ctx), "closed");
+        assert!(h.app.manufacture_actions.check.running.is_none());
+        // Once Generate is done, the waiting Simulate opens the playback.
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.generating = None;
+        }
+        crate::manufacture_actions::check_tick(&mut h.app, &ctx, Some(&setup), true);
+        assert!(h.app.manufacture_actions.simulate_after.is_none());
+        assert_ne!(crate::manufacture_playback_view::phase(&ctx), "closed");
     }
 
     #[test]
