@@ -67,11 +67,11 @@ impl Pass {
 /// level added between two that stand further apart anywhere, corners included), no two passes
 /// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
 /// caller cuts the piece in offset rings).
-pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let Some(field) = Field::new(piece, s, false, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, false, smooth, stop)? else { return Ok(None) };
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -100,19 +100,16 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) ->
             _ => {
                 step *= 0.5;
                 if step < MIN_LEVEL_STEP || levels.len() >= MAX_PASSES {
-                    eprintln!("DBG step fail at t={ta} levels={}", levels.len());
                     return Ok(None);
                 }
             }
         }
     }
     if passes_cross(&field, &levels, s, stop)? {
-        eprintln!("DBG cross");
         return Ok(None);
     }
     let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect();
     if cover_left(&field, &made, r, stop)? > LEFTOVER_AREA {
-        eprintln!("DBG cover");
         return Ok(None);
     }
     Ok(Some(made))
@@ -128,7 +125,7 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let Some(field) = Field::new(piece, s, true, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, true, 0.0, stop)? else { return Ok(None) };
     let h = (s / 16.0).min(field.cell);
     let mut rings: Vec<Vec<Loop2>> = vec![vec![piece.outer.clone()]];
     let mut d = 0.0;
@@ -155,12 +152,11 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
         rings.push(lb);
     }
     let last = rings.pop().and_then(|mut l| l.pop());
-    eprintln!("DBG rings {}", rings.len());
-    let Some(inner_outer) = last.filter(|_| !rings.is_empty()) else { return passes(piece, r, s, round, stop) };
+    let Some(inner_outer) = last.filter(|_| !rings.is_empty()) else { return passes(piece, r, s, round, 0.0, stop) };
     let inner = Region2 { outer: inner_outer.clone(), holes: piece.holes.clone() };
     // The blend from a rounded ring is smooth where the ring is; rounding its close levels again
     // can make them cross where they crowd.
-    let Some(blend) = passes(&inner, r, s, 0.0, stop)? else { return passes(piece, r, s, round, stop) };
+    let Some(blend) = passes(&inner, r, s, 0.0, 0.0, stop)? else { return passes(piece, r, s, round, 0.0, stop) };
     let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
     let first_blend = out.len();
     out.extend(blend);
@@ -173,13 +169,21 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
 /// `round` (unrounded when the rounded levels cross), then trimmed where they crowd
 /// ([`trim_blend`]). As [`passes`]: the outer loop first, the islands' last.
 pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
-    let made = match passes(piece, r, s, round, stop)? {
-        Some(m) => Some(m),
-        None if round > 0.0 => passes(piece, r, s, 0.0, stop)?,
-        None => None,
-    };
+    // The field smoothed over the rounding radius: its levels bend round where the plain blend
+    // folds (the chevrons where the wall's corners and the island pull at once).
+    let mut made = None;
+    let k: f64 = std::env::var("BLEND_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0); // XXX experiment
+    let sm = round * k;
+    let rr: f64 = std::env::var("BLEND_ROUND").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0); // XXX experiment
+    let round = round * rr;
+    for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
+        made = passes(piece, r, s, rnd, smooth, stop)?;
+        if made.is_some() {
+            break;
+        }
+    }
     let Some(mut made) = made else { return Ok(None) };
-    let Some(field) = Field::new(piece, s, false, stop)? else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, false, 0.0, stop)? else { return Ok(None) };
     trim_blend(&field, &mut made, 0, s, stop)?;
     Ok(Some(made))
 }
@@ -301,10 +305,12 @@ struct Field<'a> {
     widest: f64,
     /// The plain distance in from the outer loop instead of the blend (see [`rings_then_blend`]).
     offset: bool,
+    /// The grid values were smoothed: `f` between nodes is read off the grid, not the exact sides.
+    smoothed: bool,
 }
 
 impl<'a> Field<'a> {
-    fn new(piece: &'a Region2, s: f64, offset: bool, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
+    fn new(piece: &'a Region2, s: f64, offset: bool, smooth: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
         let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
         for seg in &piece.outer.segs {
             let b = seg.bounds();
@@ -327,6 +333,7 @@ impl<'a> Field<'a> {
         let (nx, ny) = ((w / cell).ceil() as usize + 5, (h / cell).ceil() as usize + 5);
         let mut values = vec![0.0; nx * ny];
         let mut widest: f64 = 0.0;
+        let mut free = vec![false; nx * ny];
         for j in 0..ny {
             stop.check()?;
             for i in 0..nx {
@@ -335,13 +342,18 @@ impl<'a> Field<'a> {
                 values[j * nx + i] = v;
                 if let Some(g) = gap {
                     widest = widest.max(g);
+                    free[j * nx + i] = true;
                 }
             }
         }
         if widest <= 0.0 {
             return Ok(None);
         }
-        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, offset }))
+        let smoothed = smooth > 0.0 && smooth.is_finite();
+        if smoothed {
+            smoothen(&mut values, &free, nx, ny, smooth / cell, stop)?;
+        }
+        Ok(Some(Field { piece, outer_ring, hole_rings, origin, cell, nx, ny, values, widest, offset, smoothed }))
     }
 
     /// The grid's width and height.
@@ -351,7 +363,17 @@ impl<'a> Field<'a> {
 
     /// `f` at `p`.
     fn value(&self, p: Vec2) -> f64 {
-        value(self.piece, &self.outer_ring, &self.hole_rings, p, self.offset).0
+        if !self.smoothed {
+            return value(self.piece, &self.outer_ring, &self.hole_rings, p, self.offset).0;
+        }
+        // Bilinear between the four nodes round `p`.
+        let u = ((p.x - self.origin.x) / self.cell).clamp(0.0, (self.nx - 1) as f64);
+        let v = ((p.y - self.origin.y) / self.cell).clamp(0.0, (self.ny - 1) as f64);
+        let (i, j) = ((u.floor() as usize).min(self.nx - 2), (v.floor() as usize).min(self.ny - 2));
+        let (fu, fv) = (u - i as f64, v - j as f64);
+        let a = self.at(i, j) * (1.0 - fu) + self.at(i + 1, j) * fu;
+        let b = self.at(i, j + 1) * (1.0 - fu) + self.at(i + 1, j + 1) * fu;
+        a * (1.0 - fv) + b * fv
     }
 
     fn at(&self, i: usize, j: usize) -> f64 {
@@ -361,6 +383,32 @@ impl<'a> Field<'a> {
     fn node(&self, i: usize, j: usize) -> Vec2 {
         Vec2::new(self.origin.x + i as f64 * self.cell, self.origin.y + j as f64 * self.cell)
     }
+}
+
+/// Most smoothing sweeps over the grid (nodes times sweeps), so a big piece stays quick.
+const MAX_SMOOTH_WORK: f64 = 2.0e8;
+
+/// The free nodes (on the floor between wall and islands) relaxed toward the mean of their four
+/// neighbours, the rest held: heat spreading for about `radius` cells, so the field's folds
+/// round off over that radius while the wall's and islands' levels stay where they are.
+fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64, stop: Stop) -> Result<(), ToolpathError> {
+    // Jacobi sweeps spread a fold over about sqrt(sweeps) cells.
+    let want = (radius * radius).ceil().max(1.0);
+    let sweeps = want.min(MAX_SMOOTH_WORK / (nx * ny).max(1) as f64) as usize;
+    let mut next = values.to_vec();
+    for _ in 0..sweeps {
+        stop.check()?;
+        for j in 1..ny.saturating_sub(1) {
+            for i in 1..nx - 1 {
+                let k = j * nx + i;
+                if free[k] {
+                    next[k] = 0.25 * (values[k - 1] + values[k + 1] + values[k - nx] + values[k + nx]);
+                }
+            }
+        }
+        values.copy_from_slice(&next);
+    }
+    Ok(())
 }
 
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
@@ -772,7 +820,7 @@ mod tests {
         // of a pass after the first, sampled every 0.05 mm, within the stepover of a side cut
         // before it.
         let s = 2.4;
-        let made = passes(&boss_piece(), 3.0, s, 0.0, Stop::NEVER).unwrap().unwrap();
+        let made = passes(&boss_piece(), 3.0, s, 0.0, 0.0, Stop::NEVER).unwrap().unwrap();
         let last = made.len() - 1;
         let order: Vec<usize> = (0..last).rev().chain([last]).collect();
         let mut cut: Vec<Seg2> = Vec::new();
