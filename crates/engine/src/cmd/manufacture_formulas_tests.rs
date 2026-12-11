@@ -141,13 +141,21 @@ fn a_box_the_operation_lacks_is_refused_by_name_and_hostile_formulas_change_noth
 #[test]
 fn a_switched_strategy_drops_the_formula_its_box_went_with() {
     let (mut s, op) = setup_with_op();
-    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": [{"field": "passes.stepdown", "text": "flute - 2", "unit": "mm"}]}));
-    // A 3D contour has its own stepdown, not the passes': the kept formula has no box now.
-    run(
-        &mut s,
-        "cam.operation.update",
-        json!({"operation": op, "kind": {"kind": "three_axis", "strategy": "contour3d", "faces": [], "stepdown": 1.0}}),
-    );
+    // A bottom measured from the top: its offset takes a formula.
+    let r = |kind: &str, offset: f64| json!({"from": {"kind": kind}, "offset": offset});
+    let mut kind = face();
+    kind["passes"]["height_refs"] =
+        json!({"top": r("model_top", 0.0), "bottom": r("top", -1.0), "clearance": r("top", 10.0), "retract": r("top", 3.0)});
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let formulas = json!([{"field": "passes.height_refs.bottom.offset", "text": "-flute / 2", "unit": "mm"}]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "formulas": formulas}));
+    assert!(op_json(&mut s).get("formulas").is_some());
+    // Switched to a 3D contour with plain heights: the kept formula's box went away with the
+    // height reference (every 3D strategy has passes now, so the passes' own boxes stay).
+    let mut contour = face();
+    contour["strategy"] = json!("contour3d");
+    contour["faces"] = json!([]);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": contour}));
     assert!(op_json(&mut s).get("formulas").is_none(), "dropped");
     let f = findings(&mut s);
     assert_eq!(f.len(), 1, "{f:?}");
