@@ -430,6 +430,11 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
             eprintln!("BLENDDBG trim fails at pass {k} of {last}: {worst:.3} (loops {} runs {})", pass.loops.len(), pass.runs.len());
             return None;
         }
+        for q in pass.sides().copied().flat_map(samples) {
+            if q.dist(Vec2::new(28.79049, 15.09748)) < 0.1 {
+                eprintln!("BLENDDBG spot pass {k} of {last} d {:.3} first {first} whole {whole} loops {} runs {}", cut.distance(q), pass.loops.len(), pass.runs.len());
+            }
+        }
         for seg in pass.sides() {
             cut.push(k, *seg);
         }
