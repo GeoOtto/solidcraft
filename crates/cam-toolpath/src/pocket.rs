@@ -325,11 +325,27 @@ pub(crate) fn stay_down<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
 ) -> Result<bool, ToolpathError> {
+    stay_down_reach(kernel, path, swept, ends, to, z, passes, feeds, 1.0)
+}
+
+/// [`stay_down`] with the longest route `reach` times the lift's equal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stay_down_reach<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    swept: &[Region2],
+    ends: Option<&[Region2]>,
+    to: Vec2,
+    z: f64,
+    passes: &Passes,
+    feeds: &Feeds,
+    reach: f64,
+) -> Result<bool, ToolpathError> {
     let Some(at) = path.pos() else { return Ok(false) };
     if (at[2] - z).abs() > TOL {
         return Ok(false);
     }
-    let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
+    let budget = reach * link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
     let Some(points) = link::route(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget)? else { return Ok(false) };
     for q in points {
         path.line(v3(q, z), feeds.cutting);
