@@ -214,10 +214,11 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     let u = &c.workholding[at];
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
     let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
-    let frame = if d.moves_with_jaw {
-        // A body of the moving jaw carries the datum.
-        let moving = u.def.parts.iter().filter(|p| p.role == PartRole::MovingJaw).flat_map(|p| p.bodies.iter()).next();
-        let body = moving.ok_or_else(|| format!("fixture {:?} has no moving jaw to carry datum {:?}", u.def.name, d.name))?;
+    let frame = if d.moves_with_jaw || d.on_fixed_jaw {
+        // A body of its jaw carries the datum (the fixed jaw moves too on a centering vise).
+        let (role, which) = if d.moves_with_jaw { (PartRole::MovingJaw, "moving") } else { (PartRole::FixedJaw, "fixed") };
+        let jaw = u.def.parts.iter().filter(|p| p.role == role).flat_map(|p| p.bodies.iter()).next();
+        let body = jaw.ok_or_else(|| format!("fixture {:?} has no {which} jaw to carry datum {:?}", u.def.name, d.name))?;
         // Placed bodies carry their fixture's name. Until placing names them by the use id, a
         // fixture whose definition stands in the setup once is still known by the definition's
         // id; one of several like fixtures is never guessed at.

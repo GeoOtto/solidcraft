@@ -34,7 +34,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -344,7 +344,7 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     let at = Frame { origin: [200.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     let vise_use = s.doc.manufacture.setups[0].workholding[0].clone();
     let plate_use =
-        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at) };
+        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at), offset: None };
     for order in [vec![plate_use.clone(), vise_use.clone()], vec![vise_use.clone(), plate_use.clone()], vec![vise_use.clone()]] {
         run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": order}));
         assert_eq!(
@@ -364,4 +364,71 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
         assert!(e.to_string().contains(says), "{e}");
     }
     assert_eq!(origin(&s), stored);
+}
+
+/// George (2026-12-09): self-centering vises. Both jaws move half the change in opening each, so
+/// a zero on the fixed jaw's face follows that jaw, one on the moving jaw's face follows that
+/// one, and one on the middle line between them stays with the stock's middle.
+#[test]
+fn a_zero_on_a_centering_vises_jaws_follows_each_jaw() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    def["slide"]["centering"] = json!(true);
+    // A centering vise's seat is on the middle line: the jaw faces are 25 mm either side of it
+    // as the model is drawn (50 mm open).
+    let seat = [0.0, 0.0, 50.0];
+    let plane = |id: &str, origin: [f64; 3], z: [f64; 3]| json!({"id": id, "name": id, "kind": "plane", "frame": {"origin": origin, "x_axis": if z[0] == 0.0 { [1, 0, 0] } else { [0, 1, 0] }, "z_axis": z}});
+    let mut fixed = plane("fixed-jaw", [0.0, -25.0, 50.0], [0.0, 1.0, 0.0]);
+    fixed["on_fixed_jaw"] = json!(true);
+    let mut moving = plane("moving-jaw", [0.0, 25.0, 50.0], [0.0, 1.0, 0.0]);
+    moving["moves_with_jaw"] = json!(true);
+    def["datums"] = json!([fixed, moving, plane("middle", seat, [0.0, 1.0, 0.0]), plane("bed", seat, [0.0, 0.0, 1.0]), plane("center", seat, [1.0, 0.0, 0.0])]);
+    let use_ = json!({"id": "vise-2", "def": def, "config": {}});
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    // A 70 mm stock: the jaws open 20 mm past the drawing, 10 mm each.
+    let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 70, 0]});
+    let made = run(&mut s, "cam.setup.create", json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": [datum("middle"), datum("bed"), datum("center")]}}}));
+    let id = made["setup"].clone();
+    let origin = |s: &Session| s.doc.manufacture.setups[0].wcs.origin;
+    // The middle line stays with the stock's middle.
+    let o = origin(&s);
+    assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - 35.0).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "middle: {o:?}");
+    for (jaw, y) in [("fixed-jaw", 0.0), ("moving-jaw", 70.0)] {
+        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [datum(jaw), datum("bed"), datum("center")]}}}));
+        let o = origin(&s);
+        assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - y).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{jaw}: {o:?}");
+    }
+}
+
+/// George (2026-12-09): square stock with the vise set to gripper takes the gripper jaws by
+/// itself. The placement answer names the jaws fitted; a pick that worked is not red on Post,
+/// but gripper wanted on a vise without such jaws is. The plain jaws carry no jaw set.
+#[test]
+fn the_jaws_picked_for_the_stock_are_named_in_the_placement_and_the_setup_warnings() {
+    let mut s = Session::default();
+    let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    def["jaw_sets"] = json!([{"name": "gripper", "fixed_bodies": ["GripA"], "moving_bodies": ["GripB"], "grips": {"kind": "gripper"},
+        "seat": {"frame": {"origin": [0, 0, 45], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 6.0}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": def, "config": {"gripper": true}}]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    assert_eq!(placed["fixtures"][0]["jaw_set"], "gripper", "{placed}");
+    assert!(placed["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "jaw_set_picked"), "{placed}");
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
+    // The same vise with no gripper jaws: red, and it keeps its plain jaws.
+    let mut bare = def.clone();
+    bare["jaw_sets"] = json!([]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": bare, "config": {"gripper": true}}]}));
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().any(|l| l.contains("no gripper jaws")), "{lines:?}");
+    // Back to the plain jaws: no jaw set, no line.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": def, "config": {}}]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    assert_eq!(placed["fixtures"][0]["jaw_set"], Value::Null, "{placed}");
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
 }

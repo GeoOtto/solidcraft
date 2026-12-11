@@ -21,6 +21,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::gpu::GpuScene;
+use crate::manufacture_fixture_jaw_edit::{self as jaw_edit, Dims, JawEdit};
 use crate::manufacture_window::Form;
 use crate::ui_kit;
 use crate::viewport::Proj;
@@ -75,6 +76,10 @@ pub struct Edit {
     pub note: Option<Result<String, String>>,
     /// The view has been fitted to the model.
     fitted: bool,
+    /// The jaw size as typed.
+    pub dims: Dims,
+    /// The jaw versions as typed.
+    pub jaws: Vec<JawEdit>,
 }
 
 /// The Fixture library panel.
@@ -130,8 +135,17 @@ fn form_mut(app: &mut SolveApp) -> Option<&mut LibraryForm> {
 }
 
 /// The fixture being edited, when one is.
-fn editing(app: &SolveApp) -> Option<&Edit> {
+pub(crate) fn editing(app: &SolveApp) -> Option<&Edit> {
     form(app)?.edit.as_deref()
+}
+
+pub(crate) fn editing_mut(app: &mut SolveApp) -> Option<&mut Edit> {
+    form_mut(app)?.edit.as_deref_mut()
+}
+
+/// The library folder the open panel shows.
+pub(crate) fn folder(app: &SolveApp) -> String {
+    form(app).map(|f| f.folder.clone()).unwrap_or_default()
 }
 
 /// Whether the view shows a fixture's model alone: the design's bodies are then not drawn.
@@ -194,7 +208,7 @@ impl Edit {
     pub fn of(app: &SolveApp, def: &FixtureDef, was: Option<String>, back: Option<bool>, default: bool, bodies: &[String]) -> Edit {
         let role = |b: &String| {
             let in_part = def.parts.iter().find(|p| p.bodies.contains(b)).map(|p| p.role);
-            let in_jaws = def.jaw_sets.iter().find_map(|j| {
+            let in_jaws = def.jaw_sets.iter().filter(|j| j.model.is_none()).find_map(|j| {
                 if j.fixed_bodies.contains(b) {
                     Some(PartRole::FixedJaw)
                 } else if j.moving_bodies.contains(b) {
@@ -223,7 +237,14 @@ impl Edit {
             holes: Vec::new(),
             note: None,
             fitted: false,
+            dims: Dims::of(&app.session.doc, def),
+            jaws: def.jaw_sets.iter().map(|j| JawEdit::of(&app.session.doc, def, j)).collect(),
         }
+    }
+
+    /// The vise's own jaw parts: what a jaw version from its own file can take the place of.
+    pub fn vise_jaws(&self) -> Vec<String> {
+        self.bodies.iter().filter(|(_, r)| matches!(r, PartRole::FixedJaw | PartRole::MovingJaw)).map(|(b, _)| b.clone()).collect()
     }
 
     /// The fixture the rows make, ready to save.
@@ -240,7 +261,8 @@ impl Edit {
         let link = self.link.trim();
         def.proshop = (!link.is_empty()).then(|| link.to_string());
         // Bodies in a jaw set stay there; the rest are grouped into parts by what they are.
-        let in_jaws = |b: &String| def.jaw_sets.iter().any(|j| j.fixed_bodies.contains(b) || j.moving_bodies.contains(b));
+        let in_jaws =
+            |b: &String| def.jaw_sets.iter().filter(|j| j.model.is_none()).any(|j| j.fixed_bodies.contains(b) || j.moving_bodies.contains(b));
         let group =
             |role: PartRole| -> Vec<String> { self.bodies.iter().filter(|(b, r)| *r == role && !in_jaws(b)).map(|(b, _)| b.clone()).collect() };
         let mut parts = Vec::new();
@@ -262,6 +284,9 @@ impl Edit {
         } else if def.slide.is_some() && !self.bodies.iter().any(|(_, r)| *r == PartRole::MovingJaw) {
             def.slide = None;
         }
+        let doc = &app.session.doc;
+        self.dims.apply(doc, &mut def)?;
+        def.jaw_sets = jaw_edit::jaw_sets(doc, &def, &self.jaws)?;
         if def.kind == FixtureKind::Plate && def.stations.is_empty() {
             return Err(tr!("ui.cam.fixlib_need_station").to_string());
         }
@@ -305,10 +330,11 @@ fn measure_seat(app: &mut SolveApp, folder: &str, e: &mut Edit) {
                 said.push_str(&format!(", {} {}", tr!("ui.cam.fixlib_seat_drawn_open"), len(o)));
             }
             e.def.seat = Some(if e.back { turned(seat) } else { seat });
+            e.dims.measured(doc, &seat);
             let old = e.def.slide;
             let model_opening = opening.or(old.map(|s| s.model_opening)).unwrap_or(0.0);
             let open_max = old.map_or(model_opening, |s| s.open_max.max(model_opening));
-            e.def.slide = Some(Slide { axis, model_opening, open_max });
+            e.def.slide = Some(Slide { axis, model_opening, open_max, centering: old.is_some_and(|s| s.centering) });
             // The most opening is never less than the model is drawn open; a typed one that is
             // (or none yet) starts again from what the model shows.
             let typed = crate::length_input::eval(doc, &e.open_max, solidcraft_engine::doc::expr::Kind::Length).ok();
@@ -415,8 +441,8 @@ fn new_from_model(app: &mut SolveApp, from: &str) {
             min_grip: None,
             dovetail: None,
             configs: Vec::new(),
-            datums: Vec::new(),
             proshop: None,
+            datums: Vec::new(),
         };
         Edit::of(app, &def, None, None, false, &bodies)
     });
@@ -496,6 +522,19 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, e: &mut Edit, 
         }
         if kind == FixtureKind::Vise {
             ui_kit::expr_row(ui, tr!("ui.cam.fixlib_open_max"), &mut e.open_max);
+        }
+        jaw_edit::dims_rows(ui, &mut e.dims, e.def.seat.is_some(), kind == FixtureKind::Vise && e.def.slide.is_some());
+    }
+
+    // Other jaws the vise takes.
+    if kind == FixtureKind::Vise {
+        let vise_jaws = e.vise_jaws();
+        if let jaw_edit::Ask::AddFromFile = jaw_edit::version_rows(ui, &mut e.jaws, &vise_jaws) {
+            app.pick_file(tr!("ui.cam.fixlib_version_add"), &["step", "stp"], |app, path| {
+                if let Some(path) = path {
+                    jaw_edit::add_from_file(app, &path);
+                }
+            });
         }
     }
 

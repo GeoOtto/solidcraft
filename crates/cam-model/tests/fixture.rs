@@ -1,7 +1,7 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX, OffsetFrom,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX, OffsetFrom,
     OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
@@ -42,8 +42,8 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0 }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None }],
+        slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0, centering: false }),
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![] }],
         seat: Some(seat),
         mounts: vec![Frame::IDENTITY],
         stations: vec![],
@@ -51,7 +51,8 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![FixtureConfig {
             name: "soft, 90".into(),
-            jaw_set: Some("soft".into()),
+            jaw_set: Some("soft".into()), plain_jaws: false,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: QuarterTurn::R90,
@@ -105,7 +106,8 @@ fn workholding_and_a_tenon_round_trip() {
                 def: plate,
                 config: FixtureConfig {
                     name: String::new(),
-                    jaw_set: None,
+                    jaw_set: None, plain_jaws: false,
+                    gripper: false,
                     opening: Opening::Value { mm: 0.0 },
                     grip: None,
                     turn: QuarterTurn::R0,
@@ -113,8 +115,9 @@ fn workholding_and_a_tenon_round_trip() {
                     parallels: None,
                 },
                 at: Some(Frame::IDENTITY),
+                offset: None,
             },
-            FixtureUse { id: String::new(), def: vise(), config, at: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -131,7 +134,8 @@ fn a_config_with_only_a_name_takes_the_defaults() {
         c,
         FixtureConfig {
             name: "plain".into(),
-            jaw_set: None,
+            jaw_set: None, plain_jaws: false,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: QuarterTurn::R0,
@@ -172,7 +176,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -192,6 +196,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        offset: None,
     };
     // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
@@ -303,6 +308,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         def: vise(),
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        offset: None,
     };
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
     s.operations = vec![pocket, engrave];
@@ -356,7 +362,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
 
 #[test]
 fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
-    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None };
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None };
     let text = serde_json::to_string(&old).unwrap();
     assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
     let read: FixtureUse = serde_json::from_str(&text).unwrap();
@@ -364,6 +370,97 @@ fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions(
     let second = FixtureUse { id: "vise-2".into(), ..read };
     assert_eq!(second.use_id(), "vise-2");
     assert_eq!(serde_json::from_str::<FixtureUse>(&serde_json::to_string(&second).unwrap()).unwrap(), second);
+}
+
+#[test]
+fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_is_gone() {
+    let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
+    let def = vise();
+    let config = def.configs[0].clone();
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None };
+    let mut s = setup(stock, vec![one.clone()]);
+    let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
+    s.findings = vec![twice.clone()];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(&format!(r#"{{"kind":"fixture_twice_in_template","fixture":"{}"}}"#, def.id)), "{out}");
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![twice.clone()], "the first alone is what the template left");
+    // A second of the same fixture added: settled.
+    let mut two = s.clone();
+    two.workholding.push(FixtureUse { id: format!("{}-2", def.id), ..one.clone() });
+    two.clear_settled_findings();
+    assert!(two.findings.is_empty());
+    // The fixture taken out: settled.
+    s.workholding.clear();
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
+}
+
+#[test]
+fn a_frame_turned_keeps_its_z_and_turns_its_x_a_quarter_at_a_time() {
+    let f = Frame { origin: [1.0, 2.0, 3.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let at = [10.0, 20.0, -5.0];
+    assert_eq!(f.turned(at, QuarterTurn::R0), Frame { origin: at, ..f });
+    assert_eq!(f.turned(at, QuarterTurn::R90).x_axis, [0.0, 1.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R180).x_axis, [-1.0, 0.0, 0.0]);
+    assert_eq!(f.turned(at, QuarterTurn::R270).x_axis, [0.0, -1.0, 0.0]);
+    // About a Z along the design's -Y (a setup on its side): X to -Z... Z x X = (0,-1,0) x (1,0,0) = (0,0,1).
+    let side = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, -1.0, 0.0] };
+    let t = side.turned([0.0; 3], QuarterTurn::R90);
+    assert_eq!((t.x_axis, t.z_axis), ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]));
+}
+
+#[test]
+fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
+    // Written at their defaults, the centering, gripper and jaw-set grip fields are left out, so a
+    // setup saved before them reads and writes back exactly as it was.
+    let old = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse {
+        id: String::new(),
+        def: vise(),
+        config: vise().configs[0].clone(),
+        at: None,
+        offset: None,
+    }]);
+    let text = serde_json::to_string(&old).unwrap();
+    for key in ["centering", "gripper", "grips"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+    let read: Setup = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+
+    let mut def = vise();
+    def.slide = Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 100.0, centering: true });
+    def.jaw_sets.push(JawSet {
+        name: "dt".into(),
+        fixed_bodies: vec!["DtA".into()],
+        moving_bodies: vec!["DtB".into()],
+        seat: def.seat,
+        grips: JawGrip::Dovetail { rule: DovetailRule { angle: 20f64.to_radians(), height: 2.032, width_min: 10.0, width_max: 60.0 } },
+        model: None,
+        frame: None,
+        replaces: vec![],
+    });
+    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![] });
+    let mut config = def.configs[0].clone();
+    config.gripper = true;
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }]);
+    let text = serde_json::to_string(&new).unwrap();
+    assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
+    assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), new);
+    let picked = SetupFinding::JawSetPicked { fixture: "vise-6".into(), set: "dt".into() };
+    let missing = SetupFinding::JawSetMissing { fixture: "vise-6".into(), wanted: "gripper".into(), why: String::new() };
+    let loose = SetupFinding::OpeningNotOnStock { fixture: "vise-6".into(), opening: 80.0, stock: 60.0 };
+    assert!(!picked.is_red() && missing.is_red() && loose.is_red() && SetupFinding::Other.is_red());
+    // Operations the setup's change did not carry along are work not checked: red (Vera, #382).
+    let not_followed = SetupFinding::OperationsNotFollowed { operations: vec!["op-1".into()], why: "the zero moved".into() };
+    assert!(not_followed.is_red());
+    let pre_op = SetupFinding::PreOpMissing { pre_op: "op40".into() };
+    assert!(!pre_op.is_red());
+    assert!(!serde_json::to_string(&missing).unwrap().contains("why"));
+    for f in [picked, missing, loose] {
+        assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+    }
 }
 
 #[test]
@@ -436,6 +533,31 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let copy = held.with_pre_op_findings(std::slice::from_ref(&held));
     assert_eq!(copy.findings, vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     assert!(held.findings.is_empty());
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_round_trips_and_old_sets_write_none_of_it() {
+    let old = JawSet {
+        name: "soft".into(),
+        fixed_bodies: vec!["A".into()],
+        moving_bodies: vec![],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: vec![],
+    };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("model") && !text.contains("frame") && !text.contains("replaces"), "{text}");
+    let new = JawSet {
+        model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
+        frame: Some(Frame { origin: [0.0, 0.0, 5.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
+        replaces: vec!["Jaw plate".into()],
+        ..old
+    };
+    let text = serde_json::to_string(&new).unwrap();
+    assert!(text.contains(r#""model":{"path":"jaws/dt.step""#) && text.contains(r#""replaces":["Jaw plate"]"#), "{text}");
+    assert_eq!(serde_json::from_str::<JawSet>(&text).unwrap(), new);
 }
 
 fn box_stock() -> Stock {
@@ -529,4 +651,43 @@ fn a_setup_turned_with_operations_drops_its_offset_place_and_names_the_operation
         "{:?}",
         s.findings
     );
+}
+
+#[test]
+fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
+    use solidcraft_cam_model::holding_use;
+    let g = |number| WorkOffset::Standard { number };
+    let plain: FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap();
+    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)) };
+    let mut s = setup(box_stock(), vec![]);
+    s.workholding = vec![
+        one("kurt", 54, Some(Frame { origin: [-200.0, 0.0, 0.0], ..Frame::IDENTITY })),
+        one("kurt-2", 55, None),
+        one("kurt-3", 56, Some(Frame { origin: [200.0, 0.0, 0.0], ..Frame::IDENTITY })),
+    ];
+    assert_eq!(holding_use(&s.workholding).map(FixtureUse::use_id), Some("kurt-2"));
+    // Typed G54 while the middle vise (G55) holds the stock: said in red.
+    let found = s.offset_findings();
+    assert_eq!(found, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "kurt-2".into(), fixture_offset: g(55), setup_offset: g(54) }]);
+    assert!(found[0].is_red());
+    assert!(s.with_pre_op_findings(&[]).findings.contains(&found[0]));
+    // Following the holding vise clears it.
+    assert_eq!(s.follow_holding_offset(), Some(g(54)), "what it replaced, for the reply");
+    assert_eq!(s.wcs.offset, g(55));
+    assert!(s.offset_findings().is_empty());
+    assert_eq!(s.follow_holding_offset(), None);
+    // No offset on the holding vise, or no vise holding: nothing said, nothing changed.
+    s.workholding[1].offset = None;
+    s.wcs.offset = g(57);
+    assert!(s.offset_findings().is_empty());
+    assert_eq!(s.follow_holding_offset(), None);
+    s.workholding[1].at = Some(Frame::IDENTITY);
+    assert!(holding_use(&s.workholding).is_none());
+    assert!(s.offset_findings().is_empty());
+    // Written only when set, read back the same.
+    let json = serde_json::to_value(&s.workholding).unwrap();
+    assert!(json[1].get("offset").is_none());
+    assert_eq!(json[0]["offset"], serde_json::json!({"kind": "standard", "number": 54}));
+    let back: Vec<FixtureUse> = serde_json::from_value(json).unwrap();
+    assert_eq!(back, s.workholding);
 }

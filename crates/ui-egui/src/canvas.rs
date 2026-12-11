@@ -497,6 +497,7 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
         || crate::manufacture_engrave_view::owns_pointer(app, proj, p)
         || crate::manufacture_saw_cut_view::owns_pointer(app, proj, p)
         || crate::manufacture_height_view::owns_pointer(app, proj, p)
+        || crate::manufacture_table_view::owns_pointer(app, proj, p)
         || app.dialog.as_ref().and_then(|d| crate::dialogs_move::triad(app, d)).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p))
         || app.dialog.as_ref().and_then(|d| crate::dialogs::section_triad(app, d)).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p))
         || app

@@ -2566,3 +2566,41 @@ fn an_operation_with_a_missing_tool_makes_no_program_of_its_own() {
     assert!(programs[0].text.contains("SPOT LEFT OUT"), "{}", programs[0].text);
     assert!(programs[0].text.contains("LOAD T9 BY HAND"), "{}", programs[0].text);
 }
+
+/// Three vises on a VF-2SS table, G54 to G56 (George, 2026-12-07): the setup runs in the offset
+/// of the vise holding the stock (G55), the program cuts in G55 and its probing writes G55 (S2),
+/// never another vise's register.
+#[test]
+fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
+    use solidcraft_cam_model::{FixtureUse, Frame, ProbeAxis, ProbeCycle};
+    let def: solidcraft_cam_model::FixtureDef = serde_json::from_value(serde_json::json!({
+        "id": "kurt", "name": "6 in Kurt", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}],
+        "seat": {"frame": {"origin": [0, 0, 50], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 40},
+        "mounts": [{"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}]
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let config: solidcraft_cam_model::FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap_or_else(|e| panic!("{e}"));
+    let vise = |id: &str, number: u8, x: Option<f64>| FixtureUse {
+        id: id.into(),
+        def: def.clone(),
+        config: config.clone(),
+        at: x.map(|x| Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: UP }),
+        offset: Some(WorkOffset::Standard { number }),
+    };
+    let mut s = setup(54);
+    s.workholding = vec![vise("kurt", 54, Some(-250.0)), vise("kurt-2", 55, None), vise("kurt-3", 56, Some(250.0))];
+    assert_eq!(s.follow_holding_offset(), Some(WorkOffset::Standard { number: 54 }));
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G00 G90 G55 X1. Y1.", "G43 H24 Z1.", "G55", "G65 P9832", "G65 P9810 X1. Y1. Z0.4 F40.", "G65 P9811 Z0. Q0.4 S2."]);
+    for other in ["G54", "G56", "S1.", "S3."] {
+        assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");
+    }
+}
