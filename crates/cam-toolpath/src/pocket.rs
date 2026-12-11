@@ -218,44 +218,100 @@ pub fn rings<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes
     if cutter.radius + passes.radial_stock_to_leave <= 0.0 {
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: passes.radial_stock_to_leave });
     }
-    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, s, 0.0, stop)?;
+    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, s, stop)?;
     if s <= cutter.radius || leftover(kernel, &rings, cutter.radius, stop)? <= LEFTOVER_AREA {
         return Ok(Rings { rings, stepover_used: s });
     }
-    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, cutter.radius, 0.0, stop)?;
+    let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, cutter.radius, stop)?;
     Ok(Rings { rings, stepover_used: cutter.radius })
 }
 
-/// The share of the tool diameter the clearing rings' sharp corners are rounded to
+/// The corner radii tried for each clearing ring, largest first, as shares of the tool diameter
 /// ([`rings_rounded`]; George 2026-12-11: sharp corners slow the control, round them by the
-/// tool's size). Cimatron's VoluMill smooths at 5 to 45% of the diameter.
-pub const ROUND_SHARE: f64 = 0.25;
-
-/// How many times the corner radius is halved, when the rounded rings leave floor uncut, before
-/// the rings are cut sharp.
-const ROUND_TRIES: usize = 3;
+/// tool's size). Cimatron's VoluMill smooths at 5 to 45% of the diameter; where a ring round an
+/// island meets one along the wall a larger arc blends the two, so up to half the diameter is
+/// tried there, and a ring keeps the largest that leaves nothing uncut.
+pub const ROUND_SHARES: [f64; 4] = [0.5, 0.375, 0.25, 0.125];
 
 /// [`rings`] with every clearing ring but the wall's rounded: the region each ring bounds opened
-/// by `ROUND_SHARE` of the tool diameter (shrunk by that radius further, then grown back), so its
-/// sharp corners, those of the pocket's inside corners and where a ring round an island meets one
-/// along the wall, become arcs of that radius, and the rings still nest. The wall's ring, the
-/// finish, keeps its true corners. When the rounded rings leave floor uncut the radius is halved,
-/// then the rings are cut sharp as [`rings`] does.
+/// (shrunk by a radius further, then grown back), so its sharp corners, those of the pocket's
+/// inside corners and where a ring round an island meets one along the wall, become arcs of that
+/// radius. Each ring, outermost first, takes the largest of [`ROUND_SHARES`] whose ring leaves no
+/// floor between it and the ring outside it further than the tool radius from both, and no
+/// smaller than the ring outside it's radius less the stepover, so the rings still nest; else it
+/// stays sharp. The wall's ring, the finish, keeps its true corners. When the rounded rings leave
+/// floor uncut anywhere they are cut sharp, as [`rings`] makes them.
 pub fn rings_rounded<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes: &Passes, stop: Stop) -> Result<Rings, ToolpathError> {
     let sharp = rings(kernel, regions, cutter, passes, stop)?;
-    let mut round = ROUND_SHARE * 2.0 * cutter.radius;
-    for _ in 0..ROUND_TRIES {
-        let rounded = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, sharp.stepover_used, round, stop)?;
-        let left = match leftover(kernel, &rounded, cutter.radius, stop) {
-            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
-            other => other.unwrap_or(f64::INFINITY),
+    let (r, s) = (cutter.radius, sharp.stepover_used);
+    let mut out: Vec<(f64, Vec<Region2>)> = Vec::with_capacity(sharp.rings.len());
+    let mut last_round = 0.0;
+    for (d, plain) in &sharp.rings {
+        stop.check()?;
+        let Some(outside) = out.last().map(|o| o.1.clone()) else {
+            out.push((*d, plain.clone()));
+            continue;
         };
-        if left <= LEFTOVER_AREA {
-            return Ok(Rings { rings: rounded, stepover_used: sharp.stepover_used });
+        let mut chosen = None;
+        for share in ROUND_SHARES {
+            let round = share * 2.0 * r;
+            if round < last_round - s {
+                break;
+            }
+            let Some(open) = opened(kernel, regions, *d, round, stop)? else { continue };
+            if gap_left(kernel, &outside, &open, r, stop)? <= LEFTOVER_AREA {
+                chosen = Some((round, open));
+                break;
+            }
         }
-        round *= 0.5;
+        match chosen {
+            Some((round, open)) => {
+                last_round = round;
+                out.push((*d, open));
+            }
+            None => {
+                last_round = 0.0;
+                out.push((*d, plain.clone()));
+            }
+        }
     }
-    Ok(sharp)
+    let left = match leftover(kernel, &out, r, stop) {
+        Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+        other => other.unwrap_or(f64::INFINITY),
+    };
+    if left <= LEFTOVER_AREA { Ok(Rings { rings: out, stepover_used: s }) } else { Ok(sharp) }
+}
+
+/// The ring at `d` in from `regions` opened by `round`: shrunk to `d + round`, grown by `round`.
+/// `None` when nothing is left that far in or the grow is refused.
+fn opened<K: Regions>(kernel: &K, regions: &[Region2], d: f64, round: f64, stop: Stop) -> Result<Option<Vec<Region2>>, ToolpathError> {
+    let core = match offset_regions_until(kernel, regions, -(d + round), stop) {
+        Ok(core) if !core.is_empty() => core,
+        Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+        _ => return Ok(None),
+    };
+    match crate::remaining::grown(kernel, &core, round) {
+        Ok(open) if !open.is_empty() => Ok(Some(open)),
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        _ => Ok(None),
+    }
+}
+
+/// The area inside the ring `outside` bounds, outside `inside`, that neither ring passes within
+/// `r` of (infinite when the kernel refuses an operation).
+fn gap_left<K: Regions>(kernel: &K, outside: &[Region2], inside: &[Region2], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
+    let run = || -> Result<f64, ToolpathError> {
+        let a = boundary_band(kernel, outside, r, stop)?;
+        let b = boundary_band(kernel, inside, r, stop)?;
+        let covered = kernel.region_boolean(&a, &b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let covered = kernel.region_boolean(&covered, inside, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let left = kernel.region_boolean(outside, &covered, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        Ok(left.iter().map(|g| g.area()).sum())
+    };
+    match run() {
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        other => Ok(other.unwrap_or(f64::INFINITY)),
+    }
 }
 
 /// Uncut floor below this area (mm²) is rounding at coincident boundaries, not floor.
@@ -267,7 +323,6 @@ fn rings_at<K: Regions>(
     cutter: Cutter,
     stock: f64,
     s: f64,
-    round: f64,
     stop: Stop,
 ) -> Result<Vec<(f64, Vec<Region2>)>, ToolpathError> {
     let first = cutter.radius + stock;
@@ -282,23 +337,7 @@ fn rings_at<K: Regions>(
             }
             return Ok(out);
         }
-        // Opened: inside the plain ring, and inside the ring before it (opening keeps nesting).
-        // A ring too thin to open stays as it is.
-        let ring = if k > 0 && round > 0.0 {
-            // The kernel may refuse a grown loop's edges: then this ring stays sharp.
-            match offset_regions_until(kernel, regions, -(d + round), stop) {
-                Ok(core) if !core.is_empty() => match crate::remaining::grown(kernel, &core, round) {
-                    Ok(open) if !open.is_empty() => open,
-                    Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
-                    _ => shrunk,
-                },
-                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
-                _ => shrunk,
-            }
-        } else {
-            shrunk
-        };
-        out.push((d, ring));
+        out.push((d, shrunk));
     }
     Err(ToolpathError::TooManyPasses)
 }
