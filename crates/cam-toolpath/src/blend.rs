@@ -510,11 +510,11 @@ fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathEr
             let edges = [h_edge(i, j), v_edge(i + 1, j), h_edge(i, j + 1), v_edge(i, j)];
             // Crossings in counter-clockwise order round the cell: (edge, going from above to below).
             let mut cs: Vec<(usize, bool)> = Vec::new();
-            for e in 0..4 {
-                let (a, b) = (e, (e + 1) % 4);
+            for (a, &edge) in edges.iter().enumerate() {
+                let b = (a + 1) % 4;
                 if above[a] != above[b] {
-                    crossing(edges[e], corners[a], corners[b]);
-                    cs.push((edges[e], above[a]));
+                    crossing(edge, corners[a], corners[b]);
+                    cs.push((edge, above[a]));
                 }
             }
             // A segment runs from a crossing going out of the higher side to one coming back in,
