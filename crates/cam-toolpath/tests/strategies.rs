@@ -575,12 +575,33 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     for q in pieces.iter().flatten() {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
     }
-    // Each piece after the first: sampled every 0.1 mm, within the stepover (and the sampling's
-    // half step) of a piece cut before it.
-    for k in 1..pieces.len() {
-        let before: Vec<Vec2> = pieces[..k].concat();
-        let worst = pieces[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
-        assert!(worst <= step + 0.06, "piece {k} of {} stands {worst:.3} mm off what was cut before it", pieces.len());
+    // Engagement: every point cut, sampled every 0.1 mm in cutting order, lies within the
+    // stepover (and the sampling's half step) of the floor cut before it, read as every point
+    // cut more than 3 mm of path earlier (nearer ones are the same stretch of cut). The first
+    // pass slots.
+    let seq = cut_points_at(&moves, -2.0, 0.1);
+    let mut along = vec![0.0; seq.len()];
+    for i in 1..seq.len() {
+        along[i] = along[i - 1] + seq[i].dist(seq[i - 1]).min(1.0);
+    }
+    let first_len = pieces[0].windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
+    let cell = step;
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<Vec2>> = std::collections::HashMap::new();
+    let key = |q: Vec2| ((q.x / cell).floor() as i64, (q.y / cell).floor() as i64);
+    let mut added = 0;
+    for i in 0..seq.len() {
+        while added < i && along[i] - along[added] > 3.0 {
+            grid.entry(key(seq[added])).or_default().push(seq[added]);
+            added += 1;
+        }
+        if along[i] <= first_len + 1e-6 {
+            continue;
+        }
+        let (kx, ky) = key(seq[i]);
+        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (kx + dx, ky + dy))).any(|k| {
+            grid.get(&k).is_some_and(|pts| pts.iter().any(|c| c.dist(seq[i]) <= step + 0.06))
+        });
+        assert!(near, "the cut at {:?} stands more than the stepover off the floor cut before it", seq[i]);
     }
     let cuts: Vec<Vec2> = pieces.concat();
     let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();
