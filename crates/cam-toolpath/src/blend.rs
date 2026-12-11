@@ -76,10 +76,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let t0 = std::time::Instant::now();
     let Some(field) = Field::new(piece, s, stop)? else { return Ok(None) };
-    eprintln!("BLENDDBG field {:.3}s nodes {}", t0.elapsed().as_secs_f64(), field.nx * field.ny);
-    let (mut t_level, mut t_within, mut probes) = (0.0, 0.0, 0);
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -98,13 +95,8 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
             break;
         }
         let tb = (ta + step).min(1.0);
-        let t1 = std::time::Instant::now();
-        probes += 1;
         let lb = if tb >= 1.0 { Some(piece.holes.clone()) } else { level(piece, &field, tb, stop)? };
-        t_level += t1.elapsed().as_secs_f64();
-        let t2 = std::time::Instant::now();
         let ok = lb.as_ref().is_some_and(|lb| within(&field, la, lb, s, h) && within(&field, lb, la, s, h));
-        t_within += t2.elapsed().as_secs_f64();
         match lb {
             Some(lb) if ok => {
                 levels.push((tb, lb));
@@ -118,32 +110,15 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
             }
         }
     }
-    eprintln!("BLENDDBG probes {probes} level {t_level:.3}s within {t_within:.3}s");
-    let t3 = std::time::Instant::now();
-    let crossed = passes_cross(&field, &levels, s, stop)?;
-    eprintln!("BLENDDBG cross {:.3}s", t3.elapsed().as_secs_f64());
-    if crossed {
+    if passes_cross(&field, &levels, s, stop)? {
         return Ok(None);
     }
-    let full_len: f64 = levels.iter().flat_map(|(_, l)| l.iter()).flat_map(|lp| lp.segs.iter()).map(|sg| sg.length()).sum();
+    // Cut only where the passes take real material; the whole loops when that can't be had.
     let made = match trimmed(&field, &levels, s, h) {
         Some(made) => made,
         None => levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect(),
     };
-    {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::File::create(format!("/tmp/made-{}.txt", made.len())) {
-            for (k, p) in made.iter().enumerate() {
-                for lp in &p.loops { let _ = writeln!(f, "pass {k} loop {:?}", lp.segs.iter().map(|g| g.start()).collect::<Vec<_>>()); }
-                for r in &p.runs { let _ = writeln!(f, "pass {k} run {:?}", r.iter().map(|g| g.start()).collect::<Vec<_>>()); }
-            }
-        }
-    }
-    eprintln!("BLENDDBG full {full_len:.1} kept {:.1}", made.iter().flat_map(|p| p.sides()).map(|sg| sg.length()).sum::<f64>());
-    let t4 = std::time::Instant::now();
-    let left = cover_left(piece, &field, &made, r, stop)?;
-    eprintln!("BLENDDBG cover {:.3}s", t4.elapsed().as_secs_f64());
-    if left > LEFTOVER_AREA {
+    if cover_left(&field, &made, r, stop)? > LEFTOVER_AREA {
         return Ok(None);
     }
     Ok(Some(made))
@@ -435,14 +410,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
             }
         }
         if !first && pass.sides().copied().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
-            let worst = pass.sides().copied().flat_map(samples).map(|q| cut.distance(q)).fold(0.0, f64::max);
-            eprintln!("BLENDDBG trim fails at pass {k} of {last}: {worst:.3} (loops {} runs {})", pass.loops.len(), pass.runs.len());
             return None;
-        }
-        for q in pass.sides().copied().flat_map(samples) {
-            if q.dist(Vec2::new(28.79049, 15.09748)) < 0.1 {
-                eprintln!("BLENDDBG spot pass {k} of {last} d {:.3} first {first} whole {whole} loops {} runs {}", cut.distance(q), pass.loops.len(), pass.runs.len());
-            }
         }
         for seg in pass.sides() {
             cut.push(k, *seg);
@@ -488,7 +456,7 @@ fn passes_cross(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, stop: Stop)
 /// (`h` the spacing) proves every point of its cell within `r`. A sample outside the piece needs
 /// no check: a piece point in its cell is that close to the piece's own edge, which is a pass.
 /// No kernel calls: the blended loops have many sides, which the region offsets refuse.
-fn cover_left(piece: &Region2, field: &Field, passes: &[Pass], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
+fn cover_left(field: &Field, passes: &[Pass], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
     let h = field.cell.min(0.25 * r);
     let need = r - h * std::f64::consts::FRAC_1_SQRT_2;
     let (lo, nx, ny) = (field.origin, (field.span().x / h).ceil() as usize + 1, (field.span().y / h).ceil() as usize + 1);
@@ -670,4 +638,45 @@ fn thinned(pts: &[Vec2], tol: f64) -> Vec<Vec2> {
         }
     }
     pts.iter().zip(keep).filter_map(|(p, k)| k.then_some(*p)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 94 x 54 tool-centre piece with a round island of radius 13 off its middle, as the pocket
+    /// test's 100 x 60 pocket round a boss of radius 10 makes it for a 6 mm tool.
+    fn boss_piece() -> Region2 {
+        let (a, b, c, d) = (Vec2::new(3.0, 3.0), Vec2::new(97.0, 3.0), Vec2::new(97.0, 57.0), Vec2::new(3.0, 57.0));
+        let outer = Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] };
+        Region2 { outer, holes: vec![Loop2::circle(Vec2::new(62.0, 28.0), 13.0).reversed()] }
+    }
+
+    #[test]
+    fn every_kept_stretch_is_within_the_stepover_of_what_was_cut_before_it() {
+        // Checked by brute force here, apart from the bucketed check the blend makes: in cutting
+        // order (one pass in from the island out to the wall, the island's loop last), each side
+        // of a pass after the first, sampled every 0.05 mm, within the stepover of a side cut
+        // before it.
+        let s = 2.4;
+        let made = passes(&boss_piece(), 3.0, s, Stop::NEVER).unwrap().unwrap();
+        let last = made.len() - 1;
+        assert!(made.iter().any(|p| !p.runs.is_empty()), "some pass is cut only in part");
+        let order: Vec<usize> = (0..last).rev().chain([last]).collect();
+        let mut cut: Vec<Seg2> = Vec::new();
+        for (n, &k) in order.iter().enumerate() {
+            let pass = &made[k];
+            if n > 0 {
+                for seg in pass.sides() {
+                    let m = (seg.length() / 0.05).ceil().max(1.0) as usize;
+                    for i in 0..=m {
+                        let q = seg.point_at(i as f64 / m as f64);
+                        let d = cut.iter().map(|c| c.distance_to(q)).fold(f64::INFINITY, f64::min);
+                        assert!(d <= s + 1e-9, "pass {k}: {q:?} stands {d:.3} off the floor cut before it");
+                    }
+                }
+            }
+            cut.extend(pass.sides().copied());
+        }
+    }
 }

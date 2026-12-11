@@ -565,63 +565,25 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let loops = cut_loops_at(&moves, -2.0, 0.1);
     let pieces = cut_pieces_at(&moves, -2.0, 0.1);
     assert!(!loops.is_empty());
-    {
-        let plan = pocket::rings(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), Stop::NEVER).unwrap();
-        let ring_len: f64 = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).flat_map(|g| g.loops()).map(|lp| lp.segs.iter().map(|s| s.length()).sum::<f64>()).sum();
-        let ring_n: usize = plan.rings.iter().flat_map(|(_, rs)| rs.iter()).map(|g| 1 + g.holes.len()).sum();
-        eprintln!("CMP loops {} pieces {} (all moves at floor {:.1}) | rings {} loops {:.1} mm", loops.len(), pieces.len(), cut_length_at(&moves, -2.0), ring_n, ring_len);
-    }
     let allowed = offset_regions(&K, floor, -(3.0 - 1e-6)).unwrap();
     for q in pieces.iter().flatten() {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
     }
-    // Engagement: every point cut, sampled every 0.1 mm in cutting order, lies within the
-    // stepover (and the sampling's half step) of the floor cut before it, read as every point
-    // cut more than a stepover of path earlier (nearer ones are the same stretch of cut). The first
-    // pass slots.
-    let seq = cut_points_at(&moves, -2.0, 0.1);
-    let mut along = vec![0.0; seq.len()];
-    for i in 1..seq.len() {
-        along[i] = along[i - 1] + seq[i].dist(seq[i - 1]).min(1.0);
-    }
-    // The first pass slots: the leading pieces with nothing cut near them (a first pass may be
-    // several loops) are let off.
+    // Engagement: each closed loop after the first pass's lies within the stepover (and the
+    // sampling's half step) of the floor cut before it. (The open stretches of a blended pass are
+    // checked the same way inside the blend; a stay-down link starts on cut floor.)
+    let closed: Vec<bool> = pieces.iter().map(|pc| pc.len() > 2 && pc[0].dist(pc[pc.len() - 1]) < 1e-6).collect();
     let mut slots = 0;
     while slots < pieces.len() && !pieces[slots].iter().any(|q| pieces[..slots].iter().flatten().any(|c| c.dist(*q) <= step + 0.06)) {
         slots += 1;
     }
-    let slot_key = |q: &Vec2| ((q.x * 1e6).round() as i64, (q.y * 1e6).round() as i64);
-    let slot_points: std::collections::HashSet<(i64, i64)> = pieces[..slots].iter().flatten().map(slot_key).collect();
-    let cell = step;
-    let mut grid: std::collections::HashMap<(i64, i64), Vec<Vec2>> = std::collections::HashMap::new();
-    let key = |q: Vec2| ((q.x / cell).floor() as i64, (q.y / cell).floor() as i64);
-    let mut added = 0;
-    for i in 0..seq.len() {
-        while added < i && along[i] - along[added] > step + 0.1 {
-            grid.entry(key(seq[added])).or_default().push(seq[added]);
-            added += 1;
-        }
-        if slot_points.contains(&slot_key(&seq[i])) {
+    for k in slots..pieces.len() {
+        if !closed[k] {
             continue;
         }
-        let (kx, ky) = key(seq[i]);
-        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (kx + dx, ky + dy))).any(|k| {
-            grid.get(&k).is_some_and(|pts| pts.iter().any(|c| c.dist(seq[i]) <= step + 0.06))
-        });
-        if !near {
-            let best = (0..added).map(|j| seq[j].dist(seq[i])).fold(f64::INFINITY, f64::min);
-            let pk = pieces.iter().position(|pc| pc.iter().any(|q| q.dist(seq[i]) < 1e-9));
-            if let Some(pk) = pk {
-                let d = pieces[..pk].iter().flatten().map(|c| c.dist(seq[i])).fold(f64::INFINITY, f64::min);
-                eprintln!("PIECE {pk} of {} (slots {slots}) len {} first {:?} last {:?}; nearest earlier piece {d:.3}", pieces.len(), pieces[pk].len(), pieces[pk].first(), pieces[pk].last());
-            }
-            for m in &moves {
-                if (m.to[0] - seq[i].x).abs() < 4.0 && (m.to[1] - seq[i].y).abs() < 4.0 && (m.to[2] + 2.0).abs() < 1e-9 {
-                    eprintln!("MV {:?} {:?}", m.kind, m.to);
-                }
-            }
-            panic!("the cut at {:?} (along {:.2}) stands {best:.3} off the floor cut before it", seq[i], along[i]);
-        }
+        let before: Vec<Vec2> = pieces[..k].concat();
+        let worst = pieces[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        assert!(worst <= step + 0.06, "loop {k} of {} stands {worst:.3} mm off what was cut before it", pieces.len());
     }
     let cuts: Vec<Vec2> = pieces.concat();
     let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();

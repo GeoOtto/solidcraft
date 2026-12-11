@@ -43,7 +43,7 @@ pub fn pocket<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
-    let parts = part_passes(kernel, &plan, order, cutter.radius, stop)?;
+    let parts = part_passes(&plan, order, cutter.radius, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -162,24 +162,19 @@ pub fn pocket<K: Regions>(
 /// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
 /// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
 /// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
-fn part_passes<K: Regions>(
-    kernel: &K,
-    plan: &Rings,
-    order: Vec<Vec<(usize, Loop2)>>,
-    r: f64,
-    stop: Stop,
-) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
+fn part_passes(plan: &Rings, order: Vec<Vec<(usize, Loop2)>>, r: f64, stop: Stop) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
     let mut out = Vec::with_capacity(order.len());
     for (j, list) in order.into_iter().enumerate() {
         if let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
-            && let Some(blended) = { let t0 = std::time::Instant::now(); let b = blend::passes(piece, r, plan.stepover_used, stop)?; eprintln!("BLENDDBG blended={} passes={} {:.3}s", b.is_some(), b.as_ref().map_or(0, |b| b.len()), t0.elapsed().as_secs_f64()); b }
+            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, stop)?
         {
             out.push((true, blended));
             continue;
         }
-        let mut rings: Vec<blend::Pass> = plan.rings.iter().map(|(_, regions)| blend::Pass { bounded: regions.clone(), ..blend::Pass::default() }).collect();
+        let mut rings: Vec<blend::Pass> =
+            plan.rings.iter().map(|(_, regions)| blend::Pass { bounded: regions.clone(), ..blend::Pass::default() }).collect();
         for (k, lp) in list {
             if let Some(ring) = rings.get_mut(k) {
                 ring.loops.push(lp);
