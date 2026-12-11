@@ -193,6 +193,7 @@ pub mod manufacture_feeds;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_view;
+mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;

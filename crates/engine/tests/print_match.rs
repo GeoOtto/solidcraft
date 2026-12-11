@@ -380,3 +380,20 @@ fn a_plain_length_nearer_a_hole_position_than_its_drill_is_the_position() {
     assert_eq!((f["kind"].as_str(), f["status"].as_str()), (Some("linear"), Some("needs_review")), "{f}");
     assert!((f["model_value"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{f}");
 }
+
+/// A pin's length to where its end taper starts: no flat face is there, only the taper's round
+/// edge (100767's 81.7 to the start of its cone).
+#[test]
+fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 100, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 100]], "distance": 5}));
+    let to_taper = json!({"number": 1, "page": 1, "kind": "dimension", "value": 95.0, "places": 1, "lines": ["95.0"]});
+    let overall = json!({"number": 2, "page": 1, "kind": "dimension", "value": 100.0, "places": 1, "lines": ["100.0"]});
+    let reply = run(&mut s, "print.match", json!({"callouts": [to_taper, overall], "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("edge_distance")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 95.0).abs() < 1e-6, "{r}");
+    let r = row(&reply, 2);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("distance")), "{r}");
+}
