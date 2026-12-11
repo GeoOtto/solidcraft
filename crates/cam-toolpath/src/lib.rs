@@ -41,6 +41,7 @@ pub mod pocket;
 pub mod remaining;
 pub mod resolve;
 pub mod slot;
+mod tabs;
 pub mod thread;
 pub mod trace;
 
@@ -199,14 +200,42 @@ pub fn generate_until<K: Regions>(
             };
             face::face(area, cutter, passes, &feeds)?
         }
-        // Not built yet (cam-plan MD995101S gap 6): refused when set, never ignored.
-        Strategy::Contour2d { stepovers, finish_passes, .. } if *stepovers != 1 || *finish_passes != 0 => {
-            return Err(ToolpathError::Unsupported("2D contour with several roughing or finishing passes"));
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, .. } => {
+            let (moves, found) = contour::contour_passes(
+                kernel,
+                &geometry.regions,
+                cutter,
+                *side,
+                passes,
+                *stepovers,
+                *finish_passes,
+                *finish_stepover,
+                tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
+                &feeds,
+                stop,
+            )?;
+            findings = found;
+            // Roughing passes asked for: say so when they leave stock standing past the outermost.
+            if *stepovers > 1
+                && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())
+            {
+                let outermost =
+                    passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
+                let z = passes.bottom + passes.axial_stock_to_leave;
+                findings.extend(contour::stock_past_outermost(
+                    kernel,
+                    &geometry.regions,
+                    cutter,
+                    *side,
+                    outline,
+                    outermost,
+                    passes.stepover,
+                    z,
+                    stop,
+                )?);
+            }
+            moves
         }
-        Strategy::Contour2d { tabs: Some(_), .. } => {
-            return Err(ToolpathError::Unsupported("contour holding tabs (until the strategy is built)"));
-        }
-        Strategy::Contour2d { passes, side, .. } => contour::contour(kernel, &geometry.regions, cutter, *side, passes, &feeds, stop)?,
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, .. } => {
             // The model carries no drill heights yet: rapids between holes run above the stock.
@@ -312,7 +341,8 @@ pub fn generate_until<K: Regions>(
 }
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
-/// apart, ending at `bottom + axial_stock_to_leave`. Errors for a hostile or impossible set.
+/// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
+/// Errors for a hostile or impossible set.
 pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     check_passes(passes)?;
     let last = passes.bottom + passes.axial_stock_to_leave;
@@ -320,7 +350,7 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     if span < -solidcraft_math::EPS {
         return Err(ToolpathError::Parameter { name: "bottom height (above the top)", value: passes.bottom });
     }
-    if span <= solidcraft_math::EPS {
+    if span <= solidcraft_math::EPS || passes.stepdown == 0.0 {
         return Ok(vec![last]);
     }
     let n = (span / passes.stepdown - 1e-9).ceil().max(1.0);
@@ -353,7 +383,8 @@ pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
             return Err(ToolpathError::Parameter { name, value });
         }
     }
-    if !(p.stepdown.is_finite() && p.stepdown > 0.0) {
+    // A stepdown of 0 is one pass at full depth (George, 2026-12-07), not an error.
+    if !(p.stepdown.is_finite() && p.stepdown >= 0.0) {
         return Err(ToolpathError::Parameter { name: "stepdown", value: p.stepdown });
     }
     if p.lead_radius < 0.0 {

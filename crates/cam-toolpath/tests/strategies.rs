@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup,
-    Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Wcs, WorkOffset,
+    Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -181,6 +181,11 @@ fn depth_levels_are_even_and_end_on_the_floor_plus_stock() {
     assert_eq!(*depth_levels(&p).unwrap().last().unwrap(), -9.5);
     p.stepdown = 10.0;
     assert_eq!(depth_levels(&p).unwrap().len(), 1);
+    // A stepdown of 0 is one pass at full depth (George); a negative one is still refused.
+    p.stepdown = 0.0;
+    assert_eq!(depth_levels(&p).unwrap(), vec![-9.5]);
+    p.stepdown = -1.0;
+    assert!(depth_levels(&p).is_err());
 }
 
 // ---- contour -------------------------------------------------------------------------------
@@ -230,6 +235,43 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
     assert!((len - (300.0 + TAU * 5.0 + PI * 3.0)).abs() < 1e-6, "{len}");
     let arcs = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
     assert!(arcs >= 6, "{arcs}");
+    // The lead meets the wall at a corner (George: a mid-face lead leaves a mark): the lead-in
+    // ends in the middle of the tool's arc round a corner of the part, 45 degrees out.
+    let first_arc = moves.iter().find(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap();
+    let q = first_arc.to;
+    let at_corner = [[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [0.0, 50.0]].iter().any(|c| {
+        let (dx, dy) = (q[0] - c[0], q[1] - c[1]);
+        (dx.hypot(dy) - 5.0).abs() < 1e-6 && (dx.abs() - dy.abs()).abs() < 1e-6
+    });
+    assert!(at_corner, "the lead meets the wall at {q:?}");
+}
+
+#[test]
+fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
+    // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
+    // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
+    // side, never against two walls at once (Bench Ben, #208).
+    let r = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    let first = |p: &Passes| {
+        let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, p, &feeds(), Stop::NEVER).unwrap();
+        moves.iter().find(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).unwrap().to
+    };
+    let plunge = first(&p);
+    assert!((plunge[0] - 30.0).abs() < 1e-6 && ((plunge[1] - 5.0).abs() < 1e-6 || (plunge[1] - 35.0).abs() < 1e-6), "starts at {plunge:?}");
+    p.lead_radius = 2.0;
+    let moves = contour::contour(&K, &r, Cutter { radius: 5.0 }, Side::Inside, &p, &feeds(), Stop::NEVER).unwrap();
+    // The lead-in ends on the loop at its start: the first cutting move at depth after it.
+    let leads: Vec<[f64; 3]> =
+        moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[2] + 5.0).abs() < 1e-9).map(|m| m.to).collect();
+    // A sharp inside corner has no room for the arc right in it (it would run back over the wall
+    // before the corner), so the lead meets the wall a lead's width (4 mm) after the corner.
+    let start = leads.first().copied().unwrap();
+    let near = [[5.0, 5.0], [55.0, 5.0], [55.0, 35.0], [5.0, 35.0]].iter().any(|c| {
+        let d = (start[0] - c[0]).hypot(start[1] - c[1]);
+        (d - 4.0).abs() < 1e-6 && ((start[0] - c[0]).abs() < 1e-6 || (start[1] - c[1]).abs() < 1e-6)
+    });
+    assert!(near, "lead ends at {start:?}");
 }
 
 #[test]
@@ -1662,35 +1704,315 @@ fn rest_clears_only_where_the_cutter_could_touch_material_left() {
 }
 
 #[test]
-fn a_contour_with_several_roughing_or_finishing_passes_is_refused_until_it_is_built() {
-    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    for (stepovers, finish_passes) in [(3, 0), (1, 1)] {
-        let s = Strategy::Contour2d {
-            edges: vec![],
-            passes: passes(0.0, -5.0, 5.0, 1.0),
-            side: Side::Outside,
-            stepovers,
-            finish_passes,
-            finish_stepover: 0.1,
-            tabs: None,
-        };
-        assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
-    }
-}
-
-#[test]
-fn a_contour_with_holding_tabs_is_refused_until_it_is_built() {
+fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
+    // Outside a 40 square with tool radius r, three roughing passes 2 apart and two finishing
+    // passes 0.25 apart: the right-hand sides of the tool-centre loops run at
+    // x = 40 + r + 0.5 + {4, 2, 0} at both depths, then 40 + r + {0.25, 0} at the last only.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let s = Strategy::Contour2d {
         edges: vec![],
-        passes: passes(0.0, -5.0, 5.0, 1.0),
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 2,
+        finish_stepover: 0.25,
+        tabs: None,
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let r = tool().diameter / 2.0;
+    // The x of each straight right-hand side cut (a line from x to the same x, going +Y or -Y).
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Linear) && m.to[0] > 40.0 && (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() > 1.0 && m.to[2] < 0.0 {
+            let x = (m.to[0] * 1e6).round() / 1e6;
+            if seen.last() != Some(&(x, m.to[2])) {
+                seen.push((x, m.to[2]));
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    let rough = [4.5, 2.5, 0.5].map(|d| (40.0 + r + d, 0.0));
+    let want: Vec<(f64, f64)> =
+        [-2.5, -5.0].iter().flat_map(|&z| rough.iter().map(move |&(x, _)| (x, z))).chain([0.25, 0.0].iter().map(|d| (40.0 + r + d, -5.0))).collect();
+    assert_eq!(seen.len(), want.len(), "{seen:?}");
+    for (g, w) in seen.iter().zip(&want) {
+        assert!((g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-9, "{seen:?} vs {want:?}");
+    }
+    // One pass and no finishing pass is the plain contour.
+    let one = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
         side: Side::Outside,
         stepovers: 1,
         finish_passes: 0,
         finish_stepover: 0.0,
-        tabs: Some(Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true }),
+        tabs: None,
     };
-    assert!(matches!(generate(&K, &setup(), &op(s), &tool(), &geo), Err(ToolpathError::Unsupported(_))));
+    let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
+    let plain = contour::contour(&K, &geo.regions, Cutter { radius: r }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
+}
+
+#[test]
+fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
+    let contour = |side: Side, stepovers: u32| Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side,
+        stepovers,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+    };
+    // Inside a 40 square with a 10 mm tool and no radial stock, nine passes 2 apart: the
+    // outermost (16 from the edge, centres 21 in) has no room and is dropped with one finding;
+    // the other eight are cut, the innermost 1 from the middle.
+    let square = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let tp = generate(&K, &setup(), &op(contour(Side::Inside, 9)), &tool(), &Geometry { regions: square.clone(), ..Default::default() }).unwrap();
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 contour pass left out")) && (f.at[2] + 5.0).abs() < 1e-9),
+        "{:?}",
+        tp.findings
+    );
+    let deepest_in =
+        tp.moves.iter().filter(|m| m.to[2] < 0.0).map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(f64::INFINITY, f64::min);
+    assert!((deepest_in - (20.0 - 5.0 - 14.0)).abs() < 1e-6, "innermost pass at {deepest_in} from the middle");
+    // Outside the same square in the 100 x 50 stock: two passes leave stock standing past the
+    // outermost; a part filling the stock does not.
+    let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: square, ..Default::default() }).unwrap();
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Stock stands"))),
+        "{:?}",
+        tp.findings
+    );
+    let full = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])];
+    let tp = generate(&K, &setup(), &op(contour(Side::Outside, 2)), &tool(), &Geometry { regions: full, ..Default::default() }).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_finish_lead_fits_in_what_the_roughing_cleared() {
+    // Outside a 40 square, one roughing pass and one finish pass 0.5 in from it, lead radius 5:
+    // The loop starts at a corner (#208), where a quarter lead strays farthest from the path.
+    // the roughing cleared only 0.5 past the finish path, so the finish lead is cut down to fit
+    // and no finish move strays farther than r + 0.5 from the square (Ben, #168).
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let r = tool().diameter / 2.0;
+    let contour = |finish_stepover: f64| {
+        let mut p = passes(0.0, -5.0, 5.0, 2.0);
+        p.lead_radius = 5.0;
+        let s = Strategy::Contour2d { edges: vec![], passes: p, side: Side::Outside, stepovers: 1, finish_passes: 1, finish_stepover, tabs: None };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let off = |m: &Move| {
+        let dx = ((m.to[0] - 20.0).abs() - 20.0).max(0.0);
+        let dy = ((m.to[1] - 20.0).abs() - 20.0).max(0.0);
+        dx.hypot(dy)
+    };
+    let tp = contour(0.5);
+    let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let finish: Vec<&Move> = tp.moves[start..].iter().filter(|m| m.to[2] < -5.0 + 1e-9 && !matches!(m.kind, MoveKind::Section { .. })).collect();
+    assert!(!finish.is_empty());
+    assert!(finish.iter().all(|m| off(m) <= r + 0.5 + 1e-6), "{:?}", finish.iter().map(|m| off(m)).fold(0.0, f64::max));
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // No room at all (the finish pass on the roughing pass's own path): it plunges, and says so.
+    let tp = contour(0.0);
+    assert!(
+        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Finish pass plunges"))),
+        "{:?}",
+        tp.findings
+    );
+}
+
+/// The cutting stretches of a toolpath as (height, xy length) runs: consecutive feed moves at
+/// one height joined, straight lifts and drops left out.
+fn runs_at_heights(tp: &solidcraft_cam_model::Toolpath) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in &tp.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let level = (m.to[2] - at[2]).abs() < 1e-9;
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && level {
+            let d = match m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let r = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
+                    let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
+                    let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let mut sweep = (a1 - a0).abs();
+                    if sweep > PI {
+                        sweep = TAU - sweep;
+                    }
+                    r * sweep
+                }
+                _ => ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt(),
+            };
+            match out.last_mut() {
+                Some(last) if (last.0 - m.to[2]).abs() < 1e-9 => last.1 += d,
+                _ => out.push((m.to[2], d)),
+            }
+        } else if !level {
+            out.push((m.to[2], 0.0));
+        }
+        at = m.to;
+    }
+    out.retain(|r| r.1 > 1e-9);
+    out
+}
+
+fn tabbed(passes: Passes, tabs: Tabs) -> Strategy {
+    Strategy::Contour2d { edges: vec![], passes, side: Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: Some(tabs) }
+}
+
+#[test]
+fn a_contour_lifts_over_each_holding_tab_at_the_depths_below_its_top() {
+    // Outside a 40 square with a 10 mm tool, cut 5 deep in two steps; four 6 wide, 1 tall square
+    // tabs. The tool centre stays up over 6 + 10 = 16 at each tab, at -4, only at the -5 depth;
+    // the -2.5 depth runs round without a lift. The tabs sit in the middle of the sides (the
+    // loop starts at a corner), so each raised run is a straight 16.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 1.0, ramp: false };
+    let tp = generate(&K, &setup(), &op(tabbed(passes(0.0, -5.0, 2.5, 1.0), tabs)), &tool(), &geo).unwrap();
+    let runs = runs_at_heights(&tp);
+    let raised: Vec<f64> = runs.iter().filter(|r| (r.0 + 4.0).abs() < 1e-9).map(|r| r.1).collect();
+    assert_eq!(raised.len(), 4, "{runs:?}");
+    assert!(raised.iter().all(|l| (l - 16.0).abs() < 1e-6), "{raised:?}");
+    let lap = 4.0 * 40.0 + TAU * 5.0;
+    let at = |z: f64| runs.iter().filter(|r| (r.0 - z).abs() < 1e-9).map(|r| r.1).sum::<f64>();
+    assert!((at(-2.5) - lap).abs() < 1e-6, "{runs:?}");
+    assert!((at(-5.0) - (lap - 4.0 * 16.0)).abs() < 1e-6, "{runs:?}");
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    // Taller than the cut: every depth lifts.
+    let tall = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 3.0, ramp: false };
+    let tp = generate(&K, &setup(), &op(tabbed(passes(0.0, -5.0, 2.5, 1.0), tall)), &tool(), &geo).unwrap();
+    let runs = runs_at_heights(&tp);
+    assert_eq!(runs.iter().filter(|r| (r.0 + 2.0).abs() < 1e-9).count(), 8, "{runs:?}");
+}
+
+#[test]
+fn ramped_tabs_climb_at_45_degrees_and_a_tab_at_the_way_in_is_left_out_and_named() {
+    // One depth, -5; a 1 tall ramped tab picked on the middle of the right-hand side and one
+    // picked at the loop's start (a corner): the first rises over 1 either side at 45 degrees
+    // (a climb of 1 over 1 mm), the second is left out with a note.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tool = tool();
+    let p = passes(0.0, -5.0, 5.0, 1.0);
+    let plain = generate(
+        &K,
+        &setup(),
+        &op(Strategy::Contour2d {
+            edges: vec![],
+            passes: p.clone(),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+        }),
+        &tool,
+        &geo,
+    )
+    .unwrap();
+    let start = plain.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -4.0).map(|m| m.to).unwrap();
+    let tabs =
+        Tabs { placement: TabPlacement::At { points: vec![[45.0, 20.0, -5.0], [start[0], start[1], -5.0]] }, width: 6.0, height: 1.0, ramp: true };
+    let tp = generate(&K, &setup(), &op(tabbed(p, tabs)), &tool, &geo).unwrap();
+    let climbs: Vec<&Move> =
+        tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && (m.to[2] + 4.0).abs() < 1e-9 && m.to[0] > 44.9).collect();
+    assert!(!climbs.is_empty(), "{:?}", tp.moves);
+    let top: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 4.0).abs() < 1e-9).map(|m| m.to).collect();
+    let ys: Vec<f64> = top.iter().map(|q| q[1]).collect();
+    let (lo, hi) = (ys.iter().cloned().fold(f64::INFINITY, f64::min), ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+    assert!((hi - lo - 16.0).abs() < 1e-6 && ((lo + hi) / 2.0 - 20.0).abs() < 1e-6, "{top:?}");
+    // The climb starts 1 before the raised stretch, from -5.
+    assert!(
+        tp.moves.iter().any(|m| (m.to[2] + 5.0).abs() < 1e-9
+            && (m.to[0] - 45.0).abs() < 1e-9
+            && ((m.to[1] - (lo - 1.0)).abs() < 1e-6 || (m.to[1] - (hi + 1.0)).abs() < 1e-6)),
+        "{:?}",
+        tp.moves
+    );
+    assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
+    assert!(matches!(&tp.findings[0].kind, FindingKind::Note { text, .. } if text.starts_with("Tab left out")), "{:?}", tp.findings);
+}
+
+/// The (x, y) of every move that ends at the tabs' top `z`.
+fn at_height(tp: &Toolpath, z: f64) -> Vec<[f64; 2]> {
+    tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. }) && (m.to[2] - z).abs() < 1e-9).map(|m| [m.to[0], m.to[1]]).collect()
+}
+
+fn notes(tp: &Toolpath) -> Vec<String> {
+    tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).collect()
+}
+
+#[test]
+fn a_picked_tab_spot_is_in_design_coordinates_and_follows_a_moved_work_zero() {
+    // The work zero sits at design (100, 50, 0): a spot picked at design (145, 70) is the middle
+    // of the square's right-hand tool path, (45, 20) in the operation's frame.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut moved = setup();
+    moved.wcs.origin = [100.0, 50.0, 0.0];
+    let tabs = Tabs { placement: TabPlacement::At { points: vec![[145.0, 70.0, -5.0]] }, width: 6.0, height: 1.0, ramp: false };
+    let tp = generate(&K, &moved, &op(tabbed(passes(0.0, -5.0, 5.0, 1.0), tabs)), &tool(), &geo).unwrap();
+    let up = at_height(&tp, -4.0);
+    assert!(!up.is_empty() && up.iter().all(|q| (q[0] - 45.0).abs() < 1e-6 && (q[1] - 20.0).abs() <= 8.0 + 1e-6), "{up:?}");
+}
+
+#[test]
+fn a_finish_pass_lifts_over_the_tabs_too() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.0, height: 1.0, ramp: true };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 5.0, 2.0),
+        side: Side::Outside,
+        stepovers: 2,
+        finish_passes: 1,
+        finish_stepover: 0.5,
+        tabs: Some(tabs),
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let lifted = tp.moves[start..].iter().filter(|m| (m.to[2] + 4.0).abs() < 1e-9).count();
+    assert!(lifted >= 4, "the finish pass rises over every tab: {lifted}");
+}
+
+#[test]
+fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let run = |tabs: Tabs, stepovers: u32| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, 2.0),
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: Some(tabs),
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let size = |placement| Tabs { placement, width: 6.0, height: 1.0, ramp: false };
+    // Picked far from the contour: no tab, named.
+    let tp = run(size(TabPlacement::At { points: vec![[200.0, 200.0, 0.0]] }), 1);
+    assert!(at_height(&tp, -4.0).is_empty());
+    assert!(notes(&tp).iter().any(|t| t.starts_with("Picked tab spot")), "{:?}", tp.findings);
+    // As tall as the cut.
+    let tall = run(Tabs { height: 5.0, ..size(TabPlacement::Even { count: 4 }) }, 1);
+    assert!(notes(&tall).iter().any(|t| t.starts_with("Tabs stand")), "{:?}", tall.findings);
+    // Twenty 16 mm stretches on a 191 mm loop cover it.
+    let crowded = run(size(TabPlacement::Even { count: 20 }), 1);
+    assert!(notes(&crowded).iter().any(|t| t.starts_with("Tabs cover the whole loop")), "{:?}", crowded.findings);
+    // Picked at a pass's way in, with two roughing passes: left out of both, named once.
+    let plain = run(size(TabPlacement::Even { count: 1 }), 2);
+    let start = plain.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < -4.5).map(|m| m.to).unwrap();
+    let tp = run(size(TabPlacement::At { points: vec![[start[0], start[1], -5.0]] }), 2);
+    assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
+    assert!(at_height(&tp, -4.0).is_empty(), "no pass lifts over a tab that was left out");
 }
 
 #[test]

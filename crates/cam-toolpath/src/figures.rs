@@ -154,7 +154,13 @@ pub fn figures(t: &Toolpath) -> Figures {
                 f.holes += 1;
                 reach(&mut f, bottom[2]);
                 reach(&mut f, *retract);
-                at = Some(r_plane);
+                // G98: back up to the height the tool came in at.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                f.rapid_length += back[2] - r_plane[2];
+                at = Some(back);
                 continue;
             }
         }
@@ -243,7 +249,15 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                     push(&mut out, true, 0.0, vec![p, r_plane]);
                 }
                 push(&mut out, false, m.feed, vec![r_plane, sub(m.to, scale(axis, *depth))]);
-                at = Some(r_plane);
+                // G98: the tool goes back up to the height it came in at, then across.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                if back != r_plane {
+                    push(&mut out, true, 0.0, vec![r_plane, back]);
+                }
+                at = Some(back);
                 continue;
             }
         }
