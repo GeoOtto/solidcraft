@@ -359,13 +359,36 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
     for k in order {
         let whole = first || k == 0 || k == last;
         let mut pass = Pass::default();
-        for lp in &levels[k].1 {
+        // Looking one pass ahead: a point of the next pass further than the stepover from all cut
+        // so far needs this pass's side nearest it, kept or not.
+        let mut needed = std::collections::HashSet::new();
+        if !whole && k >= 1 {
+            let mut mine = Sides::new(field, s, std::iter::empty());
+            for (li, lp) in levels[k].1.iter().enumerate() {
+                for (si, seg) in lp.segs.iter().enumerate() {
+                    mine.push(li << 32 | si, *seg);
+                }
+            }
+            for q in levels[k - 1].1.iter().flat_map(|lp| lp.segs.iter()).copied().flat_map(samples) {
+                if cut.distance(q) <= s - 0.5 * h {
+                    continue;
+                }
+                let nearest = mine.around(q).map(|(tag, seg)| (seg.distance_to(q), *tag)).min_by(|a, b| a.0.total_cmp(&b.0));
+                match nearest {
+                    Some((d, tag)) if d <= s - 0.5 * h => {
+                        needed.insert((tag >> 32, tag & 0xffff_ffff));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        for (li, lp) in levels[k].1.iter().enumerate() {
             let n = lp.segs.len();
             let keep: Vec<bool> = if whole {
                 vec![true; n]
             } else {
                 let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
-                (0..n).map(|i| far[i] || far[(i + 1) % n] || far[(i + n - 1) % n]).collect()
+                (0..n).map(|i| far[i] || needed.get(&(li, i)).is_some() || far[(i + 1) % n] || far[(i + n - 1) % n]).collect()
             };
             if keep.iter().all(|k| *k) {
                 pass.loops.push(lp.clone());
