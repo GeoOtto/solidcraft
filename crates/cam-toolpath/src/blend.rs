@@ -164,10 +164,10 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
 
 /// A blended pass's stretch nearer what is already cut than this share of the stepover cuts
 /// little; it is left out unless the pass after it needs it ([`trim_blend`]).
-const LIGHT_SHARE: f64 = 0.5;
+const LIGHT_SHARE: f64 = 0.75;
 
 /// A left-out stretch shorter than this many stepovers is cut anyway (fewer, longer runs).
-const FILL_STEPOVERS: f64 = 8.0;
+const FILL_STEPOVERS: f64 = 3.0;
 
 /// The blended passes after `first` (the last offset ring) cut only where they take a real cut:
 /// where the blend from a ring to the islands runs through a narrow gap every pass crowds into
