@@ -440,8 +440,6 @@ fn piece_plan<K: Regions>(
                     })
                 })
             };
-            let both = std::env::var_os("BOTH").is_some();
-            let mut flip = false;
             for p in inner {
                 if p.runs.is_none() && in_air(p) {
                     continue;
@@ -449,15 +447,7 @@ fn piece_plan<K: Regions>(
                 let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
                 let chains: Vec<Chain> = match &p.runs {
                     None => p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect(),
-                    Some(runs) => {
-                        flip = both && !flip;
-                        let runs: Vec<Vec<Seg2>> = if flip {
-                            runs.iter().rev().map(|r| r.iter().rev().map(|sg| sg.reversed()).collect()).collect()
-                        } else {
-                            runs.clone()
-                        };
-                        runs.iter().map(|r| Chain { segs: merge_runs(r, false), closed: false }).collect()
-                    }
+                    Some(runs) => runs.iter().map(|r| Chain { segs: merge_runs(r, false), closed: false }).collect(),
                 };
                 if chains.is_empty() {
                     continue;
