@@ -39,6 +39,9 @@ pub(crate) struct State {
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
+    /// Simulate pressed while its setup's toolpaths were being generated: the setup and the
+    /// operation to start at, played once they are made.
+    pub(crate) simulate_after: Option<(String, Option<String>)>,
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -595,6 +598,13 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// is no longer the one shown, takes back the marks of an operation whose toolpath changed, and
 /// starts a check after a quiet moment.
 pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
+    // A Simulate that waited for Generate plays once its toolpaths are made.
+    if let Some((id, op)) = app.manufacture_actions.simulate_after.clone()
+        && !crate::manufacture_generate::making_setup(app, &id)
+    {
+        simulate_from(app, ctx, &id, op.as_deref());
+    }
+    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let at = revision(app);
     let time = ctx.input(|i| i.time);
     let (now, all_made) = match setup {
@@ -642,6 +652,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     }
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
+        && !making
         && should_start(c, setup, has_operations, at, time)
     {
         check_now(app, ctx, id);
@@ -742,6 +753,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     tick(&mut app.manufacture_actions);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
+    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
         let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
@@ -755,9 +767,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         {
             simulate(app, ui.ctx(), id);
         }
-        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
+        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy && !making));
         if let Some(why) = &pick_first {
             post_button = post_button.on_disabled_hover_text(why.to_string());
+        } else if making {
+            // Posting now would make the toolpaths a second time on the window's thread.
+            post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
         if let Some(id) = setup
             && post_button.clicked()
@@ -797,6 +812,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
+    if app.manufacture_actions.simulate_after.as_ref().is_some_and(|(id, _)| id == setup) {
+        ui_kit::status_line(ui, tr!("ui.cam.simulate_waits_generate"), ui_kit::StatusTone::Dim);
+    }
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
@@ -815,6 +833,13 @@ pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
 /// menu); the check covers the whole setup, as the operations before it shape its stock.
 pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
+    // While Generate makes its toolpaths, it waits: reading the setup now would make the same
+    // toolpaths a second time (Ben, #460).
+    if crate::manufacture_generate::making_setup(app, setup) {
+        app.manufacture_actions.simulate_after = Some((setup.to_string(), operation.map(str::to_string)));
+        return;
+    }
+    app.manufacture_actions.simulate_after = None;
     crate::manufacture_playback_view::open_at(app, ctx, setup, operation);
     let at = revision(app);
     let c = &app.manufacture_actions.check;

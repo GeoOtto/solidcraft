@@ -76,6 +76,22 @@ fn picking_on_model(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
+/// The toolpaths drawn now: the current ones, with an open operation form's toolpath drawn in
+/// place of its saved one.
+pub(crate) fn drawn_toolpaths(app: &SolveApp) -> Vec<ShownToolpath> {
+    let draft = draft_shown(app);
+    let mut drawn: Vec<ShownToolpath> =
+        shown_toolpaths(&app.session).into_iter().filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation)).collect();
+    drawn.extend(draft.map(|(d, _)| d));
+    drawn
+}
+
+/// The open operation form's toolpath, and whether it matches the form as it is now.
+fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
+    let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
+    w.live.shown().map(|(t, current)| (t.clone(), current))
+}
+
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
 /// box, on that design's window (off when the window is closed or on another design).
 pub(crate) fn feed_colours(app: &SolveApp) -> bool {
@@ -194,7 +210,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if !drawn(painter.ctx()) {
         return;
     }
-    let toolpaths = shown_toolpaths(&app.session);
+    let toolpaths = drawn_toolpaths(app);
     if toolpaths.is_empty() {
         return;
     }
@@ -204,9 +220,14 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
+    // The open form's toolpath while a newer one is being made: faded, as out of date.
+    let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
     for tp in rest.into_iter().chain(on_top) {
         let mut look = look(&t, picked.as_deref(), &tp.operation);
-        let dimmed = picked.as_deref().is_some_and(|p| p != tp.operation);
+        let dimmed = picked.as_deref().is_some_and(|p| p != tp.operation) || stale.as_deref() == Some(tp.operation.as_str());
+        if stale.as_deref() == Some(tp.operation.as_str()) {
+            look = Look { cut: Stroke::new(look.cut.width, faded(look.cut.color)), rapid: Stroke::new(look.rapid.width, faded(look.rapid.color)) };
+        }
         for path in tp.paths.iter() {
             if budget < path.points.len() {
                 return;
