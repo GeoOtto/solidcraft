@@ -168,6 +168,22 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
     Ok(Some(out))
 }
 
+/// The passes of `piece` (with islands) blended from its outer edge from the first one on
+/// (George 2026-12-11: "you have to blend from the beginning"), each level's corners rounded to
+/// `round` (unrounded when the rounded levels cross), then trimmed where they crowd
+/// ([`trim_blend`]). As [`passes`]: the outer loop first, the islands' last.
+pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    let made = match passes(piece, r, s, round, stop)? {
+        Some(m) => Some(m),
+        None if round > 0.0 => passes(piece, r, s, 0.0, stop)?,
+        None => None,
+    };
+    let Some(mut made) = made else { return Ok(None) };
+    let Some(field) = Field::new(piece, s, false, stop)? else { return Ok(None) };
+    trim_blend(&field, &mut made, 0, s, stop)?;
+    Ok(Some(made))
+}
+
 /// A blended pass's stretch nearer what is already cut than this share of the stepover cuts
 /// little; it is left out unless the pass after it needs it ([`trim_blend`]).
 const LIGHT_SHARE: f64 = 0.75;
