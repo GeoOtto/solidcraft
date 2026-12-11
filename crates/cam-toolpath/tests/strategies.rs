@@ -1268,6 +1268,50 @@ fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     assert_eq!(e, ToolpathError::ToolDoesNotFit);
 }
 
+/// A level entered from the air beside the stock round a square boss, in blended passes: no
+/// pass takes more than the asked load (the corners of the stock and of the boss included), the
+/// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
+/// blend plan: a square pocket's corners).
+#[test]
+fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
+    let r = 3.0;
+    let ae = 1.2;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(40.0, 20.0, 60.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, found) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::Blend,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    assert!(moves.len() > 100, "{} moves", moves.len());
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
+    let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
+    assert!(lifts <= 20, "{lifts} lifts");
+    for m in moves.iter().filter(|m| (m.to[2] + 2.0).abs() < 1e-9) {
+        let p = v(m.to[0], m.to[1]);
+        let on = tc.iter().any(|g| K.region_place(g, p).unwrap() != RegionPlace::Outside);
+        assert!(on, "cut off the floor at {p:?}");
+    }
+}
+
 // ---- face ----------------------------------------------------------------------------------
 
 #[test]
