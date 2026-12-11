@@ -283,6 +283,7 @@ fn each_vise_carries_its_work_offset_and_the_setup_follows_the_one_holding_the_s
     assert_eq!(followed_offset(&mut f), None);
     // The stock moved to the second vise: the setup runs in G55.
     f.uses[0].table = true;
+    (f.uses[0].table_x, f.uses[0].table_y, f.uses[0].table_z) = ("-8".into(), "0".into(), "-3".into());
     f.uses[1].table = false;
     assert_eq!(followed_offset(&mut f).as_deref(), Some("G55"));
     // Blank: none sent, and the setup's offset is left as typed.
