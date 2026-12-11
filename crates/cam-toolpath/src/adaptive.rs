@@ -441,14 +441,8 @@ fn piece_plan<K: Regions>(
         let inner = &levels[1..levels.len() - 1];
         if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
             // Rings wholly in the air beside the stock cut nothing.
-            let in_air = |p: &crate::blend::Pass| {
-                seed.as_deref().is_some_and(|sd| {
-                    p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| {
-                        let q = sg.start();
-                        sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q)))
-                    })
-                })
-            };
+            let air_at = |q: Vec2| seed.as_deref().is_some_and(|sd| sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
+            let in_air = |p: &crate::blend::Pass| p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| air_at(sg.start()));
             for p in inner {
                 if p.runs.is_none() && in_air(p) {
                     continue;
@@ -456,7 +450,12 @@ fn piece_plan<K: Regions>(
                 let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
                 let chains: Vec<Chain> = match &p.runs {
                     None => p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect(),
-                    Some(runs) => runs.iter().map(|r| Chain { segs: merge_runs(r, false), closed: false }).collect(),
+                    // A run wholly in the air beside the stock cuts nothing either.
+                    Some(runs) => runs
+                        .iter()
+                        .filter(|r| !r.iter().all(|sg| air_at(sg.start()) && air_at(sg.end())))
+                        .map(|r| Chain { segs: merge_runs(r, false), closed: false })
+                        .collect(),
                 };
                 if chains.is_empty() {
                     continue;
