@@ -43,6 +43,8 @@ const MAX_PASSES: usize = 2_000;
 const MIN_LEVEL_STEP: f64 = 1e-6;
 /// How much further each level reaches after one that held.
 const STEP_GROWTH: f64 = 1.25;
+/// A dropped stretch of a pass shorter than this many stepovers is cut after all.
+const SHORT_GAP: f64 = 4.0;
 
 /// One pass: the closed loops cut, the open runs cut (stretches of a blended pass where it takes
 /// real material, the rest of it lying close to floor already cut), and, for an offset ring, the
@@ -388,7 +390,27 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
                 vec![true; n]
             } else {
                 let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > 0.5 * s)).collect();
-                (0..n).map(|i| far[i] || needed.get(&(li, i)).is_some() || far[(i + 1) % n] || far[(i + n - 1) % n]).collect()
+                let mut keep: Vec<bool> = (0..n).map(|i| far[i] || needed.contains(&(li, i)) || far[(i + 1) % n] || far[(i + n - 1) % n]).collect();
+                // A short dropped stretch between kept ones is cut too: one longer run beats a
+                // lift and a new entry.
+                if let Some(start) = (0..n).find(|&i| keep[i]) {
+                    let mut i = 0;
+                    while i < n {
+                        let at = (start + i) % n;
+                        if keep[at] {
+                            i += 1;
+                            continue;
+                        }
+                        let gap: Vec<usize> = (i..n).map(|d| (start + d) % n).take_while(|&j| !keep[j]).collect();
+                        if gap.iter().map(|&j| lp.segs[j].length()).sum::<f64>() < SHORT_GAP * s {
+                            for &j in &gap {
+                                keep[j] = true;
+                            }
+                        }
+                        i += gap.len();
+                    }
+                }
+                keep
             };
             if keep.iter().all(|k| *k) {
                 pass.loops.push(lp.clone());
