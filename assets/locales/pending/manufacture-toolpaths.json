@@ -33,6 +33,7 @@
     "ui.cam.generating_row": "Generating: {percent}%",
     "ui.cam.hide_toolpaths": "Shown while selected: click to hide",
     "ui.cam.live_toolpaths": "Live toolpath updates",
+    "ui.cam.post_waits_generate": "Wait for the toolpaths being generated to finish.",
     "ui.cam.show_toolpaths": "Hidden: click to show while selected",
     "ui.cam.stop_generate": "Stop",
     "ui.cam.toolpath_failed": "Toolpath not made: {error}"
@@ -71,6 +72,7 @@
     "ui.cam.generating_row": "جارٍ الإنشاء: {percent}%",
     "ui.cam.hide_toolpaths": "إخفاء مسارات الأداة",
     "ui.cam.live_toolpaths": "تحديث مسارات الأداة مباشرة",
+    "ui.cam.post_waits_generate": "انتظر حتى ينتهي توليد مسارات الأداة.",
     "ui.cam.show_toolpaths": "إظهار مسارات الأداة",
     "ui.cam.stop_generate": "إيقاف",
     "ui.cam.toolpath_failed": "لم يُنشأ مسار الأداة: {error}"
@@ -109,6 +111,7 @@
     "ui.cam.generating_row": "Wird erzeugt: {percent} %",
     "ui.cam.hide_toolpaths": "Werkzeugwege ausblenden",
     "ui.cam.live_toolpaths": "Werkzeugwege live aktualisieren",
+    "ui.cam.post_waits_generate": "Warte, bis die Werkzeugwege fertig erzeugt sind.",
     "ui.cam.show_toolpaths": "Werkzeugwege einblenden",
     "ui.cam.stop_generate": "Stopp",
     "ui.cam.toolpath_failed": "Werkzeugweg nicht erzeugt: {error}"
@@ -147,6 +150,7 @@
     "ui.cam.generating_row": "נוצר: {percent}%",
     "ui.cam.hide_toolpaths": "הסתרת מסלולי כלי",
     "ui.cam.live_toolpaths": "עדכון מסלולי כלי בזמן אמת",
+    "ui.cam.post_waits_generate": "המתן לסיום יצירת מסלולי הכלי.",
     "ui.cam.show_toolpaths": "הצגת מסלולי כלי",
     "ui.cam.stop_generate": "עצור",
     "ui.cam.toolpath_failed": "מסלול הכלי לא נוצר: {error}"
@@ -185,6 +189,7 @@
     "ui.cam.generating_row": "生成中: {percent}%",
     "ui.cam.hide_toolpaths": "ツールパスを非表示",
     "ui.cam.live_toolpaths": "ツールパスを自動更新",
+    "ui.cam.post_waits_generate": "ツールパスの生成が終わるまでお待ちください。",
     "ui.cam.show_toolpaths": "ツールパスを表示",
     "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "ツールパスを作成できません: {error}"
@@ -223,6 +228,7 @@
     "ui.cam.generating_row": "생성 중: {percent}%",
     "ui.cam.hide_toolpaths": "공구 경로 숨기기",
     "ui.cam.live_toolpaths": "공구 경로 실시간 업데이트",
+    "ui.cam.post_waits_generate": "공구 경로 생성이 끝날 때까지 기다리세요.",
     "ui.cam.show_toolpaths": "공구 경로 표시",
     "ui.cam.stop_generate": "중지",
     "ui.cam.toolpath_failed": "공구 경로를 만들지 못했습니다: {error}"
@@ -261,6 +267,7 @@
     "ui.cam.generating_row": "Đang tạo: {percent}%",
     "ui.cam.hide_toolpaths": "Ẩn đường chạy dao",
     "ui.cam.live_toolpaths": "Cập nhật đường chạy dao trực tiếp",
+    "ui.cam.post_waits_generate": "Chờ tạo xong các đường chạy dao.",
     "ui.cam.show_toolpaths": "Hiện đường chạy dao",
     "ui.cam.stop_generate": "Dừng",
     "ui.cam.toolpath_failed": "Chưa tạo được đường chạy dao: {error}"
@@ -299,6 +306,7 @@
     "ui.cam.generating_row": "正在生成：{percent}%",
     "ui.cam.hide_toolpaths": "隐藏刀具路径",
     "ui.cam.live_toolpaths": "实时更新刀具路径",
+    "ui.cam.post_waits_generate": "请等待刀具路径生成完成。",
     "ui.cam.show_toolpaths": "显示刀具路径",
     "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "未生成刀具路径：{error}"

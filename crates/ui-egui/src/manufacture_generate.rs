@@ -142,10 +142,14 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
 
 /// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
 /// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
-// Simulate and Post (#24) call it once both are in cam.
-#[allow(dead_code)]
 pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
     app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
+}
+
+/// Whether a Generate is making any operation of `setup`: Post and the background check don't
+/// start meanwhile (Simulate's playback already waits for it).
+pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
+    app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| making(app, &o.id)))
 }
 
 impl Generating {
@@ -472,6 +476,7 @@ mod tests {
             w.generating = Some(job);
         }
         assert!(making(&h.app, &op) && !making(&h.app, "other"));
+        assert!(making_setup(&h.app, &setup) && !making_setup(&h.app, "other"));
     }
 
     #[test]

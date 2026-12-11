@@ -653,8 +653,10 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
             return;
         }
     }
+    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
+        && !making
         && should_start(c, setup, has_operations, at, time)
         // Not while the playback is still being read: run together, the check took every core
         // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
@@ -758,6 +760,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     tick(&mut app.manufacture_actions);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
+    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
         let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
@@ -771,9 +774,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         {
             simulate(app, ui.ctx(), id);
         }
-        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
+        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy && !making));
         if let Some(why) = &pick_first {
             post_button = post_button.on_disabled_hover_text(why.to_string());
+        } else if making {
+            // Posting now would make the toolpaths a second time on the window's thread.
+            post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
         if let Some(id) = setup
             && post_button.clicked()
