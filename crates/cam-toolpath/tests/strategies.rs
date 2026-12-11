@@ -561,7 +561,7 @@ fn winding(pts: &[Vec2], c: Vec2) -> i32 {
 fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
     let cutter = Cutter { radius: 3.0, centre_cutting: None };
     let step = 2.4;
-    let moves = pocket::pocket(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), Stop::NEVER).unwrap();
+    let moves = pocket::pocket_with(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), true, Stop::NEVER).unwrap();
     let loops = cut_loops_at(&moves, -2.0, 0.1);
     let pieces = cut_pieces_at(&moves, -2.0, 0.1);
     assert!(!loops.is_empty());
@@ -647,24 +647,23 @@ fn a_blended_pocket_keeps_one_stepover_in_an_l_and_beside_a_boss_near_a_corner()
 }
 
 #[test]
-fn a_pocket_with_two_bosses_blends_round_both_and_one_without_is_cut_in_rings_as_before() {
+fn a_pocket_with_two_bosses_blends_round_both_and_one_without_islands_is_cut_in_rings_as_before() {
     let (a, b) = (v(30.0, 30.0), v(72.0, 30.0));
     let r = [region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(a, 8.0), circle(b, 8.0)])];
     let cutter = Cutter { radius: 3.0, centre_cutting: None };
     let p = passes(0.0, -2.0, 2.0, 2.4);
-    let moves = pocket::pocket(&K, &r, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    let moves = pocket::pocket_with(&K, &r, cutter, &p, &feeds(), true, Stop::NEVER).unwrap();
     let loops = cut_loops_at(&moves, -2.0, 0.25);
     // Near the bosses a pass is a loop round one of them; further out one loop goes round both.
     let round = |c: Vec2| loops.iter().filter(|lp| winding(lp, c).abs() == 1).count();
     let both = loops.iter().filter(|lp| winding(lp, a).abs() == 1 && winding(lp, b).abs() == 1).count();
     assert!(round(a) >= 2 && round(b) >= 2 && both >= 1, "round a {}, round b {}, both {both}", round(a), round(b));
     assert!(loops.iter().all(|lp| winding(lp, a).abs() == 1 || winding(lp, b).abs() == 1), "every pass goes round a boss");
-    // No island: the offset rings, every one round the middle.
+    // No island: the offset rings, move for move as without the blend.
     let plain = [region(rect(0.0, 0.0, 100.0, 60.0), vec![])];
-    let moves = pocket::pocket(&K, &plain, cutter, &p, &feeds(), Stop::NEVER).unwrap();
-    let rings = cut_loops_at(&moves, -2.0, 0.25);
-    let first = &rings[rings.len() - 1];
-    assert!(first.iter().any(|q| (q.x - 3.0).abs() < 1e-6), "the wall's ring last");
+    let blended = pocket::pocket_with(&K, &plain, cutter, &p, &feeds(), true, Stop::NEVER).unwrap();
+    let rings = pocket::pocket(&K, &plain, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    assert_eq!(blended, rings);
 }
 
 #[test]

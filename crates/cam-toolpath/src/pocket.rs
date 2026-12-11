@@ -33,6 +33,23 @@ pub fn pocket<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
+    pocket_with(kernel, regions, cutter, passes, feeds, false, stop)
+}
+
+/// [`pocket`], with `blend` asking for passes that blend from the wall to the islands in each part
+/// with islands ([`crate::blend`], George 2026-12-10): one pass in from the islands first, out to
+/// the wall, the islands' own loops last; every pass within the stepover of what was cut before
+/// it, cut only where it takes real material, the straight links between them no longer than the
+/// stepover. A part where that can't be had is cut in rings.
+pub fn pocket_with<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    blend: bool,
+    stop: Stop,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -46,7 +63,7 @@ pub fn pocket<K: Regions>(
     // A new entry costs about a ramp down and back (or a plunge) and a lift: a dropped stretch of a
     // blended pass shorter than that is cut on the way instead.
     let entry = 2.0 * passes.stepdown + passes.ramp_angle.filter(|a| *a > 0.0).map_or(0.0, |a| 2.0 * passes.stepdown / a.tan());
-    let parts = part_passes(&plan, order, cutter.radius, entry, stop)?;
+    let parts = part_passes(&plan, order, cutter.radius, blend.then_some(entry), stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -165,11 +182,18 @@ pub fn pocket<K: Regions>(
 /// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
 /// as the region it bounds, and this part's loops of it), or, for a part with islands, the passes
 /// that blend from its wall to its islands ([`blend`]) when they can be made and cover its floor.
-fn part_passes(plan: &Rings, order: Vec<Vec<(usize, Loop2)>>, r: f64, entry: f64, stop: Stop) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
+fn part_passes(
+    plan: &Rings,
+    order: Vec<Vec<(usize, Loop2)>>,
+    r: f64,
+    blend: Option<f64>,
+    stop: Stop,
+) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
     let mut out = Vec::with_capacity(order.len());
     for (j, list) in order.into_iter().enumerate() {
-        if let Some(piece) = wall.get(j)
+        if let Some(entry) = blend
+            && let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
             && let Some(blended) = blend::passes(piece, r, plan.stepover_used, entry, stop)?
         {
