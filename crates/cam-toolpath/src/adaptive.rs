@@ -182,6 +182,12 @@ pub enum FrontStyle {
 /// 2026-12-11: sharp corners slow the control; radii driven by the tool diameter).
 pub const BLEND_ROUND_SHARE: f64 = 0.25;
 
+/// The loops of the air seed (where the tool meets the stock's edge): floor beyond them is air,
+/// as good as cut for [`crate::blend::blend_from_edge`]'s trim.
+fn air_edge(seed: Option<&[Region2]>) -> Vec<Loop2> {
+    seed.unwrap_or(&[]).iter().flat_map(|g| g.loops().cloned()).collect()
+}
+
 /// A blended piece's links stay down through cut floor up to this many times the length that
 /// costs as much as a lift (picture runs 2026-12-11: 1 left ~200 lifts a level, each a jump back
 /// round an island to the next pass's start; 5 left 5-17, 20 no fewer).
@@ -434,7 +440,7 @@ fn piece_plan<K: Regions>(
     if style == FrontStyle::Blend
         && seed.is_some()
         && !piece.holes.is_empty()
-        && let Some(levels) = crate::blend::blend_from_edge(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, stop)?
+        && let Some(levels) = crate::blend::blend_from_edge(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, &air_edge(seed.as_deref()), stop)?
         && levels.len() >= 2
     {
         let outer_ccw = piece.outer.is_ccw();

@@ -160,7 +160,7 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
     let mut out: Vec<Pass> = rings.into_iter().map(|loops| Pass { loops, ..Pass::default() }).collect();
     let first_blend = out.len();
     out.extend(blend);
-    trim_blend(&field, &mut out, first_blend, s, stop)?;
+    trim_blend(&field, &mut out, first_blend, s, &[], stop)?;
     Ok(Some(out))
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn rings_then_blend(piece: &Region2, r: f64, s: f64, round: f64, stop
 /// (George 2026-12-11: "you have to blend from the beginning"), each level's corners rounded to
 /// `round` (unrounded when the rounded levels cross), then trimmed where they crowd
 /// ([`trim_blend`]). As [`passes`]: the outer loop first, the islands' last.
-pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: &[Loop2], stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     // The field smoothed over the rounding radius: its levels bend round where the plain blend
     // folds (the chevrons where the wall's corners and the island pull at once).
     let mut made = None;
@@ -181,7 +181,7 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, stop:
     }
     let Some(mut made) = made else { return Ok(None) };
     let Some(field) = Field::new(piece, s, false, 0.0, stop)? else { return Ok(None) };
-    trim_blend(&field, &mut made, 0, s, stop)?;
+    trim_blend(&field, &mut made, 0, s, cut, stop)?;
     Ok(Some(made))
 }
 
@@ -199,12 +199,12 @@ const FILL_STEPOVERS: f64 = 10.0;
 /// further than the stepover from what is cut within a stepover of it: so every point of every
 /// pass stays within the stepover of what was cut before it, as without the trim. Short gaps
 /// are cut anyway. A pass left whole keeps `runs` `None`.
-fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, stop: Stop) -> Result<(), ToolpathError> {
+fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_already: &[Loop2], stop: Stop) -> Result<(), ToolpathError> {
     if passes.len() < first + 3 {
         return Ok(());
     }
     let h = 0.25 * s;
-    let mut cut = Sides::new(field, 1.5 * s, passes[..=first].iter().flat_map(|p| p.loops.iter()).map(|lp| (0, lp)));
+    let mut cut = Sides::new(field, 1.5 * s, passes[..=first].iter().flat_map(|p| p.loops.iter()).chain(cut_already).map(|lp| (0, lp)));
     let pieces = |lp: &Loop2| -> Vec<Seg2> {
         lp.segs
             .iter()
