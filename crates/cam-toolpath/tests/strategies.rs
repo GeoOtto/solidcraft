@@ -610,6 +610,11 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
         });
         if !near {
             let best = (0..added).map(|j| seq[j].dist(seq[i])).fold(f64::INFINITY, f64::min);
+            let pk = pieces.iter().position(|pc| pc.iter().any(|q| q.dist(seq[i]) < 1e-9));
+            if let Some(pk) = pk {
+                let d = pieces[..pk].iter().flatten().map(|c| c.dist(seq[i])).fold(f64::INFINITY, f64::min);
+                eprintln!("PIECE {pk} of {} (slots {slots}) len {} first {:?} last {:?}; nearest earlier piece {d:.3}", pieces.len(), pieces[pk].len(), pieces[pk].first(), pieces[pk].last());
+            }
             for m in &moves {
                 if (m.to[0] - seq[i].x).abs() < 4.0 && (m.to[1] - seq[i].y).abs() < 4.0 && (m.to[2] + 2.0).abs() < 1e-9 {
                     eprintln!("MV {:?} {:?}", m.kind, m.to);
