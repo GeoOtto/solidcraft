@@ -160,7 +160,7 @@ fn part_passes<K: Regions>(
     for (j, list) in order.into_iter().enumerate() {
         if let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
-            && let Some(blended) = blend::passes(kernel, piece, r, plan.stepover_used, stop)?
+            && let Some(blended) = { let t0 = std::time::Instant::now(); let b = blend::passes(piece, r, plan.stepover_used, stop)?; eprintln!("BLENDDBG blended={} passes={} {:.3}s", b.is_some(), b.as_ref().map_or(0, |b| b.len()), t0.elapsed().as_secs_f64()); b }
         {
             out.push((true, blended));
             continue;
