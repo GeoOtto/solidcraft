@@ -43,7 +43,8 @@ const MAX_PASSES: usize = 2_000;
 const MIN_LEVEL_STEP: f64 = 1e-6;
 /// How much further each level reaches after one that held.
 const STEP_GROWTH: f64 = 1.25;
-/// A dropped stretch of a pass shorter than this many stepovers is cut after all.
+/// A dropped stretch of a pass shorter than this many stepovers (or than `fill`, what a new entry
+/// costs) is cut after all.
 const SHORT_GAP: f64 = 4.0;
 /// A side of a blended pass is cut when some point of it stands further than this share of the
 /// stepover off the floor already cut.
@@ -68,11 +69,12 @@ impl Pass {
 }
 
 /// The passes of `piece` (a piece of the tool-centre region with at least one island), the wall's
-/// first and the islands' last: every pass within the stepover `s` of the next both ways (a
+/// first and the islands' last (`fill`: the length of cut a new entry costs, below which a dropped
+/// stretch is cut anyway): every pass within the stepover `s` of the next both ways (a
 /// level added between two that stand further apart anywhere, corners included), no two passes
 /// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
 /// caller cuts the piece in offset rings).
-pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+pub(crate) fn passes(piece: &Region2, r: f64, s: f64, fill: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
@@ -114,7 +116,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Opti
         return Ok(None);
     }
     // Cut only where the passes take real material; the whole loops when that can't be had.
-    let made = match trimmed(&field, &levels, s, h) {
+    let made = match trimmed(&field, &levels, s, h, fill) {
         Some(made) => made,
         None => levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect(),
     };
@@ -335,7 +337,7 @@ impl Sides {
 /// more at each end, so it starts and ends next to cut floor. The wall's and the islands' loops
 /// and the first pass are kept whole. Every point kept must be within the stepover of what was cut
 /// before it; `None` when not (the whole loops are cut instead).
-fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Option<Vec<Pass>> {
+fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64, fill: f64) -> Option<Vec<Pass>> {
     let last = levels.len().checked_sub(1)?;
     let mut out: Vec<Pass> = levels.iter().map(|_| Pass::default()).collect();
     let mut cut = Sides::new(field, s, std::iter::empty());
@@ -389,7 +391,7 @@ fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64) -> Optio
                             continue;
                         }
                         let gap: Vec<usize> = (i..n).map(|d| (start + d) % n).take_while(|&j| !keep[j]).collect();
-                        if gap.iter().map(|&j| lp.segs[j].length()).sum::<f64>() < SHORT_GAP * s {
+                        if gap.iter().map(|&j| lp.segs[j].length()).sum::<f64>() < fill.max(SHORT_GAP * s) {
                             for &j in &gap {
                                 keep[j] = true;
                             }
@@ -659,7 +661,7 @@ mod tests {
         // of a pass after the first, sampled every 0.05 mm, within the stepover of a side cut
         // before it.
         let s = 2.4;
-        let made = passes(&boss_piece(), 3.0, s, Stop::NEVER).unwrap().unwrap();
+        let made = passes(&boss_piece(), 3.0, s, 0.0, Stop::NEVER).unwrap().unwrap();
         let last = made.len() - 1;
         assert!(made.iter().any(|p| !p.runs.is_empty()), "some pass is cut only in part");
         let order: Vec<usize> = (0..last).rev().chain([last]).collect();

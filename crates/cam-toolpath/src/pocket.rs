@@ -43,7 +43,10 @@ pub fn pocket<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
-    let parts = part_passes(&plan, order, cutter.radius, stop)?;
+    // A new entry costs about a ramp down and back (or a plunge) and a lift: a dropped stretch of a
+    // blended pass shorter than that is cut on the way instead.
+    let entry = 2.0 * passes.stepdown + passes.ramp_angle.filter(|a| *a > 0.0).map_or(0.0, |a| 2.0 * passes.stepdown / a.tan());
+    let parts = part_passes(&plan, order, cutter.radius, entry, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -168,7 +171,7 @@ fn part_passes(plan: &Rings, order: Vec<Vec<(usize, Loop2)>>, r: f64, stop: Stop
     for (j, list) in order.into_iter().enumerate() {
         if let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
-            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, stop)?
+            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, entry, stop)?
         {
             out.push((true, blended));
             continue;
