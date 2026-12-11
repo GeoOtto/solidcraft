@@ -168,7 +168,7 @@ fn part_passes(
     plan: &Rings,
     order: Vec<Vec<(usize, Loop2)>>,
     r: f64,
-    blend: Option<f64>,
+    blend: bool,
     stop: Stop,
 ) -> Result<Vec<(bool, Vec<blend::Pass>)>, ToolpathError> {
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
