@@ -570,8 +570,7 @@ fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
         assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
     }
     // Engagement: each closed loop after the first pass's lies within the stepover (and the
-    // sampling's half step) of the floor cut before it. (The open stretches of a blended pass are
-    // checked the same way inside the blend; a stay-down link starts on cut floor.)
+    // sampling's half step) of the floor cut before it.
     let closed: Vec<bool> = pieces.iter().map(|pc| pc.len() > 2 && pc[0].dist(pc[pc.len() - 1]) < 1e-6).collect();
     let mut slots = 0;
     while slots < pieces.len() && !pieces[slots].iter().any(|q| pieces[..slots].iter().flatten().any(|c| c.dist(*q) <= step + 0.06)) {

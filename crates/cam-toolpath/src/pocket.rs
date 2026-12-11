@@ -3,7 +3,7 @@
 //! it starts in the middle and works out to the wall. Islands are holes of the region and are
 //! cleared round the same way.
 
-use cad_values::{Loop2, Region2, Seg2, Vec2};
+use cad_values::{Loop2, Region2, Vec2};
 use solidcraft_cam_model::{Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -39,8 +39,7 @@ pub fn pocket<K: Regions>(
 /// [`pocket`], with `blend` asking for passes that blend from the wall to the islands in each part
 /// with islands ([`crate::blend`], George 2026-12-10): one pass in from the islands first, out to
 /// the wall, the islands' own loops last; every pass within the stepover of what was cut before
-/// it, cut only where it takes real material, the straight links between them no longer than the
-/// stepover. A part where that can't be had is cut in rings.
+/// it, the straight links between them no longer than the stepover. A part where that can't be had is cut in rings.
 pub fn pocket_with<K: Regions>(
     kernel: &K,
     regions: &[Region2],
@@ -60,10 +59,7 @@ pub fn pocket_with<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
-    // A new entry costs about a ramp down and back (or a plunge) and a lift: a dropped stretch of a
-    // blended pass shorter than that is cut on the way instead.
-    let entry = 2.0 * passes.stepdown + passes.ramp_angle.filter(|a| *a > 0.0).map_or(0.0, |a| 2.0 * passes.stepdown / a.tan());
-    let parts = part_passes(&plan, order, cutter.radius, blend.then_some(entry), stop)?;
+    let parts = part_passes(&plan, order, cutter.radius, blend, stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut z_above = passes.top;
@@ -79,18 +75,12 @@ pub fn pocket_with<K: Regions>(
             // and Vera on the plan: neither the wall's nor an island's finish pass slots).
             let last = part.len().saturating_sub(1);
             let ks: Vec<usize> = if *blended { (0..last).rev().chain([last]).collect() } else { (0..part.len()).rev().collect() };
-            let cut = ks.into_iter().flat_map(|k| {
-                let pass = &part[k];
-                pass.loops.iter().map(move |lp| (k, Some(lp), &[][..])).chain(pass.runs.iter().map(move |run| (k, None, run.as_slice())))
-            });
-            for (n, (ring, closed, run)) in cut.enumerate() {
+            let cut = ks.into_iter().flat_map(|k| part[k].loops.iter().map(move |lp| (k, lp)));
+            for (n, (ring, lp)) in cut.enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
-                // A closed loop starts where it is nearest the tool; an open run where it starts.
-                let segs = match closed {
-                    Some(lp) => split_full_circles(restart_loop(lp, here.map(|p| nearest_start(lp, p)).unwrap_or(0), 0.0)),
-                    None => run.to_vec(),
-                };
+                let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
+                let segs = split_full_circles(restart_loop(lp, start, 0.0));
                 let Some(p) = segs.first().map(|s| s.start()) else { continue };
                 let at = path.pos().map(|q| q[2]);
                 // At this level already (a ring after the first of a part): stay down if the
@@ -155,14 +145,6 @@ pub fn pocket_with<K: Regions>(
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                 }
                 match passes.ramp_angle {
-                    // An open run ramps along itself and back (as one closed track), returns to
-                    // its start at depth, then cuts it.
-                    Some(angle) if closed.is_none() => {
-                        let track: Vec<Seg2> = segs.iter().copied().chain(segs.iter().rev().map(|sg| sg.reversed())).collect();
-                        let rest = path.ramp_on_loop(&track, z_above, z, angle);
-                        path.segs_at(&rest, z);
-                        path.segs_at(&segs, z);
-                    }
                     Some(angle) => {
                         let rest = path.ramp_on_loop(&segs, z_above, z, angle);
                         path.segs_at(&rest, z);
@@ -192,10 +174,10 @@ fn part_passes(
     let wall = plan.rings.first().map(|w| w.1.as_slice()).unwrap_or(&[]);
     let mut out = Vec::with_capacity(order.len());
     for (j, list) in order.into_iter().enumerate() {
-        if let Some(entry) = blend
+        if blend
             && let Some(piece) = wall.get(j)
             && !piece.holes.is_empty()
-            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, entry, stop)?
+            && let Some(blended) = blend::passes(piece, r, plan.stepover_used, stop)?
         {
             out.push((true, blended));
             continue;

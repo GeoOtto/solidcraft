@@ -43,38 +43,28 @@ const MAX_PASSES: usize = 2_000;
 const MIN_LEVEL_STEP: f64 = 1e-6;
 /// How much further each level reaches after one that held.
 const STEP_GROWTH: f64 = 1.25;
-/// A dropped stretch of a pass shorter than this many stepovers (or than `fill`, what a new entry
-/// costs) is cut after all.
-const SHORT_GAP: f64 = 4.0;
-/// A side of a blended pass is cut when some point of it stands further than this share of the
-/// stepover off the floor already cut.
-const KEEP_SHARE: f64 = 0.75;
 
-/// One pass: the closed loops cut, the open runs cut (stretches of a blended pass where it takes
-/// real material, the rest of it lying close to floor already cut), and, for an offset ring, the
-/// region it bounds (the floor still to cut when the tool reaches it, islands as holes; empty for
-/// a blended pass).
+/// One pass: the loops cut and, for an offset ring, the region it bounds (the floor still to cut
+/// when the tool reaches it, islands as holes; empty for a blended pass).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pass {
     pub bounded: Vec<Region2>,
     pub loops: Vec<Loop2>,
-    pub runs: Vec<Vec<Seg2>>,
 }
 
 impl Pass {
     /// Every side the pass cuts.
     fn sides(&self) -> impl Iterator<Item = &Seg2> {
-        self.loops.iter().flat_map(|lp| lp.segs.iter()).chain(self.runs.iter().flatten())
+        self.loops.iter().flat_map(|lp| lp.segs.iter())
     }
 }
 
 /// The passes of `piece` (a piece of the tool-centre region with at least one island), the wall's
-/// first and the islands' last (`fill`: the length of cut a new entry costs, below which a dropped
-/// stretch is cut anyway): every pass within the stepover `s` of the next both ways (a
+/// first and the islands' last: every pass within the stepover `s` of the next both ways (a
 /// level added between two that stand further apart anywhere, corners included), no two passes
 /// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
 /// caller cuts the piece in offset rings).
-pub(crate) fn passes(piece: &Region2, r: f64, s: f64, fill: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+pub(crate) fn passes(piece: &Region2, r: f64, s: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     if piece.holes.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
@@ -115,11 +105,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, fill: f64, stop: Stop) -> 
     if passes_cross(&field, &levels, s, stop)? {
         return Ok(None);
     }
-    // Cut only where the passes take real material; the whole loops when that can't be had.
-    let made = match trimmed(&field, &levels, s, h, fill) {
-        Some(made) => made,
-        None => levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect(),
-    };
+    let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect();
     if cover_left(&field, &made, r, stop)? > LEFTOVER_AREA {
         return Ok(None);
     }
@@ -295,11 +281,6 @@ impl Sides {
         }
     }
 
-    /// The distance from `p` to the nearest side, or the bucket size when none is nearer.
-    fn distance(&self, p: Vec2) -> f64 {
-        self.around(p).map(|(_, seg)| seg.distance_to(p)).fold(self.size, f64::min)
-    }
-
     fn cell(&self, p: Vec2) -> (usize, usize) {
         let at = |v: f64, n: usize| ((v.max(0.0) / self.size) as usize).min(n - 1);
         (at(p.x - self.origin.x, self.nx), at(p.y - self.origin.y, self.ny))
@@ -328,99 +309,6 @@ impl Sides {
     fn near(&self, p: Vec2, d: f64) -> bool {
         self.around(p).any(|(_, seg)| seg.distance_to(p) <= d)
     }
-}
-
-/// The passes cut only where they take real material (Bench Ben on the plan: where the boss
-/// stands near the wall the passes bunch up, every one a whole loop round it). In cutting order,
-/// one pass in from the islands outward, a side of a pass is kept when some point of it stands
-/// more than half the stepover off everything cut before it, and a kept stretch takes one side
-/// more at each end, so it starts and ends next to cut floor. The wall's and the islands' loops
-/// and the first pass are kept whole. Every point kept must be within the stepover of what was cut
-/// before it; `None` when not (the whole loops are cut instead).
-fn trimmed(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, h: f64, fill: f64) -> Option<Vec<Pass>> {
-    let last = levels.len().checked_sub(1)?;
-    let mut out: Vec<Pass> = levels.iter().map(|_| Pass::default()).collect();
-    let mut cut = Sides::new(field, s, std::iter::empty());
-    let mut first = true;
-    let samples = |seg: Seg2| {
-        let n = (seg.length() / h).ceil().max(1.0) as usize;
-        (0..=n).map(move |i| seg.point_at(i as f64 / n as f64))
-    };
-    let order: Vec<usize> = (0..last).rev().chain([last]).collect();
-    for k in order {
-        let whole = first || k == 0 || k == last;
-        let mut pass = Pass::default();
-        // Looking one pass ahead: a point of the next pass further than the stepover from all cut
-        // so far needs this pass's side nearest it, kept or not.
-        let mut needed = std::collections::HashSet::new();
-        if !whole && k >= 1 {
-            let mut mine = Sides::new(field, s, std::iter::empty());
-            for (li, lp) in levels[k].1.iter().enumerate() {
-                for (si, seg) in lp.segs.iter().enumerate() {
-                    mine.push(li << 32 | si, *seg);
-                }
-            }
-            for q in levels[k - 1].1.iter().flat_map(|lp| lp.segs.iter()).copied().flat_map(samples) {
-                if cut.distance(q) <= s - 0.5 * h {
-                    continue;
-                }
-                let nearest = mine.around(q).map(|(tag, seg)| (seg.distance_to(q), *tag)).min_by(|a, b| a.0.total_cmp(&b.0));
-                match nearest {
-                    Some((d, tag)) if d <= s - 0.5 * h => {
-                        needed.insert((tag >> 32, tag & 0xffff_ffff));
-                    }
-                    _ => return None,
-                }
-            }
-        }
-        for (li, lp) in levels[k].1.iter().enumerate() {
-            let n = lp.segs.len();
-            let keep: Vec<bool> = if whole {
-                vec![true; n]
-            } else {
-                let far: Vec<bool> = lp.segs.iter().map(|seg| samples(*seg).any(|q| cut.distance(q) > KEEP_SHARE * s)).collect();
-                let mut keep: Vec<bool> = (0..n).map(|i| far[i] || needed.contains(&(li, i)) || far[(i + 1) % n] || far[(i + n - 1) % n]).collect();
-                // A short dropped stretch between kept ones is cut too: one longer run beats a
-                // lift and a new entry.
-                if let Some(start) = (0..n).find(|&i| keep[i]) {
-                    let mut i = 0;
-                    while i < n {
-                        let at = (start + i) % n;
-                        if keep[at] {
-                            i += 1;
-                            continue;
-                        }
-                        let gap: Vec<usize> = (i..n).map(|d| (start + d) % n).take_while(|&j| !keep[j]).collect();
-                        if gap.iter().map(|&j| lp.segs[j].length()).sum::<f64>() < fill.max(SHORT_GAP * s) {
-                            for &j in &gap {
-                                keep[j] = true;
-                            }
-                        }
-                        i += gap.len();
-                    }
-                }
-                keep
-            };
-            if keep.iter().all(|k| *k) {
-                pass.loops.push(lp.clone());
-                continue;
-            }
-            // Kept stretches, each from a kept side after a dropped one.
-            for start in (0..n).filter(|&i| keep[i] && !keep[(i + n - 1) % n]) {
-                let run: Vec<Seg2> = (0..n).map(|d| (start + d) % n).take_while(|&i| keep[i]).map(|i| lp.segs[i]).collect();
-                pass.runs.push(run);
-            }
-        }
-        if !first && pass.sides().copied().flat_map(samples).any(|q| cut.distance(q) > s - 0.5 * h) {
-            return None;
-        }
-        for seg in pass.sides() {
-            cut.push(k, *seg);
-        }
-        out[k] = pass;
-        first = false;
-    }
-    Some(out)
 }
 
 /// Whether every point of `a` lies within `s` of `b`: samples along `a` at most `h` apart, each
@@ -655,15 +543,14 @@ mod tests {
     }
 
     #[test]
-    fn every_kept_stretch_is_within_the_stepover_of_what_was_cut_before_it() {
-        // Checked by brute force here, apart from the bucketed check the blend makes: in cutting
+    fn every_pass_is_within_the_stepover_of_what_was_cut_before_it() {
+        // Checked by brute force here, apart from the bucketed checks the blend makes: in cutting
         // order (one pass in from the island out to the wall, the island's loop last), each side
         // of a pass after the first, sampled every 0.05 mm, within the stepover of a side cut
         // before it.
         let s = 2.4;
-        let made = passes(&boss_piece(), 3.0, s, 0.0, Stop::NEVER).unwrap().unwrap();
+        let made = passes(&boss_piece(), 3.0, s, Stop::NEVER).unwrap().unwrap();
         let last = made.len() - 1;
-        assert!(made.iter().any(|p| !p.runs.is_empty()), "some pass is cut only in part");
         let order: Vec<usize> = (0..last).rev().chain([last]).collect();
         let mut cut: Vec<Seg2> = Vec::new();
         for (n, &k) in order.iter().enumerate() {
