@@ -1955,11 +1955,13 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     let mut out = Picked::default();
     for item in selection {
         let named = match (item, want) {
-            (Sel::Edge { body, index, .. }, Geometry::Edges) => st
-                .body(body)
-                .filter(|_| edge_is_level(st, at.session, at.setup, at.plane, body, *index))
-                .and_then(|b| naming::edge_names(b).get(*index).cloned())
-                .map(|n| format_geometry_ref(body, &n)),
+            (Sel::Edge { body, index, .. }, Geometry::Edges) => {
+                let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
+                if !level && out.why.is_none() {
+                    out.why = Some(tr!("ui.cam_op_why_edge_not_level").to_string());
+                }
+                st.body(body).filter(|_| level).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
+            }
             (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
                 st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
             }

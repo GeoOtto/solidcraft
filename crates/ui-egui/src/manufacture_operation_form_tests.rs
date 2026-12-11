@@ -906,7 +906,7 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1);
-    assert!(form.note.is_some());
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_edge_not_level").as_ref()));
 
     // After Pick face, the next click makes the tool orientation, then picks go to the geometry.
     let right =

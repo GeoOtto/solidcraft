@@ -373,6 +373,7 @@
     "ui.cam_op_tools_suited": "Suited to this operation",
     "ui.cam_op_top": "Top height",
     "ui.cam_op_trace_chamfer": "Chamfer along it",
+    "ui.cam_op_why_edge_not_level": "That edge isn't level with the tool: pick edges at one height along the tool, or change Tool orientation.",
     "ui.cam_op_why_not_flat": "That face isn't flat: pick flat faces.",
     "ui.cam_op_why_tilted": "That face is turned {angle}° from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
     "ui.cam_op_why_underneath": "That face points away from the tool. Pick faces the tool looks straight down on, or change Tool orientation."
@@ -751,6 +752,7 @@
     "ui.cam_op_tools_suited": "مناسبة لهذه العملية",
     "ui.cam_op_top": "الارتفاع العلوي",
     "ui.cam_op_trace_chamfer": "شطف على طوله",
+    "ui.cam_op_why_edge_not_level": "هذه الحافة ليست مستوية مع الأداة: اختر حوافًا على ارتفاع واحد على طول الأداة، أو غيّر اتجاه الأداة.",
     "ui.cam_op_why_not_flat": "هذا الوجه ليس مستويًا: اختر أوجهًا مستوية.",
     "ui.cam_op_why_tilted": "هذا الوجه مائل بزاوية {angle}° عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
     "ui.cam_op_why_underneath": "هذا الوجه متجه بعيدًا عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة."
@@ -1129,6 +1131,7 @@
     "ui.cam_op_tools_suited": "Passend für diese Bearbeitung",
     "ui.cam_op_top": "Obere Höhe",
     "ui.cam_op_trace_chamfer": "Entlang anfasen",
+    "ui.cam_op_why_edge_not_level": "Diese Kante liegt nicht eben zum Werkzeug: wählen Sie Kanten auf einer Höhe entlang des Werkzeugs, oder ändern Sie die Werkzeugausrichtung.",
     "ui.cam_op_why_not_flat": "Diese Fläche ist nicht eben: wählen Sie ebene Flächen.",
     "ui.cam_op_why_tilted": "Diese Fläche ist um {angle}° zum Werkzeug gedreht. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
     "ui.cam_op_why_underneath": "Diese Fläche zeigt vom Werkzeug weg. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung."
@@ -1507,6 +1510,7 @@
     "ui.cam_op_tools_suited": "מתאימים לפעולה הזו",
     "ui.cam_op_top": "גובה עליון",
     "ui.cam_op_trace_chamfer": "שיפוע לאורכו",
+    "ui.cam_op_why_edge_not_level": "הקצה הזה אינו מפולס ביחס לכלי: בחרו קצוות בגובה אחד לאורך הכלי, או שנו את כיוון הכלי.",
     "ui.cam_op_why_not_flat": "הפאה הזו אינה שטוחה: בחרו פאות שטוחות.",
     "ui.cam_op_why_tilted": "הפאה הזו מוטה ב-{angle}° מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
     "ui.cam_op_why_underneath": "הפאה הזו פונה הרחק מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי."
@@ -1885,6 +1889,7 @@
     "ui.cam_op_tools_suited": "この加工に向く工具",
     "ui.cam_op_top": "上端の高さ",
     "ui.cam_op_trace_chamfer": "沿って面取り",
+    "ui.cam_op_why_edge_not_level": "そのエッジは工具に対して水平ではありません。工具方向に同じ高さのエッジを選ぶか、工具の向きを変えてください。",
     "ui.cam_op_why_not_flat": "その面は平面ではありません。平らな面を選んでください。",
     "ui.cam_op_why_tilted": "その面は工具から {angle}° 傾いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
     "ui.cam_op_why_underneath": "その面は工具と反対を向いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。"
@@ -2263,6 +2268,7 @@
     "ui.cam_op_tools_suited": "이 가공에 맞는 공구",
     "ui.cam_op_top": "위 높이",
     "ui.cam_op_trace_chamfer": "따라 모따기",
+    "ui.cam_op_why_edge_not_level": "그 모서리는 공구와 수평이 아닙니다. 공구 방향으로 한 높이에 있는 모서리를 고르거나 공구 방향을 바꾸세요.",
     "ui.cam_op_why_not_flat": "그 면은 평면이 아닙니다. 평평한 면을 고르세요.",
     "ui.cam_op_why_tilted": "그 면은 공구에서 {angle}° 기울어져 있습니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
     "ui.cam_op_why_underneath": "그 면은 공구 반대쪽을 향합니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요."
@@ -2641,6 +2647,7 @@
     "ui.cam_op_tools_suited": "Hợp với nguyên công này",
     "ui.cam_op_top": "Chiều cao đỉnh",
     "ui.cam_op_trace_chamfer": "Vát mép dọc theo",
+    "ui.cam_op_why_edge_not_level": "Cạnh đó không nằm ngang so với dao: hãy chọn các cạnh ở cùng một độ cao dọc theo dao, hoặc đổi hướng dao.",
     "ui.cam_op_why_not_flat": "Mặt đó không phẳng: hãy chọn các mặt phẳng.",
     "ui.cam_op_why_tilted": "Mặt đó lệch {angle}° so với dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
     "ui.cam_op_why_underneath": "Mặt đó quay ra xa dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao."
@@ -3019,6 +3026,7 @@
     "ui.cam_op_tools_suited": "适合此工序",
     "ui.cam_op_top": "顶部高度",
     "ui.cam_op_trace_chamfer": "沿线倒角",
+    "ui.cam_op_why_edge_not_level": "该边与刀具不水平：请选择沿刀具方向在同一高度的边，或更改刀具方向。",
     "ui.cam_op_why_not_flat": "该面不是平面：请选择平面。",
     "ui.cam_op_why_tilted": "该面与刀具偏转 {angle}°。请选择刀具正对俯视的面，或更改刀具方向。",
     "ui.cam_op_why_underneath": "该面背向刀具。请选择刀具正对俯视的面，或更改刀具方向。"
