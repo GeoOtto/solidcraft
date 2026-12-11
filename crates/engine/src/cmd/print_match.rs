@@ -197,6 +197,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let mut axes: Vec<([f64; 3], [f64; 3], FaceRef)> = Vec::new();
     let mut rims: Vec<([f64; 3], [f64; 3])> = Vec::new();
     let mut chamfers = 0;
+    let mut rims_full = false;
     let mut rounds = 0;
     let mut angles = 0;
     for b in st.bodies.iter().filter(|b| body_names.contains(&b.name)) {
@@ -206,10 +207,13 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
             left_out.push(format!("{}: round edges past {MAX_FACES} edges", b.name));
         }
         for e in 0..edges.min(MAX_FACES) {
-            if let Some(solidcraft_kernel::EdgeCurveKind::Circle { center, axis, .. }) = b.body.edge_curve(e).map(|c| c.kind())
-                && rims.len() < MAX_RIMS
-            {
-                rims.push((arr(center), arr(axis.into())));
+            if let Some(solidcraft_kernel::EdgeCurveKind::Circle { center, axis, .. }) = b.body.edge_curve(e).map(|c| c.kind()) {
+                if rims.len() < MAX_RIMS {
+                    rims.push((arr(center), arr(axis.into())));
+                } else if !rims_full {
+                    rims_full = true;
+                    left_out.push(format!("{}: round edges past the first {MAX_RIMS}, for lengths to where no flat face is", b.name));
+                }
             }
         }
         let names = solidcraft_doc::naming::face_names(b);
@@ -443,7 +447,7 @@ const MAX_RIMS: usize = 20_000;
 fn rim_sizes(directions: &[Direction], rims: &[([f64; 3], [f64; 3])], sizes: &mut Vec<Size>) -> usize {
     let mut made = 0;
     for (n, levels) in directions {
-        let mut own: BTreeMap<i64, f64> = BTreeMap::new();
+        let mut own: BTreeMap<i64, (f64, [f64; 3])> = BTreeMap::new();
         for (center, axis) in rims {
             if cosine(*axis, *n).abs() < PARALLEL {
                 continue;
@@ -453,14 +457,15 @@ fn rim_sizes(directions: &[Direction], rims: &[([f64; 3], [f64; 3])], sizes: &mu
                 continue;
             }
             if own.len() < MAX_LEVELS {
-                own.entry((along / POSITION_KEY_MM).round() as i64).or_insert(along);
+                own.entry((along / POSITION_KEY_MM).round() as i64).or_insert((along, *center));
             }
         }
-        let own: Vec<f64> = own.into_values().collect();
-        for (i, a) in own.iter().enumerate() {
-            let to_planes = levels.iter().map(|(l, faces)| (*l, faces.iter().take(2).cloned().collect::<Vec<_>>()));
-            let to_rims = own[i + 1..].iter().map(|l| (*l, Vec::new()));
-            for (b, faces) in to_planes.chain(to_rims) {
+        // Each length says where it starts: the round edge's centre (both, between two edges).
+        let own: Vec<(f64, [f64; 3])> = own.into_values().collect();
+        for (i, (a, from)) in own.iter().enumerate() {
+            let to_planes = levels.iter().map(|(l, faces)| (*l, faces.iter().take(2).cloned().collect::<Vec<_>>(), vec![*from]));
+            let to_rims = own[i + 1..].iter().map(|(l, to)| (*l, Vec::new(), vec![*from, *to]));
+            for (b, faces, at) in to_planes.chain(to_rims) {
                 let d = (b - a).abs();
                 if !d.is_finite() || d <= SAME_MM {
                     continue;
