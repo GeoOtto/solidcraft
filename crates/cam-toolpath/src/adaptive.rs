@@ -1294,7 +1294,7 @@ fn cut_plan_spread<K: Regions>(
                 };
             if piece.seed.is_some() {
             } else if linked {
-                path.line(v3(hs, z_above), feeds.cutting);
+                path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), feeds.cutting));
             } else if !(piece.unreached.is_none()
                 && stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds)?)
             {
@@ -1314,7 +1314,7 @@ fn cut_plan_spread<K: Regions>(
                         && down
                         && link_inside(kernel, &front.region, h, q)?
                     {
-                        path.line(v3(q, z), feeds.cutting);
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if down && stay_down(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds)? {
                         // Routed through the front before (all swept), its first and last legs
@@ -1339,7 +1339,9 @@ fn cut_plan_spread<K: Regions>(
                 let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
-                    Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => path.line(v3(q, z), feeds.cutting),
+                    Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => {
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting))
+                    }
                     _ => {
                         if !stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, feeds)? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);

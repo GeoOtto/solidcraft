@@ -313,10 +313,12 @@ fn ring(
         // Outside: down beside the boss, at the plunge feed.
         _ => path.retract_and_enter(p_in, top, retract, clearance),
     }
-    if internal {
-        path.line([p_in.x, p_in.y, top], feed);
-    }
-    path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: -s * PI / 2.0, sweep: lead_sweep }, top, top, feed);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
+        if internal {
+            path.line([p_in.x, p_in.y, top], feed);
+        }
+        path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: -s * PI / 2.0, sweep: lead_sweep }, top, top, feed);
+    });
     // Down in half turns, then once round flat.
     let halves = 2 * turns;
     let drop = (top - bottom) / halves as f64;
@@ -324,17 +326,22 @@ fn ring(
         let start = if i % 2 == 0 { 0.0 } else { PI };
         let z0 = top - drop * i as f64;
         let z1 = if i + 1 == halves { bottom } else { z0 - drop };
-        path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, z0, z1, feed);
+        // The helix down cuts the bore (not a ramp onto it).
+        path.tagged(solidcraft_cam_model::MoveRole::Cut, |path| path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, z0, z1, feed));
     }
     for start in [0.0, PI] {
         path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, bottom, bottom, feed);
     }
     let a_out = if internal { 0.0 } else { PI };
-    path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: a_out, sweep: lead_sweep }, bottom, bottom, feed);
-    if internal {
-        path.line([c.x, c.y, bottom], feed);
-    } else {
-        path.line([p_out.x, p_out.y, bottom], feed);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
+        path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: a_out, sweep: lead_sweep }, bottom, bottom, feed);
+        if internal {
+            path.line([c.x, c.y, bottom], feed);
+        } else {
+            path.line([p_out.x, p_out.y, bottom], feed);
+        }
+    });
+    if !internal {
         path.rapid([p_out.x, p_out.y, retract]);
     }
 }
