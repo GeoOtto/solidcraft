@@ -1966,7 +1966,7 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
 
 #[test]
 fn each_drawn_move_says_what_it_does_for_its_colour() {
-    let m = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let m = |kind: MoveKind| Move { role: Default::default(), kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 500.0 };
     let line = m(MoveKind::Linear);
     // Straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
     assert_eq!(piece_role(&line, false, [1.0, 2.0, 5.0], [1.0, 2.0, 0.0]), ShownRole::Plunge);
