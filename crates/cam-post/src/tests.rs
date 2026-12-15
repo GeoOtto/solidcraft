@@ -164,20 +164,32 @@ fn p(x: f64, y: f64, z: f64) -> [f64; 3] {
     [x * IN, y * IN, z * IN]
 }
 fn rapid(to: [f64; 3]) -> Move {
-    Move { kind: MoveKind::Rapid, to, axis: UP, feed: 0.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis: UP, feed: 0.0 }
 }
 fn line(to: [f64; 3], ipm: f64) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: UP, feed: ipm * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: UP, feed: ipm * IN }
 }
 fn arc(to: [f64; 3], center: [f64; 3], normal: [f64; 3], ccw: bool, ipm: f64) -> Move {
-    Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
 }
 /// A hole `depth_in` deep below `to`, its R plane at Z `r_in` (absolute, the toolpath's frame).
 fn cycle(to: [f64; 3], cycle: DrillCycle, depth_in: f64, r_in: f64, ipm: f64) -> Move {
-    Move { kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: r_in * IN }, to, axis: UP, feed: ipm * IN }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: r_in * IN },
+        to,
+        axis: UP,
+        feed: ipm * IN,
+    }
 }
 fn section(name: &str, finishing: bool) -> Move {
-    Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Section { name: name.into(), finishing },
+        to: [0.0; 3],
+        axis: [0.0; 3],
+        feed: 0.0,
+    }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
     Toolpath {
@@ -462,10 +474,10 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
     let tilt_y = [0.0, s, s]; // B-45 C-90
     let moves = vec![
         rapid(p(0.0, 0.0, 2.0)),
-        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
-        Move { kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
     ];
     let text = run(&umc(), &[path("Swarf", "em", 8000.0, moves)]);
     assert_block(
@@ -520,7 +532,10 @@ fn inch_feeds_are_written_to_thousandths() {
 #[test]
 fn metric_output_writes_millimetres() {
     let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
-    let moves = vec![rapid([0.0, 0.0, 10.0]), Move { kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 }];
+    let moves = vec![
+        rapid([0.0, 0.0, 10.0]),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 },
+    ];
     let text = run_with(&vf2(), 55, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G21"]);
     assert_block(&text, &["G00 G90 G55 X0. Y0. S5000 M03", "G43 H1 Z10. M08", "G01 X12.5 F500."]);
@@ -542,11 +557,17 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("above the machine's 12000")), "{warnings:?}");
     assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the job's tools"));
     assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));
-    let tilted = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 }];
+    let tilted = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 },
+    ];
     assert!(err(&vf2(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no tool center point control"));
     assert!(err(&umc(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no rotary kinematics"));
     // The test table stops at B-120: a tool axis pointing down needs B-180.
-    let under = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [0.0, 0.0, -1.0], feed: 10.0 }];
+    let under = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [0.0, 0.0, -1.0], feed: 10.0 },
+    ];
     assert!(err(&umc(), path("Under", "em", 5000.0, under), Some(&TestTable)).contains("cannot reach"));
     let mut side = path("Side", "em", 5000.0, ok());
     side.work_plane = Some(([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
@@ -567,6 +588,7 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
 /// Z `r_in` (absolute), 15 in/min engraving and 10 in/min plunge.
 fn engrave(content: EngraveContent, to: [f64; 3], h_in: f64, deg: f64, depth_in: f64, r_in: f64, sharp: bool) -> Move {
     Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content,
             height: h_in * IN,
@@ -645,6 +667,7 @@ fn engraving_on_a_3_plus_2_side_face_posts_turned_coordinates_and_a_turned_basel
 fn metric_engraving_writes_millimetres() {
     let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
     let e = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content: text("A1"),
             height: 3.0,
@@ -677,7 +700,7 @@ fn probe_tools() -> Vec<Tool> {
 
 /// A protected move at the shop's 40 in/min.
 fn guarded(to: [f64; 3]) -> Move {
-    Move { kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
 }
 
 /// A cycle starting at `to`, with the shop's 0.4 in overtravel and the manual's 0.2 in clearance.
@@ -687,7 +710,13 @@ fn probe_at(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle) -> Move {
 
 /// The same cycle, updating what `update` says.
 fn probe_updating(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle, update: solidcraft_cam_model::ProbeUpdate) -> Move {
-    Move { kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update }, to, axis: UP, feed: 40.0 * IN }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update },
+        to,
+        axis: UP,
+        feed: 40.0 * IN,
+    }
 }
 
 fn probe_path(op: &str, moves: Vec<Move>) -> Toolpath {
@@ -953,6 +982,7 @@ fn rotation_stops_at_the_next_setup_and_leaves_out_engraving_and_warns_when_the_
         ],
     );
     let e = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content: text("A1"),
             height: 3.0,
@@ -1235,10 +1265,22 @@ fn hostile_toolpaths_never_panic() {
         for c in cycles {
             let moves = vec![
                 section("x", v > 0.0),
-                Move { kind: MoveKind::Rapid, to: [v, w, v], axis: [w, v, 1.0], feed: v },
-                Move { kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 }, to: [v, 0.0, w], axis: UP, feed: w },
-                Move { kind: MoveKind::Cycle { cycle: c, depth: v, retract: w }, to: [w, w, w], axis: UP, feed: v },
-                Move { kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [v, w, v], axis: [w, v, 1.0], feed: v },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 },
+                    to: [v, 0.0, w],
+                    axis: UP,
+                    feed: w,
+                },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Cycle { cycle: c, depth: v, retract: w },
+                    to: [w, w, w],
+                    axis: UP,
+                    feed: v,
+                },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
             ];
             let mut tp = path("Junk", "tap", v, moves);
             tp.work_plane = Some(([v, 0.0, 0.0], [w, 1.0, 0.0], [v, w, 1.0]));
@@ -1418,6 +1460,25 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         feeds_source: Default::default(),
         imported: None,
     }
+}
+
+/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
+/// left-out comment, while the warning keeps the id for the caller to name.
+#[test]
+fn the_program_calls_each_operation_by_its_name() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut s = setup(54);
+    let mut face = operation("op-8", Compensation::Computer);
+    face.name = "Face1".into();
+    let mut empty = operation("op-12", Compensation::Computer);
+    empty.name = "Bore1".into();
+    s.operations = vec![face, empty];
+    let paths = [path("op-8", "em", 5000.0, moves()), path("op-8", "em", 5000.0, moves()), path("op-12", "em", 5000.0, vec![])];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(FACE1)") && text.contains("(BORE1 LEFT OUT: BORE1 HAS NO MOVES)"), "{text}");
+    assert!(!text.to_lowercase().contains("op-"), "{text}");
+    assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
 }
 
 /// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
@@ -1846,8 +1907,8 @@ fn rotary_brakes_are_released_to_turn_and_engaged_to_cut_and_stay_released_under
     let tilt = [s, 0.0, s];
     let moves = vec![
         rapid(p(0.0, 0.0, 2.0)),
-        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
     ];
     let text = run_with(&umc(), 54, &[path("Swarf", "em", 8000.0, moves)], clamps, Some(&TestTable)).unwrap_or_default();
     assert_block(&text, &["M11", "M13", "G00 G90 G54 B0. C0.", "X0. Y0. S8000 M03", "G234 H1"]);
@@ -1961,8 +2022,8 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
         8000.0,
         vec![
             rapid(p(0.0, 0.0, 2.0)),
-            Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
-            Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
         ],
     );
     let paths = [side("Side A", "drill", 1.0), side("Side B", "tap", -1.0), swarf];
@@ -2048,12 +2109,27 @@ fn umc_b_limited() -> Machine {
 /// move: under the test table, C = -90 degrees per quarter.
 fn spiral(quarters: u32) -> Vec<Move> {
     let s = std::f64::consts::FRAC_1_SQRT_2;
-    let mut moves = vec![rapid(p(0.0, 0.0, 2.0)), Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 }];
+    let mut moves = vec![
+        rapid(p(0.0, 0.0, 2.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 },
+    ];
     for q in 1..=quarters {
         let t = f64::from(q) * std::f64::consts::FRAC_PI_2;
-        moves.push(Move { kind: MoveKind::Linear, to: p(0.0, 0.0, 1.0), axis: [s * t.cos(), s * t.sin(), s], feed: 10.0 * IN });
+        moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: p(0.0, 0.0, 1.0),
+            axis: [s * t.cos(), s * t.sin(), s],
+            feed: 10.0 * IN,
+        });
     }
-    moves.push(Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 2.0), axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis), feed: 0.0 });
+    moves.push(Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Rapid,
+        to: p(0.0, 0.0, 2.0),
+        axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis),
+        feed: 0.0,
+    });
     moves
 }
 
@@ -2150,7 +2226,7 @@ fn manual_nc(op: &str, action: solidcraft_cam_model::ManualAction) -> Toolpath {
         spindle_rpm: 0.0,
         coolant: Coolant::Off,
         work_plane: None,
-        moves: vec![Move { kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
+        moves: vec![Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
         findings: vec![],
         control_profile: None,
     }

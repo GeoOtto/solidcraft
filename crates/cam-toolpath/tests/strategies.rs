@@ -363,6 +363,63 @@ fn a_round_pocket_clears_in_rings_one_stepover_apart() {
     assert_eq!(rapids_low, 0);
 }
 
+/// Each move with what it is shown as (George 2026-12-11: every kind of move its own color,
+/// only cutting blue) and its length in the plane.
+fn shown(moves: &[Move]) -> Vec<(solidcraft_cam_model::ShownMove, f64)> {
+    let mut at = [0.0, 0.0, 0.0];
+    let mut out = Vec::new();
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        out.push((m.shown_role(at), (m.to[0] - at[0]).hypot(m.to[1] - at[1])));
+        at = m.to;
+    }
+    out
+}
+
+#[test]
+fn a_pocket_s_links_are_shown_as_links_not_cuts() {
+    use solidcraft_cam_model::ShownMove;
+    // The round pocket above: rings at radius 15, 11, 7 and 3, joined by three 4 mm links.
+    let r = [region(circle(v(0.0, 0.0), 20.0), vec![])];
+    let moves = pocket::pocket(&K, &r, Cutter { radius: 5.0, centre_cutting: None }, &passes(0.0, -6.0, 6.0, 4.0), &feeds(), Stop::NEVER).unwrap();
+    let kinds = shown(&moves);
+    let links: f64 = kinds.iter().filter(|k| k.0 == ShownMove::Link).map(|k| k.1).sum();
+    assert!((links - 12.0).abs() < 1e-6, "links {links}");
+    // Straight down once, at the start (in two legs: to the feed height, then to depth).
+    let first_cut = kinds.iter().position(|k| k.0 == ShownMove::Cut).unwrap();
+    assert!(kinds.iter().any(|k| k.0 == ShownMove::Plunge));
+    assert!(kinds[first_cut..].iter().all(|k| k.0 != ShownMove::Plunge), "{kinds:?}");
+    assert!(kinds.iter().all(|k| matches!(k.0, ShownMove::Rapid | ShownMove::Plunge | ShownMove::Link | ShownMove::Cut)), "{kinds:?}");
+}
+
+#[test]
+fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
+    use solidcraft_cam_model::{CutDirection, ShownMove};
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let geo = Geometry {
+        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        ..Default::default()
+    };
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+    let kinds = shown(&tp.moves);
+    assert!(kinds.iter().any(|k| k.0 == ShownMove::LeadIn), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k.0 == ShownMove::LeadOut), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k.0 == ShownMove::Cut));
+    // The helix down the bore cuts: none of it is shown as a ramp.
+    assert!(!kinds.iter().any(|k| k.0 == ShownMove::Ramp), "{kinds:?}");
+}
+
 #[test]
 fn a_pocket_with_an_island_never_comes_closer_than_the_tool_radius() {
     let r = [region(rect(0.0, 0.0, 80.0, 50.0), vec![circle(v(40.0, 25.0), 8.0)])];

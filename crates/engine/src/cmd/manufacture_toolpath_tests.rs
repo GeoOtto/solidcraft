@@ -392,7 +392,7 @@ fn a_setups_toolpaths_key_is_set_once_all_are_made_and_changes_with_any_of_them(
 }
 
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+    Move { role: solidcraft_doc::manufacture::model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
 
 #[test]
@@ -559,10 +559,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     // A contour's edges are read as joined loops: when they can't be, the whole op cuts nothing.
     let found = findings_of(&mut s, &contour);
-    assert!(
-        matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")),
-        "{found:?}"
-    );
+    assert!(matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")), "{found:?}");
 }
 
 /// The strategy's own toolpath kept for `op`, as stored.
@@ -1969,18 +1966,28 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
 
 #[test]
 fn each_drawn_move_says_what_it_does_for_its_colour() {
-    let m = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 500.0 };
-    let line = m(MoveKind::Linear);
-    // Straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
-    assert_eq!(piece_role(&line, false, [1.0, 2.0, 5.0], [1.0, 2.0, 0.0]), ShownRole::Plunge);
-    assert_eq!(piece_role(&line, false, [1.0, 2.0, 0.0], [1.0, 2.0, 5.0]), ShownRole::Retract);
-    assert_eq!(piece_role(&line, false, [0.0, 0.0, 5.0], [3.0, 0.0, 0.0]), ShownRole::Cut);
-    assert_eq!(piece_role(&line, false, [0.0, 0.0, 0.0], [3.0, 0.0, 0.0]), ShownRole::Cut);
+    use solidcraft_doc::manufacture::model::MoveRole;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: MoveRole::Auto };
+    let line = |to: [f64; 3]| m(MoveKind::Linear, to);
+    // Untagged: straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
+    assert_eq!(piece_role(&line([1.0, 2.0, 0.0]), false, [1.0, 2.0, 5.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&line([1.0, 2.0, 5.0]), false, [1.0, 2.0, 0.0]), ShownRole::Retract);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 5.0]), ShownRole::Cut);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 0.0]), ShownRole::Cut);
     // A tilted tool's axis is its own: down it is a plunge.
-    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line.clone() };
-    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0], [0.0, 1.0, 0.0]), ShownRole::Plunge);
-    assert_eq!(piece_role(&m(MoveKind::Rapid), true, [0.0; 3], [0.0, 0.0, 9.0]), ShownRole::Rapid);
-    assert_eq!(piece_role(&m(MoveKind::ProbeMove), false, [0.0; 3], [1.0, 0.0, 0.0]), ShownRole::Probe);
+    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line([0.0, 1.0, 0.0]) };
+    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0]), ShownRole::Plunge);
+    // What the strategy tagged wins (George: links, leads, ramps each their own colour).
+    let tagged = |role| piece_role(&line([3.0, 0.0, 0.0]).with_role(role), false, [0.0; 3]);
+    assert_eq!(tagged(MoveRole::Link), ShownRole::Link);
+    assert_eq!(tagged(MoveRole::LeadIn), ShownRole::LeadIn);
+    assert_eq!(tagged(MoveRole::LeadOut), ShownRole::LeadOut);
+    assert_eq!(tagged(MoveRole::Ramp), ShownRole::Ramp);
+    assert_eq!(tagged(MoveRole::Cut), ShownRole::Cut);
+    assert_eq!(piece_role(&m(MoveKind::Rapid, [0.0, 0.0, 9.0]), true, [0.0; 3]), ShownRole::Rapid);
+    // A piece the drawing makes a rapid is one, whatever its tag.
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]).with_role(MoveRole::Link), true, [0.0; 3]), ShownRole::Rapid);
+    assert_eq!(piece_role(&m(MoveKind::ProbeMove, [1.0, 0.0, 0.0]), false, [0.0; 3]), ShownRole::Probe);
     // Every role has its place in the key, once.
     for (i, r) in ShownRole::ALL.iter().enumerate() {
         assert_eq!(r.index(), i);

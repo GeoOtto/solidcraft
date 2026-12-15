@@ -8,7 +8,7 @@ use solidcraft_cam_sim::{DexelStock, EventKind, SimOptions, simulate};
 const Z: Vec3 = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: Vec3, feed: f64) -> Move {
-    Move { kind, to, axis: Z, feed }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: Z, feed }
 }
 
 fn tool() -> Tool {

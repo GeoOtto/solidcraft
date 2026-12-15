@@ -835,9 +835,15 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
 /// Simulate pressed on `setup`: the playback opens, and the check starts now when this design
 /// has not been checked and none is running (the switch off, or pressed before the quiet moment).
 pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
+    simulate_from(app, ctx, setup, None);
+}
+
+/// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
+/// menu); the check covers the whole setup, as the operations before it shape its stock.
+pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     // Opened through `start`: while toolpaths are still being generated it waits for them,
     // and plays as soon as they are read.
-    crate::manufacture_playback_view::start(ctx, setup);
+    crate::manufacture_playback_view::start(ctx, setup, operation);
     let at = revision(app);
     let c = &app.manufacture_actions.check;
     let checked = c.done.as_ref().is_some_and(|d| is_current(d, setup, at, &c.now));

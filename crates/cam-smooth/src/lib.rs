@@ -513,11 +513,17 @@ fn put_together(moves: &[Move], runs: &[Run], fits: Vec<Vec<Fitted>>) -> Smoothe
                 }
                 Fitted::Line(to) => {
                     fitted += 1;
-                    out.push(Move { kind: MoveKind::Linear, to, axis: m.axis, feed: m.feed });
+                    out.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: m.axis, feed: m.feed });
                 }
                 Fitted::Arc(a) => {
                     fitted += 1;
-                    out.push(Move { kind: MoveKind::Arc { center: a.center, normal: a.normal, ccw: a.ccw }, to: a.to, axis: m.axis, feed: m.feed });
+                    out.push(Move {
+                        role: solidcraft_cam_model::MoveRole::Auto,
+                        kind: MoveKind::Arc { center: a.center, normal: a.normal, ccw: a.ccw },
+                        to: a.to,
+                        axis: m.axis,
+                        feed: m.feed,
+                    });
                 }
             }
         }

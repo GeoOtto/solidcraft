@@ -102,6 +102,8 @@ struct State {
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
     marks: Option<Marks>,
+    /// The operation the playback starts at once it is read (Simulate on an operation's row).
+    start_at: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -190,7 +192,7 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
 
 fn ready(st: &mut State, key: Key, player: Player) {
     st.speed = first_speed(player.duration());
-    st.at = 0.0;
+    st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
     st.moved = None;
     st.player = Some((key, Arc::new(player)));
@@ -299,13 +301,15 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
 }
 
 /// Opens the playback of `setup` and plays it as soon as it is read: what Simulate does
-/// (George, 2026-12-08: one Simulate button, "watch the playback"; the check runs behind it).
-pub(crate) fn start(ctx: &egui::Context, setup: &str) {
+/// (George, 2026-12-08: one Simulate button, "watch the playback"; the check runs behind it),
+/// from the start of `operation` when one is given and has moves to play.
+pub(crate) fn start(ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     let shared = state(ctx);
     if let Ok(mut st) = shared.lock() {
         close(&mut st);
         st.on = true;
         st.waiting = Some(setup.to_string());
+        st.start_at = operation.map(str::to_string);
         st.opened = ctx.input(|i| i.time);
     }
 }
@@ -341,7 +345,10 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
         return;
     }
     if !generating && let Some(setup) = st.waiting.take() {
+        // `open` starts afresh: keep the operation Simulate was pressed on.
+        let start_at = st.start_at.take();
         open(app, ui.ctx(), &mut st, &setup);
+        st.start_at = start_at;
     }
     tick(app, ui.ctx(), &mut st);
     if !st.on {

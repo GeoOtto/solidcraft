@@ -958,6 +958,11 @@ pub(crate) enum RowAction {
     EditOperation(String),
     SaveTemplate(String),
     Run(&'static str, Value),
+    /// Simulate the setup, the playback starting at the operation when one is given.
+    Simulate {
+        setup: String,
+        operation: Option<String>,
+    },
 }
 
 /// A setup row's right-click menu.
@@ -969,13 +974,15 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
         ),
+        // Watch the setup cut, from its start (George, 2026-12-09: "right click and simulate").
+        (ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"), RowAction::Simulate { setup: id.into(), operation: None }),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "save"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
 
 /// An operation row's right-click menu; `ops` are its setup's operation ids in order.
-pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(ui_kit::Item, RowAction)> {
+pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&str]) -> Vec<(ui_kit::Item, RowAction)> {
     let at = ops.iter().position(|o| *o == id).unwrap_or(0);
     let mut menu = vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into())),
@@ -983,6 +990,11 @@ pub(crate) fn operation_menu(id: &str, suppressed: bool, ops: &[&str]) -> Vec<(u
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             // An operation brings the rest roughing after it, which starts from what it leaves.
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": id, "dependents": true })),
+        ),
+        // Watch it cut: the setup's playback, from the start of this operation (George, 2026-12-09).
+        (
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"),
+            RowAction::Simulate { setup: setup.into(), operation: Some(id.into()) },
         ),
     ];
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
@@ -1060,6 +1072,8 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
+        // Opens the playback, which needs the app to change: done where the tree is drawn.
+        RowAction::Simulate { .. } => {}
     }
 }
 
@@ -1167,7 +1181,7 @@ fn program_view(
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
             }
-            if let Some(a) = row_menu(&row, operation_menu(&oid, suppressed, &ops)) {
+            if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
@@ -1235,8 +1249,12 @@ fn program_view(
         _ => picked_operations(w),
     };
     crate::manufacture_toolpath_view::set_selected(ui.ctx(), &selected);
-    if let Some(a) = asked {
-        row_action(app, program, w, a, run);
+    match asked {
+        Some(RowAction::Simulate { setup, operation }) => {
+            crate::manufacture_actions::simulate_from(app, ui.ctx(), &setup, operation.as_deref());
+        }
+        Some(a) => row_action(app, program, w, a, run),
+        None => {}
     }
     // The Generate being made: which operation, how far, and Stop beside it.
     if let Some(job) = &w.generating {

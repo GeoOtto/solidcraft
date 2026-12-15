@@ -1088,10 +1088,9 @@ pub struct DisplayPath {
 /// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
 /// have its own color", only cutting blue).
 ///
-/// A stand-in until cam-model's `Move.role` lands (Theo): inferred from the move's kind and
-/// direction. Rapids, drill cycles and probe moves by their kind; a feed line straight down the
-/// tool axis is a plunge, straight up a retract; everything else a cut. Links, leads and ramps
-/// are only told apart once the strategies say so.
+/// Read from each move's `shown_role` (cam-model, Theo): what the strategy tagged it, else worked
+/// out from the move (straight down the tool axis a plunge, up a retract, else a cut). The
+/// view's colour key lists them in [`ShownRole::ALL`] order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShownRole {
     Cut,
@@ -1127,27 +1126,24 @@ impl ShownRole {
     }
 }
 
-/// The role of the drawn piece from `a` to `b` (toolpath coordinates) of move `m`; `rapid` when
-/// the drawing made it a rapid (a cycle's moves to and from its R plane are).
-fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3], b: [f64; 3]) -> ShownRole {
-    match &m.kind {
-        MoveKind::Cycle { .. } => ShownRole::Cycle,
-        MoveKind::Probe { .. } | MoveKind::ProbeMove => ShownRole::Probe,
+/// The role of the drawn piece of move `m` that starts at `a` (toolpath coordinates), from the
+/// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
+/// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
+/// cycle's moves to and from its R plane are, and stay the cycle's colour).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+    use solidcraft_doc::manufacture::model::ShownMove;
+    match m.shown_role(a) {
+        ShownMove::Drill => ShownRole::Cycle,
+        ShownMove::Probe => ShownRole::Probe,
         _ if rapid => ShownRole::Rapid,
-        MoveKind::Linear => {
-            let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
-            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let along = dot(d, axis);
-            let side = [d[0] - along * axis[0], d[1] - along * axis[1], d[2] - along * axis[2]];
-            let side = dot(side, side).sqrt();
-            // Straight along the tool axis (to well within a micron per millimetre).
-            if along.abs() > 1e-9 && side <= 1e-6 * along.abs() {
-                if along < 0.0 { ShownRole::Plunge } else { ShownRole::Retract }
-            } else {
-                ShownRole::Cut
-            }
-        }
-        _ => ShownRole::Cut,
+        ShownMove::Rapid => ShownRole::Rapid,
+        ShownMove::Link => ShownRole::Link,
+        ShownMove::LeadIn => ShownRole::LeadIn,
+        ShownMove::LeadOut => ShownRole::LeadOut,
+        ShownMove::Ramp => ShownRole::Ramp,
+        ShownMove::Plunge => ShownRole::Plunge,
+        ShownMove::Retract => ShownRole::Retract,
+        ShownMove::Cut | ShownMove::None => ShownRole::Cut,
     }
 }
 
@@ -1156,8 +1152,8 @@ fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64
 fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
     let role_of = |k: usize| {
         let i = p.moves.get(k).copied().unwrap_or(0);
-        match (t.moves.get(i), p.points.get(k.wrapping_sub(1)), p.points.get(k)) {
-            (Some(m), Some(a), Some(b)) => piece_role(m, p.rapid, *a, *b),
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1))) {
+            (Some(m), Some(a)) => piece_role(m, p.rapid, *a),
             _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
         }
     };

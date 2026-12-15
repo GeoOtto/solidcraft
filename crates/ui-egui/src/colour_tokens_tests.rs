@@ -171,7 +171,11 @@ const ALLOWED_LITERALS: &[(&str, usize, &str)] = &[
     ("home.rs", 2, "thumbnail tints"),
     ("ref_images.rs", 1, "a reference image's opacity tint"),
     ("theme_files.rs", 1, "a colour read from a theme file, which sets tokens"),
-    ("prefs.rs", 1, "a saved sketch dimension colour: the colour is the user's own data"),
+    ("prefs.rs", 2, "a saved sketch dimension colour and a saved in-process stock colour: the colours are the user's own data"),
+    ("fork_options.rs", 1, "the white tint that shows the shop's mark picture as it is"),
+    ("manufacture_operation_form.rs", 1, "a face colour on the pick-by-colour swatch: the colour is the design's own data"),
+    ("manufacture_playback_view.rs", 1, "the tool's shading, made from a token"),
+    ("manufacture_stock_view.rs", 1, "the stock's face shading, made from its colour (a token or the user's own)"),
     ("titlebar.rs", 2, "the window close button's red hover (the system's convention) and white ink"),
     (
         "app_bar.rs",

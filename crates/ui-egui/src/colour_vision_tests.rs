@@ -512,6 +512,7 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("paper_prussian_blue_ink", "the drawing's one ink on a Prussian blue sheet; no category is told by its colour"),
     ("library_highlights", "user-assigned named labels, not application status; menu/tooltip name each colour and library tests guard card contrast"),
     ("toolpath_moves", "Manufacture move kinds; the window's colour key names each beside its colour, and rapids are dashed as well"),
+    ("cam_stock", "Manufacture in-process stock; it is a body drawn in the view, named in the Manufacture window, never a state told by colour alone"),
     ("figure_white", "neutral axis label and highlight ink; letters identify the axes"),
     ("figure_black", "neutral hatching and shadows; pattern and geometry carry the meaning"),
     ("pref_well", "neutral well behind a labelled control or illustration"),

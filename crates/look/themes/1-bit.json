@@ -189,6 +189,7 @@
     "render_soft": "#ffffff",
     "rubber_band": "#000000",
     "section_cap": "#000000",
+    "cam_stock": "#000000",
     "section_hatch": [
       "#000000",
       "#000000"
