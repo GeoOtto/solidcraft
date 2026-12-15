@@ -1083,6 +1083,7 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        crate::manufacture_toolpath_view::colour_key(app, ui);
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
             crate::manufacture_stock_view::set_shown(ui.ctx(), stock);

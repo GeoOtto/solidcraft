@@ -338,6 +338,18 @@ impl Tokens {
                 Color32::from_rgb(240, 200, 0),
                 Color32::from_rgb(204, 0, 140),
             ],
+            toolpath_moves: [
+                Color32::from_rgb(30, 100, 220),
+                Color32::from_rgb(215, 40, 40),
+                Color32::from_rgb(135, 60, 200),
+                Color32::from_rgb(20, 150, 60),
+                Color32::from_rgb(0, 140, 140),
+                Color32::from_rgb(215, 50, 160),
+                Color32::from_rgb(140, 75, 20),
+                Color32::from_rgb(230, 110, 0),
+                Color32::from_rgb(25, 25, 30),
+                Color32::from_rgb(110, 170, 0),
+            ],
             analysis: AnalysisColors::DEFAULT,
             kernel_kinds: KernelKindColors::DEFAULT,
             icons: IconColors { highlight: Color32::WHITE, agent: Color32::from_rgb(168, 85, 247), marker_halo: Color32::from_black_alpha(150) },
@@ -525,6 +537,18 @@ impl Tokens {
         t.form_success = Color32::from_rgb(143, 219, 154);
         t.form_success_fill = Color32::from_rgb(44, 74, 51);
         t.card_fill = Color32::from_rgba_unmultiplied_const(255, 255, 255, 14);
+        t.toolpath_moves = [
+            Color32::from_rgb(80, 150, 255),
+            Color32::from_rgb(255, 90, 90),
+            Color32::from_rgb(185, 130, 255),
+            Color32::from_rgb(70, 210, 110),
+            Color32::from_rgb(40, 210, 210),
+            Color32::from_rgb(255, 110, 200),
+            Color32::from_rgb(190, 115, 70),
+            Color32::from_rgb(255, 175, 40),
+            Color32::from_rgb(240, 240, 245),
+            Color32::from_rgb(170, 230, 40),
+        ];
         t
     }
 
