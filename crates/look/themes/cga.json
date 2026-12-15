@@ -71,6 +71,18 @@
       "#ffff55",
       "#ff55ff"
     ],
+    "toolpath_moves": [
+      "#5555ff",
+      "#ff5555",
+      "#aa00aa",
+      "#00aa00",
+      "#00aaaa",
+      "#ff55ff",
+      "#aa5500",
+      "#55ffff",
+      "#ffffff",
+      "#55ff55"
+    ],
     "control_border": "#55ffff",
     "control_fill": "#000000",
     "navigator_border": "#55ffff",

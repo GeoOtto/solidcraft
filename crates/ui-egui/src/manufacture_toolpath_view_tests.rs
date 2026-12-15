@@ -76,8 +76,15 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     set_picked(&h.ctx, Some(op.clone()));
     assert_eq!(picked(&h.ctx), Some(op.clone()));
     let colours = painted(&h);
-    assert!(colours.contains(&t.accent), "cuts in the accent colour");
-    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
+    assert!(colours.contains(&cut), "cuts in the cutting colour");
+    assert!(colours.contains(&rapid), "rapids in their own colour");
+    assert_ne!(cut, rapid);
+    // Each kind of move its own colour, only cutting blue (George, 2026-12-11).
+    let colours_of: std::collections::HashSet<_> = t.toolpath_moves.iter().collect();
+    assert_eq!(colours_of.len(), t.toolpath_moves.len(), "every kind of move its own colour");
+    let roles = roles_in(&drawn_toolpaths(&h.app, &h.ctx));
+    assert!(roles.contains(&ShownRole::Cut) && roles.contains(&ShownRole::Rapid), "{roles:?}");
     // Among others, the picked one is in the selection colour and the others dimmed.
     let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0,
         "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
@@ -97,8 +104,8 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     set_selected(&h.ctx, &[op.clone(), other.clone()]);
     let colours = painted(&h);
     assert!(colours.len() > alone, "both selected, both drawn");
-    assert!(colours.contains(&t.sel_edge), "the picked operation in the selection colour");
-    assert!(!colours.contains(&t.accent) && !colours.contains(&t.warning), "the others dimmed: {colours:?}");
+    assert!(colours.contains(&cut), "the picked operation in full colour");
+    assert!(colours.contains(&faded(cut)) && colours.contains(&faded(rapid)), "the others dimmed: {colours:?}");
     // An eye turned off hides its toolpath even while selected.
     set_ops_shown(&h.ctx, &[other.as_str()], false);
     assert_eq!(painted(&h).len(), alone);
@@ -123,8 +130,8 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
         w.feed_colours = true;
     }
     let colours = painted(&h);
-    assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
-    assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
+    assert!(colours.contains(&rapid) && !colours.contains(&cut), "{colours:?}");
+    assert!(colours.iter().any(|c| !t.toolpath_moves.contains(c)), "cuts drawn in the feed scale: {colours:?}");
     let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
     assert_eq!(rows.len(), 3);
     h.app.manufacture = None;
@@ -263,7 +270,7 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new(), moves: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath { rapid, role: if rapid { ShownRole::Rapid } else { ShownRole::Cut }, feed, points: Vec::new(), moves: Vec::new() };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),

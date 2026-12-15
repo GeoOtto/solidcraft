@@ -1271,6 +1271,7 @@ fn program_view(
     crate::manufacture_playback_view::panel(app, ui, w.generating.is_some());
     ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
         ui_kit::checkbox(ui, tr!("ui.cam.color_by_feed"), &mut w.feed_colours);
+        crate::manufacture_toolpath_view::colour_key(app, ui);
         ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {

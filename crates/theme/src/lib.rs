@@ -1465,6 +1465,11 @@ pub struct Tokens {
     /// tangent with a curvature jump (G1), a crease (G0) and a gap. Bluish green, blue, yellow
     /// and reddish purple stay apart in every colour vision mode, so no mode changes them.
     pub continuity: [Color32; 4],
+    /// Manufacture toolpath moves, each kind its own colour (George, 2026-12-11), in the engine's
+    /// `ShownRole::ALL` order: cut (blue, the only blue), rapid, link, lead-in, lead-out, ramp,
+    /// plunge, retract, drill cycle, probe. Picked to stay apart on the grey part and the yellow
+    /// stock; rapids are dashed as well.
+    pub toolpath_moves: [Color32; 10],
     pub analysis: AnalysisColors,
     pub icons: IconColors,
     /// The SolidCraft mark on the application bar: light, mid and dark faces (the gaps between
@@ -1737,6 +1742,7 @@ impl Tokens {
             comb_envelope: view.comb_envelope,
             comb_teeth: view.comb_teeth,
             continuity: view.continuity,
+            toolpath_moves: view.toolpath_moves,
             analysis: view.analysis,
             ..self
         }

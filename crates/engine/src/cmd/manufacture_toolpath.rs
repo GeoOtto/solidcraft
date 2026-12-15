@@ -1075,12 +1075,108 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// What its moves do, for their colour: a path holds moves of one role.
+    pub role: ShownRole,
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
     /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
     /// there (the first point: the first piece's), so a click on a piece names its move.
     pub moves: Vec<usize>,
+}
+
+/// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
+/// have its own color", only cutting blue).
+///
+/// A stand-in until cam-model's `Move.role` lands (Theo): inferred from the move's kind and
+/// direction. Rapids, drill cycles and probe moves by their kind; a feed line straight down the
+/// tool axis is a plunge, straight up a retract; everything else a cut. Links, leads and ramps
+/// are only told apart once the strategies say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownRole {
+    Cut,
+    Rapid,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    Cycle,
+    Probe,
+}
+
+impl ShownRole {
+    /// Every role, in the order the colour key lists them.
+    pub const ALL: [ShownRole; 10] = [
+        ShownRole::Cut,
+        ShownRole::Rapid,
+        ShownRole::Link,
+        ShownRole::LeadIn,
+        ShownRole::LeadOut,
+        ShownRole::Ramp,
+        ShownRole::Plunge,
+        ShownRole::Retract,
+        ShownRole::Cycle,
+        ShownRole::Probe,
+    ];
+
+    /// Its place in [`ShownRole::ALL`].
+    pub fn index(self) -> usize {
+        ShownRole::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+/// The role of the drawn piece from `a` to `b` (toolpath coordinates) of move `m`; `rapid` when
+/// the drawing made it a rapid (a cycle's moves to and from its R plane are).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3], b: [f64; 3]) -> ShownRole {
+    match &m.kind {
+        MoveKind::Cycle { .. } => ShownRole::Cycle,
+        MoveKind::Probe { .. } | MoveKind::ProbeMove => ShownRole::Probe,
+        _ if rapid => ShownRole::Rapid,
+        MoveKind::Linear => {
+            let axis = unit(m.axis).unwrap_or([0.0, 0.0, 1.0]);
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let along = dot(d, axis);
+            let side = [d[0] - along * axis[0], d[1] - along * axis[1], d[2] - along * axis[2]];
+            let side = dot(side, side).sqrt();
+            // Straight along the tool axis (to well within a micron per millimetre).
+            if along.abs() > 1e-9 && side <= 1e-6 * along.abs() {
+                if along < 0.0 { ShownRole::Plunge } else { ShownRole::Retract }
+            } else {
+                ShownRole::Cut
+            }
+        }
+        _ => ShownRole::Cut,
+    }
+}
+
+/// `p` cut where the role of its pieces changes: each part holds one role, sharing its end point
+/// with the next.
+fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
+    let role_of = |k: usize| {
+        let i = p.moves.get(k).copied().unwrap_or(0);
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1)), p.points.get(k)) {
+            (Some(m), Some(a), Some(b)) => piece_role(m, p.rapid, *a, *b),
+            _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        }
+    };
+    let mut out: Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> = Vec::new();
+    for k in 1..p.points.len() {
+        let role = role_of(k);
+        match out.last_mut() {
+            Some((r, pts, moves)) if *r == role => {
+                pts.push(p.points[k]);
+                moves.push(p.moves.get(k).copied().unwrap_or(0));
+            }
+            _ => out.push((
+                role,
+                vec![p.points[k - 1], p.points[k]],
+                vec![p.moves.get(k - 1).copied().unwrap_or(0), p.moves.get(k).copied().unwrap_or(0)],
+            )),
+        }
+    }
+    out
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -2039,12 +2135,16 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
-        .map(|p| DisplayPath {
-            rapid: p.rapid,
-            feed: p.feed,
-            moves: p.moves,
-            points: p
-                .points
+        .flat_map(|p| {
+            let (rapid, feed) = (p.rapid, p.feed);
+            split_by_role(t, p).into_iter().map(move |(role, points, moves)| (rapid, feed, role, points, moves))
+        })
+        .map(|(rapid, feed, role, points, moves)| DisplayPath {
+            rapid,
+            role,
+            feed,
+            moves,
+            points: points
                 .into_iter()
                 .map(|q| {
                     let d = frame.point_out(q);

@@ -1966,3 +1966,23 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
     let other = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     assert!(refused(&mut s, "cam.operation.update", json!({"operation": other, "clear_import_gaps": ["first gap"]})).contains("not rebuilt"));
 }
+
+#[test]
+fn each_drawn_move_says_what_it_does_for_its_colour() {
+    let m = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let line = m(MoveKind::Linear);
+    // Straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
+    assert_eq!(piece_role(&line, false, [1.0, 2.0, 5.0], [1.0, 2.0, 0.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&line, false, [1.0, 2.0, 0.0], [1.0, 2.0, 5.0]), ShownRole::Retract);
+    assert_eq!(piece_role(&line, false, [0.0, 0.0, 5.0], [3.0, 0.0, 0.0]), ShownRole::Cut);
+    assert_eq!(piece_role(&line, false, [0.0, 0.0, 0.0], [3.0, 0.0, 0.0]), ShownRole::Cut);
+    // A tilted tool's axis is its own: down it is a plunge.
+    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line.clone() };
+    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0], [0.0, 1.0, 0.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&m(MoveKind::Rapid), true, [0.0; 3], [0.0, 0.0, 9.0]), ShownRole::Rapid);
+    assert_eq!(piece_role(&m(MoveKind::ProbeMove), false, [0.0; 3], [1.0, 0.0, 0.0]), ShownRole::Probe);
+    // Every role has its place in the key, once.
+    for (i, r) in ShownRole::ALL.iter().enumerate() {
+        assert_eq!(r.index(), i);
+    }
+}
