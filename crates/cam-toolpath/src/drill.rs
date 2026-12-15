@@ -120,8 +120,14 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
     let axis = [0.0, 0.0, 1.0];
     let mut moves = Vec::with_capacity(holes.len() * 2 + 1);
     for h in nearest_order(holes) {
-        moves.push(Move { kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
-        moves.push(Move { kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above }, to: [h.at.x, h.at.y, h.top], axis, feed });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
+        moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above },
+            to: [h.at.x, h.at.y, h.top],
+            axis,
+            feed,
+        });
     }
     Ok(moves)
 }

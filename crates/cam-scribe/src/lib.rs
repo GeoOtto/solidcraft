@@ -366,8 +366,8 @@ pub fn generate<K: Curves>(
     findings.extend(unread.iter().map(|(_, at)| Finding { at: [at[0], at[1], ceiling], kind: FindingKind::Unreached }));
 
     let axis = [0.0, 0.0, 1.0];
-    let rapid = |to: [f64; 3]| Move { kind: MoveKind::Rapid, to, axis, feed: 0.0 };
-    let feed = |to: [f64; 3], feed: f64| Move { kind: MoveKind::Linear, to, axis, feed };
+    let rapid = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis, feed: 0.0 };
+    let feed = |to: [f64; 3], feed: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis, feed };
     let (retract_z, clearance_z) = (ceiling + retract, ceiling + clearance);
     let mut moves = Vec::new();
     let cuts = ordered(cuts);

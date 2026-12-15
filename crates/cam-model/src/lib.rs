@@ -51,8 +51,8 @@ pub use probe::{AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, Probe, ProbeAx
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
-    CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, check_control_profile, compensation_spans,
-    engrave_left_out_text, note_text,
+    CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
+    compensation_spans, engrave_left_out_text, note_text,
 };
 pub use zero::{
     DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,

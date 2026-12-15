@@ -670,7 +670,7 @@ impl Out {
         if self.pos.is_some_and(|p| d3(p, to) <= 1e-9) {
             return;
         }
-        self.moves.push(Move { kind: MoveKind::Rapid, to, axis: Z, feed: 0.0 });
+        self.moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis: Z, feed: 0.0 });
         self.pos = Some(to);
     }
 
@@ -678,7 +678,7 @@ impl Out {
         if self.pos.is_some_and(|p| d3(p, to) <= 1e-9) {
             return;
         }
-        self.moves.push(Move { kind: MoveKind::Linear, to, axis: Z, feed });
+        self.moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: Z, feed });
         self.pos = Some(to);
     }
 
@@ -687,7 +687,13 @@ impl Out {
         let to = [e[0], e[1], z1];
         match *seg {
             Seg::Arc { c, sweep, r, .. } if r * sweep.abs() >= MIN_ARC_CHORD && (dist(seg.start(), e) >= MIN_ARC_CHORD || sweep.abs() >= 6.0) => {
-                self.moves.push(Move { kind: MoveKind::Arc { center: [c[0], c[1], z0], normal: Z, ccw: sweep > 0.0 }, to, axis: Z, feed });
+                self.moves.push(Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Arc { center: [c[0], c[1], z0], normal: Z, ccw: sweep > 0.0 },
+                    to,
+                    axis: Z,
+                    feed,
+                });
                 self.pos = Some(to);
             }
             _ => self.line(to, feed),

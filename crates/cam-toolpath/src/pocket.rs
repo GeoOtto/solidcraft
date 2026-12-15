@@ -71,7 +71,7 @@ pub fn pocket<K: Regions>(
                     && (zq - z).abs() <= TOL
                     && link_inside(kernel, bounded, h, p)?
                 {
-                    path.line(v3(p, z), feeds.cutting);
+                    path.tagged(solidcraft_cam_model::MoveRole::Link, |path| path.line(v3(p, z), feeds.cutting));
                     path.segs_at(&segs, z);
                     continue;
                 }
@@ -94,7 +94,7 @@ pub fn pocket<K: Regions>(
                     _ => false,
                 };
                 if linked {
-                    path.line(v3(p, z_above), feeds.cutting);
+                    path.tagged(solidcraft_cam_model::MoveRole::Link, |path| path.line(v3(p, z_above), feeds.cutting));
                 } else if !(plan.stepover_used <= cutter.radius && stay_down(kernel, &mut path, &allowed, None, p, z_above, passes, feeds)?) {
                     // The level above is all cut (at a stepover within the tool radius), so a
                     // route anywhere in the tool-centre region keeps the tool in cut material.
@@ -245,9 +245,11 @@ pub(crate) fn stay_down<K: Regions>(
     }
     let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge);
     let Some(points) = link::route(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget)? else { return Ok(false) };
-    for q in points {
-        path.line(v3(q, z), feeds.cutting);
-    }
+    path.tagged(solidcraft_cam_model::MoveRole::Link, |path| {
+        for q in points {
+            path.line(v3(q, z), feeds.cutting);
+        }
+    });
     Ok(true)
 }
 

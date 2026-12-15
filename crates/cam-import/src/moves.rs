@@ -117,7 +117,7 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
                 return Err(format!("move {n} is not a rapid, line, arc or drilling cycle"));
             }
         };
-        out.push(Move { kind, to, axis, feed });
+        out.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis, feed });
     }
     Ok(out)
 }
