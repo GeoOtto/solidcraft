@@ -54,7 +54,7 @@ fn flat(d: f64) -> Tool {
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: Z, feed }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: Z, feed }
 }
 fn rapid(to: [f64; 3]) -> Move {
     mv(MoveKind::Rapid, to, 0.0)
@@ -1761,9 +1761,9 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
         moves.push(rapid([xs[20], y, 40.0]));
     }
     let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
-    moves.push(Move { kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
-    moves.push(Move { kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
-    moves.push(Move { kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
+    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
+    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
     moves.push(rapid([55.0, 14.0, 40.0]));
     moves.push(rapid([30.0, 15.0, 10.0]));
     moves.push(line([45.0, 15.0, -8.0]));
@@ -2268,7 +2268,7 @@ fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
     let mut t = path(vec![
         rapid([50.0, 20.0, 30.0]),
         line([50.0, 20.0, 15.0]),
-        Move { kind: MoveKind::Linear, to: [50.0, 20.0, 15.0], axis: lean, feed: 1000.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [50.0, 20.0, 15.0], axis: lean, feed: 1000.0 },
     ]);
     t.operation = "lean".into();
     let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &t, tool: &tool }] }];
@@ -2844,7 +2844,7 @@ fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_th
     // what the full search finds.
     let (s, c) = 20f64.to_radians().sin_cos();
     let tilted = |x: f64| {
-        let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, s, c], feed };
+        let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, s, c], feed };
         path(vec![
             m(MoveKind::Rapid, [x, -10.0, 40.0], 0.0),
             m(MoveKind::Rapid, [x, -5.0, 5.0], 0.0),
@@ -2931,13 +2931,13 @@ fn random_passes(rng: &mut Lcg, axis: [f64; 3]) -> Toolpath {
     let mut moves = Vec::new();
     for _ in 0..3 {
         let (x, y) = (rng.range(-2.0, 42.0), rng.range(-2.0, 32.0));
-        moves.push(Move { kind: MoveKind::Rapid, to: [x, y, 26.0], axis, feed: 0.0 });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [x, y, 26.0], axis, feed: 0.0 });
         for _ in 0..6 {
             let to = [rng.range(-2.0, 42.0), rng.range(-2.0, 32.0), rng.range(13.0, 19.5)];
-            moves.push(Move { kind: MoveKind::Linear, to, axis, feed: 1000.0 });
+            moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis, feed: 1000.0 });
         }
         let last = moves.last().map_or([0.0; 3], |m| m.to);
-        moves.push(Move { kind: MoveKind::Linear, to: [last[0], last[1], 26.0], axis, feed: 1000.0 });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [last[0], last[1], 26.0], axis, feed: 1000.0 });
     }
     path(moves)
 }

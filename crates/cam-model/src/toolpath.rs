@@ -331,9 +331,137 @@ pub struct Move {
     pub axis: Vec3,
     /// mm/min; ignored for rapids.
     pub feed: f64,
+    /// What the move is for, where the strategy that made it knows (George 2026-12-11: every
+    /// kind of move its own color, only real cutting blue). Readers go through
+    /// [`Move::shown_role`]. The post ignores it. Left out of the file when [`MoveRole::Auto`],
+    /// so files from before it load and save the same.
+    #[serde(default, skip_serializing_if = "MoveRole::is_auto")]
+    pub role: MoveRole,
 }
 
+/// What a feed move is for, as the strategy that made it tags it. `Auto` (every move from before
+/// the tags, and any a strategy leaves untagged) is worked out from the move by
+/// [`Move::shown_role`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveRole {
+    #[default]
+    Auto,
+    /// Removing material.
+    Cut,
+    /// Staying down between two cuts, through floor already cut.
+    Link,
+    /// Onto the cut (arc or straight).
+    LeadIn,
+    /// Off the cut (arc or straight).
+    LeadOut,
+    /// Going down on a slope (ramp or helix).
+    Ramp,
+    /// Going straight down the tool axis at feed.
+    Plunge,
+    /// Going straight up the tool axis at feed.
+    Retract,
+}
+
+impl MoveRole {
+    /// Whether it is [`MoveRole::Auto`] (left out of the file).
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        *self == MoveRole::Auto
+    }
+}
+
+/// What a move is shown as: one of these per color (the view, the setup sheet and the playback
+/// all read it from [`Move::shown_role`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownMove {
+    Rapid,
+    /// A drilling cycle (or engraving cycle).
+    Drill,
+    /// A probe move or cycle.
+    Probe,
+    Cut,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    /// A Manual NC entry or a section marker: nothing to draw.
+    None,
+}
+
+/// A feed move whose sideways travel is below this share of its travel along the tool axis is
+/// shown as straight down or up ([`Move::shown_role`]).
+const ALONG_AXIS: f64 = 1e-6;
+
 impl Move {
+    /// A rapid to `to` along +Z.
+    #[must_use]
+    pub fn rapid(to: Vec3) -> Move {
+        Move { kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0, role: MoveRole::Auto }
+    }
+
+    /// A straight feed move to `to` along +Z, tagged `role`.
+    #[must_use]
+    pub fn linear(to: Vec3, feed: f64, role: MoveRole) -> Move {
+        Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed, role }
+    }
+
+    /// A feed arc to `to` about `center` in the plane normal to `normal` (`ccw` seen from it),
+    /// along +Z, tagged `role`.
+    #[must_use]
+    pub fn arc(to: Vec3, center: Vec3, normal: Vec3, ccw: bool, feed: f64, role: MoveRole) -> Move {
+        Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: [0.0, 0.0, 1.0], feed, role }
+    }
+
+    /// This move tagged `role` (keeps everything else).
+    #[must_use]
+    pub fn with_role(mut self, role: MoveRole) -> Move {
+        self.role = role;
+        self
+    }
+
+    /// What this move is shown as, coming from `from` (where the move before left the tip). The
+    /// one place [`MoveRole::Auto`] is worked out: a rapid is a rapid whatever its role, a cycle a
+    /// drill, a probe move a probe; otherwise an explicit role wins; an untagged feed move
+    /// straight down the tool axis is a plunge, straight up a retract, anything else a cut.
+    #[must_use]
+    pub fn shown_role(&self, from: Vec3) -> ShownMove {
+        match &self.kind {
+            MoveKind::Rapid => return ShownMove::Rapid,
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => return ShownMove::Drill,
+            MoveKind::Probe { .. } | MoveKind::ProbeMove => return ShownMove::Probe,
+            MoveKind::Manual { .. } | MoveKind::Section { .. } => return ShownMove::None,
+            MoveKind::Linear | MoveKind::Arc { .. } => {}
+        }
+        match self.role {
+            MoveRole::Cut => ShownMove::Cut,
+            MoveRole::Link => ShownMove::Link,
+            MoveRole::LeadIn => ShownMove::LeadIn,
+            MoveRole::LeadOut => ShownMove::LeadOut,
+            MoveRole::Ramp => ShownMove::Ramp,
+            MoveRole::Plunge => ShownMove::Plunge,
+            MoveRole::Retract => ShownMove::Retract,
+            MoveRole::Auto => {
+                if !matches!(self.kind, MoveKind::Linear) {
+                    return ShownMove::Cut;
+                }
+                let d = [self.to[0] - from[0], self.to[1] - from[1], self.to[2] - from[2]];
+                let along = d[0] * self.axis[0] + d[1] * self.axis[1] + d[2] * self.axis[2];
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let side = (length * length - along * along).max(0.0).sqrt();
+                if !(length > 0.0) || !along.is_finite() || side > ALONG_AXIS * along.abs() {
+                    ShownMove::Cut
+                } else if along < 0.0 {
+                    ShownMove::Plunge
+                } else {
+                    ShownMove::Retract
+                }
+            }
+        }
+    }
+
     /// For a `Probe` move: the tip's moves for the whole cycle (`ProbeCycle::expanded` from this
     /// move's `to`, at its feed), or why its values cannot make one. `None` for any other move.
     /// Every checker (strategy, simulation, the program reader) walks these instead of the move.

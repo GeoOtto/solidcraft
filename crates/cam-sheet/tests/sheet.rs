@@ -20,7 +20,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: UP, feed }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: UP, feed }
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
@@ -304,6 +304,7 @@ fn hostile_moves_never_panic() {
         moves.push(mv(MoveKind::Arc { center: [x, x, 0.0], normal: [x, 0.0, x], ccw: true }, [1.0, x, 0.0], x));
         moves.push(mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: x }, depth: x, retract: x }, [0.0, 0.0, 1.0], x));
         moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
             kind: MoveKind::Cycle { cycle: DrillCycle::ChipBreak { peck: x }, depth: 5.0, retract: 1.0 },
             to: [0.0; 3],
             axis: [x, x, x],
