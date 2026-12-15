@@ -61,7 +61,7 @@ const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 const LIFT_SAGS: f64 = 2.0;
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: AXIS, feed }
+    Move { kind, to, axis: AXIS, feed, role: Default::default() }
 }
 
 /// The stretches of the line `y′ = c` (in the turned frame) inside `region` (loops of the tool

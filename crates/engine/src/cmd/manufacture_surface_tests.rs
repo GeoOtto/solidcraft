@@ -703,7 +703,7 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
 }
 
 fn rapid(to: [f64; 3]) -> Move {
-    Move { kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0 }
+    Move { kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0, role: Default::default() }
 }
 
 /// A thin pin (radius 0.05) at (4.5, 1.0), top 5, the rest flat at 0; read over a disc of `r`.
@@ -733,7 +733,10 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     let mut moves = vec![rapid([0.0, 0.0, 5.0]), rapid([10.0, 0.0, 5.0])];
     assert_eq!(feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0).changed, 1);
     // The first move straight to a point in the stock: a rapid to 2.54 over it, then fed.
-    let mut moves = vec![rapid([4.5, 1.0, 1.0]), Move { kind: MoveKind::Linear, to: [6.0, 1.0, 1.0], axis: [0.0, 0.0, 1.0], feed: 1000.0 }];
+    let mut moves = vec![
+        rapid([4.5, 1.0, 1.0]),
+        Move { kind: MoveKind::Linear, to: [6.0, 1.0, 1.0], axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() },
+    ];
     let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
     assert_eq!(fed.changed, 1);
     assert_eq!(moves[0].kind, MoveKind::Rapid);

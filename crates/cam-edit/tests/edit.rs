@@ -609,7 +609,7 @@ fn a_compensated_toolpath_is_not_edited() {
     use solidcraft_cam_model::CompSide;
     // A straight cut with a G41 span around it: an edit could split the span or bend its
     // straight lead-in, so every edit is skipped, named, and the moves are left alone.
-    let marker = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let marker = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0, role: Default::default() };
     let mut moves = vec![rapid([0.0, 0.0, RETRACT]), plunge([0.0, 0.0, -1.0]), marker(Some(CompSide::Left))];
     moves.extend([line([10.0, 0.0, -1.0]), line([20.0, 0.0, -1.0])]);
     moves.extend([marker(None), rapid([20.0, 0.0, RETRACT])]);

@@ -94,7 +94,7 @@ pub struct SteepShallow {
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: AXIS, feed }
+    Move { kind, to, axis: AXIS, feed, role: Default::default() }
 }
 
 /// The split: which cells are steep, grown by the overlap both ways.
@@ -1419,7 +1419,10 @@ fn named(out: &mut Planned, from: usize, name: &str) {
         return;
     }
     let to = if from > 0 { out.moves[from - 1].to } else { out.moves[from].to };
-    out.moves.insert(from, Move { kind: MoveKind::Section { name: name.to_owned(), finishing: true }, to, axis: AXIS, feed: 0.0 });
+    out.moves.insert(
+        from,
+        Move { kind: MoveKind::Section { name: name.to_owned(), finishing: true }, to, axis: AXIS, feed: 0.0, role: Default::default() },
+    );
 }
 
 /// A followed pass cut where it touches: the stretches where the tip is above the floor (on the

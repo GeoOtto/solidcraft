@@ -1659,7 +1659,7 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
 
 #[test]
 fn compensation_markers_are_refused_until_the_post_writes_g41() {
-    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0, role: Default::default() };
     let moves = vec![
         rapid(p(-0.5, 0.0, 0.1)),
         line(p(-0.5, 0.0, -0.1), 10.0),
