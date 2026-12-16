@@ -2426,6 +2426,13 @@ pub const SLOW_MIN: f64 = 0.2;
 /// Feed factors are rounded down to steps of this share.
 const SLOW_STEP: f64 = 0.05;
 
+/// The most a light cut on a blended pass is sped up, as a multiple of the cutting feed.
+pub const FEED_UP_MAX: f64 = 1.5;
+
+fn feed_up_max() -> f64 {
+    std::env::var("FEED_UP").ok().and_then(|v| v.parse().ok()).unwrap_or(FEED_UP_MAX)
+}
+
 /// Where a pass bites deeper than a straight side cut of the radial width (its engagement over
 /// the limit by more than [`slow_tolerance`]), the feed is cut to `limit / angle` of the cutting feed, rounded down to 5% steps
 /// and never below [`SLOW_MIN`]: the engaged arc times the feed is what the tool removes and
@@ -2449,10 +2456,21 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
         for m in 0..run.len() {
             let from = if m == 0 { 0.0 } else { run[m - 1].along };
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
-            if !(worst > limit + slow_tolerance(limit)) {
+            let factor = if worst > limit + slow_tolerance(limit) {
+                ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN)
+            } else if piece.blended && worst < limit && worst < std::f64::consts::FRAC_PI_2 {
+                // A light cut on a blended pass goes faster, so the chip stays as thick as at the
+                // full stepover (George 2026-12-16: "vary the feed with the load"): the chip
+                // thins as the sine of the engagement angle.
+                let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(feed_up_max());
+                let up = (up / SLOW_STEP).floor() * SLOW_STEP;
+                if up <= 1.0 + 1e-9 {
+                    continue;
+                }
+                up
+            } else {
                 continue;
-            }
-            let factor = ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN);
+            };
             match spans.last_mut() {
                 Some(last) if (last.1 - from).abs() <= TOL && (last.2 - factor).abs() < 1e-9 => last.1 = run[m].along,
                 _ => spans.push((from, run[m].along, factor)),

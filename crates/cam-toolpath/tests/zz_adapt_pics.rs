@@ -70,8 +70,9 @@ fn adaptive_pictures() {
         let secs = t0.elapsed().as_secs_f64();
         let len: f64 = { let mut at = [f64::NAN; 3]; let mut l = 0.0; for mv in &m { if matches!(mv.kind, MoveKind::Linear | MoveKind::Arc { .. }) && mv.shown_role(at) == ShownMove::Cut && (at[2] + 2.0).abs() < 1e-9 && (mv.to[2] + 2.0).abs() < 1e-9 { l += ((mv.to[0]-at[0]).powi(2)+(mv.to[1]-at[1]).powi(2)).sqrt(); } if !matches!(mv.kind, MoveKind::Section { .. }) { at = mv.to; } } l };
         let link: f64 = { let mut at = [f64::NAN; 3]; let mut l = 0.0; for mv in &m { if matches!(mv.kind, MoveKind::Linear | MoveKind::Arc { .. }) && mv.shown_role(at) == ShownMove::Link { l += ((mv.to[0]-at[0]).powi(2)+(mv.to[1]-at[1]).powi(2)).sqrt(); } if !matches!(mv.kind, MoveKind::Section { .. }) { at = mv.to; } } l };
+        let mins: f64 = { let mut at = [f64::NAN; 3]; let mut t = 0.0; for mv in &m { if !at[0].is_nan() && matches!(mv.kind, MoveKind::Linear | MoveKind::Arc { .. }) && mv.feed > 0.0 { let d = ((mv.to[0]-at[0]).powi(2)+(mv.to[1]-at[1]).powi(2)+(mv.to[2]-at[2]).powi(2)).sqrt(); t += d / mv.feed; } if !matches!(mv.kind, MoveKind::Section { .. }) { at = mv.to; } } t };
         let lifts = m.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1e-6 && !matches!(w[0].kind, MoveKind::Rapid)).count();
-        let title = format!("{name} ({tag}): {len:.0} mm cut, {link:.0} mm links, {lifts} lifts, {} findings, {secs:.1} s", found.len());
+        let title = format!("{name} ({tag}): {len:.0} mm cut, {link:.0} mm links, {lifts} lifts, {mins:.2} min feed, {} findings, {secs:.1} s", found.len());
         for fd in &found { eprintln!("FINDING {name}: {fd:?}"); }
         eprintln!("{title}");
         std::fs::write(format!("/tmp/adpics/{name}-{tag}.svg"), svg(&m, &stock, &bosses, -2.0, &title)).unwrap();
