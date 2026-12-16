@@ -1363,7 +1363,17 @@ fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     )
     .unwrap();
     assert!(moves.len() > 100, "{} moves", moves.len());
-    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
+    // Blended only near the part since George's card (2026-12-16): where the open stock's passes
+    // stop at the band's edge the tool takes more than the load for a moment (slowed there, and
+    // named), never near a slot's (half the tool round); the old growing passes took 143 degrees.
+    let worst = found
+        .iter()
+        .filter_map(|f| match f.kind {
+            FindingKind::EngagementOverLimit { angle, .. } => Some(angle),
+            _ => None,
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 110f64.to_radians(), "{found:?}");
     let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
     assert!(lifts <= 20, "{lifts} lifts");
     for m in moves.iter().filter(|m| (m.to[2] + 2.0).abs() < 1e-9) {
@@ -1374,7 +1384,7 @@ fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
 }
 
 #[test]
-fn blended_passes_with_no_island_close_on_a_circle_from_outside_and_open_from_the_helix_in_a_closed_pocket() {
+fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in_a_closed_pocket() {
     // George 2026-12-16: "the blended passes should be the only way it cuts". From outside the
     // stock with no island the passes blend toward a small circle at the deepest point; a closed
     // pocket entered by the helix blends from the helix's circle out to the wall. Every pass
@@ -1440,10 +1450,10 @@ fn blended_passes_with_no_island_close_on_a_circle_from_outside_and_open_from_th
     .unwrap();
     assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
     assert!(turn(&open) < 0.0, "from outside the passes run clockwise round the uncut middle");
-    // A small circle round the middle is the last pass: a full turn of an arc, at most half the
-    // tool's radius round (50, 30).
-    let centre_circle = open.iter().any(|m| matches!(m.kind, MoveKind::Arc { center, .. } if v(center[0], center[1]).dist(v(50.0, 30.0)) < 0.5));
-    assert!(centre_circle, "no circle round the middle");
+    // Blended only near the part since George's card (2026-12-16): with no part on the plate
+    // there is nothing near to blend toward, so it comes in in fronts, and says nothing of it
+    // (blended whole it took half as long again).
+    assert!(!format!("{found:?}").contains("not blended passes"), "{found:?}");
     assert_eq!(uncut(&open, &tc), 0);
     // A closed pocket, 70 x 36 in the plate: the helix in the middle, passes out to the wall.
     let pocket = vec![region(rect(15.0, 12.0, 85.0, 48.0), vec![])];
@@ -2244,7 +2254,10 @@ fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
     assert!(shown(&moves).iter().any(|(k, _)| *k == solidcraft_cam_model::ShownMove::Cut));
     // Over the stock (the tool-centre region's own outer edge lies out in the air), and away
     // from the boss, where a front meets the boss's wall at whatever angle it comes in.
-    let off_boss = |p: [f64; 3]| (p[0] - 50.0).abs().max((p[1] - 30.0).abs()) > 10.0 + r + 1.0;
+    // Since George's card (2026-12-16) the passes round the boss are blended in a band one tool
+    // diameter and two stepovers wide; the open stock's passes stop at its edge.
+    let band = 2.0 * r + 2.0 * 1.2;
+    let off_boss = |p: [f64; 3]| (p[0] - 50.0).abs().max((p[1] - 30.0).abs()) > 10.0 + r + band + 1.0;
     let sharp: Vec<_> = sharp_cut_turns(&moves, -2.0, 20f64.to_radians())
         .into_iter()
         .filter(|(p, _)| p[0] > 0.0 && p[0] < 100.0 && p[1] > 0.0 && p[1] < 60.0 && off_boss(*p))
@@ -2414,7 +2427,8 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let mut p = passes(0.0, -3.0, 3.0, 1.0);
         p.ramp_angle = Some(3f64.to_radians());
         let f = feeds();
-        // The sharp fronts: a blended pass's light cuts go faster ([`adaptive::FEED_UP_MAX`]).
+        // The sharp fronts. Light cuts go faster ([`adaptive::FEED_UP_MAX`]), on every style
+        // since George's "undo that" (2026-12-16).
         let sharp = adaptive::FrontStyle::Sharp;
         let (moves, _) = adaptive::adaptive_with(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, ae, &f, sharp, Stop::NEVER).unwrap();
         let plan = adaptive::plan_with(&K, &floor, Cutter { radius: r, centre_cutting: None }, 0.0, ae, None, sharp, Stop::NEVER).unwrap();
@@ -2436,7 +2450,7 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let (mut over, mut slow_time, mut full_time) = (0, 0.0, 0.0);
         for (from, m) in &cuts {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
-            assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= f.cutting + 1e-9, "{}", m.feed);
+            assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
             full_time += len / f.cutting;
             slow_time += len / m.feed;
         }
@@ -2527,15 +2541,35 @@ fn adaptive_clear_level_is_one_level_of_adaptive_from_a_floor_or_a_tool_centre_r
         adaptive::clear_level(&K, adaptive::Area::ToolCentre(&centres), None, cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER).unwrap();
     let slowed = |ms: &[Move]| ms.iter().filter(|m| m.feed > 0.0 && m.feed < feeds().cutting - 1e-9).count();
     assert!(!rounded.is_empty() && slowed(&rounded) <= slowed(&whole));
-    // Material only on the left half: the same path, never faster, the right half never slowed.
+    // Material only on the left half: the same path, the right half never slowed (its light
+    // cuts may go faster: George 2026-12-16, on every Adaptive).
     let left = vec![region(rect(-1.0, -1.0, 20.0, 31.0), vec![])];
     let (on_left, _) =
         adaptive::clear_level(&K, adaptive::Area::Floor(&floor), Some(&left), cutter, -3.0, ae, &feeds(), &entry, style, Stop::NEVER).unwrap();
-    // The same path: slowed spans only split moves, so every point of the cut on the left-only
-    // material is a point of the whole cut, in order.
-    let mut rest = xyz(&whole).into_iter();
+    // The same path: slowed and sped-up spans only split moves, so every point of the cut on the
+    // left-only material lies on a move of the whole cut, in order.
+    let on_move = |q: [f64; 3], from: [f64; 3], m: &Move| -> bool {
+        if (q[2] - m.to[2]).abs() > 1e-9 || (q[2] - from[2]).abs() > 1e-9 && !matches!(m.kind, MoveKind::Linear | MoveKind::Rapid) {
+            return (0..3).all(|i| (q[i] - m.to[i]).abs() < 1e-9);
+        }
+        match m.kind {
+            MoveKind::Arc { center, .. } => {
+                let rr = v(m.to[0], m.to[1]).dist(v(center[0], center[1]));
+                (v(q[0], q[1]).dist(v(center[0], center[1])) - rr).abs() < 1e-6
+            }
+            _ => Seg2::Line { a: v(from[0], from[1]), b: v(m.to[0], m.to[1]) }.distance_to(v(q[0], q[1])) < 1e-6,
+        }
+    };
+    let mut k = 0;
+    let mut at = [f64::NAN; 3];
     for q in xyz(&on_left) {
-        assert!(rest.any(|w| (0..3).all(|i| (q[i] - w[i]).abs() < 1e-9)), "{q:?} is not on the whole cut");
+        while k < whole.len() && !(at[0].is_finite() && on_move(q, at, &whole[k])) && !(0..3).all(|i| (q[i] - whole[k].to[i]).abs() < 1e-9) {
+            if !matches!(whole[k].kind, MoveKind::Section { .. }) {
+                at = whole[k].to;
+            }
+            k += 1;
+        }
+        assert!(k < whole.len(), "{q:?} is not on the whole cut");
     }
     assert!(slowed(&on_left) <= slowed(&whole) && slowed(&whole) > 0);
     // A level above where it comes down from is refused.
