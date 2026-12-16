@@ -759,7 +759,19 @@ fn piece_plan<K: Regions>(
 
 /// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple
 /// of the tool radius (a quarter of the diameter; George 2026-12-16, "taper off the passes").
-pub const TAPER: f64 = 0.5;
+pub const TAPER: f64 = 2.0;
+
+/// How far round (radians) an easing arc turns: a wide, flat curve (George 2026-12-16: gentler
+/// ease-outs) that leaves the cut over about one and a half tool radii.
+pub const EASE_SWEEP: f64 = std::f64::consts::FRAC_PI_4;
+
+fn ease_sweep() -> f64 {
+    std::env::var("EASE_SWEEP").ok().and_then(|v| v.parse::<f64>().ok()).map(f64::to_radians).unwrap_or(EASE_SWEEP)
+}
+
+fn taper() -> f64 {
+    std::env::var("TAPER").ok().and_then(|v| v.parse().ok()).unwrap_or(TAPER)
+}
 
 /// The arc easing out of the cut from `end` (travelling `t`) and the arc easing into the next
 /// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` toward the floor just
@@ -767,10 +779,9 @@ pub const TAPER: f64 = 0.5;
 /// head on.
 fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
-    if !(rho > 0.0) || end.dist(start) <= 2.0 * rho {
+    if !(rho > 0.0) || end.dist(start) <= rho {
         return Ok(None);
     }
-    use std::f64::consts::FRAC_PI_2;
     // The cleared floor lies to the left for the fronts and to the right for blended passes
     // (which run as the wall does, the cleared band outside them): the side whose arcs both lie
     // in the region is taken.
@@ -778,10 +789,10 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: 
         let side = |d: Vec2| Vec2::new(-d.y, d.x) * turn;
         let c0 = end + side(t) * rho;
         let a0 = (end - c0).y.atan2((end - c0).x);
-        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * FRAC_PI_2 };
+        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * ease_sweep() };
         let c1 = start + side(t1) * rho;
         let a1 = (start - c1).y.atan2((start - c1).x);
-        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * FRAC_PI_2, sweep: turn * FRAC_PI_2 };
+        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * ease_sweep(), sweep: turn * ease_sweep() };
         let mut fits = true;
         'check: for arc in [&out_arc, &in_arc] {
             for i in 1..8 {
@@ -810,7 +821,6 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: 
 /// One easing arc: out of the cut from `at` travelling `t` (`out`), or into the cut ending at
 /// `at` travelling `t`, a quarter turn of radius `rho` toward whichever side lies in `region`.
 fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec2, t: Vec2, rho: f64, out: bool) -> Result<Option<Seg2>, ToolpathError> {
-    use std::f64::consts::FRAC_PI_2;
     let Some(t) = t.normalized() else { return Ok(None) };
     if !(rho > 0.0) {
         return Ok(None);
@@ -819,9 +829,9 @@ fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec
         let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
         let a = (at - c).y.atan2((at - c).x);
         let arc = if out {
-            Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * FRAC_PI_2 }
+            Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * ease_sweep() }
         } else {
-            Seg2::Arc { center: c, radius: rho, start: a - turn * FRAC_PI_2, sweep: turn * FRAC_PI_2 }
+            Seg2::Arc { center: c, radius: rho, start: a - turn * ease_sweep(), sweep: turn * ease_sweep() }
         };
         let mut fits = true;
         for i in 1..8 {
@@ -1686,15 +1696,14 @@ impl Cleared {
     /// A quarter-turn easing arc of radius `rho` out of the cut at `at` (travelling `t`), or into
     /// it ending at `at`, on whichever side lies on cut floor; `None` when neither does.
     fn ease(&self, at: Vec2, t: Vec2, rho: f64, out: bool) -> Option<Seg2> {
-        use std::f64::consts::FRAC_PI_2;
         let t = t.normalized()?;
         for turn in [1.0, -1.0] {
             let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
             let a = (at - c).y.atan2((at - c).x);
             let arc = if out {
-                Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * FRAC_PI_2 }
+                Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * ease_sweep() }
             } else {
-                Seg2::Arc { center: c, radius: rho, start: a - turn * FRAC_PI_2, sweep: turn * FRAC_PI_2 }
+                Seg2::Arc { center: c, radius: rho, start: a - turn * ease_sweep(), sweep: turn * ease_sweep() }
             };
             // Off the stock entirely, an arc eases nothing.
             if self.free.iter().any(|g| Self::in_region(g, arc.point_at(0.5))) {
@@ -1995,7 +2004,7 @@ fn cut_plan_spread<K: Regions>(
                         // Blended runs cut zone by zone: links and easing arcs are proved on the
                         // floor actually cut so far at this level (each point of the tool's disc
                         // within the tool radius of a cut, or off the stock).
-                        let rho = TAPER * cutter.radius;
+                        let rho = taper() * cutter.radius;
                         let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                         let at_end = match (here, last_end) {
                             (Some(h), Some((e, _))) => down && h.dist(e) <= TOL,
@@ -2047,7 +2056,7 @@ fn cut_plan_spread<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, TAPER * cutter.radius)?
+                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, taper() * cutter.radius)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
                         start_arc = Some(in_arc);
@@ -2082,12 +2091,12 @@ fn cut_plan_spread<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, TAPER * cutter.radius, true)?
+                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, taper() * cutter.radius, true)?
                         {
                             path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
                         }
                         let into = match chain.segs.first() {
-                            Some(sg) => ease_arc(kernel, &front.region, air, q, sg.start_tangent(), TAPER * cutter.radius, false)?,
+                            Some(sg) => ease_arc(kernel, &front.region, air, q, sg.start_tangent(), taper() * cutter.radius, false)?,
                             None => None,
                         };
                         // An open chain starts on floor an earlier front cut at this level.
