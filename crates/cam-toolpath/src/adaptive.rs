@@ -94,6 +94,10 @@ pub struct Piece {
     /// region, a part of this piece), which the first front grows from in place of the helix's
     /// disk. `centre` is then where it comes down and `helix` is 0. `None`: entered by the helix.
     pub seed: Option<Vec<Region2>>,
+    /// Cut in blended passes ([`FrontStyle::Blend`]): the passes end where the floor beside them
+    /// is cut already, so the links back to the next pass's start run through that cut floor
+    /// with a longer reach than a lift's ([`STAY_DOWN_DIAMETERS`]).
+    pub blended: bool,
 }
 
 /// A piece of the tool-centre region with no room for the entry helix: it is left uncut.
@@ -152,16 +156,38 @@ pub fn plan<K: Regions>(
     plan_with(kernel, regions, cutter, radial_stock, ae, helix, FrontStyle::default(), stop)
 }
 
-/// How the fronts meet the walls. `Sharp` (the default, George's pick 2026-12-05: the fast path,
+/// How the fronts meet the walls. `Sharp` (George's pick 2026-12-05: the fast path,
 /// with the engagement fixed only where it needs to be, which is the next plan): each front the
 /// last grown by the width, meeting a wall at a sharp turn, the engagement there up to the limit
 /// plus that turn, reported as findings. `Rounded` keeps the engagement at the walls within the
 /// limit everywhere, at 55 to 155% more path on the reference pockets.
+///
+/// `Blend` (George 2026-12-11: adaptive passes that blend from the outside to the inside
+/// profiles, the load free to float a little below the width, corners rounded by the tool's
+/// size, no thin stock left standing): a piece entered from outside the stock that has islands
+/// is cut in whole loops from its outer edge in to its islands, each loop a level of the blend
+/// from the outer edge to the islands ([`crate::blend`]), within the width of the one before
+/// both ways, its corners rounded to [`BLEND_ROUND_SHARE`] of the diameter. What is left uncut is
+/// always one band round the islands, never a wall between two cut areas. Any other piece, or
+/// one the blend can't be made for, is cut as `Sharp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrontStyle {
-    #[default]
     Sharp,
     Rounded,
+    /// The default since George 2026-12-16: "the blended passes should be the only way it cuts
+    /// now" (a piece the blend doesn't apply to is cut as `Sharp`).
+    #[default]
+    Blend,
+}
+
+/// The corner radius of [`FrontStyle::Blend`]'s loops as a share of the tool diameter (George
+/// 2026-12-11: sharp corners slow the control; radii driven by the tool diameter).
+pub const BLEND_ROUND_SHARE: f64 = 0.25;
+
+/// The loops of the air seed (where the tool meets the stock's edge): floor beyond them is air,
+/// as good as cut for [`crate::blend::blend_from_edge`]'s trim.
+fn air_edge(seed: Option<&[Region2]>) -> Vec<Loop2> {
+    seed.unwrap_or(&[]).iter().flat_map(|g| g.loops().cloned()).collect()
 }
 
 /// [`plan`] with the fronts' style chosen.
@@ -407,6 +433,49 @@ fn piece_plan<K: Regions>(
         fronts.push(Front { region, chains, width, rounding });
     };
 
+    // Blended (from outside the stock, round islands): whole loops from the outer edge in.
+    if style == FrontStyle::Blend
+        && seed.is_some()
+        && !piece.holes.is_empty()
+        && let Some(levels) = crate::blend::blend_from_edge(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, &air_edge(seed.as_deref()), stop)?
+        && levels.len() >= 2
+    {
+        let outer_ccw = piece.outer.is_ccw();
+        let inner = &levels[1..levels.len() - 1];
+        if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
+            // Rings wholly in the air beside the stock cut nothing.
+            let air_at = |q: Vec2| seed.as_deref().is_some_and(|sd| sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
+            let in_air = |p: &crate::blend::Pass| p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| air_at(sg.start()));
+            for p in inner {
+                if p.runs.is_none() && in_air(p) {
+                    continue;
+                }
+                let region = vec![Region2 { outer: piece.outer.clone(), holes: p.loops.iter().map(|l| l.reversed()).collect() }];
+                let chains: Vec<Chain> = match &p.runs {
+                    None => p.loops.iter().map(|l| Chain { segs: l.segs.clone(), closed: true }).collect(),
+                    // A run wholly in the air beside the stock cuts nothing either.
+                    Some(runs) => runs
+                        .iter()
+                        .filter(|r| !r.iter().all(|sg| air_at(sg.start()) && air_at(sg.end())))
+                        .map(|r| Chain { segs: merge_runs(r, false), closed: false })
+                        .collect(),
+                };
+                if chains.is_empty() {
+                    continue;
+                }
+                push(&mut fronts, &mut pos, region, chains, ae, 0.0);
+            }
+            let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
+            let loops = match &seed {
+                Some(s) => out_of_air(kernel, loops, s)?,
+                None => loops,
+            };
+            let ring = order(loops, &mut pos);
+            reached(area_of(&piece));
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true });
+        }
+    }
+
     // Phase 1: discs round the helix while they stay inside the piece (exact, no booleans).
     let room = piece.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(centre)).fold(f64::INFINITY, f64::min);
     let mut reach = helix;
@@ -649,7 +718,7 @@ fn piece_plan<K: Regions>(
                 }
                 Some(_) => Vec::new(),
             };
-            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed });
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false });
         }
         base = plain.as_ref().map(|p| p.0.clone());
         if undo.is_none()
