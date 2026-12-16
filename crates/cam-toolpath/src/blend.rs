@@ -101,10 +101,6 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, c
             tries.dedup_by(|b, a| (*a - *b).abs() < 1e-9);
             let mut got = None;
             for rho in tries.into_iter().filter(|&x| x <= big) {
-                if std::env::var_os("DBGL").is_some() {
-                    let l = level(piece, &field, tb, rho, stop)?;
-                    eprintln!("DBGL t={tb} rho={rho} some={} w1={} w2={} x={}", l.is_some(), l.as_ref().is_some_and(|lb| within(&field, la, lb, s, h)), l.as_ref().is_some_and(|lb| within(&field, lb, la, s, h)), l.as_ref().is_some_and(|lb| loops_cross(&field, la, lb, s)));
-                }
                 if let Some(lb) = level(piece, &field, tb, rho, stop)?
                     && within(&field, la, &lb, s, h)
                     && within(&field, &lb, la, s, h)
@@ -125,19 +121,16 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, c
             _ => {
                 step *= 0.5;
                 if step < MIN_LEVEL_STEP || levels.len() >= MAX_PASSES {
-                    eprintln!("DBG step round={round} smooth={smooth} at t={ta} n={}", levels.len());
                     return Ok(None);
                 }
             }
         }
     }
     if passes_cross(&field, &levels, s, stop)? {
-        eprintln!("DBG cross round={round} smooth={smooth} n={}", levels.len());
         return Ok(None);
     }
     let made: Vec<Pass> = levels.into_iter().map(|(_, loops)| Pass { loops, ..Pass::default() }).collect();
     if cover_left(&field, &made, r, stop)? > LEFTOVER_AREA {
-        eprintln!("DBG cover round={round} smooth={smooth}");
         return Ok(None);
     }
     Ok(Some(made))
@@ -156,26 +149,19 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: 
     // The field smoothed over the rounding radius: its levels bend round where the plain blend
     // folds (the chevrons where the wall's corners and the island pull at once).
     let mut made = None;
-    let sm = std::env::var("SMR").ok().and_then(|v| v.parse().ok()).unwrap_or(SMOOTH_ROUNDS) * round;
-    let t0 = std::time::Instant::now();
-    let circle: f64 = std::env::var("CIRCLE").ok().and_then(|v| v.parse().ok()).unwrap_or(CIRCLE_SHARE);
+    let sm = SMOOTH_ROUNDS * round;
+    let circle = CIRCLE_SHARE;
     'tries: for c in [circle, 0.0] {
         for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
             made = passes(piece, r, s, rnd, smooth, c, stop)?;
             if made.is_some() {
-                eprintln!("DBG made circle={c} round={rnd} smooth={smooth}");
                 break 'tries;
             }
         }
     }
-    eprintln!("TIME passes {:.2}", t0.elapsed().as_secs_f64());
     let Some(mut made) = made else { return Ok(None) };
-    let t1 = std::time::Instant::now();
     let Some(field) = Field::new(piece, s, 0.0, stop)? else { return Ok(None) };
-    if std::env::var_os("NOTRIM").is_none() {
-        trim_blend(&field, &mut made, 0, s, cut, stop)?;
-    }
-    eprintln!("TIME trim {:.2}", t1.elapsed().as_secs_f64());
+    trim_blend(&field, &mut made, 0, s, cut, stop)?;
     Ok(Some(made))
 }
 
@@ -234,9 +220,9 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
             // Bits the next pass needs cut now: skipping them would leave it more than the
             // stepover from what is cut.
             let must: Vec<bool> = bits.iter().map(|b| far.near(b.point_at(0.5), s)).collect();
-            let mut need: Vec<bool> = bits.iter().zip(&must).map(|(b, &m)| m || !cut.near(b.point_at(0.5), std::env::var("LIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(LIGHT_SHARE) * s)).collect();
-            let fill: f64 = std::env::var("FILL").ok().and_then(|v| v.parse().ok()).unwrap_or(FILL_STEPOVERS);
-            let min_run: f64 = std::env::var("MINRUN").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_RUN_STEPOVERS);
+            let mut need: Vec<bool> = bits.iter().zip(&must).map(|(b, &m)| m || !cut.near(b.point_at(0.5), LIGHT_SHARE * s)).collect();
+            let fill = FILL_STEPOVERS;
+            let min_run = MIN_RUN_STEPOVERS;
             fill_gaps(&mut need, fill * s / h);
             // A short run the next pass doesn't need is dropped (George 2026-12-11: "drop passes
             // if they get too small"): what it would have cut, the next pass takes, still within
@@ -245,7 +231,7 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
             // Each run carried on past where it was cut off, up to [`EXTEND_STEPOVERS`] each way
             // (George 2026-12-16: "create slightly longer passes up to a certain point"): the cut
             // thins out there rather than stopping in full load.
-            let extend: f64 = std::env::var("EXTEND").ok().and_then(|v| v.parse().ok()).unwrap_or(EXTEND_STEPOVERS);
+            let extend = EXTEND_STEPOVERS;
             extend_runs(&mut need, (extend * s / h).round() as usize);
             fill_gaps(&mut need, fill * s / h);
             if need.iter().all(|&n| n) {
@@ -402,11 +388,7 @@ impl<'a> Field<'a> {
         let smoothed = smooth > 0.0 && smooth.is_finite();
         if smoothed {
             let raw = values.clone();
-            if std::env::var_os("HARM").is_some() {
-                harmonic(&mut values, &free, nx, ny, stop)?;
-            } else {
-                smoothen(&mut values, &free, nx, ny, smooth / cell, stop)?;
-            }
+            smoothen(&mut values, &free, nx, ny, smooth / cell, stop)?;
             // Next to the wall and the islands the levels follow them as before (the first pass
             // within the stepover of the wall's corners, the last of the island's); the bends
             // round off from a smoothing radius out.
@@ -498,47 +480,6 @@ fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64
     Ok(())
 }
 
-/// The free nodes relaxed to the field that is 0 on the wall and 1 on the islands and evens out
-/// in between (Laplace's), by over-relaxed sweeps until it settles: its levels round off into
-/// circles round the islands and bend smoothly out to the wall's shape.
-fn harmonic(values: &mut [f64], free: &[bool], nx: usize, ny: usize, stop: Stop) -> Result<(), ToolpathError> {
-    let held: Vec<f64> = values.to_vec();
-    for (v, &f) in values.iter_mut().zip(free) {
-        if !f {
-            *v = v.clamp(0.0, 1.0);
-        }
-    }
-    let n = nx.max(ny) as f64;
-    let omega = 2.0 / (1.0 + (std::f64::consts::PI / n).sin());
-    let most = (MAX_SMOOTH_WORK / (nx * ny).max(1) as f64).max(50.0) as usize;
-    for sweep in 0..most {
-        if sweep % 16 == 0 {
-            stop.check()?;
-        }
-        let mut moved: f64 = 0.0;
-        for j in 1..ny.saturating_sub(1) {
-            for i in 1..nx - 1 {
-                let k = j * nx + i;
-                if free[k] {
-                    let avg = 0.25 * (values[k - 1] + values[k + 1] + values[k - nx] + values[k + nx]);
-                    let d = omega * (avg - values[k]);
-                    values[k] += d;
-                    moved = moved.max(d.abs());
-                }
-            }
-        }
-        if moved < 1e-7 {
-            break;
-        }
-    }
-    for ((v, &f), h) in values.iter_mut().zip(free).zip(held) {
-        if !f {
-            *v = h;
-        }
-    }
-    Ok(())
-}
-
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
 /// and, inside the piece, the wall-to-island gap `dO + dI` there.
 fn value(piece: &Region2, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2) -> (f64, Option<f64>) {
@@ -573,14 +514,9 @@ fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Resu
     if round > 0.0 {
         let mut out = Vec::new();
         for lp in &loops {
-            match if std::env::var_os("OLDROUND").is_some() { rounded(lp, round) } else { smoothed_loop(lp, round) } {
+            match smoothed_loop(lp, round) {
                 Some(r) => out.extend(r),
-                None => {
-                    if std::env::var_os("DBGL").is_some() {
-                        eprintln!("DBGR rounded None t={t} rho={round} segs={}", lp.segs.len());
-                    }
-                    return Ok(None);
-                }
+                None => return Ok(None),
             }
         }
         loops = out;
@@ -593,13 +529,11 @@ fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Resu
     for lp in &loops {
         let Some(first) = lp.segs.first() else { return Ok(None) };
         if !on_floor(first.start()) {
-            if std::env::var_os("DBGL").is_some() { eprintln!("DBGR off floor t={t}"); }
             return Ok(None);
         }
         for seg in &lp.segs {
             let (p, q) = (seg.start(), seg.end());
             if walls.along(p, q).any(|(_, w)| line_hits_seg(p, q, w)) {
-                if std::env::var_os("DBGL").is_some() { eprintln!("DBGR hits wall t={t} rho={round}"); }
                 return Ok(None);
             }
         }
@@ -610,51 +544,10 @@ fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Resu
         let Some(at) = hole.segs.first().map(|s| s.start()) else { continue };
         let inside = loops.iter().filter(|lp| lp.is_ccw() == outer_ccw && lp.contains(at)).count();
         if inside % 2 == 0 {
-            if std::env::var_os("DBGL").is_some() { eprintln!("DBGR island out t={t} rho={round} n={}", loops.len()); }
             return Ok(None);
         }
     }
     Ok(Some(loops))
-}
-
-/// `lp`'s sharp corners on the side of what it encloses rounded to `rho`: the region it bounds
-/// opened (shrunk by `rho`, grown back), its turn kept, as lines within [`THIN_TOL`]. `None` when
-/// the exact growth is unsure or nothing is left; a loop may come back as several.
-fn rounded(lp: &Loop2, rho: f64) -> Option<Vec<Loop2>> {
-    let ccw = lp.is_ccw();
-    let inner = if ccw { lp.clone() } else { lp.reversed() };
-    let pts: Vec<Vec2> = inner.polyline(THIN_TOL).iter().copied().collect();
-    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
-    for p in &pts {
-        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    let m = 2.0 * rho + 1.0;
-    let (a, b, c, d) = (Vec2::new(lo.x - m, lo.y - m), Vec2::new(hi.x + m, lo.y - m), Vec2::new(hi.x + m, hi.y + m), Vec2::new(lo.x - m, hi.y + m));
-    let frame = Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] };
-    let grow = |g: &[Region2]| crate::grow::grow_exactly(g, rho).or_else(|| crate::dilate::grow_any(g, rho));
-    let outside = grow(&[Region2 { outer: frame, holes: vec![inner.reversed()] }])?;
-    let cores: Vec<Region2> = outside.iter().flat_map(|g| g.holes.iter()).map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }).collect();
-    if cores.is_empty() {
-        return None;
-    }
-    let open = grow(&cores)?;
-    let out: Vec<Loop2> = open
-        .iter()
-        .map(|g| {
-            let mut pts: Vec<Vec2> = g.outer.polyline(THIN_TOL).iter().copied().collect();
-            pts.dedup_by(|b, a| a.dist(*b) < MIN_SIDE);
-            while pts.len() > 1 && pts[0].dist(pts[pts.len() - 1]) < MIN_SIDE {
-                pts.pop();
-            }
-            let pts = thinned(&pts, THIN_TOL);
-            let n = pts.len();
-            let lpn = Loop2 { segs: (0..n).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % n] }).collect() };
-            if ccw { lpn } else { lpn.reversed() }
-        })
-        .filter(|l| l.segs.len() >= 3)
-        .collect();
-    (!out.is_empty()).then_some(out)
 }
 
 /// `lp` bent round: its points, taken evenly along it, each moved to the Gaussian-weighted mean
@@ -668,13 +561,13 @@ fn smoothed_loop(lp: &Loop2, sigma: f64) -> Option<Vec<Loop2>> {
     let total: f64 = (0..raw.len()).map(|i| raw[i].dist(raw[(i + 1) % raw.len()])).sum();
     let d = (sigma / 3.0).max(0.02);
     let n = (total / d).round() as usize;
-    if raw.len() < 3 || n < 12 || n > 200_000 {
+    if raw.len() < 3 || !(12..=200_000).contains(&n) {
         return None;
     }
     // Even resampling.
     let step = total / n as f64;
     let mut even = Vec::with_capacity(n);
-    let (mut i, mut along, mut seg_start) = (0usize, 0.0, 0.0);
+    let (mut i, mut seg_start) = (0usize, 0.0);
     for k in 0..n {
         let want = k as f64 * step;
         loop {
@@ -688,9 +581,7 @@ fn smoothed_loop(lp: &Loop2, sigma: f64) -> Option<Vec<Loop2>> {
             seg_start += len;
             i += 1;
         }
-        along = want;
     }
-    let _ = along;
     let half = ((3.0 * sigma / step).ceil() as usize).min(n / 2 - 1).max(1);
     let weights: Vec<f64> = (0..=half).map(|j| (-0.5 * (j as f64 * step / sigma).powi(2)).exp()).collect();
     let wsum: f64 = weights[0] + 2.0 * weights[1..].iter().sum::<f64>();
@@ -698,7 +589,7 @@ fn smoothed_loop(lp: &Loop2, sigma: f64) -> Option<Vec<Loop2>> {
         .map(|k| {
             let mut acc = even[k] * weights[0];
             for (j, w) in weights.iter().enumerate().skip(1) {
-                acc = acc + (even[(k + j) % n] + even[(k + n - j) % n]) * *w;
+                acc += (even[(k + j) % n] + even[(k + n - j) % n]) * *w;
             }
             acc * (1.0 / wsum)
         })

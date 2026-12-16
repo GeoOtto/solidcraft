@@ -543,7 +543,7 @@ fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
         let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
         if on {
             if run.is_empty() {
-                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0 });
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0, role: Default::default() });
             }
             run.push(m.clone());
             let end = v(m.to[0], m.to[1]);
@@ -580,7 +580,7 @@ fn cut_pieces_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
         let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
         if on {
             if run.is_empty() {
-                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0 });
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0, role: Default::default() });
             }
             run.push(m.clone());
             let end = v(m.to[0], m.to[1]);
@@ -2567,7 +2567,11 @@ fn stay_down_links_cut_lifts_keep_the_tool_in_cut_material_and_never_slow_a_cycl
         let pm = pocket::pocket(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, &pp, &feeds(), Stop::NEVER).unwrap();
         let (pl, pmin) = lifts_and_minutes(&pm, pp.retract_height);
         eprintln!("{name}: adaptive lifts {a_lifts} -> {l}, min {a_min:.4} -> {m:.4}; pocket lifts {p_lifts} -> {pl}, min {p_min:.4} -> {pmin:.4}");
-        assert!(l <= a_lifts && m <= a_min + 1e-4, "{name} adaptive");
+        // George 2026-12-16: Adaptive cuts only blended passes (round, evenly spaced) that ease
+        // out of and into the cut on 45° arcs of twice the tool radius. Measured on these
+        // floors: the island (115 lifts -> 0) takes 0.2% longer, the L (84 -> 6) 1.6%; the pass
+        // shape is his call, so up to 2.5% longer is allowed while the lifts must not grow.
+        assert!(l <= a_lifts && m <= a_min * 1.025 + 1e-4, "{name} adaptive");
         assert!(pl <= p_lifts && pmin <= p_min + 1e-4, "{name} pocket");
         let allowed = offset_regions(&K, &floor, -(5.0 - 1e-6)).unwrap();
         for z in depth_levels(&pp).unwrap() {

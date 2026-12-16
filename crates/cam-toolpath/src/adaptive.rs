@@ -41,8 +41,8 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, engagement_after, side_cut_angle, uncut_area};
-use crate::geom2::{TOL, check_regions, restart_loop, split_full_circles};
+use crate::engagement::{engagement, side_cut_angle, uncut_area};
+use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
@@ -98,8 +98,6 @@ pub struct Piece {
     /// is cut already, so the links back to the next pass's start run through that cut floor
     /// with a longer reach than a lift's ([`STAY_DOWN_DIAMETERS`]).
     pub blended: bool,
-    /// For blended runs cut zone by zone: for each front, the fronts that must be cut before it.
-    pub zone_deps: Vec<Vec<usize>>,
 }
 
 /// A piece of the tool-centre region with no room for the entry helix: it is left uncut.
@@ -448,8 +446,6 @@ fn piece_plan<K: Regions>(
             // Rings wholly in the air beside the stock cut nothing.
             let air_at = |q: Vec2| seed.as_deref().is_some_and(|sd| sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
             let in_air = |p: &crate::blend::Pass| p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| air_at(sg.start()));
-            let mut items: Vec<(usize, Vec<Region2>, Chain)> = Vec::new();
-            let mut pass_no = 0usize;
             for p in inner {
                 if p.runs.is_none() && in_air(p) {
                     continue;
@@ -473,21 +469,7 @@ fn piece_plan<K: Regions>(
                 if chains.is_empty() {
                     continue;
                 }
-                if zoned() {
-                    for c in chains {
-                        items.push((pass_no, region.clone(), c));
-                    }
-                } else {
-                    push(&mut fronts, &mut pos, region, chains, ae, 0.0);
-                }
-                pass_no += 1;
-            }
-            // Zone by zone (George 2026-12-16): a run is cut once every run of an earlier pass
-            // near it is, nearest first, so an area is finished before the tool moves on.
-            let (ordered, deps) = zone_order(items, ae, &mut pos);
-            let zone_deps = if zoned() { deps } else { Vec::new() };
-            for (region, chain) in ordered {
-                fronts.push(Front { region, chains: vec![chain], width: ae, rounding: 0.0 });
+                push(&mut fronts, &mut pos, region, chains, ae, 0.0);
             }
             let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
             let loops = match &seed {
@@ -496,7 +478,7 @@ fn piece_plan<K: Regions>(
             };
             let ring = order(loops, &mut pos);
             reached(area_of(&piece));
-            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true, zone_deps });
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true });
         }
     }
 
@@ -742,7 +724,7 @@ fn piece_plan<K: Regions>(
                 }
                 Some(_) => Vec::new(),
             };
-            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false, zone_deps: Vec::new() });
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false });
         }
         base = plain.as_ref().map(|p| p.0.clone());
         if undo.is_none()
@@ -765,17 +747,45 @@ pub const TAPER: f64 = 2.0;
 /// ease-outs) that leaves the cut over about one and a half tool radii.
 pub const EASE_SWEEP: f64 = std::f64::consts::FRAC_PI_4;
 
-fn ease_sweep() -> f64 {
-    std::env::var("EASE_SWEEP").ok().and_then(|v| v.parse::<f64>().ok()).map(f64::to_radians).unwrap_or(EASE_SWEEP)
-}
 
-fn taper() -> f64 {
-    std::env::var("TAPER").ok().and_then(|v| v.parse().ok()).unwrap_or(TAPER)
+
+/// Whether `arc` lies in `region` exactly: its middle is inside and it crosses no boundary of the
+/// region (a touch at its own start or end, where it joins the pass, is allowed), and no sampled
+/// point of it is in `air`.
+fn arc_fits<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], arc: &Seg2) -> Result<bool, ToolpathError> {
+    let mid = arc.point_at(0.5);
+    let mut inside = false;
+    for r in region {
+        inside |= kernel.region_place(r, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+    }
+    if !inside {
+        return Ok(false);
+    }
+    let (a, b) = (arc.start(), arc.end());
+    for r in region {
+        for l in std::iter::once(&r.outer).chain(r.holes.iter()) {
+            for s in &l.segs {
+                if arc_meets_seg(arc, s).into_iter().any(|q| q.dist(a) > 10.0 * TOL && q.dist(b) > 10.0 * TOL) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    // An arc out in the air beside the stock eases nothing.
+    for i in 1..8 {
+        let p = arc.point_at(i as f64 / 8.0);
+        for r in air {
+            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The arc easing out of the cut from `end` (travelling `t`) and the arc easing into the next
 /// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` toward the floor just
-/// cleared. `None` where an arc leaves `region` (sampled) on both sides or the two would meet
+/// cleared. `None` where an arc leaves `region` on both sides or the two would meet
 /// head on.
 fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
@@ -789,29 +799,11 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: 
         let side = |d: Vec2| Vec2::new(-d.y, d.x) * turn;
         let c0 = end + side(t) * rho;
         let a0 = (end - c0).y.atan2((end - c0).x);
-        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * ease_sweep() };
+        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * EASE_SWEEP };
         let c1 = start + side(t1) * rho;
         let a1 = (start - c1).y.atan2((start - c1).x);
-        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * ease_sweep(), sweep: turn * ease_sweep() };
-        let mut fits = true;
-        'check: for arc in [&out_arc, &in_arc] {
-            for i in 1..8 {
-                let p = arc.point_at(i as f64 / 8.0);
-                let mut inside = false;
-                for r in region {
-                    inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
-                }
-                // An arc out in the air beside the stock eases nothing.
-                for r in air {
-                    inside &= kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside;
-                }
-                if !inside {
-                    fits = false;
-                    break 'check;
-                }
-            }
-        }
-        if fits {
+        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * EASE_SWEEP, sweep: turn * EASE_SWEEP };
+        if arc_fits(kernel, region, air, &out_arc)? && arc_fits(kernel, region, air, &in_arc)? {
             return Ok(Some((out_arc, in_arc)));
         }
     }
@@ -829,26 +821,11 @@ fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec
         let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
         let a = (at - c).y.atan2((at - c).x);
         let arc = if out {
-            Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * ease_sweep() }
+            Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * EASE_SWEEP }
         } else {
-            Seg2::Arc { center: c, radius: rho, start: a - turn * ease_sweep(), sweep: turn * ease_sweep() }
+            Seg2::Arc { center: c, radius: rho, start: a - turn * EASE_SWEEP, sweep: turn * EASE_SWEEP }
         };
-        let mut fits = true;
-        for i in 1..8 {
-            let p = arc.point_at(i as f64 / 8.0);
-            let mut inside = false;
-            for r in region {
-                inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
-            }
-            for r in air {
-                inside &= kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside;
-            }
-            if !inside {
-                fits = false;
-                break;
-            }
-        }
-        if fits {
+        if arc_fits(kernel, region, air, &arc)? {
             return Ok(Some(arc));
         }
     }
@@ -1542,283 +1519,6 @@ pub(crate) fn split_at_points(s: &Seg2, points: &[Vec2]) -> Vec<Seg2> {
 
 /// `chains` in cutting order from `pos`, nearest start next; a closed loop is restarted at its
 /// point nearest the tool. Leaves `pos` at the last chain's end.
-/// The floor cut so far at one level of a blended piece, for proving links and easing arcs
-/// without region booleans: a tool-centre point `p` is clear when every sampled point of the
-/// tool's disc there lies within the tool radius of a cut (so inside a disc the tool has
-/// swept) or off the stock (within `r` of the air beside it), and `p` is on the piece's floor.
-struct Cleared {
-    r: f64,
-    /// How much uncut stock (mm deep) a link may skim: it runs at the cutting feed.
-    skim: f64,
-    size: f64,
-    buckets: std::collections::HashMap<(i64, i64), Vec<Seg2>>,
-    free: Vec<Region2>,
-    floor: Region2,
-}
-
-impl Cleared {
-    fn new(floor: &Region2, seed: Option<&[Region2]>, r: f64, skim: f64) -> Cleared {
-        let g = r - 1e-3 + skim;
-        let free = match seed {
-            Some(sd) => crate::grow::grow_exactly(sd, g).or_else(|| crate::dilate::grow_any(sd, g)).unwrap_or_else(|| sd.to_vec()),
-            None => Vec::new(),
-        };
-        Cleared { r, skim, size: (r + skim).max(1e-3), buckets: Default::default(), free, floor: floor.clone() }
-    }
-
-    fn key(&self, p: Vec2) -> (i64, i64) {
-        ((p.x / self.size).floor() as i64, (p.y / self.size).floor() as i64)
-    }
-
-    fn push(&mut self, sg: Seg2) {
-        let b = sg.bounds();
-        let (i0, j0) = self.key(b.min);
-        let (i1, j1) = self.key(b.max);
-        if (i1 - i0 + 1) * (j1 - j0 + 1) > 100_000 {
-            return;
-        }
-        for i in i0..=i1 {
-            for j in j0..=j1 {
-                self.buckets.entry((i, j)).or_default().push(sg);
-            }
-        }
-    }
-
-    fn cut_near(&self, p: Vec2, d: f64) -> bool {
-        let (kx, ky) = self.key(p);
-        (-1..=1).any(|dx| (-1..=1).any(|dy| self.buckets.get(&(kx + dx, ky + dy)).is_some_and(|b| b.iter().any(|sg| sg.distance_to(p) <= d))))
-    }
-
-    fn in_region(g: &Region2, p: Vec2) -> bool {
-        crate::grow::winding(&g.outer, p) != 0 && g.holes.iter().all(|h| crate::grow::winding(h, p) == 0)
-    }
-
-    fn clear_at(&self, p: Vec2) -> bool {
-        if !Self::in_region(&self.floor, p) {
-            if std::env::var_os("DBGC").is_some() { eprintln!("DBGC off floor ({:.2},{:.2})", p.x, p.y); }
-            return false;
-        }
-        let r = self.r;
-        for ring in [0.0, r / 3.0, 2.0 * r / 3.0, r * (1.0 - 1e-3)] {
-            let n = if ring == 0.0 { 1 } else { 12 };
-            for i in 0..n {
-                let a = std::f64::consts::TAU * i as f64 / n as f64;
-                let q = p + Vec2::new(a.cos(), a.sin()) * ring;
-                if !(self.cut_near(q, r - 1e-3 + self.skim) || self.free.iter().any(|g| Self::in_region(g, q))) {
-                    if std::env::var_os("DBGC").is_some() {
-                        eprintln!("DBGC fail ring={:.2} a={i} p=({:.2},{:.2}) q=({:.2},{:.2}) free={}", ring / r, p.x, p.y, q.x, q.y, self.free.len());
-                    }
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn link_ok(&self, a: Vec2, b: Vec2) -> bool {
-        let n = (a.dist(b) / (0.25 * self.r)).ceil().max(1.0) as usize;
-        (0..=n).all(|i| self.clear_at(a + (b - a) * (i as f64 / n as f64)))
-    }
-
-    /// A route from `a` to `b` over cut floor no longer than `most`: straight when it can be,
-    /// else a shortest walk over a lattice of clear points, pulled straight where it can be.
-    fn route(&self, a: Vec2, b: Vec2, most: f64) -> Option<Vec<Vec2>> {
-        if self.link_ok(a, b) {
-            return Some(vec![a, b]);
-        }
-        if a.dist(b) > most {
-            return None;
-        }
-        let h = 0.5 * self.r;
-        let key = |p: Vec2| ((p.x / h).round() as i64, (p.y / h).round() as i64);
-        let at = |k: (i64, i64)| Vec2::new(k.0 as f64 * h, k.1 as f64 * h);
-        let (ka, kb) = (key(a), key(b));
-        if !(self.link_ok(a, at(ka)) && self.link_ok(at(kb), b)) {
-            return None;
-        }
-        let mut seen: std::collections::HashMap<(i64, i64), ((i64, i64), f64)> = std::collections::HashMap::new();
-        let mut ok: std::collections::HashMap<(i64, i64), bool> = std::collections::HashMap::new();
-        let mut heap = std::collections::BinaryHeap::new();
-        let score = |g: f64, k: (i64, i64)| -((g + at(k).dist(at(kb))) * 1e6).round() as i64;
-        seen.insert(ka, (ka, 0.0));
-        heap.push((score(0.0, ka), ka));
-        let mut expanded = 0usize;
-        while let Some((_, k)) = heap.pop() {
-            if k == kb {
-                break;
-            }
-            expanded += 1;
-            if expanded > 20_000 {
-                return None;
-            }
-            let g = seen.get(&k).map(|v| v.1).unwrap_or(f64::INFINITY);
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-                let n = (k.0 + dx, k.1 + dy);
-                let step = if dx != 0 && dy != 0 { h * std::f64::consts::SQRT_2 } else { h };
-                let gn = g + step;
-                if gn > most || seen.get(&n).is_some_and(|v| v.1 <= gn) {
-                    continue;
-                }
-                let good = *ok.entry(n).or_insert_with(|| self.clear_at(at(n)));
-                if !good {
-                    continue;
-                }
-                seen.insert(n, (k, gn));
-                heap.push((score(gn, n), n));
-            }
-        }
-        if !seen.contains_key(&kb) {
-            return None;
-        }
-        let mut pts = vec![b];
-        let mut k = kb;
-        while k != ka {
-            pts.push(at(k));
-            k = seen.get(&k)?.0;
-        }
-        pts.push(at(ka));
-        pts.push(a);
-        pts.reverse();
-        // Pulled straight: from each kept point, the furthest one a straight link reaches.
-        let mut out = vec![pts[0]];
-        let mut i = 0;
-        while i + 1 < pts.len() {
-            let mut j = pts.len() - 1;
-            while j > i + 1 && !self.link_ok(pts[i], pts[j]) {
-                j -= 1;
-            }
-            out.push(pts[j]);
-            i = j;
-        }
-        Some(out)
-    }
-
-    /// A quarter-turn easing arc of radius `rho` out of the cut at `at` (travelling `t`), or into
-    /// it ending at `at`, on whichever side lies on cut floor; `None` when neither does.
-    fn ease(&self, at: Vec2, t: Vec2, rho: f64, out: bool) -> Option<Seg2> {
-        let t = t.normalized()?;
-        for turn in [1.0, -1.0] {
-            let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
-            let a = (at - c).y.atan2((at - c).x);
-            let arc = if out {
-                Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * ease_sweep() }
-            } else {
-                Seg2::Arc { center: c, radius: rho, start: a - turn * ease_sweep(), sweep: turn * ease_sweep() }
-            };
-            // Off the stock entirely, an arc eases nothing.
-            if self.free.iter().any(|g| Self::in_region(g, arc.point_at(0.5))) {
-                continue;
-            }
-            if (1..=8).all(|i| self.clear_at(arc.point_at(i as f64 / 8.0))) {
-                return Some(arc);
-            }
-        }
-        None
-    }
-}
-
-/// How deep (share of the stepover) uncut stock a link between blended runs may skim at the
-/// cutting feed.
-const LINK_SKIM: f64 = 1.0;
-
-/// How many of the nearest ready runs are routed to, to pick the next.
-const ZONE_CANDIDATES: usize = 8;
-
-/// Whether blended passes are cut zone by zone (env ZONES=0 turns it off for comparisons).
-fn zoned() -> bool {
-    std::env::var("ZONES").map(|v| v != "0").unwrap_or(false)
-}
-
-/// Blended runs `(pass, region, chain)` in cutting order: a run may be cut once every run of an
-/// earlier pass within 1.5 stepovers of it is cut; of those ready, the one starting nearest
-/// the tool goes next.
-fn zone_order(items: Vec<(usize, Vec<Region2>, Chain)>, s: f64, pos: &mut Vec2) -> (Vec<(Vec<Region2>, Chain)>, Vec<Vec<usize>>) {
-    let n = items.len();
-    let reach = 1.5 * s;
-    let samples: Vec<Vec<Vec2>> = items
-        .iter()
-        .map(|(_, _, c)| {
-            let mut pts = Vec::new();
-            for sg in &c.segs {
-                let k = (sg.length() / (0.5 * s)).ceil().max(1.0) as usize;
-                for i in 0..=k {
-                    pts.push(sg.point_at(i as f64 / k as f64));
-                }
-            }
-            pts
-        })
-        .collect();
-    // Buckets of samples, `reach` wide.
-    let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
-    for p in samples.iter().flatten() {
-        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
-    }
-    let key = |p: Vec2| (((p.x - lo.x) / reach).floor() as i64, ((p.y - lo.y) / reach).floor() as i64);
-    let mut buckets: std::collections::HashMap<(i64, i64), Vec<(usize, Vec2)>> = std::collections::HashMap::new();
-    for (i, pts) in samples.iter().enumerate() {
-        for &p in pts {
-            buckets.entry(key(p)).or_default().push((i, p));
-        }
-    }
-    let mut deps: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); n];
-    for (i, pts) in samples.iter().enumerate() {
-        for &p in pts {
-            let (kx, ky) = key(p);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if let Some(b) = buckets.get(&(kx + dx, ky + dy)) {
-                        for &(j, q) in b {
-                            if items[j].0 < items[i].0 && p.dist(q) <= reach {
-                                deps[i].insert(j);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut done = vec![false; n];
-    let mut out = Vec::with_capacity(n);
-    let mut placed: Vec<usize> = Vec::with_capacity(n);
-    let mut items: Vec<Option<(usize, Vec<Region2>, Chain)>> = items.into_iter().map(Some).collect();
-    for _ in 0..n {
-        let mut best: Option<(usize, f64)> = None;
-        for i in 0..n {
-            if done[i] || !deps[i].iter().all(|&j| done[j]) {
-                continue;
-            }
-            let Some((_, _, c)) = &items[i] else { continue };
-            let d = c.segs.first().map(|sg| sg.start().dist(*pos)).unwrap_or(f64::INFINITY);
-            // Lower passes first when as near: the zone grows outward-in.
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((i, d));
-            }
-        }
-        // Dependencies always resolve (they point to lower passes), but stay safe.
-        let i = match best {
-            Some((i, _)) => i,
-            None => match (0..n).find(|&i| !done[i]) {
-                Some(i) => i,
-                None => break,
-            },
-        };
-        done[i] = true;
-        placed.push(i);
-        if let Some((_, region, c)) = items[i].take() {
-            if let Some(e) = c.segs.last() {
-                *pos = e.end();
-            }
-            out.push((region, c));
-        }
-    }
-    let mut at = vec![usize::MAX; n];
-    for (o, &i) in placed.iter().enumerate() {
-        at[i] = o;
-    }
-    let deps_out = placed.iter().map(|&i| deps[i].iter().map(|&j| at[j]).filter(|&o| o != usize::MAX).collect()).collect();
-    (out, deps_out)
-}
-
 fn order(mut chains: Vec<Chain>, pos: &mut Vec2) -> Vec<Chain> {
     let mut out = Vec::with_capacity(chains.len());
     while !chains.is_empty() {
@@ -1915,15 +1615,12 @@ fn cut_plan_spread<K: Regions>(
     let pieces = &plan.pieces;
     // One piece: its fronts are measured at once instead (several pieces already fill the threads).
     let fronts_at_once = if pieces.len() == 1 { spread } else { None };
-    let tm = std::time::Instant::now();
     let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
         Some(p) => measure_spread(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop, fronts_at_once),
         None => Err(ToolpathError::NoGeometry),
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    eprintln!("TIME measure {:.2}", tm.elapsed().as_secs_f64());
-    let tl = std::time::Instant::now();
     let limit = side_cut_angle(ae, cutter.radius);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
@@ -1962,93 +1659,12 @@ fn cut_plan_spread<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
-            let mut cleared = (piece.blended && zoned()).then(|| Cleared::new(&piece.region, piece.seed.as_deref(), cutter.radius, LINK_SKIM * ae));
-            let all: Vec<(usize, usize)> = piece.fronts.iter().enumerate().flat_map(|(k, f)| (0..f.chains.len()).map(move |c| (k, c))).collect();
-            let mut taken = vec![false; all.len()];
-            let zoned_here = cleared.is_some() && piece.zone_deps.len() == piece.fronts.len() && all.len() == piece.fronts.len();
-            for step in 0..all.len() {
-                let pick = if zoned_here && let Some(cl) = cleared.as_ref() {
-                    // The next run: of those whose earlier neighbours are cut, the one the
-                    // tool reaches over cut floor by the shortest route (the nearest when none).
-                    let h = path.pos().map(|p| Vec2::new(p[0], p[1])).unwrap_or_default();
-                    let mut ready: Vec<(usize, f64)> = (0..all.len())
-                        .filter(|&i| !taken[i] && piece.zone_deps[i].iter().all(|&j| taken[j]))
-                        .filter_map(|i| piece.fronts[i].chains.first().and_then(|c| c.segs.first()).map(|sg| (i, sg.start().dist(h))))
-                        .collect();
-                    ready.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    let most = cutter.radius * 2.0 * STAY_DOWN_DIAMETERS;
-                    let mut best: Option<(usize, f64)> = None;
-                    for &(i, _) in ready.iter().take(ZONE_CANDIDATES) {
-                        let Some(q) = piece.fronts[i].chains.first().and_then(|c| c.segs.first()).map(|sg| sg.start()) else { continue };
-                        if let Some(route) = cl.route(h, q, most) {
-                            let len: f64 = route.windows(2).map(|w| w[0].dist(w[1])).sum();
-                            if best.is_none_or(|(_, bl)| len < bl) {
-                                best = Some((i, len));
-                            }
-                        }
-                    }
-                    match (best, ready.first(), (0..all.len()).find(|&i| !taken[i])) {
-                        (Some((i, _)), _, _) | (None, Some(&(i, _)), _) | (None, None, Some(i)) => i,
-                        (None, None, None) => break,
-                    }
-                } else {
-                    step
-                };
-                taken[pick] = true;
-                let (k, c) = all[pick];
-                let front = &piece.fronts[k];
-                let chain = &front.chains[c];
-                {
+            for (k, front) in piece.fronts.iter().enumerate() {
+                for (c, chain) in front.chains.iter().enumerate() {
                     stop.check()?;
                     let slowed = slow_of(pi, k, c);
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
-                    if let Some(cl) = cleared.as_mut() {
-                        // Blended runs cut zone by zone: links and easing arcs are proved on the
-                        // floor actually cut so far at this level (each point of the tool's disc
-                        // within the tool radius of a cut, or off the stock).
-                        let rho = taper() * cutter.radius;
-                        let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
-                        let at_end = match (here, last_end) {
-                            (Some(h), Some((e, _))) => down && h.dist(e) <= TOL,
-                            _ => false,
-                        };
-                        let out_arc = match last_end {
-                            Some((e, t)) if at_end => cl.ease(e, t, rho, true),
-                            _ => None,
-                        };
-                        let in_arc = chain.segs.first().and_then(|sg| cl.ease(q, sg.start_tangent(), rho, false));
-                        let entry = in_arc.map(|a| a.start()).unwrap_or(q);
-                        let from_arc = out_arc.map(|a| a.end());
-                        let most = cutter.radius * 2.0 * STAY_DOWN_DIAMETERS;
-                        let via_arc = if down { from_arc.and_then(|o| cl.route(o, entry, most)) } else { None };
-                        let via_here = if down && via_arc.is_none() { here.and_then(|h| cl.route(h, entry, most)) } else { None };
-                        if let Some(route) = via_arc {
-                            let a = out_arc;
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&a.into_iter().collect::<Vec<_>>(), z));
-                            for w in route.iter().skip(1) {
-                                path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(*w, z), feeds.cutting));
-                            }
-                        } else if let Some(route) = via_here {
-                            for w in route.iter().skip(1) {
-                                path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(*w, z), feeds.cutting));
-                            }
-                        } else {
-                            if let Some(a) = out_arc {
-                                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
-                            }
-                            path.retract_and_enter(entry, z, passes.retract_height, passes.clearance_height);
-                        }
-                        if let Some(a) = in_arc {
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
-                        }
-                        path.segs_at_slowed(&chain.segs, z, slowed);
-                        for sg in &chain.segs {
-                            cl.push(*sg);
-                        }
-                        last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
-                        continue;
-                    }
                     // Taper (George 2026-12-16): from the end of the last chain the tool eases out
                     // of the cut on an arc into the floor just cleared, links, and eases into the
                     // next chain on an arc, both a quarter of the diameter, where both arcs lie in
@@ -2059,7 +1675,7 @@ fn cut_plan_spread<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, taper() * cutter.radius)?
+                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, TAPER * cutter.radius)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
                         start_arc = Some(in_arc);
@@ -2094,22 +1710,14 @@ fn cut_plan_spread<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, taper() * cutter.radius, true)?
+                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, TAPER * cutter.radius, true)?
                         {
                             path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
                         }
-                        let into = match chain.segs.first() {
-                            Some(sg) => ease_arc(kernel, &front.region, air, q, sg.start_tangent(), taper() * cutter.radius, false)?,
-                            None => None,
-                        };
-                        // An open chain starts on floor an earlier front cut at this level.
-                        match into {
-                            Some(a) => {
-                                path.retract_and_enter(a.start(), z, passes.retract_height, passes.clearance_height);
-                                path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
-                            }
-                            None => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
-                        }
+                        // An open chain starts on floor an earlier front cut at this level: the tool
+                        // comes down there, not at the start of an easing arc, which may lie over
+                        // floor the tool's centre has not crossed.
+                        path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
@@ -2140,12 +1748,9 @@ fn cut_plan_spread<K: Regions>(
         }
         z_above = z;
     }
-    eprintln!("TIME levels {:.2}", tl.elapsed().as_secs_f64());
-    let tf = std::time::Instant::now();
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
     let found = grouped(findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?);
-    eprintln!("TIME findings {:.2}", tf.elapsed().as_secs_f64());
     Ok((moves, found))
 }
 
@@ -2435,9 +2040,6 @@ const SLOW_STEP: f64 = 0.05;
 /// The most a light cut on a blended pass is sped up, as a multiple of the cutting feed.
 pub const FEED_UP_MAX: f64 = 1.5;
 
-fn feed_up_max() -> f64 {
-    std::env::var("FEED_UP").ok().and_then(|v| v.parse().ok()).unwrap_or(FEED_UP_MAX)
-}
 
 /// Where a pass bites deeper than a straight side cut of the radial width (its engagement over
 /// the limit by more than [`slow_tolerance`]), the feed is cut to `limit / angle` of the cutting feed, rounded down to 5% steps
@@ -2468,7 +2070,7 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
                 // A light cut on a blended pass goes faster, so the chip stays as thick as at the
                 // full stepover (George 2026-12-16: "vary the feed with the load"): the chip
                 // thins as the sine of the engagement angle.
-                let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(feed_up_max());
+                let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(FEED_UP_MAX);
                 let up = (up / SLOW_STEP).floor() * SLOW_STEP;
                 if up <= 1.0 + 1e-9 {
                     continue;
