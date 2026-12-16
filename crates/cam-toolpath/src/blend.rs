@@ -157,8 +157,9 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: 
     // folds (the chevrons where the wall's corners and the island pull at once).
     let mut made = None;
     let sm = std::env::var("SMR").ok().and_then(|v| v.parse().ok()).unwrap_or(SMOOTH_ROUNDS) * round;
+    let t0 = std::time::Instant::now();
     let circle: f64 = std::env::var("CIRCLE").ok().and_then(|v| v.parse().ok()).unwrap_or(CIRCLE_SHARE);
-    'tries: for c in [circle, 0.5 * circle, 0.25 * circle, 0.0] {
+    'tries: for c in [circle, 0.0] {
         for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
             made = passes(piece, r, s, rnd, smooth, c, stop)?;
             if made.is_some() {
@@ -167,11 +168,14 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: 
             }
         }
     }
+    eprintln!("TIME passes {:.2}", t0.elapsed().as_secs_f64());
     let Some(mut made) = made else { return Ok(None) };
+    let t1 = std::time::Instant::now();
     let Some(field) = Field::new(piece, s, 0.0, stop)? else { return Ok(None) };
     if std::env::var_os("NOTRIM").is_none() {
         trim_blend(&field, &mut made, 0, s, cut, stop)?;
     }
+    eprintln!("TIME trim {:.2}", t1.elapsed().as_secs_f64());
     Ok(Some(made))
 }
 

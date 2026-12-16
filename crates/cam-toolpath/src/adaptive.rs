@@ -1915,12 +1915,15 @@ fn cut_plan_spread<K: Regions>(
     let pieces = &plan.pieces;
     // One piece: its fronts are measured at once instead (several pieces already fill the threads).
     let fronts_at_once = if pieces.len() == 1 { spread } else { None };
+    let tm = std::time::Instant::now();
     let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
         Some(p) => measure_spread(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop, fronts_at_once),
         None => Err(ToolpathError::NoGeometry),
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    eprintln!("TIME measure {:.2}", tm.elapsed().as_secs_f64());
+    let tl = std::time::Instant::now();
     let limit = side_cut_angle(ae, cutter.radius);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
@@ -2137,9 +2140,12 @@ fn cut_plan_spread<K: Regions>(
         }
         z_above = z;
     }
+    eprintln!("TIME levels {:.2}", tl.elapsed().as_secs_f64());
+    let tf = std::time::Instant::now();
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
     let found = grouped(findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?);
+    eprintln!("TIME findings {:.2}", tf.elapsed().as_secs_f64());
     Ok((moves, found))
 }
 
@@ -2574,7 +2580,14 @@ fn measure_front<K: Regions>(
     let mut out = Vec::new();
     // Cleared before this front: the previous front region grown by r, as that region plus the
     // sweep of its boundary.
-    let mut swept: Vec<Seg2> = boundary_segs(prev);
+    let mut swept = crate::engagement::SegGrid::new(2.0 * r);
+    for sg in boundary_segs(prev) {
+        swept.push(sg);
+    }
+    let mut walls = crate::engagement::SegGrid::new(2.0 * r);
+    for sg in floor.iter().chain(prev).flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()) {
+        walls.push(sg);
+    }
     for (ci, chain) in chains.iter().enumerate() {
         let mut along = 0.0;
         for s in &chain.segs {
@@ -2590,7 +2603,7 @@ fn measure_front<K: Regions>(
                     swept.push(s.part(0.0, behind));
                 }
                 let at = s.point_at(t);
-                let angle = engagement_after(kernel, floor, prev, &swept, at, r, s.derivative(t));
+                let angle = crate::engagement::engagement_in_grids(kernel, floor, prev, &walls, &swept, at, r, s.derivative(t));
                 if pushed {
                     swept.pop();
                 }
