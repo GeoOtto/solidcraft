@@ -437,9 +437,26 @@ fn piece_plan<K: Regions>(
     if style == FrontStyle::Blend
         && seed.is_some()
         && !piece.holes.is_empty()
-        && let Some(levels) = crate::blend::blend_from_edge(&piece, r, ae, BLEND_ROUND_SHARE * 2.0 * r, &air_edge(seed.as_deref()), stop)?
+        && let pinch = pinch_zone(kernel, &piece, ae, stop)?
+        && let Some(levels) = crate::blend::blend_from_edge(
+            &piece,
+            r,
+            ae,
+            BLEND_ROUND_SHARE * 2.0 * r,
+            &air_edge(seed.as_deref()).into_iter().chain(pinch.iter().flat_map(|z| z.loops().cloned())).collect::<Vec<_>>(),
+            stop,
+        )?
         && levels.len() >= 2
     {
+        // The pinch between the wall and an island is cleared first, on its own passes (George
+        // 2026-12-16): the blended passes then leave it out.
+        if !pinch.is_empty()
+            && let Some(sd) = &seed
+        {
+            for (region, chains) in pinch_passes(kernel, &piece, &pinch, sd, ae).unwrap_or_else(|e| { eprintln!("DBGP pinch err {e:?}"); Vec::new() }) {
+                push(&mut fronts, &mut pos, region, chains, ae, 0.0);
+            }
+        }
         let outer_ccw = piece.outer.is_ccw();
         let inner = &levels[1..levels.len() - 1];
         if inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
@@ -465,6 +482,15 @@ fn piece_plan<K: Regions>(
                 let chains = match &seed {
                     Some(sd) => out_of_air(kernel, chains, sd)?,
                     None => chains,
+                };
+                let (chains, region) = if pinch.is_empty() {
+                    (chains, region)
+                } else {
+                    let chains: Vec<Chain> =
+                        out_of_air(kernel, chains, &pinch)?.into_iter().filter(|c| crate::geom2::length(&c.segs) > ae).collect();
+                    // Linked through the pinch too where the kernel can join them.
+                    let region = kernel.region_boolean(&region, &pinch, BoolOp::Union, BOOLEAN_TOLERANCE).unwrap_or(region);
+                    (chains, region)
                 };
                 if chains.is_empty() {
                     continue;
@@ -737,6 +763,86 @@ fn piece_plan<K: Regions>(
         reached(prev.iter().map(area_of).sum());
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// A pinch between the wall and an island is where their gap is under this share of the widest
+/// gap of the piece (George 2026-12-16: the crowded passes by the boss get their own).
+pub const PINCH_SHARE: f64 = 0.3;
+
+/// The pinches of `piece` (from outside the stock, with islands): where the wall-to-island gap
+/// is narrow, as regions inside the piece.
+fn pinch_zone<K: Regions>(kernel: &K, piece: &Region2, ae: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    let share = std::env::var("PINCH").ok().and_then(|v| v.parse().ok()).unwrap_or(PINCH_SHARE);
+    let loops = crate::blend::pinch_loops(piece, ae, share, stop)?;
+    eprintln!("DBGP loops {} {:?}", loops.len(), loops.iter().map(|l| (l.segs.len(), l.is_ccw())).collect::<Vec<_>>());
+    // Narrow on each loop's right: a clockwise loop bounds a pinch, a counter-clockwise one a
+    // hole in it (round an island).
+    let (outers, holes): (Vec<Loop2>, Vec<Loop2>) = loops.into_iter().partition(|l| !l.is_ccw());
+    let mut regions: Vec<Region2> = outers.into_iter().map(|l| Region2 { outer: l.reversed(), holes: Vec::new() }).collect();
+    for h in holes {
+        let Some(p) = h.segs.first().map(|sg| sg.start()) else { continue };
+        if let Some(g) = regions.iter_mut().find(|g| g.outer.contains(p)) {
+            g.holes.push(h.reversed());
+        }
+    }
+    eprintln!("DBGP regions {:?}", regions.iter().map(|g| (area_of(g), g.holes.len(), g.outer.signed_area())).collect::<Vec<_>>());
+    regions.retain(|g| area_of(g) > ae * ae);
+    if regions.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Out to the wall and the island (the grid's loops stand up to a cell short of them).
+    let grown = match crate::grow::grow_exactly(&regions, ae) {
+        Some(g) => g,
+        None => offset_regions_until(kernel, &regions, ae, stop)?,
+    };
+    let z = kernel.region_boolean(&grown, std::slice::from_ref(piece), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    eprintln!("DBGP zone {:?}", z.as_ref().map(|z| z.iter().map(area_of).collect::<Vec<_>>()));
+    z
+}
+
+/// The pinch's own passes: the wall's loop stepped in by the stepover, each kept where it lies in
+/// the pinch and clear of the islands by the stepover, out of the air; with each, the floor
+/// cleared by then (the air and the pinch up to that pass).
+fn pinch_passes<K: Regions>(kernel: &K, piece: &Region2, pinch: &[Region2], air: &[Region2], ae: f64) -> Result<Vec<(Vec<Region2>, Vec<Chain>)>, ToolpathError> {
+    let whole = vec![Region2 { outer: piece.outer.clone(), holes: Vec::new() }];
+    let mut fence = kernel.region_boolean(&whole, pinch, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let islands: Vec<Region2> = piece.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }).collect();
+    fence.extend(match crate::grow::grow_exactly(&islands, ae) {
+        Some(g) => g,
+        None => offset_regions_until(kernel, &islands, ae, Stop::NEVER)?,
+    });
+    let keep = [(String::new(), fence)];
+    let cleared_air = kernel.region_boolean(air, pinch, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let mut out = Vec::new();
+    for k in 1..MAX_LEVELS {
+        let inside = offset_regions_until(kernel, &whole, -(k as f64) * ae, Stop::NEVER)?;
+        if inside.is_empty() {
+            break;
+        }
+        let mut chains = Vec::new();
+        for lp in inside.iter().flat_map(|g| g.loops()) {
+            for run in crate::clip::runs(kernel, &lp.segs, true, &keep)? {
+                if run.dropped.is_none() && run.len() > ae {
+                    chains.push(Chain { segs: run.segs, closed: false });
+                }
+            }
+        }
+        let chains = out_of_air(kernel, chains, air)?;
+        if chains.is_empty() {
+            if !out.is_empty() {
+                break;
+            }
+            continue;
+        }
+        // Cleared by this pass: the air and the pinch outside the loop stepped in.
+        let band: Vec<Region2> = vec![Region2 { outer: piece.outer.clone(), holes: inside.iter().map(|g| g.outer.reversed()).collect() }];
+        let cut = kernel.region_boolean(pinch, &band, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let region = kernel.region_boolean(air, &cut, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let region = if region.is_empty() { cleared_air.clone() } else { region };
+        out.push((region, chains));
+    }
+    eprintln!("DBGP pinch passes {} chains {}", out.len(), out.iter().map(|o| o.1.len()).sum::<usize>());
+    Ok(out)
 }
 
 /// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple

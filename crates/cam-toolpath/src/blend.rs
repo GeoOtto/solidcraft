@@ -136,6 +136,30 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, c
     Ok(Some(made))
 }
 
+/// The narrow stretches of `piece` between its wall and an island, where the wall-to-island gap
+/// is under `share` of the widest gap, as loops round them (as fine as the field's grid, inside
+/// the piece). Empty without islands.
+pub(crate) fn pinch_loops(piece: &Region2, s: f64, share: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathError> {
+    if piece.holes.is_empty() || !(share > 0.0) {
+        return Ok(Vec::new());
+    }
+    let Some(mut field) = Field::new(piece, s, 0.0, stop)? else { return Ok(Vec::new()) };
+    let most = share * field.widest;
+    for j in 0..field.ny {
+        stop.check()?;
+        for i in 0..field.nx {
+            let p = field.node(i, j);
+            let (_, gap) = value(piece, &field.outer_ring, &field.hole_rings, p);
+            field.values[j * field.nx + i] = match gap {
+                Some(g) => g / most,
+                None => 2.0,
+            };
+        }
+    }
+    field.smoothed = true;
+    level_set(&field, 1.0, stop)
+}
+
 /// How round a blended level at `t` is asked to be first: its corners rounded to this share of
 /// how far it stands from the wall (`t` of the widest gap), never less than `round`.
 const CIRCLE_SHARE: f64 = 0.5;
