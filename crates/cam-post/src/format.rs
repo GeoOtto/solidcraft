@@ -31,5 +31,8 @@ pub(crate) fn comment_text(s: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    trimmed.chars().take(60).collect()
+    trimmed.chars().take(COMMENT_WIDTH).collect()
 }
+
+/// The most characters one comment line keeps.
+pub(crate) const COMMENT_WIDTH: usize = 60;

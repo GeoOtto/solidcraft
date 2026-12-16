@@ -232,7 +232,7 @@ fn a_probe_cycle_runs_as_its_whole_expanded_path() {
     // A 6 mm stylus, Q 10.16, R 5.08; protected move to X-8.08 (r + R off a face at X0), then a
     // single-surface X touch: to X7.16 (r short of the face plus Q) and back (cam-model's
     // probe tests derive these).
-    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0 }, to, 1016.0);
+    let probe = |cycle: ProbeCycle, to: [f64; 3]| mv(MoveKind::Probe { cycle, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() }, to, 1016.0);
     let p = path(vec![
         rapid([-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0], 1016.0),

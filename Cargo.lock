@@ -6569,6 +6569,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcore-record",
  "solidcraft-bookmarks",
+ "solidcraft-cam-edit",
  "solidcraft-cam-engrave",
  "solidcraft-cam-fixture",
  "solidcraft-cam-kinematics",

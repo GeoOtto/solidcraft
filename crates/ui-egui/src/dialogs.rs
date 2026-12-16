@@ -1249,6 +1249,8 @@ pub(crate) fn fits(a: Accept, s: &Sel) -> bool {
         Sel::ExternalSketchCurve { .. } => a & selection::SKETCH_LINES != 0,
         Sel::Vertex { .. } => a & selection::VERTICES != 0,
         Sel::PointCloudPoint { .. } => a & selection::CLOUD_POINTS != 0,
+        // Only Measure takes a toolpath's point or move, from the toolpath pick (`manufacture_toolpath_pick`).
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => false,
         Sel::Feature { .. } => a & selection::FEATURES != 0,
         // Sketch points go into a sketch command's own inputs (Entities, a base point), so a
         // box selection and a pre-selection reach them the way a click already does.
@@ -4773,6 +4775,7 @@ pub(crate) fn selection_label(s: &Session, names: crate::prefs::OriginPlaneNames
             let name = s.doc.point_clouds.iter().find(|c| c.id == *cloud).map(|c| c.name.as_str()).unwrap_or("Point Cloud");
             format!("{name} · {}", crate::snap_wake::label(*point))
         }
+        Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } => crate::manufacture_toolpath_pick::item_label(s, item),
         Sel::Feature { id } => s.doc.feature(*id).map(|f| f.name.clone()).unwrap_or_else(|| format!("Feature {id}")),
         Sel::Drawing { object, .. } => format!("Drawing object {object}"),
         Sel::Occurrence { path } if path.is_empty() => s.doc.name.clone(),
@@ -6084,6 +6087,7 @@ const MEASURE_SPACING_ITEMS: usize = 64;
 
 /// Measure again when the picked items changed.
 fn update_measure(app: &SolveApp, d: &mut Dialog) {
+    crate::manufacture_toolpath_pick::drop_remade_picks(&app.session, d);
     let items: Vec<Sel> = sels(d, 0).to_vec();
     if let Kind::Measure { result, of, labels, .. } = &mut d.kind
         && *of != items

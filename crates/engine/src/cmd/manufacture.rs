@@ -394,6 +394,8 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
         let moved = before.is_some_and(|b| (b.origin, b.x_axis, b.z_axis) != (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis));
         if moved || p.is_some_and(|w| w.origin.is_some() || w.origin_at.is_some()) {
             setup.zero_from = None;
+            // A zero set for this job settles the one its template could not set.
+            setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroNotFromTemplate { .. }));
         }
         return Ok(());
     };

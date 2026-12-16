@@ -1694,7 +1694,15 @@ fn hostile_params_never_panic() {
         .filter(|spec| {
             !matches!(
                 spec.id,
-                "doc.open" | "file.save" | "file.save_as" | "file.export" | "file.save_mesh" | "sketch.export_dxf" | "sketch.export_svg"
+                "doc.open"
+                    | "file.save"
+                    | "file.save_as"
+                    | "file.export"
+                    | "file.save_mesh"
+                    | "sketch.export_dxf"
+                    | "sketch.export_svg"
+                    // `trace` writes a file named by the hostile value into the working folder.
+                    | "diagnostics.profile"
             )
         }) // file system side effects are covered by their own tests
         .map(|spec| {

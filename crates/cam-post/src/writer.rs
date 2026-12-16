@@ -1,5 +1,6 @@
 //! Program text: blocks, comments and block numbers.
 
+#[derive(Clone)]
 pub(crate) struct Writer {
     lines: Vec<String>,
     step: Option<u32>,
@@ -25,6 +26,23 @@ impl Writer {
         }
     }
 
+    /// A comment too long for one comment line (`format::comment_text` keeps 60 characters),
+    /// written whole over as many lines as it takes, broken between words.
+    pub(crate) fn long_comment(&mut self, text: &str) {
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > crate::format::COMMENT_WIDTH {
+                self.comment(&line);
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        self.comment(&line);
+    }
+
     /// One block of words; empty words are left out, and an empty block writes nothing.
     pub(crate) fn block<S: AsRef<str>>(&mut self, words: &[S]) {
         let body = words.iter().map(AsRef::as_ref).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
@@ -40,6 +58,16 @@ impl Writer {
             }
             None => self.lines.push(body),
         }
+    }
+
+    /// How many lines are written so far.
+    pub(crate) fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The lines written from line `from` on (counted from 0).
+    pub(crate) fn lines_from(&self, from: usize) -> &[String] {
+        self.lines.get(from..).unwrap_or(&[])
     }
 
     pub(crate) fn finish(self) -> String {

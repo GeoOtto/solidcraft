@@ -178,8 +178,14 @@ impl<'a> Context<'a> {
                 }
                 v.entry("position").or_insert_with(|| json!(point));
             }
-            // What these are (origin, direction, position) comes from the measurement above.
-            Sel::Plane { .. } | Sel::Axis { .. } | Sel::ConstructionPoint { .. } | Sel::Drawing { .. } => {}
+            // What these are (origin, direction, position, a toolpath's operation and move) comes
+            // from the measurement above.
+            Sel::Plane { .. }
+            | Sel::Axis { .. }
+            | Sel::ConstructionPoint { .. }
+            | Sel::Drawing { .. }
+            | Sel::ToolpathPoint { .. }
+            | Sel::ToolpathMove { .. } => {}
         }
     }
 
@@ -283,9 +289,13 @@ pub(super) fn anchor_from_selection(s: &Session) -> Vec3 {
 fn anchor_of(s: &Session, sel: &Sel) -> Option<Vec3> {
     match sel {
         // A picked face, edge, vertex or point-cloud point: the point it was picked at.
-        Sel::Face { point, .. } | Sel::Edge { point, .. } | Sel::Vertex { point, .. } | Sel::PointCloudPoint { point, .. } => {
-            point.is_finite().then_some(*point)
-        }
+        Sel::Face { point, .. }
+        | Sel::Edge { point, .. }
+        | Sel::Vertex { point, .. }
+        | Sel::PointCloudPoint { point, .. }
+        | Sel::ToolpathPoint { point, .. } => point.is_finite().then_some(*point),
+        // A toolpath move: its first drawn point.
+        Sel::ToolpathMove { points, .. } => points.first().filter(|p| p.is_finite()).copied(),
         // A body: the middle of its box.
         Sel::Body { name } => {
             let st = s.world_state().ok()?;

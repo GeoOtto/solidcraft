@@ -86,7 +86,7 @@ fn curves_beside_an_inserted_part_are_listed() {
 /// face, coming and going at the heights given above the top of the stock.
 #[test]
 fn a_scribe_operation_follows_imported_lines_on_the_part() {
-    use solidcraft_engine::doc::manufacture::model::{Move, MoveKind};
+    use solidcraft_engine::doc::manufacture::model::{FindingKind, Move, MoveKind};
     let (dir, p) = plate_with_scribe_lines("scribed");
     let mut d = Session::default();
     run(&mut d, "file.insert_step", json!({"path": p.to_string_lossy()}));
@@ -161,6 +161,41 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
     // Asked again with nothing changed, it is the same toolpath.
     let again = run(&mut d, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(again["generated"][0]["reused"], json!(true), "{again}");
+    // A line that is gone is left out and named in a red finding (it holds a warning at the top of
+    // Post), and the good line is still scribed as it was alone; with no line left the operation
+    // still gives a toolpath, with no moves and a red finding that says why.
+    use solidcraft_engine::doc::manufacture::model::Finding;
+    let owner = refs[0].rsplit_once("::").unwrap().0;
+    let gone = format!("{owner}::no such line");
+    let left_out = |t: &Value| -> Vec<(String, String)> {
+        let findings: Vec<Finding> = serde_json::from_value(t["toolpath"]["findings"].clone()).unwrap();
+        findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::ScribeLineLeftOut { line, why } => {
+                    assert!(f.kind.holds_post(), "{f:?}");
+                    Some((line.clone(), why.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let alone = create(&mut d, scribe(vec![refs[0].clone()]));
+    run(&mut d, "cam.operation.generate", json!({"operation": alone}));
+    let alone = run(&mut d, "cam.toolpath", json!({"operation": alone}));
+    let partly = create(&mut d, scribe(vec![refs[0].clone(), gone.clone()]));
+    run(&mut d, "cam.operation.generate", json!({"operation": partly}));
+    let t = run(&mut d, "cam.toolpath", json!({"operation": partly}));
+    assert!(!t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
+    assert_eq!(t["toolpath"]["moves"], alone["toolpath"]["moves"], "the good line is scribed as it is alone");
+    assert!(matches!(left_out(&t).as_slice(), [(line, why)] if *line == gone && why.contains("no longer in the design")), "{t}");
+    let none = create(&mut d, scribe(vec![gone.clone()]));
+    run(&mut d, "cam.operation.generate", json!({"operation": none}));
+    let t = run(&mut d, "cam.toolpath", json!({"operation": none}));
+    assert!(t["toolpath"]["moves"].as_array().unwrap().is_empty(), "{t}");
+    let both = left_out(&t);
+    assert!(both.iter().any(|(line, _)| *line == gone) && both.iter().any(|(line, _)| line.is_empty()), "{t}");
+
     // A second setup takes its stock from an earlier one whose stock stands 15 mm over the
     // part: what that setup left may still stand that high, so the tool comes in and crosses
     // from one line to the next above the earlier stock, not just above the part.
@@ -198,11 +233,5 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
         }
     }
     assert!(crossings >= 1, "{t}");
-    // A line that is not in the design is refused by name; a scribe with no lines is refused
-    // when it is made.
-    let feature = listed["curves"][0]["feature"].as_u64().unwrap();
-    let gone = create(&mut d, scribe(vec![format!("{feature}::NOT-THERE")]));
-    let e = d.execute("cam.operation.generate", &json!({"operation": gone})).unwrap_err().to_string();
-    assert!(e.contains("NOT-THERE") && e.contains("no longer in the design"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }

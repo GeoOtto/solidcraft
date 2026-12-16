@@ -350,6 +350,13 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 }
             }
         }
+        ProbeKind::CornerExternal | ProbeKind::CornerInternal => {
+            let (xs, ys) = (sides(ProbeAxis::X), sides(ProbeAxis::Y));
+            if targets.len() != 2 || xs.len() != 1 || ys.len() != 1 {
+                return Err(wrong("pick the corner's two walls: one square to X and one square to Y"));
+            }
+            steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, r, rc)?);
+        }
         ProbeKind::AngleX | ProbeKind::AngleY => {
             // No post emits the angle cycles until the manual's P9843 page is cited.
             let names = targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -431,6 +438,54 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64,
     } else {
         Planned { start: point(centre, tip), cycle: ProbeCycle::Pocket { axis, width }, at, names }
     }))
+}
+
+/// A corner where a wall square to X meets one square to Y (manual pp. 7-13, 7-17). The corner
+/// is where the two walls' planes cross, so a broken or chamfered edge still gives the sharp
+/// corner. The start is off the corner on its diagonal, the stylus radius plus the clearance
+/// off each face, at the measuring height: outside both faces for an external corner, inside
+/// both for an internal one. Each face is then touched that same distance along it from the
+/// corner (`ProbeCycle::expanded`), so each wall must run at least that far, and a
+/// [`WALL_MARGIN`] more, from the corner.
+fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
+    let (
+        ProbeFeature::Side { outward: ox, at: cx, along: x_along, bottom: x_bottom, top: x_top, .. },
+        ProbeFeature::Side { outward: oy, at: cy, along: y_along, bottom: y_bottom, top: y_top, .. },
+    ) = (&x_wall.feature, &y_wall.feature)
+    else {
+        return Err(ToolpathError::Probe("a corner is measured on two flat walls, one square to X and one square to Y".into()));
+    };
+    let (ox, oy, cx, cy) = (*ox, *oy, *cx, *cy);
+    let off = r + rc;
+    // Along each wall from the corner: an internal corner's walls run the way the other wall
+    // faces (into the pocket); an external corner's run the other way (back along the part).
+    let way = if internal { 1.0 } else { -1.0 };
+    let on = |v: f64, span: (f64, f64)| v >= span.0 + WALL_MARGIN && v <= span.1 - WALL_MARGIN;
+    // Where the wall square to X is touched (a Y coordinate), and the wall square to Y (an X).
+    let (touch_y, touch_x) = (cy + way * oy * off, cx + way * ox * off);
+    let names = format!("{}, {}", x_wall.name, y_wall.name);
+    let top = x_top.min(*y_top);
+    let equator = top - r - WALL_MARGIN;
+    let tip = equator - r;
+    let at = [cx, cy, equator];
+    if !(on(touch_y, *x_along) && on(touch_x, *y_along)) {
+        // The walls run the other way from the corner: the other kind of corner was picked.
+        let (other_y, other_x) = (cy - way * oy * off, cx - way * ox * off);
+        if on(other_y, *x_along) && on(other_x, *y_along) {
+            return Err(ToolpathError::Probe(if internal {
+                "the picked walls make an outside corner, not an inside one".into()
+            } else {
+                "the picked walls make an inside corner, not an outside one".into()
+            }));
+        }
+        // A wall too short to be touched that far from the corner.
+        return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
+    }
+    let bottom = x_bottom.max(*y_bottom);
+    if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
+        return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
+    }
+    Ok(Step::Cycle(Planned { start: [cx + ox * off, cy + oy * off, tip], cycle: ProbeCycle::Corner { internal, x: cx, y: cy }, at, names }))
 }
 
 /// Whether any of `bands` (parts of the probe, heights above the tip) meets an obstacle of
@@ -537,6 +592,7 @@ pub fn probe<K: Regions>(
     positive("overtravel", settings.overtravel)?;
     positive("probe feed", settings.feed)?;
     positive("probe clearance", settings.clearance)?;
+    settings.update.check(settings.probe).map_err(ToolpathError::Probe)?;
     if !clearance_z.is_finite() {
         return Err(bad("clearance height", clearance_z));
     }
@@ -578,7 +634,7 @@ pub fn probe<K: Regions>(
         }
         moves.push(Move { kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
         moves.push(Move { kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
-        moves.push(Move { kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r }, to: p.start, axis: up, feed });
+        moves.push(Move { kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() }, to: p.start, axis: up, feed });
         moves.push(Move { kind: MoveKind::ProbeMove, to: over, axis: up, feed });
         here = Some(over);
     }
