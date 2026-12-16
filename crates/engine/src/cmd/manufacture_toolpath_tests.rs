@@ -1257,6 +1257,47 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
 }
 
 #[test]
+fn a_bore_round_an_open_slots_walls_comes_in_from_beside_the_stock() {
+    // George 2026-12-16 (2-10865's OP50 slot runs off the part's side): a 14 wide slot 5 deep
+    // cut through the plate's front (x 44..58, y 0..12) bores round its three walls and out
+    // through its mouth, entered from beside the stock (2 mm round the plate): the 10 mm end
+    // mill's centre stays 5 in from the side walls and comes down past y = -2 - 5.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let wall = |s: &Session, nx: f64, ny: f64, at: f64| {
+        face_named(
+            s,
+            move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx + normal.y * ny > 0.99 && ((nx.abs() > 0.5 && (point.x - at).abs() < 1e-9) || (ny.abs() > 0.5 && (point.y - at).abs() < 1e-9))),
+        )
+    };
+    let picks = [wall(&s, 1.0, 0.0, 44.0), wall(&s, -1.0, 0.0, 58.0), wall(&s, 0.0, -1.0, 12.0)];
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T1",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": passes(20.0, 15.0)}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert!(g.bores.is_empty() && g.wall_loops.is_empty(), "{:?} {:?}", g.bores, g.wall_loops);
+    assert_eq!(g.open_slots.len(), 1, "{:?}", g.open_slots);
+    use solidcraft_math::prelude::*;
+    let slot = &g.open_slots[0];
+    assert_eq!(slot.walls.len(), 3);
+    assert!(slot.out.dist(Vec2::new(0.0, -1.0)) < 1e-9, "{:?}", slot.out);
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| (m.to[2] - 15.0).abs() < 1e-9), "reaches the floor");
+    let first_down = moves.iter().find(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).unwrap();
+    assert!(first_down.to[1] <= -2.0 - 5.0 + 1e-6, "comes down beside the stock: {first_down:?}");
+    for m in moves {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!((49.0 - 1e-6..=53.0 + 1e-6).contains(&m.to[0]) && m.to[1] <= 7.0 + 1e-6, "{m:?}");
+        }
+    }
+}
+
+#[test]
 fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() {
     // George 2026-12-16 ("ramp around it like Bore's helix"): one wall of the plate's 20 x 20
     // pocket picked in a Bore reads the whole loop of walls; the 10 mm end mill's centre stays
@@ -1264,7 +1305,12 @@ fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() 
     // (one more would leave no ring), the floor at 15.
     let (mut s, setup) = plate();
     let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
-    let op = add_op_with(&mut s, &setup, "T1", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)}));
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T1",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)}),
+    );
     let g = geometry_of(&s, &op).unwrap();
     assert!(g.bores.is_empty(), "{:?}", g.bores);
     assert_eq!(g.wall_loops.len(), 1);
