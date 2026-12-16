@@ -483,7 +483,8 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
     let (moves, _) = wall_loops(&Solidcore, std::slice::from_ref(&pocket), &walls_spec(2, true), &passes(), &tool, &FEEDS, Stop::NEVER).unwrap();
     let bottom = centres_at(&moves, -15.0);
     // At least the tool's radius from every wall, inside the pocket.
-    let walls: Vec<(Vec2, Vec2)> = (0..pts.len()).map(|i| (Vec2::new(pts[i].0, pts[i].1), Vec2::new(pts[(i + 1) % pts.len()].0, pts[(i + 1) % pts.len()].1))).collect();
+    let walls: Vec<(Vec2, Vec2)> =
+        (0..pts.len()).map(|i| (Vec2::new(pts[i].0, pts[i].1), Vec2::new(pts[(i + 1) % pts.len()].0, pts[(i + 1) % pts.len()].1))).collect();
     let inside = |p: Vec2| {
         let in_floor = (p.x <= 80.0 && p.y <= 30.0) || (p.x <= 30.0 && p.y <= 70.0);
         in_floor
@@ -503,7 +504,8 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
         for j in 0..=140 {
             let p = Vec2::new(i as f64 * 0.5, j as f64 * 0.5);
             let in_floor = (p.x <= 80.0 && p.y <= 30.0) || (p.x <= 30.0 && p.y <= 70.0);
-            let near_corner = [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
+            let near_corner =
+                [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
             let off_walls = p.x >= 0.6 && p.y >= 0.6 && (p.x <= 79.4 || p.y > 30.0) && (p.y <= 29.4 || p.x <= 29.4) && p.y <= 69.4;
             if in_floor && !near_corner && off_walls && !bottom.iter().any(|c| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= 5.0 + 0.05) {
                 missed.push(p);
@@ -520,4 +522,52 @@ fn a_slot_narrower_than_the_tool_is_left_out_with_a_note() {
     let (moves, found) = wall_loops(&Solidcore, &[slot_area(8.0, 30.0)], &walls_spec(1, false), &passes(), &mill(10.0), &FEEDS, Stop::NEVER).unwrap();
     assert!(moves.iter().all(|m| m.to[2] >= 0.0 - 1e-9), "{moves:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { .. })), "{found:?}");
+}
+
+#[test]
+fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth() {
+    use solidcraft_cam_toolpath::Seg2;
+    use solidcraft_cam_toolpath::bore::{OPEN_RUN_OUT, OpenSlot, open_slots};
+    use solidcraft_kernel::backend::Solidcore;
+    use solidcraft_math::prelude::*;
+    // 2-10865's OP50 slot in mm: 26.67 wide, open through the part's side at y = -12.7 and
+    // round at y = 10.67; the stock's edge is 3.175 further out. The walls as the part's outline
+    // runs (metal on their left): up the left side, round the end, down the right side.
+    let (w, mouth_y, end_y) = (26.67, -12.7, 10.67);
+    let h = w / 2.0;
+    let c = end_y - h;
+    let walls = vec![
+        Seg2::Line { a: Vec2::new(-h, mouth_y), b: Vec2::new(-h, c) },
+        Seg2::Arc { center: Vec2::new(0.0, c), radius: h, start: std::f64::consts::PI, sweep: -std::f64::consts::PI },
+        Seg2::Line { a: Vec2::new(h, c), b: Vec2::new(h, mouth_y) },
+    ];
+    let slot = OpenSlot { walls, out: Vec2::new(0.0, -1.0), beyond: 3.175 };
+    let tool = mill(19.05);
+    let r = 19.05 / 2.0;
+    let area = slot.opened(r).unwrap();
+    let (moves, found) = open_slots(&Solidcore, &[(area, slot.out)], &walls_spec(1, false), &passes(), &tool, &FEEDS, Stop::NEVER).unwrap();
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{found:?}");
+    // The tool comes down beside the stock: its first feed move down starts past the stock's
+    // edge by the radius and the run-out.
+    let first = moves.windows(2).find(|m| m[1].kind == MoveKind::Linear && m[1].to[2] < m[0].to[2]).unwrap();
+    assert!(first[0].to[1] <= mouth_y - 3.175 - r - OPEN_RUN_OUT + 1e-6, "{:?}", first[0].to);
+    // At the bottom the centre never passes the walls, and every point of the slot's floor is
+    // within the radius of it.
+    let bottom = centres_at(&moves, -15.0);
+    assert!(!bottom.is_empty());
+    for q in &bottom {
+        let off = if q.y <= c { q.x.abs() } else { q.dist(Vec2::new(0.0, c)) };
+        assert!(off <= h - r + 1e-6, "{q:?} past the wall");
+    }
+    let mut left = Vec::new();
+    for i in 0..=53 {
+        for j in 0..=47 {
+            let q = Vec2::new(-h + 0.5 * i as f64, mouth_y + 0.5 * j as f64);
+            let inside = if q.y <= c { q.x.abs() < h } else { q.dist(Vec2::new(0.0, c)) < h };
+            if inside && !bottom.iter().any(|b| b.dist(q) <= r + 0.01) {
+                left.push(q);
+            }
+        }
+    }
+    assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
 }
