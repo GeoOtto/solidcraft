@@ -98,6 +98,8 @@ pub struct Piece {
     /// is cut already, so the links back to the next pass's start run through that cut floor
     /// with a longer reach than a lift's ([`STAY_DOWN_DIAMETERS`]).
     pub blended: bool,
+    /// Asked to blend but cut in fronts: why (a Note says so).
+    pub not_blended: Option<&'static str>,
 }
 
 /// A piece of the tool-centre region with no room for the entry helix: it is left uncut.
@@ -392,6 +394,13 @@ const BLEND_CENTRE_SHARE: f64 = 0.5;
 /// What one blended level cuts: the region swept once it is cut, and its chains.
 type BlendedFront = (Vec<Region2>, Vec<Chain>);
 
+/// Why a piece of a [`FrontStyle::Blend`] clearing was cut in fronts instead (a Note on it, so
+/// the programmer reads why the passes look different there).
+const NOT_BLENDED_ISLANDS: &str = "a closed area with islands is not blended yet";
+const NOT_BLENDED_NO_HELIX: &str = "there is no entry helix to blend out from";
+const NOT_BLENDED_WIDTH: &str = "the blended passes could not keep the width of cut here";
+const NOT_BLENDED_SPLIT: &str = "the blended passes would split into separate loops here";
+
 /// The blended passes of `piece` ([`crate::blend::blend_from_edge`]) as fronts, and the finish
 /// ring's chains; `None` when the piece is cut in fronts instead.
 ///
@@ -415,7 +424,7 @@ fn blended_fronts<K: Regions>(
     helix: f64,
     seed: Option<&[Region2]>,
     stop: Stop,
-) -> Result<Option<(Vec<BlendedFront>, Vec<Chain>)>, ToolpathError> {
+) -> Result<Result<(Vec<BlendedFront>, Vec<Chain>), &'static str>, ToolpathError> {
     let outer_ccw = piece.outer.is_ccw();
     let round = BLEND_ROUND_SHARE * 2.0 * r;
     let as_hole = |c: Loop2| if c.is_ccw() == outer_ccw { c.reversed() } else { c };
@@ -428,40 +437,45 @@ fn blended_fronts<K: Regions>(
     let whole = |lp: &Loop2| Chain { segs: lp.segs.clone(), closed: true };
     let Some(sd) = seed else {
         // Inside out from the helix.
-        if !piece.holes.is_empty() || !(helix > 0.0) {
-            return Ok(None);
+        if !piece.holes.is_empty() {
+            return Ok(Err(NOT_BLENDED_ISLANDS));
+        }
+        if !(helix > 0.0) {
+            return Ok(Err(NOT_BLENDED_NO_HELIX));
         }
         let blended = Region2 { outer: piece.outer.clone(), holes: vec![as_hole(Loop2::circle(centre, helix))] };
-        let Some(levels) = crate::blend::blend_from_edge(&blended, r, ae, round, &[], false, stop)? else { return Ok(None) };
+        let Some(levels) = crate::blend::blend_from_edge(&blended, r, ae, round, &[], false, stop)? else { return Ok(Err(NOT_BLENDED_WIDTH)) };
         if levels.len() < 2 {
-            return Ok(None);
+            return Ok(Err(NOT_BLENDED_WIDTH));
         }
         let inner = &levels[1..levels.len() - 1];
         if !inner.iter().all(|p| matches!(p.loops.as_slice(), [l] if l.is_ccw() == outer_ccw && l.contains(centre))) {
-            return Ok(None);
+            return Ok(Err(NOT_BLENDED_SPLIT));
         }
         let fronts = inner
             .iter()
             .rev()
             .map(|p| (p.loops.iter().map(|l| Region2 { outer: l.clone(), holes: Vec::new() }).collect(), p.loops.iter().map(whole).collect()))
             .collect();
-        return Ok(Some((fronts, rings(piece.loops().map(whole).collect())?)));
+        return Ok(Ok((fronts, rings(piece.loops().map(whole).collect())?)));
     };
     // From the edge in, toward the islands or the circle round the deepest point.
     let (blended, own_centre) = if piece.holes.is_empty() {
-        let Some((at, depth)) = deepest_point(piece, r, stop)?.into_iter().find(|&(_, d)| d > 0.0) else { return Ok(None) };
+        let Some((at, depth)) = deepest_point(piece, r, stop)?.into_iter().find(|&(_, d)| d > 0.0) else { return Ok(Err(NOT_BLENDED_WIDTH)) };
         let rho = (BLEND_CENTRE_SHARE * r).min(0.5 * depth);
         if !(rho > 0.0) {
-            return Ok(None);
+            return Ok(Err(NOT_BLENDED_WIDTH));
         }
         (Region2 { outer: piece.outer.clone(), holes: vec![as_hole(Loop2::circle(at, rho))] }, true)
     } else {
         (piece.clone(), false)
     };
     let air_at = |q: Vec2| sd.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q)));
-    let Some(levels) = crate::blend::blend_from_edge(&blended, r, ae, round, &air_edge(Some(sd)), true, stop)? else { return Ok(None) };
+    let Some(levels) = crate::blend::blend_from_edge(&blended, r, ae, round, &air_edge(Some(sd)), true, stop)? else {
+        return Ok(Err(NOT_BLENDED_WIDTH));
+    };
     if levels.len() < 2 {
-        return Ok(None);
+        return Ok(Err(NOT_BLENDED_WIDTH));
     }
     // The levels between the edge and the islands; the circle round the deepest point is cut too,
     // run as the levels before it.
@@ -473,7 +487,7 @@ fn blended_fronts<K: Regions>(
         inner.push(p);
     }
     if !inner.iter().all(|p| p.loops.iter().all(|l| l.is_ccw() == outer_ccw)) {
-        return Ok(None);
+        return Ok(Err(NOT_BLENDED_SPLIT));
     }
     // Rings wholly in the air beside the stock cut nothing.
     let in_air = |p: &crate::blend::Pass| p.loops.iter().flat_map(|l| l.segs.iter()).all(|sg| air_at(sg.start()));
@@ -503,7 +517,7 @@ fn blended_fronts<K: Regions>(
         let chains = chains.into_iter().map(|c| Chain { segs: Loop2 { segs: c.segs }.reversed().segs, closed: c.closed }).collect();
         fronts.push((region, chains));
     }
-    Ok(Some((fronts, rings(piece.loops().map(whole).collect())?)))
+    Ok(Ok((fronts, rings(piece.loops().map(whole).collect())?)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -562,16 +576,25 @@ fn piece_plan<K: Regions>(
     // outside the stock. A piece with no island blends toward a small circle at its deepest point
     // instead; a closed piece entered by the helix (no island) blends from the helix's circle out
     // to the wall.
-    if style == FrontStyle::Blend
-        && let Some(made) = blended_fronts(kernel, &piece, r, ae, centre, helix, seed.as_deref(), stop)?
-    {
+    let mut not_blended = None;
+    let made = match style {
+        FrontStyle::Blend => match blended_fronts(kernel, &piece, r, ae, centre, helix, seed.as_deref(), stop)? {
+            Ok(made) => Some(made),
+            Err(why) => {
+                not_blended = Some(why);
+                None
+            }
+        },
+        _ => None,
+    };
+    if let Some(made) = made {
         let (fronts_made, ring_loops) = made;
         for (region, chains) in fronts_made {
             push(&mut fronts, &mut pos, region, chains, ae, 0.0);
         }
         let ring = order(ring_loops, &mut pos);
         reached(area_of(&piece));
-        return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true });
+        return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached: None, seed, blended: true, not_blended: None });
     }
 
     // Phase 1: discs round the helix while they stay inside the piece (exact, no booleans).
@@ -816,7 +839,7 @@ fn piece_plan<K: Regions>(
                 }
                 Some(_) => Vec::new(),
             };
-            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false });
+            return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false, not_blended });
         }
         base = plain.as_ref().map(|p| p.0.clone());
         if undo.is_none()
@@ -2493,6 +2516,12 @@ fn findings_of<K: Regions>(
     for (piece, samples) in plan.pieces.iter().zip(measured) {
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
+        }
+        if let Some(why) = piece.not_blended {
+            out.push(Finding {
+                at: at3(piece.centre),
+                kind: FindingKind::note(format!("Cut in growing passes, not blended passes, here: {why}"), &[]),
+            });
         }
         let corners = corners(&piece.region);
         let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);

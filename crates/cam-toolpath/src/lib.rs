@@ -676,8 +676,10 @@ fn made<K: Regions>(
             }
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
+            // George 2026-12-16: "the blended passes should be the only way it cuts now" (the
+            // default; until now the operation still asked for the sharp fronts here).
             let style = match heavy_bite {
-                HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
+                HeavyBite::SlowFeed => adaptive::FrontStyle::Blend,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
             // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
