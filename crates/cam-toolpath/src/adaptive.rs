@@ -460,6 +460,12 @@ fn piece_plan<K: Regions>(
                         .map(|r| Chain { segs: merge_runs(r, false), closed: false })
                         .collect(),
                 };
+                // Nor do the stretches of a pass out in the air beside the stock (George
+                // 2026-12-16): the pass starts and ends at the stock's edge.
+                let chains = match &seed {
+                    Some(sd) => out_of_air(kernel, chains, sd)?,
+                    None => chains,
+                };
                 if chains.is_empty() {
                     continue;
                 }
@@ -741,7 +747,7 @@ pub const TAPER: f64 = 0.5;
 /// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` toward the floor just
 /// cleared. `None` where an arc leaves `region` (sampled) on both sides or the two would meet
 /// head on.
-fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
+fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
     if !(rho > 0.0) || end.dist(start) <= 2.0 * rho {
         return Ok(None);
@@ -766,6 +772,10 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, st
                 for r in region {
                     inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
                 }
+                // An arc out in the air beside the stock eases nothing.
+                for r in air {
+                    inside &= kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside;
+                }
                 if !inside {
                     fits = false;
                     break 'check;
@@ -781,7 +791,7 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, st
 
 /// One easing arc: out of the cut from `at` travelling `t` (`out`), or into the cut ending at
 /// `at` travelling `t`, a quarter turn of radius `rho` toward whichever side lies in `region`.
-fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], at: Vec2, t: Vec2, rho: f64, out: bool) -> Result<Option<Seg2>, ToolpathError> {
+fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec2, t: Vec2, rho: f64, out: bool) -> Result<Option<Seg2>, ToolpathError> {
     use std::f64::consts::FRAC_PI_2;
     let Some(t) = t.normalized() else { return Ok(None) };
     if !(rho > 0.0) {
@@ -801,6 +811,9 @@ fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], at: Vec2, t: Vec2, rho: 
             let mut inside = false;
             for r in region {
                 inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            }
+            for r in air {
+                inside &= kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside;
             }
             if !inside {
                 fits = false;
@@ -1315,7 +1328,7 @@ fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2]) -> Res
     let keep = [(String::new(), grown)];
     let mut out = Vec::new();
     for lp in loops {
-        let runs = crate::clip::runs(kernel, &lp.segs, true, &keep)?;
+        let runs = crate::clip::runs(kernel, &lp.segs, lp.closed, &keep)?;
         if runs.len() == 1 && runs[0].dropped.is_none() {
             out.push(lp);
             continue;
@@ -1639,6 +1652,7 @@ fn cut_plan_spread<K: Regions>(
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
             }
             // Where the last chain ended at this level, and its direction there.
+            let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
             for (k, front) in piece.fronts.iter().enumerate() {
                 for (c, chain) in front.chains.iter().enumerate() {
@@ -1656,7 +1670,7 @@ fn cut_plan_spread<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, e, t, q, t1, TAPER * cutter.radius)?
+                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, TAPER * cutter.radius)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
                         start_arc = Some(in_arc);
@@ -1691,12 +1705,12 @@ fn cut_plan_spread<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc(kernel, &front.region, e, t, TAPER * cutter.radius, true)?
+                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, TAPER * cutter.radius, true)?
                         {
                             path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
                         }
                         let into = match chain.segs.first() {
-                            Some(sg) => ease_arc(kernel, &front.region, q, sg.start_tangent(), TAPER * cutter.radius, false)?,
+                            Some(sg) => ease_arc(kernel, &front.region, air, q, sg.start_tangent(), TAPER * cutter.radius, false)?,
                             None => None,
                         };
                         // An open chain starts on floor an earlier front cut at this level.
