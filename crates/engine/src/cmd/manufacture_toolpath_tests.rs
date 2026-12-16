@@ -145,7 +145,7 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
         let (si, oi) = mfg.find_operation(&op).unwrap();
         let o = &mfg.setups[si].operations[oi];
         let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
-        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap()).unwrap();
+        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool).unwrap()).unwrap();
         left.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("closed in by the part's walls"))).count()
     };
     assert_eq!(notes(&mut s, &floor, true), 1);
