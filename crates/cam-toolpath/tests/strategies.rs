@@ -2444,9 +2444,10 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
 
 #[test]
 fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
-    // George (2026-12-06): "choose either". SlowFeed (the default) is the sharp fronts with the
-    // feed slowed over the heavy spots; EvenBite is the rounded fronts. Each matches adaptive_with
-    // in that style, and each names its spots as findings.
+    // George (2026-12-06): "choose either". SlowFeed (the default) is the feed slowed over the
+    // heavy spots, cut in blended passes since George 2026-12-16 ("the blended passes should be
+    // the only way it cuts now"; it had still picked the sharp fronts); EvenBite is the rounded
+    // fronts. Each matches adaptive_with in that style, and each names its spots as findings.
     let floor = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let geo = Geometry { regions: floor.clone(), holes: vec![], ..Default::default() };
     let mut p = passes(0.0, -3.0, 3.0, 1.0);
@@ -2458,13 +2459,15 @@ fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
     assert_eq!(HeavyBite::default(), HeavyBite::SlowFeed);
     let cutter = Cutter { radius: tool().diameter / 2.0, centre_cutting: None };
-    for (tp, style) in [(&slow, adaptive::FrontStyle::Sharp), (&even, adaptive::FrontStyle::Rounded)] {
+    for (tp, style) in [(&slow, adaptive::FrontStyle::Blend), (&even, adaptive::FrontStyle::Rounded)] {
         let (moves, _) = adaptive::adaptive_with(&K, &floor, cutter, &p, 1.0, &feeds(), style, Stop::NEVER).unwrap();
         let cuts = |ms: &[Move]| ms.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
         assert_eq!(cuts(&tp.moves), cuts(&moves), "{style:?}");
     }
     assert!(slow.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.feed < feeds().cutting - 1e-9));
     assert!(slow.moves.len() != even.moves.len());
+    // A plain closed square is blended in the app, with no note that it fell back.
+    assert!(!format!("{:?}", slow.findings).contains("not blended passes"));
 }
 
 #[test]
