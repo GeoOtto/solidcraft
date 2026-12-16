@@ -1950,6 +1950,170 @@ pub fn adaptive_with<K: Regions>(
 /// the lowest, with the engagement measured against `material`; each piece's engagement
 /// measured as a job of `spread` when given (they are independent).
 #[allow(clippy::too_many_arguments)]
+/// One pass in cutting order: front `k`'s chain `c`, its links in `areas[area]` (floor cut by the
+/// time it is cut), routed links through `areas[before]` (floor cut before its front reached it).
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    k: usize,
+    c: usize,
+    area: usize,
+    before: usize,
+}
+
+/// The order the passes of `piece` are cut in, with the floor cut by each (George 2026-12-16, "cut
+/// like Fusion"): once the uncut stock splits into separate areas, each is cut to the end before
+/// the next, its passes one after another with short links back across its own cut floor, not
+/// front by front across the whole piece. The fronts' order inside one area is kept, so each pass
+/// still meets only the stock its front was planned for. A kernel refusal, or a piece that never
+/// splits, keeps the plain front-by-front order.
+fn pass_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<(Vec<Step>, Vec<Vec<Region2>>), ToolpathError> {
+    let plain = || {
+        let mut areas = vec![piece.first_swept()];
+        areas.extend(piece.fronts.iter().map(|f| f.link_area().to_vec()));
+        let steps = piece
+            .fronts
+            .iter()
+            .enumerate()
+            .flat_map(|(k, f)| (0..f.chains.len()).map(move |c| Step { k, c, area: k + 1, before: k }))
+            .collect();
+        (steps, areas)
+    };
+    if piece.blended || piece.fronts.len() < 2 {
+        return Ok(plain());
+    }
+    match split_order(kernel, piece, stop) {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Ok(plain()),
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        Err(_) => Ok(plain()),
+    }
+}
+
+/// [`pass_order`] where the uncut stock splits; `None` where it never does or a pass can't be
+/// placed in one area.
+fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Option<(Vec<Step>, Vec<Vec<Region2>>)>, ToolpathError> {
+    let one = std::slice::from_ref(&piece.region);
+    let swept = |k: usize| -> Vec<Region2> { if k == 0 { piece.first_swept() } else { piece.fronts[k - 1].region.clone() } };
+    let place = |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> {
+        Ok(matches!(kernel.region_place(region, p).map_err(ToolpathError::kernel)?, RegionPlace::Inside | RegionPlace::Boundary))
+    };
+    // comps[k]: the separate areas of stock front k cuts into (the piece less what was swept
+    // before it); member[k][c]: which of them chain c of front k lies in.
+    let n = piece.fronts.len();
+    let mut comps: Vec<Vec<Region2>> = Vec::with_capacity(n);
+    let mut member: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let mut split = false;
+    for (k, front) in piece.fronts.iter().enumerate() {
+        stop.check()?;
+        let left = cut(kernel, one, &swept(k))?;
+        split |= left.len() > 1;
+        let mut of = Vec::with_capacity(front.chains.len());
+        for chain in &front.chains {
+            let Some(p) = chain.segs.get(chain.segs.len() / 2).map(|s| s.mid()) else { return Ok(None) };
+            let mut at = None;
+            for (j, comp) in left.iter().enumerate() {
+                if left.len() == 1 || place(comp, p)? {
+                    at = Some(j);
+                    break;
+                }
+            }
+            let Some(j) = at else { return Ok(None) };
+            of.push(j);
+        }
+        comps.push(left);
+        member.push(of);
+    }
+    if !split {
+        return Ok(None);
+    }
+    // parent[k][j]: the area of front k - 1's stock that area j of front k's lies in.
+    let mut parent: Vec<Vec<usize>> = vec![Vec::new()];
+    for k in 1..n {
+        let mut of = Vec::with_capacity(comps[k].len());
+        for comp in &comps[k] {
+            let Some(p) = comp.outer.segs.first().map(|s| s.mid()) else { return Ok(None) };
+            let mut at = None;
+            for (j, up) in comps[k - 1].iter().enumerate() {
+                if comps[k - 1].len() == 1 || place(up, p)? {
+                    at = Some(j);
+                    break;
+                }
+            }
+            let Some(j) = at else { return Ok(None) };
+            of.push(j);
+        }
+        parent.push(of);
+    }
+    // Depth first from each area of the first front's stock: an area's passes, then the areas its
+    // stock splits into, nearest first. The floor cut by an area's passes is the floor cut before
+    // it and the front's region inside it; where nothing has split yet, just the front's region.
+    // tree[i]: the floor cut once a node's passes are done, within its own line of areas;
+    // areas[i]: all the floor cut so far at this level, what links route across (George
+    // 2026-12-16: the tool crossed back to another area's floor and was lifted there because only
+    // its own line counted).
+    let mut tree: Vec<Vec<Region2>> = vec![piece.first_swept()];
+    let mut areas: Vec<Vec<Region2>> = vec![piece.first_swept()];
+    let mut done = 0usize;
+    let mut steps = Vec::new();
+    let mut pos = piece.helix_start();
+    // (front, area of its stock, tree index of the floor cut before it, nothing split before it)
+    let mut todo: Vec<(usize, usize, usize, bool)> = (0..comps[0].len()).rev().map(|j| (0, j, 0, comps[0].len() == 1)).collect();
+    while let Some((k, j, before, whole)) = todo.pop() {
+        stop.check()?;
+        let whole = whole && comps[k].len() == 1;
+        let cleared = if whole {
+            piece.fronts[k].link_area().to_vec()
+        } else {
+            let inside = kernel.region_boolean(&piece.fronts[k].region, std::slice::from_ref(&comps[k][j]), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            kernel.region_boolean(&tree[before], &inside, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+        };
+        let so_far = kernel.region_boolean(&areas[done], &cleared, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        tree.push(cleared);
+        let node = tree.len() - 1;
+        areas.push(so_far);
+        let area = areas.len() - 1;
+        let route_before = done;
+        done = area;
+        let mut mine: Vec<usize> = (0..piece.fronts[k].chains.len()).filter(|c| member[k][*c] == j).collect();
+        while !mine.is_empty() {
+            let (i, _) = mine
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i, piece.fronts[k].chains[*c].segs.first().map_or(f64::INFINITY, |s| s.start().dist(pos))))
+                .fold((0, f64::INFINITY), |b, x| if x.1 < b.1 { x } else { b });
+            let c = mine.swap_remove(i);
+            if let Some(e) = piece.fronts[k].chains[c].segs.last() {
+                pos = e.end();
+            }
+            steps.push(Step { k, c, area, before: route_before });
+        }
+        if k + 1 < n {
+            // Children nearest last on the stack, so cut first.
+            let mut kids: Vec<(usize, f64)> = (0..comps[k + 1].len())
+                .filter(|i| parent[k + 1][*i] == j)
+                .map(|i| {
+                    let d = piece.fronts[k + 1]
+                        .chains
+                        .iter()
+                        .zip(&member[k + 1])
+                        .filter(|(_, m)| **m == i)
+                        .filter_map(|(ch, _)| ch.segs.first().map(|s| s.start().dist(pos)))
+                        .fold(f64::INFINITY, f64::min);
+                    (i, d)
+                })
+                .collect();
+            kids.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (i, _) in kids {
+                todo.push((k + 1, i, node, whole));
+            }
+        }
+    }
+    if steps.len() != piece.fronts.iter().map(|f| f.chains.len()).sum::<usize>() {
+        return Ok(None);
+    }
+    Ok(Some((steps, areas)))
+}
+
 fn cut_plan_spread<K: Regions>(
     kernel: &K,
     plan: &Plan,
@@ -2021,8 +2185,12 @@ fn cut_plan_spread<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
-            for (k, front) in piece.fronts.iter().enumerate() {
-                for (c, chain) in front.chains.iter().enumerate() {
+            let (steps, areas) = pass_order(kernel, piece, stop)?;
+            {
+                for step in &steps {
+                    let (k, c) = (step.k, step.c);
+                    let (Some(front), Some(cleared), Some(before)) = (piece.fronts.get(k), areas.get(step.area), areas.get(step.before)) else { continue };
+                    let Some(chain) = front.chains.get(c) else { continue };
                     stop.check()?;
                     let slowed = slow_of(pi, k, c);
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
@@ -2038,7 +2206,7 @@ fn cut_plan_spread<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, air, e, t, q, t1, TAPER * cutter.radius)?
+                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, cleared, air, e, t, q, t1, TAPER * cutter.radius)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
                         start_arc = Some(in_arc);
@@ -2054,7 +2222,7 @@ fn cut_plan_spread<K: Regions>(
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(h) = here
                         && down
-                        && link_inside(kernel, front.link_area(), h, q)?
+                        && link_inside(kernel, cleared, h, q)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
                         lead_in(&mut path);
@@ -2063,8 +2231,8 @@ fn cut_plan_spread<K: Regions>(
                         && stay_down_within(
                             kernel,
                             &mut path,
-                            &links_before(piece, k),
-                            Some(&front.region),
+                            before,
+                            Some(cleared),
                             q,
                             z,
                             passes,
@@ -2086,7 +2254,7 @@ fn cut_plan_spread<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc(kernel, &front.region, air, e, t, TAPER * cutter.radius, true)?
+                            && let Some(a) = ease_arc(kernel, cleared, air, e, t, TAPER * cutter.radius, true)?
                         {
                             path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
                         }
@@ -2349,14 +2517,6 @@ pub fn clear_level_air<K: Regions>(
     Ok(made)
 }
 
-/// Where the tool may link through before front `k` of `piece` is cut: the front before's
-/// [`Front::link_area`], or the entry helix's disc for the first.
-fn links_before(piece: &Piece, k: usize) -> Vec<Region2> {
-    match k.checked_sub(1).and_then(|j| piece.fronts.get(j)) {
-        Some(f) => f.link_area().to_vec(),
-        None => piece.first_swept(),
-    }
-}
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
     match passes.ramp_angle {
