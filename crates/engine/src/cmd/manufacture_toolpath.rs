@@ -683,6 +683,8 @@ fn geometry(
             }
         }
         Strategy::Bore { holes, internal, .. } => {
+            // Walls on the part's outside, by the outline they are on: an open slot's.
+            let mut outside: Vec<(Loop2, String, Vec<(String, Vec<Vec2>)>)> = Vec::new();
             for reference in holes {
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
                     // A whole round hole is bored as before; inside, any other wall (a slot's
@@ -691,9 +693,16 @@ fn geometry(
                         Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
                         Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
+                            // A round wall bowing out into the cut (a boss) is never an open
+                            // slot's side: it keeps the bore's own reason.
+                            Ok(Walls::Outside(..)) if !matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) => {
+                                Err(why)
+                            }
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => Err(if matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) { other } else { why }),
+                            Err(other) => {
+                                Err(if matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) { other } else { why })
+                            }
                         },
                         Err(why) => Err(why),
                     }
@@ -701,15 +710,33 @@ fn geometry(
                 match found {
                     Ok((h, w, body)) => {
                         g.bores.extend(h);
-                        // Two walls of one loop bore it once.
-                        if let Some(w) = w
-                            && !g.wall_loops.iter().any(|o| same_loop(o, &w))
-                        {
-                            g.wall_loops.push(w);
+                        match w {
+                            // Two walls of one loop bore it once.
+                            Some(Walls::Closed(w)) => {
+                                if !g.wall_loops.iter().any(|o| same_loop(o, &w)) {
+                                    g.wall_loops.push(w);
+                                }
+                            }
+                            Some(Walls::Outside(outline, on)) => {
+                                let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
+                                match at {
+                                    Some(k) => outside[k].2.push((reference.clone(), on)),
+                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on)])),
+                                }
+                            }
+                            None => {}
                         }
                         used.push(body);
                     }
                     Err(why) => leave_out(reference, why),
+                }
+            }
+            // The picked walls on each outline, run by run: each run an open slot.
+            for (outline, _, picks) in &outside {
+                let (slots, unread) = open_slots(outline, picks);
+                g.open_slots.extend(slots);
+                for (reference, why) in unread {
+                    leave_out(&reference, why);
                 }
             }
         }
@@ -780,16 +807,25 @@ fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
     }
 }
 
-/// The loop of walls `face` of `b` is on, as the area inside them (metal outside) in `frame`'s
-/// XY plane: the hole in the part's section, halfway up the wall, whose outline the wall's level
-/// edges lie on (the kernel decides that exactly). A wall on the part's outside (an open slot)
-/// is not bored round yet.
-fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Region2, String> {
+/// What a picked wall is on: a closed loop of walls ([`Walls::Closed`], the area inside them,
+/// metal outside), or the part's outline (an open slot's side, [`Walls::Outside`]: the outline
+/// and the wall's own points on it, seen from above).
+enum Walls {
+    Closed(Region2),
+    Outside(Loop2, Vec<Vec2>),
+}
+
+/// The loop of walls `face` of `b` is on, in `frame`'s XY plane: the hole in the part's section,
+/// halfway up the wall, whose outline the wall's level edges lie on (the kernel decides that
+/// exactly), or the section's own outline for a wall on the part's outside.
+fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Walls, String> {
     if !is_plain_wall(frame, b, face) {
         return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
     }
-    let edges: Vec<Vec<Vec3>> = b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
-    let (lo, hi) = span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let edges: Vec<Vec<Vec3>> =
+        b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    let (lo, hi) =
+        span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
     if hi - lo <= 1e-6 {
         return Err(format!("`{reference}` has no height: pick the slot's walls"));
     }
@@ -809,14 +845,17 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     let plane = frame.plane_at((lo + hi) / 2.0)?;
     let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
     for region in &section {
-        if on.iter().all(|p| matches!(Solidcore.region_place(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, *p), Ok(RegionPlace::Boundary))) {
-            return Err(format!("`{reference}` is on the part's outside: an open slot is not bored round yet"));
+        if on
+            .iter()
+            .all(|p| matches!(Solidcore.region_place(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, *p), Ok(RegionPlace::Boundary)))
+        {
+            return Ok(Walls::Outside(region.outer.clone(), on));
         }
         for lp in &region.holes {
             let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { continue };
             let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
             if on.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Boundary))) {
-                return Ok(inside);
+                return Ok(Walls::Closed(inside));
             }
         }
     }
@@ -828,6 +867,87 @@ fn same_loop(a: &Region2, b: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     a.outer.segs.len() == b.outer.segs.len()
         && a.outer.segs.iter().all(|s| b.outer.segs.iter().any(|t| s.start().dist(t.start()) <= 1e-9 && s.end().dist(t.end()) <= 1e-9))
+}
+
+/// Whether two outlines are the same loop (the same sides, from wherever each starts).
+fn same_outline(a: &Loop2, b: &Loop2) -> bool {
+    same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
+}
+
+/// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
+/// be an open slot.
+const NOTCH_AREA: f64 = 1e-6;
+
+/// The open slots the picked walls make on the part's `outline`: each run of the outline's sides
+/// that picked walls cover (both ends of a side on one pick's points), its mouth from the run's
+/// last end back to its first, the way out square to the mouth away from the slot. A pick on no
+/// run, or walls all the way round the outline (no mouth), is left out with why; so is a
+/// run that is no notch into the metal (a boss's sides: "bore it outside").
+fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
+    use solidcraft_math::prelude::*;
+    let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
+    let segs = &outline.segs;
+    let n = segs.len();
+    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on)| near(sg.start(), on) && near(sg.end(), on))).collect();
+    let mut unread: Vec<(String, String)> = Vec::new();
+    for (k, (reference, _)) in picks.iter().enumerate() {
+        if !by.contains(&Some(k)) {
+            unread.push((reference.clone(), format!("`{reference}`: its sides on the part's outline could not be read")));
+        }
+    }
+    if n == 0 || by.iter().all(|b| b.is_some()) {
+        for (reference, _) in picks {
+            if !unread.iter().any(|(r, _)| r == reference) {
+                unread.push((
+                    reference.clone(),
+                    format!("`{reference}`: these walls go all the way round the part's outside: there is no slot to bore"),
+                ));
+            }
+        }
+        return (Vec::new(), unread);
+    }
+    // Runs, starting after a side no pick covers.
+    let Some(gap) = by.iter().position(|b| b.is_none()) else { return (Vec::new(), unread) };
+    // Which way the outline runs: metal on its left when counter-clockwise.
+    let turn = if outline.signed_area() >= 0.0 { 1.0 } else { -1.0 };
+    let mut slots = Vec::new();
+    let mut run: Vec<Seg2> = Vec::new();
+    let mut whose: Vec<usize> = Vec::new();
+    for k in 1..=n {
+        let i = (gap + k) % n;
+        if let Some(p) = by[i] {
+            run.push(segs[i]);
+            if !whose.contains(&p) {
+                whose.push(p);
+            }
+            continue;
+        }
+        if let (Some(first), Some(last)) = (run.first(), run.last()) {
+            let (s0, e) = (first.start(), last.end());
+            // A slot is a notch into the metal: its walls and the mouth across them close round
+            // air, against the outline's own turn. A lone outer wall (no area) or a run bowing
+            // out (a boss's sides) is not a slot (Iggy 2026-12-16: refuse it as a boss).
+            let mouth = Seg2::Line { a: e, b: s0 };
+            let notch = (run.iter().map(Seg2::area_term).sum::<f64>() + mouth.area_term()) * turn;
+            let m = s0 - e;
+            // Metal on the run's left: the slot is on its right, the way out on the mouth's left.
+            match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
+                Some(out) if notch < -NOTCH_AREA => {
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 })
+                }
+                _ => {
+                    for p in &whose {
+                        if let Some((reference, _)) = picks.get(*p) {
+                            unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
+                        }
+                    }
+                }
+            }
+        }
+        run.clear();
+        whose.clear();
+    }
+    (slots, unread)
 }
 
 /// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
@@ -918,11 +1038,23 @@ const SAME_SIZE: f64 = 1e-6;
 fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
     let op = &setup.operations[oi];
     let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
+    let plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    // An open slot runs out past the stock's outline: how far the stock reaches beyond its mouth
+    // (the stock's box; for stock given as a body, from the mouth itself).
+    if !g.open_slots.is_empty()
+        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref())
+    {
+        use solidcraft_math::prelude::*;
+        for slot in &mut g.open_slots {
+            let Some(e) = slot.walls.last().map(|s| s.end()) else { continue };
+            let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| (Vec2::new(*x, y) - e).dot(slot.out))).fold(0.0_f64, f64::max);
+            slot.beyond = far;
+        }
+    }
     if !*internal {
-        let plane = match &op.kind {
-            OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
-            _ => None,
-        };
         let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return };
         for b in &mut g.bores {
             let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
@@ -1244,7 +1376,8 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
     else {
         return toolpath;
     };
-    let original = op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    let original =
+        op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
     match original {
         Some(o) if !op.suppressed && !o.suppressed => {
             let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);

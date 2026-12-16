@@ -363,6 +363,78 @@ pub fn wall_loops<K: solidcraft_kernel_api::regions::Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let walls: Vec<(cad_values::Region2, Option<Vec2>)> = walls.iter().map(|w| (w.clone(), None)).collect();
+    loops_cut(kernel, &walls, spec, passes, tool, feeds, stop)
+}
+
+/// A slot open to the stock's edge (George 2026-12-16, "pick a loop of slot wall faces and ramp
+/// around it"): the walls picked, end to end, the part's metal on their left (as the part's
+/// outline runs), the slot's mouth from the last end back to the first, and the way out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenSlot {
+    pub walls: Vec<Seg2>,
+    /// Out of the slot through its mouth, square to it (a unit vector in the frame's XY plane).
+    pub out: Vec2,
+    /// How far past the mouth the stock reaches along `out` (mm, 0 or more).
+    pub beyond: f64,
+}
+
+/// How far past the stock's edge an open slot's loop runs out into the air, beyond the tool's
+/// radius (mm).
+pub const OPEN_RUN_OUT: f64 = 1.0;
+
+impl OpenSlot {
+    /// The area the tool may sweep: inside the walls, and on out through the mouth (between the
+    /// walls' ends carried straight on) far enough that every ring's far end clears the stock's
+    /// edge by the tool radius `r` and [`OPEN_RUN_OUT`]. `None` when the walls don't make an
+    /// area.
+    pub fn opened(&self, r: f64) -> Option<cad_values::Region2> {
+        use solidcraft_math::prelude::*;
+        let (Some(first), Some(last)) = (self.walls.first(), self.walls.last()) else { return None };
+        let (s, e) = (first.start(), last.end());
+        let n = self.out.normalized()?;
+        // Each ring inside is offset by at most half the mouth: its far end still clears the
+        // stock by the run-out.
+        let reach = self.beyond.max(0.0) + r + OPEN_RUN_OUT + s.dist(e) / 2.0;
+        if !reach.is_finite() || s.dist(e) <= crate::geom2::TOL {
+            return None;
+        }
+        let (e2, s2) = (e + n * reach, s + n * reach);
+        let mut segs = self.walls.clone();
+        segs.extend([Seg2::Line { a: e, b: e2 }, Seg2::Line { a: e2, b: s2 }, Seg2::Line { a: s2, b: s }]);
+        let lp = cad_values::Loop2 { segs }.ccw();
+        (lp.signed_area() > crate::geom2::TOL).then(|| cad_values::Region2 { outer: lp, holes: Vec::new() })
+    }
+}
+
+/// [`wall_loops`] for slots open to the stock's edge: each the area [`OpenSlot::opened`] gives,
+/// every ring of it ramped down from its point furthest out in the air, so the tool comes down
+/// beside the stock and into the slot from its open end.
+#[allow(clippy::too_many_arguments)]
+pub fn open_slots<K: solidcraft_kernel_api::regions::Regions>(
+    kernel: &K,
+    slots: &[(cad_values::Region2, Vec2)],
+    spec: &BoreSpec,
+    passes: &Passes,
+    tool: &Tool,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let walls: Vec<(cad_values::Region2, Option<Vec2>)> = slots.iter().map(|(w, out)| (w.clone(), Some(*out))).collect();
+    loops_cut(kernel, &walls, spec, passes, tool, feeds, stop)
+}
+
+/// The rings of each loop of walls, each ramped from its start or, with a way `out`, from its
+/// point furthest that way.
+fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
+    kernel: &K,
+    walls: &[(cad_values::Region2, Option<Vec2>)],
+    spec: &BoreSpec,
+    passes: &Passes,
+    tool: &Tool,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     use solidcraft_math::prelude::*;
     if walls.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -396,7 +468,7 @@ pub fn wall_loops<K: solidcraft_kernel_api::regions::Regions>(
     let ccw = orbit_ccw(true, spec.climb);
     let mut path = Path::new(*feeds);
     let mut findings = Vec::new();
-    for wall in walls {
+    for (wall, out) in walls {
         stop.check()?;
         let at = wall.outer.segs.first().map(|s| s.start()).unwrap_or_default();
         let at3 = [at.x, at.y, top];
@@ -444,7 +516,13 @@ pub fn wall_loops<K: solidcraft_kernel_api::regions::Regions>(
         for o in &offsets {
             stop.check()?;
             for g in ring_at(*o)? {
-                let lp = if g.outer.is_ccw() == ccw { g.outer.clone() } else { g.outer.reversed() };
+                let mut lp = if g.outer.is_ccw() == ccw { g.outer.clone() } else { g.outer.reversed() };
+                // An open slot's ring starts out in the air past the stock's edge.
+                if let Some(n) = out
+                    && let Some(k) = (0..lp.segs.len()).max_by(|&i, &j| lp.segs[i].start().dot(*n).total_cmp(&lp.segs[j].start().dot(*n)))
+                {
+                    lp.segs.rotate_left(k);
+                }
                 let len = crate::geom2::length(&lp.segs);
                 let Some(start) = lp.segs.first().map(|s| s.start()) else { continue };
                 if len <= crate::geom2::TOL {
