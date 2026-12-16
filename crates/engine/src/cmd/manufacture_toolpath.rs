@@ -1018,10 +1018,15 @@ fn same_outline(a: &Loop2, b: &Loop2) -> bool {
     same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
 }
 
+/// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
+/// be an open slot.
+const NOTCH_AREA: f64 = 1e-6;
+
 /// The open slots the picked walls make on the part's `outline`: each run of the outline's sides
 /// that picked walls cover (both ends of a side on one pick's points), its mouth from the run's
 /// last end back to its first, the way out square to the mouth away from the slot. A pick on no
-/// run, or walls all the way round the outline (no mouth), is left out with why.
+/// run, or walls all the way round the outline (no mouth), is left out with why; so is a
+/// run that is no notch into the metal (a boss's sides: "bore it outside").
 fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
     use solidcraft_math::prelude::*;
     let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
@@ -1047,23 +1052,44 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
     }
     // Runs, starting after a side no pick covers.
     let Some(gap) = by.iter().position(|b| b.is_none()) else { return (Vec::new(), unread) };
+    // Which way the outline runs: metal on its left when counter-clockwise.
+    let turn = if outline.signed_area() >= 0.0 { 1.0 } else { -1.0 };
     let mut slots = Vec::new();
     let mut run: Vec<Seg2> = Vec::new();
+    let mut whose: Vec<usize> = Vec::new();
     for k in 1..=n {
         let i = (gap + k) % n;
-        if by[i].is_some() {
+        if let Some(p) = by[i] {
             run.push(segs[i]);
+            if !whose.contains(&p) {
+                whose.push(p);
+            }
             continue;
         }
         if let (Some(first), Some(last)) = (run.first(), run.last()) {
             let (s0, e) = (first.start(), last.end());
+            // A slot is a notch into the metal: its walls and the mouth across them close round
+            // air, against the outline's own turn. A lone outer wall (no area) or a run bowing
+            // out (a boss's sides) is not a slot (Iggy 2026-12-16: refuse it as a boss).
+            let mouth = Seg2::Line { a: e, b: s0 };
+            let notch = (run.iter().map(Seg2::area_term).sum::<f64>() + mouth.area_term()) * turn;
             let m = s0 - e;
             // Metal on the run's left: the slot is on its right, the way out on the mouth's left.
-            if let Some(out) = Vec2::new(-m.y, m.x).normalized() {
-                slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 });
+            match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
+                Some(out) if notch < -NOTCH_AREA => {
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 })
+                }
+                _ => {
+                    for p in &whose {
+                        if let Some((reference, _)) = picks.get(*p) {
+                            unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
+                        }
+                    }
+                }
             }
         }
         run.clear();
+        whose.clear();
     }
     (slots, unread)
 }
