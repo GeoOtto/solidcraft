@@ -96,7 +96,7 @@ fn settings() -> Rough3d {
         helix_diameter: None,
         retract_height: 20.0,
         clearance_height: 25.0,
-        style: FrontStyle::Sharp,
+        style: FrontStyle::Blend,
         fine_stepdown: None,
         flats: Vec::new(),
     }
@@ -560,7 +560,7 @@ fn big_plate_timing() {
         helix_diameter: None,
         retract_height: 5.0,
         clearance_height: 10.0,
-        style: FrontStyle::Sharp,
+        style: FrontStyle::Blend,
         fine_stepdown: None,
         flats: Vec::new(),
     };
