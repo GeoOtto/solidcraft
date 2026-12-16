@@ -32,7 +32,7 @@ const MODEL_BODIES: TypedContract<FixtureModelBodiesParams> = TypedContract::new
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.fixtures.library", "Fixtures", crate::checked!("cam.fixtures.library", library))
-        .icon("list")
+        .icon("cam_fixture")
         .contract(&LIBRARY)
         .output(output_schema_for::<FixtureLibraryListing>)
         .noundo()

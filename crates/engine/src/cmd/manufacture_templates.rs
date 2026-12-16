@@ -55,11 +55,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
-        .icon("box")
+        .icon("cam_template")
         .contract(&FROM)
         .output(output_schema_for::<SetupFromTemplate>)
         .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out)"),
     CommandSpec::new("cam.setup.save_template", "Save as Template", crate::checked!("cam.setup.save_template", save))
+        .icon("cam_template")
         .contract(&SAVE)
         .output(output_schema_for::<SetupTemplateSaved>)
         .noundo()

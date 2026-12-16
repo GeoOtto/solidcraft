@@ -26,7 +26,7 @@ const CHECK: TypedContract<ToolsCheckParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.tools.library", "Machine Tool Library", crate::checked!("cam.tools.library", library_cmd))
-        .icon("list")
+        .icon("cam_tool")
         .contract(&LIBRARY)
         .output(output_schema_for::<ToolLibraryListing>)
         .noundo()
