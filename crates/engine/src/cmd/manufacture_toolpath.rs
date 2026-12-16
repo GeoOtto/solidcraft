@@ -871,13 +871,13 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) => {
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
                                 Err(why)
                             }
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
                             Err(other) => {
-                                Err(if matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) { other } else { why })
+                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
                             }
                         },
                         Err(why) => Err(why),
@@ -979,9 +979,8 @@ fn geometry(
 /// Whether `face` of `b` is a flat or round wall along `frame`'s tool axis.
 fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
     match solidcraft_kernel::face_surface(&b.body, face) {
-        Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), frame.z).abs() < 1e-9,
         Some(FaceSurface::Cylinder { axis, .. }) => dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9,
-        _ => false,
+        _ => super::manufacture_plane::flat_wall(&b.body, face, frame.z),
     }
 }
 
