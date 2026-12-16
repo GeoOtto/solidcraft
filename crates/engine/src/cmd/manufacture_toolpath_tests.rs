@@ -1993,3 +1993,29 @@ fn each_drawn_move_says_what_it_does_for_its_colour() {
         assert_eq!(r.index(), i);
     }
 }
+
+#[test]
+fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() {
+    // George 2026-12-16 ("ramp around it like Bore's helix"): one wall of the plate's 20 x 20
+    // pocket picked in a Bore reads the whole loop of walls; the 10 mm end mill's centre stays
+    // 5 in from each wall, rings stepped in by 4 from 5 (the wall less the tool's radius) to 9
+    // (one more would leave no ring), the floor at 15.
+    let (mut s, setup) = plate();
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
+    let op = add_op_with(&mut s, &setup, "T1", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)}));
+    let g = geometry_of(&s, &op).unwrap();
+    assert!(g.bores.is_empty(), "{:?}", g.bores);
+    assert_eq!(g.wall_loops.len(), 1);
+    use solidcraft_math::prelude::*;
+    let area: f64 = g.wall_loops[0].outer.signed_area();
+    assert!((area - 400.0).abs() < 1e-6, "{area}");
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| (m.to[2] - 15.0).abs() < 1e-9), "reaches the floor");
+    for m in moves {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!((15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[0]) && (15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[1]), "{m:?}");
+        }
+    }
+}

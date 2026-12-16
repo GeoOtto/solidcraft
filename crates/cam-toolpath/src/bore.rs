@@ -345,3 +345,124 @@ fn ring(
         path.rapid([p_out.x, p_out.y, retract]);
     }
 }
+
+/// The moves for boring round loops of walls that are not one round hole (George 2026-12-16:
+/// "ramp around it like Bore's helix", a slot or any closed pocket outline), and a finding for
+/// each loop skipped or cut over the tool's limit. Each `walls` region is the area inside the
+/// walls. Rings are the walls' loop stepped in by the tool's radius plus the radial stock, and
+/// further in by the stepover (at most the tool's radius, so each ring's laps reach back over
+/// the one inside it) as far as a ring still fits: cut inside out, each ramped down round its
+/// loop at the pitch a lap from the top, once round flat at the bottom, the last span split
+/// into the finishing passes, a spring pass repeating the last.
+pub fn wall_loops<K: solidcraft_kernel_api::regions::Regions>(
+    kernel: &K,
+    walls: &[cad_values::Region2],
+    spec: &BoreSpec,
+    passes: &Passes,
+    tool: &Tool,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    use solidcraft_math::prelude::*;
+    if walls.is_empty() {
+        return Err(ToolpathError::NoGeometry);
+    }
+    if matches!(
+        tool.kind,
+        ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::Reamer | ToolKind::Tap | ToolKind::Probe
+    ) {
+        return Err(ToolpathError::Parameter { name: "tool (a bore needs a mill)", value: tool.diameter });
+    }
+    let d = positive("tool diameter", tool.diameter)?;
+    let r = d / 2.0;
+    let pitch = positive("pitch", spec.pitch.unwrap_or_else(|| default_pitch(d)))?;
+    if spec.finishing_passes == 0 {
+        return Err(ToolpathError::Parameter { name: "finishing passes", value: 0.0 });
+    }
+    let top = finite("top", passes.top)?;
+    let bottom = finite("bottom", passes.bottom)? + finite("axial stock to leave", passes.axial_stock_to_leave)?;
+    if bottom >= top {
+        return Err(ToolpathError::Parameter { name: "bottom (not below the top)", value: passes.bottom });
+    }
+    let stock = finite("radial stock to leave", passes.radial_stock_to_leave)?;
+    let retract = finite("retract height", passes.retract_height)?.max(top);
+    let clearance = finite("clearance height", passes.clearance_height)?.max(retract);
+    let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { r };
+    let step = step.min(r).max(OVERLAP);
+    let ae_limit = match spec.ae_limit {
+        Some(a) => positive("radial width limit", a)?,
+        None => step,
+    };
+    let ccw = orbit_ccw(true, spec.climb);
+    let mut path = Path::new(*feeds);
+    let mut findings = Vec::new();
+    for wall in walls {
+        stop.check()?;
+        let at = wall.outer.segs.first().map(|s| s.start()).unwrap_or_default();
+        let at3 = [at.x, at.y, top];
+        // The holder must stay above the top.
+        if tool.body_length > 0.0 && bottom + tool.body_length < top {
+            findings.push(Finding { at: [at.x, at.y, top - tool.body_length], kind: FindingKind::Unreached });
+            continue;
+        }
+        let end = r + stock;
+        let ring_at = |o: f64| crate::offset::offset_regions_until(kernel, std::slice::from_ref(wall), -o, stop);
+        if ring_at(end)?.is_empty() {
+            findings.push(Finding { at: at3, kind: FindingKind::note("The tool is wider than the slot here: it is left out", &[]) });
+            continue;
+        }
+        // Inside out: the innermost ring that still fits, by whole steps from the last.
+        let mut inner = end;
+        while inner - end < MAX_RINGS as f64 * step && !ring_at(inner + step)?.is_empty() {
+            stop.check()?;
+            inner += step;
+        }
+        let mut offsets = vec![inner];
+        if inner > end + 1e-9 {
+            offsets.extend(ring_edges(inner, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?);
+        } else if spec.finishing_passes > 1 {
+            // One ring: the finishing steps come in from where the first one leaves the wall.
+            let from = (end + step).min(end + r);
+            if !ring_at(from)?.is_empty() {
+                offsets = vec![from];
+                offsets.extend(ring_edges(from, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?);
+            }
+        }
+        if spec.spring_pass
+            && let Some(last) = offsets.last().copied()
+        {
+            offsets.push(last);
+        }
+        // The first ring cuts from solid: a full slot.
+        if d > ae_limit + 1e-9 {
+            findings.push(Finding {
+                at: at3,
+                kind: FindingKind::EngagementOverLimit { angle: PI, limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(), length: 0.0 },
+            });
+        }
+        path.section("bore", false);
+        for o in &offsets {
+            stop.check()?;
+            for g in ring_at(*o)? {
+                let lp = if g.outer.is_ccw() == ccw { g.outer.clone() } else { g.outer.reversed() };
+                let len = crate::geom2::length(&lp.segs);
+                let Some(start) = lp.segs.first().map(|s| s.start()) else { continue };
+                if len <= crate::geom2::TOL {
+                    continue;
+                }
+                if let Some(q) = path.pos() {
+                    path.rapid([q[0], q[1], retract.max(q[2])]);
+                }
+                path.rapid([start.x, start.y, retract]);
+                path.line([start.x, start.y, top], feeds.plunge);
+                // Down round the loop at the pitch a lap, then once round flat at the bottom.
+                let rest = path.ramp_on_loop(&lp.segs, top, bottom, (pitch / len).atan());
+                path.segs_at(&rest, bottom);
+            }
+        }
+        if let Some(q) = path.pos() {
+            path.rapid([q[0], q[1], retract.max(q[2])]);
+        }
+    }
+    Ok((path.finish(clearance), findings))
+}
