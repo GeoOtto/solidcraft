@@ -118,6 +118,33 @@ fn references_split_at_the_last_double_colon() {
 }
 
 #[test]
+fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_is_cleared() {
+    // Iggy 2026-12-16 (Bill's face 31, a counterbore floor): From outside reads the picks as the
+    // part that stays. A pocket floor, walls all round it, says the stock round it is cleared;
+    // the plate's top (the part's outline) says nothing; without From outside nothing either.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    let notes = |s: &mut Session, face: &str, outside: bool| -> usize {
+        let op = add_op(
+            s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [face], "passes": passes(20.0, 15.0), "optimal_load": 1.0, "from_outside": outside}),
+        );
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (si, oi) = mfg.find_operation(&op).unwrap();
+        let o = &mfg.setups[si].operations[oi];
+        let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
+        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap()).unwrap();
+        left.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("closed in by the part's walls"))).count()
+    };
+    assert_eq!(notes(&mut s, &floor, true), 1);
+    assert_eq!(notes(&mut s, &top, true), 0);
+    assert_eq!(notes(&mut s, &floor, false), 0);
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
