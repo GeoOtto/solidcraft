@@ -23,7 +23,7 @@ use crate::{Result, Session};
 
 const WORK_PLANE: TypedContract<CamWorkPlaneParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.work_plane", "Work Plane", crate::checked!("cam.work_plane", work_plane))
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.work_plane", "Work Plane", crate::checked!("cam.work_plane", work_plane)).icon("plane")
     .contract(&WORK_PLANE)
     .output(output_schema_for::<WorkPlaneResult>)
     .noundo()

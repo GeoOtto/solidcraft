@@ -51,14 +51,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<OP<n> part WO>.nc); machine?: machine id; program_number?: 1-99999 (default the op number) → folder, program, sheet, lines, warnings"),
-    CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
+    CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job)).icon("cam_program")
         .contract(&JOB)
         .output(output_schema_for::<Job>)
         .noundo()
         .read_only()
         .doc_only()
         .params("→ job: {work_order, part_number, revision, op_number, sheet_folder}; title"),
-    CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set))
+    CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set)).icon("cam_program")
         .contract(&JOB_SET)
         .output(output_schema_for::<Job>)
         .noundo()

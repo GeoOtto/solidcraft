@@ -28,7 +28,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .doc_only()
         .params("folder: the tool library folder → found, defaults: {clearance_above, retract_above, ... (mm, deg, mm/min, s)}, bad: [{field, why}], newer, sha256"),
-    CommandSpec::new("cam.shop_defaults.save", "Save Shop Defaults", crate::checked!("cam.shop_defaults.save", save))
+    CommandSpec::new("cam.shop_defaults.save", "Save Shop Defaults", crate::checked!("cam.shop_defaults.save", save)).icon("save")
         .contract(&SAVE)
         .output(output_schema_for::<ShopDefaultsSaved>)
         .noundo()

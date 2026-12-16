@@ -51,7 +51,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id"),
-    CommandSpec::new("cam.operation.create", "New Operation", crate::checked!("cam.operation.create", operation_create))
+    CommandSpec::new("cam.operation.create", "New Operation", crate::checked!("cam.operation.create", operation_create)).icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
         .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id → operation: id"),

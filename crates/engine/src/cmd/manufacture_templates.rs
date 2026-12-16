@@ -40,14 +40,14 @@ const FROM: TypedContract<SetupFromTemplateParams> = TypedContract::new();
 const SAVE: TypedContract<SetupSaveTemplateParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("cam.setup.templates", "Setup Templates", crate::checked!("cam.setup.templates", list))
+    CommandSpec::new("cam.setup.templates", "Setup Templates", crate::checked!("cam.setup.templates", list)).icon("cam_template")
         .contract(&LIST)
         .output(output_schema_for::<SetupTemplates>)
         .noundo()
         .read_only()
         .doc_only()
         .params("folder: the fixture library folder; machine? → templates: [{id, name, machine?, default, notes, fixtures: [id]}] (by machine; its default, else the first by name, first), problems: [{file, message}]"),
-    CommandSpec::new("cam.setup.template_params", "Setup Template Choices", crate::checked!("cam.setup.template_params", fill))
+    CommandSpec::new("cam.setup.template_params", "Setup Template Choices", crate::checked!("cam.setup.template_params", fill)).icon("cam_template")
         .contract(&FILL)
         .output(output_schema_for::<SetupTemplateFill>)
         .noundo()
