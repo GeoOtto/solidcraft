@@ -264,6 +264,26 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
     Ok(regions)
 }
 
+/// Whether the picked floor `region` (of `face` of `b`) is closed in by the body's own walls: just
+/// above the floor, its outline lies on or inside a hole of the body's section (a counterbore's
+/// or a closed pocket's floor), never out where the part ends.
+fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
+    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
+    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
+    !points.is_empty()
+        && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { return false };
+            let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+            points.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+        })
+}
+
+/// How far above a floor (mm) [`closed_in`] reads the walls round it.
+const CLOSED_IN_ABOVE: f64 = 1e-3;
+
 fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => Some(Seg2::Line { a: b, b: a }),
@@ -715,6 +735,8 @@ fn geometry(
     let mut used = Vec::new();
     let mut findings = Vec::new();
     let mut left = Vec::new();
+    // Findings about picks that were read (not left out), added after the readers.
+    let mut read_notes: Vec<Finding> = Vec::new();
     let mut g = Geometry::default();
     // The readers name the pick by its stored reference; the shop reads "this pick" (the view
     // shows which).
@@ -729,11 +751,24 @@ fn geometry(
     match strategy {
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
+            let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             for reference in faces {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b.name.clone()))) {
-                    Ok((regions, body)) => {
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b, i))) {
+                    Ok((regions, b, i)) => {
+                        // From outside reads the picks as the part that stays: a floor closed in
+                        // by the part's own walls (a counterbore's) is no part outline, and the
+                        // stock all round it would be cleared (Iggy 2026-12-16, Bill's face 31).
+                        if from_outside && regions.iter().any(|r| closed_in(frame, b, i, r)) {
+                            read_notes.push(Finding {
+                                at: [0.0; 3],
+                                kind: FindingKind::note(
+                                    "From outside clears the stock around what you picked: the picks are read as the part that stays, and this floor is closed in by the part's walls",
+                                    &[],
+                                ),
+                            });
+                        }
                         g.regions.extend(regions);
-                        used.push(body);
+                        used.push(b.name.clone());
                     }
                     Err(why) => leave_out(reference, why),
                 }
@@ -931,6 +966,7 @@ fn geometry(
         .or_else(|| g.bores.first().map(|h| h.at))
         .or_else(|| g.paths.first().and_then(|p| p.first()).map(|s| s.start()))
         .map(|p| [p.x, p.y, g.top.or_else(|| g.holes.first().map(|h| h.top)).unwrap_or(0.0)]);
+    left.extend(read_notes);
     if let Some(at) = start {
         for f in &mut left {
             f.at = at;
