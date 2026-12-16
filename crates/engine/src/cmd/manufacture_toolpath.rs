@@ -836,9 +836,7 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..))
-                                if !matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) =>
-                            {
+                            Ok(Walls::Outside(..)) if !matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) => {
                                 Err(why)
                             }
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
