@@ -896,7 +896,11 @@ fn adaptive_engagement_is_measured_exactly_along_every_front() {
     // cleared circle R = 7.5 exactly at the straight-cut angle: by hand, the crossing angle from
     // the outward normal is acos((R^2 - a^2 - r^2) / (2 a r)), and it must equal acos(1 - 1/5).
     let floor = [region(circle(v(0.0, 0.0), 20.0), vec![])];
-    let pieces = &adaptive::plan(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, 0.0, 1.0, None, Stop::NEVER).unwrap().pieces;
+    // The sharp fronts (a blended piece has no fronts grown from the helix).
+    let pieces =
+        &adaptive::plan_with(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, 0.0, 1.0, None, adaptive::FrontStyle::Sharp, Stop::NEVER)
+            .unwrap()
+            .pieces;
     assert_eq!(pieces.len(), 1);
     let piece = &pieces[0];
     assert!(piece.centre.len() < 1e-6 && (piece.helix - 2.5).abs() < 1e-12, "{:?} {}", piece.centre, piece.helix);
@@ -1367,6 +1371,111 @@ fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
         let on = tc.iter().any(|g| K.region_place(g, p).unwrap() != RegionPlace::Outside);
         assert!(on, "cut off the floor at {p:?}");
     }
+}
+
+#[test]
+fn blended_passes_with_no_island_close_on_a_circle_from_outside_and_open_from_the_helix_in_a_closed_pocket() {
+    // George 2026-12-16: "the blended passes should be the only way it cuts". From outside the
+    // stock with no island the passes blend toward a small circle at the deepest point; a closed
+    // pocket entered by the helix blends from the helix's circle out to the wall. Every pass
+    // climbs (M03: material on the tool's right), and the whole floor is cut.
+    let r = 3.0;
+    let ae = 1.2;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    // How far the floor cuts turn round the middle (50, 30): + counter-clockwise.
+    let turn = |moves: &[Move]| {
+        let (mut at, mut t) = ([f64::NAN; 3], 0.0);
+        for m in moves {
+            if !at[0].is_nan()
+                && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                && (at[2] + 2.0).abs() < 1e-9
+                && (m.to[2] + 2.0).abs() < 1e-9
+            {
+                t += (at[0] - 50.0) * (m.to[1] - 30.0) - (at[1] - 30.0) * (m.to[0] - 50.0);
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = m.to;
+            }
+        }
+        t
+    };
+    let uncut = |moves: &[Move], tc: &[Region2]| {
+        let cuts = cut_points_at(moves, -2.0, 0.25);
+        let mut left = 0;
+        for i in 0..=100 {
+            for j in 0..=60 {
+                let q = v(i as f64, j as f64);
+                if tc.iter().any(|g| K.region_place(g, q).unwrap() == RegionPlace::Inside) && !cuts.iter().any(|c| c.dist(q) <= r + 0.01) {
+                    left += 1;
+                }
+            }
+        }
+        left
+    };
+    // From outside: the 100 x 60 stock with nothing on it.
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![])];
+    let cutter = Cutter { radius: r, centre_cutting: None };
+    let style = adaptive::FrontStyle::Blend;
+    let (open, found) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        cutter,
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        style,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
+    assert!(turn(&open) < 0.0, "from outside the passes run clockwise round the uncut middle");
+    // A small circle round the middle is the last pass: a full turn of an arc, at most half the
+    // tool's radius round (50, 30).
+    let centre_circle = open.iter().any(|m| matches!(m.kind, MoveKind::Arc { center, .. } if v(center[0], center[1]).dist(v(50.0, 30.0)) < 0.5));
+    assert!(centre_circle, "no circle round the middle");
+    assert_eq!(uncut(&open, &tc), 0);
+    // A closed pocket, 70 x 36 in the plate: the helix in the middle, passes out to the wall.
+    let pocket = vec![region(rect(15.0, 12.0, 85.0, 48.0), vec![])];
+    let plan = adaptive::plan(&K, &pocket, cutter, 0.0, ae, None, Stop::NEVER).unwrap();
+    let piece = &plan.pieces[0];
+    assert!(piece.blended && piece.fronts.len() > 5, "{} fronts", piece.fronts.len());
+    let mut last = 0.0;
+    for f in &piece.fronts {
+        assert!(f.chains.len() == 1 && f.chains[0].closed);
+        let l = Loop2 { segs: f.chains[0].segs.clone() };
+        assert!(l.is_ccw() && l.contains(piece.centre) && l.signed_area() > last, "each pass round the last, counter-clockwise");
+        last = l.signed_area();
+    }
+    let tc = offset_regions(&K, &pocket, -r).unwrap();
+    let (closed, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        cutter,
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        style,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(turn(&closed) > 0.0, "from the helix out the passes run counter-clockwise");
+    assert_eq!(uncut(&closed, &tc), 0);
 }
 
 // ---- face ----------------------------------------------------------------------------------
@@ -2305,8 +2414,10 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let mut p = passes(0.0, -3.0, 3.0, 1.0);
         p.ramp_angle = Some(3f64.to_radians());
         let f = feeds();
-        let (moves, _) = adaptive::adaptive(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, ae, &f, Stop::NEVER).unwrap();
-        let plan = adaptive::plan(&K, &floor, Cutter { radius: r, centre_cutting: None }, 0.0, ae, None, Stop::NEVER).unwrap();
+        // The sharp fronts: a blended pass's light cuts go faster ([`adaptive::FEED_UP_MAX`]).
+        let sharp = adaptive::FrontStyle::Sharp;
+        let (moves, _) = adaptive::adaptive_with(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, ae, &f, sharp, Stop::NEVER).unwrap();
+        let plan = adaptive::plan_with(&K, &floor, Cutter { radius: r, centre_cutting: None }, 0.0, ae, None, sharp, Stop::NEVER).unwrap();
         let limit = engagement::side_cut_angle(ae, r);
         // The feed moves on the floor, each with its start.
         let mut cuts: Vec<([f64; 3], &Move)> = Vec::new();
