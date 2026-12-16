@@ -549,7 +549,16 @@ fn piece_plan<K: Regions>(
     }
 
     // Phase 4: the fronts unrounded (today's rule) until they reach the wall, then the exact
-    // end check.
+    // end check. From the air each front's inside corners are rounded, and every front takes
+    // the stock it would leave standing thinner than a share of the stepover (see [`settled`]).
+    let air_round = if seed.is_some() { AIR_ROUND * r } else { 0.0 };
+    let mut walls = ThinWalls { half: THIN_WALL * ae / 2.0, least: r, room: None, piece_closed: None };
+    // Where the first front [`settled`] changed stands, with today's front for it (see
+    // `go_back` below), and whether settling is still on.
+    let mut undo: Option<(usize, Vec<Region2>, Vec<Chain>, f64)> = None;
+    let mut settling = true;
+    // The last front as it was before [`settled`] changed it, to grow the next from.
+    let mut base: Option<Vec<Region2>> = None;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
         // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
@@ -570,9 +579,20 @@ fn piece_plan<K: Regions>(
             // After a rounded front its region's boundary inside the piece is not all new chains
             // (a stalled core step can leave some): grow from the whole region then.
             let last = fronts.last().filter(|f| f.rounding == 0.0).map(|f| f.chains.as_slice());
-            match next_front(kernel, &prev, last, one, w, stop) {
+            // After a front that took thin walls, the next grows from that front as it was
+            // before ([`settled`]'s booleans leave edges the exact growth can't move): the walls
+            // it took lie within `2 half <= w` of it, so the next front holds them all the same,
+            // and it lies within `w` of the front as cut.
+            let from_plain = base.as_ref().filter(|_| w >= 2.0 * walls.half);
+            let grown = match from_plain {
+                Some(b) => next_front(kernel, b, None, one, w, stop).and_then(|(n, _)| tidy_and_chains(kernel, n, &prev)),
+                None => next_front(kernel, &prev, last, one, w, stop),
+            };
+            match grown {
                 Ok(front) => {
-                    built = Some((front, w));
+                    let (front, grew, plain) =
+                        if settling { settled(kernel, front, &prev, one, &mut walls, air_round, stop)? } else { (front, 0.0, None) };
+                    built = Some((front, w + grew, plain.map(|(r, c)| (r, c, w))));
                     break;
                 }
                 Err(e @ ToolpathError::Kernel(_)) => last_err = Some(e),
@@ -582,13 +602,37 @@ fn piece_plan<K: Regions>(
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
-        let (next, chains, w) = match built {
-            Some(((next, chains), w)) => (next, chains, w),
-            None if !fronts.is_empty() => (prev.clone(), Vec::new(), 0.0),
+        let failed = built.is_none();
+        let (next, chains, w, plain) = match built {
+            Some(((next, chains), w, plain)) => (next, chains, w, plain),
+            None if !fronts.is_empty() => (prev.clone(), Vec::new(), 0.0, None),
             None => return Err(last_err.unwrap_or(ToolpathError::NoGeometry)),
         };
+        // The kernel can refuse to read back a region [`settled`] made (edges of the exact
+        // growth), at once or fronts later: the fronts then go back to the first one it changed,
+        // today's front in its place, and go on from there as today's (settling off).
+        let mut go_back = |fronts: &mut Vec<Front>, prev: &mut Vec<Region2>, settling: &mut bool| match undo.take() {
+            Some((at, region, chains, width)) => {
+                fronts.truncate(at);
+                let mut from = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map(|s| s.end()).unwrap_or(centre);
+                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0 });
+                pos = from;
+                *prev = region;
+                *settling = false;
+                true
+            }
+            None => false,
+        };
+        if failed && go_back(&mut fronts, &mut prev, &mut settling) {
+            base = None;
+            continue;
+        }
         if chains.is_empty() {
             let unreached = match reached_the_wall(kernel, &piece, &prev, stop) {
+                Err(ToolpathError::Kernel(_)) if go_back(&mut fronts, &mut prev, &mut settling) => {
+                    base = None;
+                    continue;
+                }
                 Err(e @ ToolpathError::Kernel(_)) => return Err(last_err.unwrap_or(e)),
                 other => other?,
             };
@@ -607,12 +651,148 @@ fn piece_plan<K: Regions>(
             };
             return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed });
         }
+        base = plain.as_ref().map(|p| p.0.clone());
+        if undo.is_none()
+            && let Some((region, chains, width)) = plain
+        {
+            undo = Some((fronts.len(), region, chains, width));
+        }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
         reached(prev.iter().map(area_of).sum());
     }
     Err(ToolpathError::TooManyPasses)
 }
+
+/// The rounding of a front's inside corners when the fronts grow from the air beside the stock,
+/// as a multiple of the tool radius (George 2026-12-11, "fix today's Adaptive": the fronts follow
+/// the stock's sharp corners from the outside, and sharp corners slow the control; corners are
+/// rounded by tool size, a quarter of the diameter, as the blend's were).
+pub const AIR_ROUND: f64 = 0.5;
+
+/// Stock a front would leave standing between itself and a wall thinner than this share of the
+/// stepover is taken with that front (George 2026-12-11: thin stock breaks tools at deep
+/// stepdowns; "the load may float slightly"): the side cut there is up to `1 + THIN_WALL` times
+/// the stepover, over a short stretch, and its feed is slowed as any over-limit stretch is.
+pub const THIN_WALL: f64 = 0.5;
+
+/// What [`settled`] keeps between fronts: half the thinnest wall to leave, and the piece shrunk
+/// by it (made on first use; `Some(None)` once it could not be made exactly).
+struct ThinWalls {
+    half: f64,
+    /// The shortest stretch of thin wall worth taking (mm): shorter ones are the wedges where a
+    /// front meets a wall, which the next front takes at its own width.
+    least: f64,
+    room: Option<Option<Vec<Region2>>>,
+    /// Whether closing the piece by the rounding leaves it as it is (made on first use).
+    piece_closed: Option<bool>,
+}
+
+/// Whether some stretch of `chains` at least `least` long runs closer than `thin` to the piece's
+/// walls without touching them (a wall of stock thinner than `thin` would stand there), judged
+/// at samples a tenth of `least` apart: the quick check before [`settled`] makes the booleans.
+fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> bool {
+    let walls: Vec<&Seg2> = piece.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).collect();
+    let step = least / 10.0;
+    let touch = 1e-3 * thin;
+    for c in chains {
+        let mut run = 0.0;
+        for sg in &c.segs {
+            let len = sg.length();
+            let n = (len / step).ceil().max(1.0) as usize;
+            for i in 0..n {
+                let p = sg.point_at((i as f64 + 0.5) / n as f64);
+                let g = walls.iter().map(|w| w.distance_to(p)).fold(f64::INFINITY, f64::min);
+                if g > touch && g < thin {
+                    run += len / n as f64;
+                    if run >= least {
+                        return true;
+                    }
+                } else {
+                    run = 0.0;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The front `(next, chains)` after `prev` with its inside corners rounded to `round` (none when
+/// 0) and the walls it would leave thinner than `2 walls.half` taken with it: the front region
+/// closed by `round`, then the stock left (`piece` less the front) opened by `walls.half`, all
+/// within the piece and within `2 walls.half` of the front. Today's front unchanged when the exact growth or the kernel cannot make it.
+fn settled<K: Regions>(
+    kernel: &K,
+    front: (Vec<Region2>, Vec<Chain>),
+    prev: &[Region2],
+    piece: &[Region2],
+    walls: &mut ThinWalls,
+    round: f64,
+    stop: Stop,
+) -> Result<Settled, ToolpathError> {
+    stop.check()?;
+    let mut next = front.0.clone();
+    let mut grew = 0.0;
+    let mut changed = false;
+    if round > 0.0
+        && let Some(c) = crate::close::closed(&next, round)
+    {
+        // A piece that closing leaves as it is holds every closed front already: no clipping.
+        let piece_closed = *walls.piece_closed.get_or_insert_with(|| {
+            let a: f64 = piece.iter().map(area_of).sum();
+            crate::close::closed(piece, round).is_some_and(|c| c.iter().map(area_of).sum::<f64>() <= a * (1.0 + 1e-9))
+        });
+        let c = if piece_closed {
+            Some(c)
+        } else {
+            match crate::trim::intersect_exactly(&c, piece) {
+                Some(c) => Some(c),
+                None => kernel.region_boolean(&c, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).ok().map(close_joints),
+            }
+        };
+        if let Some(c) = c {
+            next = c;
+            changed = true;
+        }
+    }
+    if walls.half > 0.0 && thin_strip(&front.1, piece, 2.0 * walls.half, walls.least) {
+        let room = walls.room.get_or_insert_with(|| crate::close::shrunk(piece, walls.half));
+        // The stock left opened: the room less the front grown by `half`, grown back by `half`.
+        // What of the piece lies outside that is the front with every thinner wall taken.
+        let opened = match (room.as_deref(), crate::close::grown(&next, walls.half)) {
+            (Some(room), Some(g)) => {
+                kernel.region_boolean(room, &g, BoolOp::Cut, BOOLEAN_TOLERANCE).ok().and_then(|e| crate::close::grown(&e, walls.half))
+            }
+            _ => None,
+        };
+        // Only walls beside the front: a narrow neck of stock farther off is cut when a front
+        // reaches it, not slotted now.
+        let near = crate::close::grown(&next, 2.0 * walls.half).and_then(|g| crate::trim::intersect_exactly(&g, piece));
+        if let (Some(o), Some(near)) = (opened, near)
+            && let Ok(n) = kernel.region_boolean(&near, &o, BoolOp::Cut, BOOLEAN_TOLERANCE)
+        {
+            let n: Vec<Region2> = close_joints(n);
+            // Only a front that grew (by more than rounding) is worth new chains.
+            if n.iter().map(area_of).sum::<f64>() > next.iter().map(area_of).sum::<f64>() + 1e-6 {
+                next = n;
+                grew = 2.0 * walls.half;
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok((front, 0.0, None));
+    }
+    match tidy_and_chains(kernel, next, prev) {
+        Ok(f) if !f.1.is_empty() || front.1.is_empty() => Ok((f, grew, Some(front))),
+        Ok(_) | Err(ToolpathError::Kernel(_)) => Ok((front, 0.0, None)),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`settled`]'s answer: the front, how much farther than its width it may reach from the last
+/// (the thin walls it took), and today's front when it changed it.
+type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain>)>);
 
 /// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
 /// growing short of the wall where their bands are built a little short (see [`chain_band`]),
