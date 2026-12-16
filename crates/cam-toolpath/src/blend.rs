@@ -140,6 +140,7 @@ pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, c
 /// how far it stands from the wall (`t` of the widest gap), never less than `round`.
 const CIRCLE_SHARE: f64 = 0.5;
 
+
 /// The passes of `piece` (with islands) blended from its outer edge from the first one on
 /// (George 2026-12-11: "you have to blend from the beginning"), each level's corners rounded to
 /// `round` (unrounded when the rounded levels cross), then trimmed where they crowd

@@ -747,6 +747,8 @@ pub const TAPER: f64 = 2.0;
 /// ease-outs) that leaves the cut over about one and a half tool radii.
 pub const EASE_SWEEP: f64 = std::f64::consts::FRAC_PI_4;
 
+
+
 /// Whether `arc` lies in `region` exactly: its middle is inside and it crosses no boundary of the
 /// region (a touch at its own start or end, where it joins the pass, is allowed), and no sampled
 /// point of it is in `air`.
@@ -785,16 +787,7 @@ fn arc_fits<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], arc: &S
 /// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` toward the floor just
 /// cleared. `None` where an arc leaves `region` on both sides or the two would meet
 /// head on.
-fn taper_arcs<K: Regions>(
-    kernel: &K,
-    region: &[Region2],
-    air: &[Region2],
-    end: Vec2,
-    t: Vec2,
-    start: Vec2,
-    t1: Vec2,
-    rho: f64,
-) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
+fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
     if !(rho > 0.0) || end.dist(start) <= rho {
         return Ok(None);
@@ -819,15 +812,7 @@ fn taper_arcs<K: Regions>(
 
 /// One easing arc: out of the cut from `at` travelling `t` (`out`), or into the cut ending at
 /// `at` travelling `t`, a quarter turn of radius `rho` toward whichever side lies in `region`.
-fn ease_arc<K: Regions>(
-    kernel: &K,
-    region: &[Region2],
-    air: &[Region2],
-    at: Vec2,
-    t: Vec2,
-    rho: f64,
-    out: bool,
-) -> Result<Option<Seg2>, ToolpathError> {
+fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec2, t: Vec2, rho: f64, out: bool) -> Result<Option<Seg2>, ToolpathError> {
     let Some(t) = t.normalized() else { return Ok(None) };
     if !(rho > 0.0) {
         return Ok(None);
@@ -1664,17 +1649,7 @@ fn cut_plan_spread<K: Regions>(
             } else if linked {
                 path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), feeds.cutting));
             } else if !(piece.unreached.is_none()
-                && stay_down_within(
-                    kernel,
-                    &mut path,
-                    std::slice::from_ref(&piece.region),
-                    None,
-                    hs,
-                    z_above,
-                    passes,
-                    feeds,
-                    cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                )?)
+                && stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)?)
             {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
@@ -1721,19 +1696,7 @@ fn cut_plan_spread<K: Regions>(
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
                         lead_in(&mut path);
                         path.segs_at_slowed(&chain.segs, z, slowed);
-                    } else if down
-                        && stay_down_within(
-                            kernel,
-                            &mut path,
-                            &swept_before(piece, k),
-                            Some(&front.region),
-                            q,
-                            z,
-                            passes,
-                            feeds,
-                            cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                        )?
-                    {
+                    } else if down && stay_down_within(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)? {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
@@ -1775,17 +1738,7 @@ fn cut_plan_spread<K: Regions>(
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting))
                     }
                     _ => {
-                        if !stay_down_within(
-                            kernel,
-                            &mut path,
-                            std::slice::from_ref(&piece.region),
-                            None,
-                            q,
-                            z,
-                            passes,
-                            feeds,
-                            cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                        )? {
+                        if !stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         }
                     }
@@ -2086,6 +2039,7 @@ const SLOW_STEP: f64 = 0.05;
 
 /// The most a light cut on a blended pass is sped up, as a multiple of the cutting feed.
 pub const FEED_UP_MAX: f64 = 1.5;
+
 
 /// Where a pass bites deeper than a straight side cut of the radial width (its engagement over
 /// the limit by more than [`slow_tolerance`]), the feed is cut to `limit / angle` of the cutting feed, rounded down to 5% steps
