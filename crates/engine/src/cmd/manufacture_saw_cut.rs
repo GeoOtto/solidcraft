@@ -16,7 +16,8 @@ use crate::{Result, Session};
 
 const PLANE: TypedContract<SawCutPlaneParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.saw_cut.plane", "Saw Cut Plane", crate::checked!("cam.saw_cut.plane", plane)).icon("cam_stock")
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.saw_cut.plane", "Saw Cut Plane", crate::checked!("cam.saw_cut.plane", plane))
+    .icon("cam_stock")
     .contract(&PLANE)
     .output(output_schema_for::<SawCutPlane>)
     .noundo()

@@ -33,7 +33,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .doc_only()
         .params("folder: the shared tool library folder; name?: a library (a machine's tool_library) → libraries: [name], library?: {name, source, tools, problems, newer, age_seconds}"),
-    CommandSpec::new("cam.tools.check", "Check Tools Against Machine", crate::checked!("cam.tools.check", check_cmd)).icon("cam_tool")
+    CommandSpec::new("cam.tools.check", "Check Tools Against Machine", crate::checked!("cam.tools.check", check_cmd))
+        .icon("cam_tool")
         .contract(&CHECK)
         .output(output_schema_for::<ToolsChecked>)
         .noundo()

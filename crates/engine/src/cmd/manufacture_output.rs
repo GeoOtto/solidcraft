@@ -51,14 +51,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<OP<n> part WO>.nc); machine?: machine id; program_number?: 1-99999 (default the op number) → folder, program, sheet, lines, warnings"),
-    CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job)).icon("cam_program")
+    CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
+        .icon("cam_program")
         .contract(&JOB)
         .output(output_schema_for::<Job>)
         .noundo()
         .read_only()
         .doc_only()
         .params("→ job: {work_order, part_number, revision, op_number, sheet_folder}; title"),
-    CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set)).icon("cam_program")
+    CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set))
+        .icon("cam_program")
         .contract(&JOB_SET)
         .output(output_schema_for::<Job>)
         .noundo()
@@ -450,18 +452,10 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
-                    format!(
-                        "{op} cuts {} {} deeper or wider than its original imported toolpath",
-                        if *at_least { "at least" } else { "up to" },
-                        length_in(*by, units)
-                    )
+                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
                 }
                 FindingKind::ImportLeavesMore { by, at_least, .. } => {
-                    format!(
-                        "{op} leaves {} {} more than its original imported toolpath",
-                        if *at_least { "at least" } else { "up to" },
-                        length_in(*by, units)
-                    )
+                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
                 }
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
