@@ -532,6 +532,196 @@ fn no_toolpath_holds_an_arc_a_post_would_round_to_a_full_circle() {
     }
 }
 
+/// The cutting moves at height `z`, split into the closed loops cut one after another (a loop
+/// ends where it started), each sampled every `step` mm.
+fn cut_loops_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
+    // A closed loop ends where it started; a stay-down link before it leads up to that start.
+    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    let mut run: Vec<Move> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    for m in moves {
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if on {
+            if run.is_empty() {
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0, role: Default::default() });
+            }
+            run.push(m.clone());
+            let end = v(m.to[0], m.to[1]);
+            let back = (0..run.len().saturating_sub(2)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6);
+            if let Some(k) = back {
+                let mut lp = run.split_off(k);
+                lp[0].kind = MoveKind::Rapid;
+                out.push(cut_points_at(&lp, z, step));
+                run.clear();
+            }
+        } else {
+            run.clear();
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    out
+}
+
+/// Every piece cut at `z` in cutting order: each closed loop, and each open stretch between a
+/// descent and a lift (stay-down links included), as points `step` apart.
+fn cut_pieces_at(moves: &[Move], z: f64, step: f64) -> Vec<Vec<Vec2>> {
+    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    let mut run: Vec<Move> = Vec::new();
+    let mut at = [f64::NAN; 3];
+    let flush = |run: &mut Vec<Move>, out: &mut Vec<Vec<Vec2>>| {
+        if run.len() > 1 {
+            out.push(cut_points_at(run, z, step));
+        }
+        run.clear();
+    };
+    for m in moves {
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if on {
+            if run.is_empty() {
+                run.push(Move { kind: MoveKind::Rapid, to: at, axis: m.axis, feed: 0.0, role: Default::default() });
+            }
+            run.push(m.clone());
+            let end = v(m.to[0], m.to[1]);
+            if let Some(k) = (0..run.len().saturating_sub(2)).find(|&k| v(run[k].to[0], run[k].to[1]).dist(end) < 1e-6) {
+                let mut lp = run.split_off(k);
+                lp[0].kind = MoveKind::Rapid;
+                flush(&mut run, &mut out);
+                flush(&mut lp, &mut out);
+            }
+        } else if !matches!(m.kind, MoveKind::Section { .. }) {
+            flush(&mut run, &mut out);
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// How many times the closed polygon `pts` winds round `c`.
+fn winding(pts: &[Vec2], c: Vec2) -> i32 {
+    let mut turn = 0.0;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0] - c, w[1] - c);
+        turn += a.cross(b).atan2(a.dot(b));
+    }
+    (turn / TAU).round() as i32
+}
+
+/// Cuts `floor` as a pocket at 2 mm deep with a 6 mm tool and a 2.4 mm stepover, and checks
+/// the loops at the floor: no gouge (every cut point at least the tool radius inside), each loop
+/// within the stepover of what was cut before it (Vera on the blend plan: engagement, corners
+/// included), and every floor point the tool can reach within its radius of a loop.
+fn check_pocket_loops(floor: &[Region2]) -> Vec<Vec<Vec2>> {
+    let cutter = Cutter { radius: 3.0, centre_cutting: None };
+    let step = 2.4;
+    let moves = pocket::pocket_with(&K, floor, cutter, &passes(0.0, -2.0, 2.0, step), &feeds(), true, Stop::NEVER).unwrap();
+    let loops = cut_loops_at(&moves, -2.0, 0.1);
+    let pieces = cut_pieces_at(&moves, -2.0, 0.1);
+    assert!(!loops.is_empty());
+    let allowed = offset_regions(&K, floor, -(3.0 - 1e-6)).unwrap();
+    for q in pieces.iter().flatten() {
+        assert!(allowed.iter().any(|a| K.region_place(a, *q).unwrap() != RegionPlace::Outside), "gouge at {q:?}");
+    }
+    // Engagement: each closed loop after the first pass's lies within the stepover (and the
+    // sampling's half step) of the floor cut before it.
+    let closed: Vec<bool> = pieces.iter().map(|pc| pc.len() > 2 && pc[0].dist(pc[pc.len() - 1]) < 1e-6).collect();
+    let mut slots = 0;
+    while slots < pieces.len() && !pieces[slots].iter().any(|q| pieces[..slots].iter().flatten().any(|c| c.dist(*q) <= step + 0.06)) {
+        slots += 1;
+    }
+    for k in slots..pieces.len() {
+        if !closed[k] {
+            continue;
+        }
+        let before: Vec<Vec2> = pieces[..k].concat();
+        let worst = pieces[k].iter().map(|q| before.iter().map(|c| c.dist(*q)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        assert!(worst <= step + 0.06, "loop {k} of {} stands {worst:.3} mm off what was cut before it", pieces.len());
+    }
+    let cuts: Vec<Vec2> = pieces.concat();
+    let reach = offset_regions(&K, &offset_regions(&K, floor, -3.0).unwrap(), 3.0).unwrap();
+    let (mut lo, mut hi) = (v(f64::INFINITY, f64::INFINITY), v(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for q in &cuts {
+        lo = v(lo.x.min(q.x), lo.y.min(q.y));
+        hi = v(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let mut left = Vec::new();
+    let (nx, ny) = (((hi.x - lo.x + 6.0) / 0.5) as usize, ((hi.y - lo.y + 6.0) / 0.5) as usize);
+    for i in 0..=nx {
+        for j in 0..=ny {
+            let q = v(lo.x - 3.0 + i as f64 * 0.5, lo.y - 3.0 + j as f64 * 0.5);
+            if reach.iter().any(|a| K.region_place(a, q).unwrap() == RegionPlace::Inside) && !cuts.iter().any(|c| c.dist(q) <= 3.0 + 0.01) {
+                left.push(q);
+            }
+        }
+    }
+    assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
+    loops
+}
+
+#[test]
+fn a_pocket_round_a_boss_blends_its_passes_from_the_wall_to_the_boss() {
+    // George, 2026-12-10: "this should blend from the outside to the inside profiles". A 100 x 60
+    // pocket with a round boss of radius 10 off its middle: every pass is one loop round the boss,
+    // cut from one pass in from the boss out to the wall, then the boss's own ring last as a light
+    // pass (Bench Ben and Vera on the plan: no finish pass slots).
+    let boss = v(62.0, 28.0);
+    let loops = check_pocket_loops(&[region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(boss, 10.0)])]);
+    assert!(loops.len() >= 3, "{} loops", loops.len());
+    for (k, lp) in loops.iter().enumerate() {
+        assert_eq!(winding(lp, boss).abs(), 1, "loop {k} of {} does not go round the boss", loops.len());
+    }
+    let far = |lp: &Vec<Vec2>| lp.iter().map(|q| q.dist(boss)).fold(0.0, f64::max);
+    let last = &loops[loops.len() - 1];
+    assert!((far(last) - 13.0).abs() < 1e-6, "the last loop is the boss's ring: {}", far(last));
+    assert!(far(&loops[0]) > 13.5, "the first loop is not the boss's ring");
+    let wall = &loops[loops.len() - 2];
+    assert!(wall.iter().all(|q| q.x > 3.0 - 1e-6 && q.x < 97.0 + 1e-6 && q.y > 3.0 - 1e-6 && q.y < 57.0 + 1e-6));
+    assert!(wall.iter().any(|q| (q.x - 3.0).abs() < 1e-6) && wall.iter().any(|q| (q.y - 57.0).abs() < 1e-6), "the wall's ring next to last");
+}
+
+#[test]
+fn a_blended_pocket_keeps_one_stepover_in_an_l_and_beside_a_boss_near_a_corner() {
+    // Vera and Ben on the plan: where the wall and the island don't face each other the level sets
+    // spread, and the wall's sharp corners stand off the rounded passes: a level is added there.
+    let l_shape = K
+        .region_boolean(
+            &[region(rect(0.0, 0.0, 80.0, 30.0), vec![])],
+            &[region(rect(0.0, 0.0, 30.0, 80.0), vec![])],
+            solidcraft_kernel_api::BoolOp::Union,
+            1e-6,
+        )
+        .unwrap();
+    let l_island = K.region_boolean(&l_shape, &[region(circle(v(58.0, 15.0), 6.0), vec![])], solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+    check_pocket_loops(&l_island);
+    let corner = v(16.0, 15.0);
+    let loops = check_pocket_loops(&[region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(corner, 6.0)])]);
+    assert!(loops.iter().all(|lp| winding(lp, corner).abs() == 1), "every pass goes round the boss");
+}
+
+#[test]
+fn a_pocket_with_two_bosses_blends_round_both_and_one_without_islands_is_cut_in_rings_as_before() {
+    let (a, b) = (v(30.0, 30.0), v(72.0, 30.0));
+    let r = [region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(a, 8.0), circle(b, 8.0)])];
+    let cutter = Cutter { radius: 3.0, centre_cutting: None };
+    let p = passes(0.0, -2.0, 2.0, 2.4);
+    let moves = pocket::pocket_with(&K, &r, cutter, &p, &feeds(), true, Stop::NEVER).unwrap();
+    let loops = cut_loops_at(&moves, -2.0, 0.25);
+    // Near the bosses a pass is a loop round one of them; further out one loop goes round both.
+    let round = |c: Vec2| loops.iter().filter(|lp| winding(lp, c).abs() == 1).count();
+    let both = loops.iter().filter(|lp| winding(lp, a).abs() == 1 && winding(lp, b).abs() == 1).count();
+    assert!(round(a) >= 2 && round(b) >= 2 && both >= 1, "round a {}, round b {}, both {both}", round(a), round(b));
+    assert!(loops.iter().all(|lp| winding(lp, a).abs() == 1 || winding(lp, b).abs() == 1), "every pass goes round a boss");
+    // No island: the offset rings, move for move as without the blend.
+    let plain = [region(rect(0.0, 0.0, 100.0, 60.0), vec![])];
+    let blended = pocket::pocket_with(&K, &plain, cutter, &p, &feeds(), true, Stop::NEVER).unwrap();
+    let rings = pocket::pocket(&K, &plain, cutter, &p, &feeds(), Stop::NEVER).unwrap();
+    assert_eq!(blended, rings);
+}
+
 #[test]
 fn the_pocket_floor_is_cleared_at_every_accepted_stepover() {
     // A 40 mm square, tool radius 5: every floor point a round tool can reach (the wall ring's
@@ -1106,7 +1296,7 @@ fn adaptive_fronts_reach_the_wall_of_an_l_at_a_tenth_of_a_millimetre() {
     let last = &pieces[0].fronts.last().unwrap().region;
     let left = K.region_boolean(std::slice::from_ref(&pieces[0].region), last, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
     assert!(area(&left) < 1e-3, "{}", area(&left));
-    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 + 1e-12));
+    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 * (1.0 + adaptive::THIN_WALL) + 1e-12));
     eprintln!("L at ae 0.1: {} fronts", pieces[0].fronts.len());
 }
 
@@ -1133,6 +1323,50 @@ fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     )
     .unwrap_err();
     assert_eq!(e, ToolpathError::ToolDoesNotFit);
+}
+
+/// A level entered from the air beside the stock round a square boss, in blended passes: no
+/// pass takes more than the asked load (the corners of the stock and of the boss included), the
+/// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
+/// blend plan: a square pocket's corners).
+#[test]
+fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
+    let r = 3.0;
+    let ae = 1.2;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(40.0, 20.0, 60.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, found) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::Blend,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    assert!(moves.len() > 100, "{} moves", moves.len());
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
+    let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
+    assert!(lifts <= 20, "{lifts} lifts");
+    for m in moves.iter().filter(|m| (m.to[2] + 2.0).abs() < 1e-9) {
+        let p = v(m.to[0], m.to[1]);
+        let on = tc.iter().any(|g| K.region_place(g, p).unwrap() != RegionPlace::Outside);
+        assert!(on, "cut off the floor at {p:?}");
+    }
 }
 
 // ---- face ----------------------------------------------------------------------------------
@@ -1809,6 +2043,89 @@ fn adaptive_rounded_fronts_keep_the_walls_within_the_limit() {
     }
 }
 
+/// The sharp turns of `moves` between two cutting moves on the level `z`, in radians: the turn
+/// from each cut's end direction to the next cut's start direction.
+fn sharp_cut_turns(moves: &[Move], z: f64, sharper_than: f64) -> Vec<([f64; 3], f64)> {
+    let dir = |m: &Move, from: [f64; 3], at_end: bool| -> Vec2 {
+        let p = if at_end { m.to } else { from };
+        match m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let (dx, dy) = (p[0] - center[0], p[1] - center[1]);
+                if ccw { v(-dy, dx) } else { v(dy, -dx) }
+            }
+            _ => v(m.to[0] - from[0], m.to[1] - from[1]),
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = [0.0, 0.0, 0.0];
+    let mut last: Option<(Vec2, solidcraft_cam_model::ShownMove)> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let role = m.shown_role(at);
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && (m.to[0] - at[0]).hypot(m.to[1] - at[1]) > 1e-6;
+        if on && role == solidcraft_cam_model::ShownMove::Cut {
+            if let Some((d0, solidcraft_cam_model::ShownMove::Cut)) = last {
+                let d1 = dir(m, at, false);
+                let turn = d0.cross(d1).atan2(d0.dot(d1)).abs();
+                if turn > sharper_than {
+                    out.push((at, turn));
+                }
+            }
+            last = Some((dir(m, at, true), role));
+        } else {
+            last = Some((v(0.0, 0.0), role));
+        }
+        at = m.to;
+    }
+    out
+}
+
+#[test]
+fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
+    // George 2026-12-11: entering from outside, today's passes followed the stock's sharp
+    // corners, and a sharp corner makes the control slow down. A 100 x 60 block round a
+    // 20 x 20 square boss, a 6 mm tool coming down in the air beside it: no two cutting moves
+    // meet at a turn sharper than 20 degrees; the corners are round (a quarter of the tool's
+    // diameter) instead. Today's code turns 90 degrees at every corner of every pass.
+    let r = 3.0;
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(40.0, 20.0, 60.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -2.0,
+        1.2,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    assert!(shown(&moves).iter().any(|(k, _)| *k == solidcraft_cam_model::ShownMove::Cut));
+    // Over the stock (the tool-centre region's own outer edge lies out in the air), and away
+    // from the boss, where a front meets the boss's wall at whatever angle it comes in.
+    let off_boss = |p: [f64; 3]| (p[0] - 50.0).abs().max((p[1] - 30.0).abs()) > 10.0 + r + 1.0;
+    let sharp: Vec<_> = sharp_cut_turns(&moves, -2.0, 20f64.to_radians())
+        .into_iter()
+        .filter(|(p, _)| p[0] > 0.0 && p[0] < 100.0 && p[1] > 0.0 && p[1] < 60.0 && off_boss(*p))
+        .collect();
+    assert!(sharp.is_empty(), "{} sharp turns, first {:?}", sharp.len(), sharp.first());
+}
+
 #[test]
 fn adaptive_each_front_holds_the_last_and_lies_within_its_width_of_it() {
     // The floor-coverage lemma's two conditions on every front: F(k) inside F(k+1), and F(k+1)
@@ -1825,7 +2142,8 @@ fn adaptive_each_front_holds_the_last_and_lies_within_its_width_of_it() {
             let piece_region = std::slice::from_ref(&piece.region);
             let mut last = vec![region(circle(piece.centre, piece.helix), vec![])];
             for (k, front) in piece.fronts.iter().enumerate() {
-                assert!(front.width > 0.0 && front.width <= ae + 1e-12, "{name} front {k}: width {}", front.width);
+                // A front reaches past the stepover only by the thin walls it takes with it.
+                assert!(front.width > 0.0 && front.width <= ae * (1.0 + adaptive::THIN_WALL) + 1e-12, "{name} front {k}: width {}", front.width);
                 let both = K.region_boolean(&front.region, &last, solidcraft_kernel_api::BoolOp::Union, 1e-6).unwrap();
                 let a = area(&front.region);
                 assert!(area(&both) - a <= 1e-6 * a, "{name} front {k} lost {} mm2 of the last", area(&both) - a);
@@ -2249,7 +2567,11 @@ fn stay_down_links_cut_lifts_keep_the_tool_in_cut_material_and_never_slow_a_cycl
         let pm = pocket::pocket(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, &pp, &feeds(), Stop::NEVER).unwrap();
         let (pl, pmin) = lifts_and_minutes(&pm, pp.retract_height);
         eprintln!("{name}: adaptive lifts {a_lifts} -> {l}, min {a_min:.4} -> {m:.4}; pocket lifts {p_lifts} -> {pl}, min {p_min:.4} -> {pmin:.4}");
-        assert!(l <= a_lifts && m <= a_min + 1e-4, "{name} adaptive");
+        // George 2026-12-16: Adaptive cuts only blended passes (round, evenly spaced) that ease
+        // out of and into the cut on 45° arcs of twice the tool radius. Measured on these
+        // floors: the island (115 lifts -> 0) takes 0.2% longer, the L (84 -> 6) 1.6%; the pass
+        // shape is his call, so up to 2.5% longer is allowed while the lifts must not grow.
+        assert!(l <= a_lifts && m <= a_min * 1.025 + 1e-4, "{name} adaptive");
         assert!(pl <= p_lifts && pmin <= p_min + 1e-4, "{name} pocket");
         let allowed = offset_regions(&K, &floor, -(5.0 - 1e-6)).unwrap();
         for z in depth_levels(&pp).unwrap() {
