@@ -738,22 +738,64 @@ fn piece_plan<K: Regions>(
 pub const TAPER: f64 = 0.5;
 
 /// The arc easing out of the cut from `end` (travelling `t`) and the arc easing into the next
-/// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` to the left, the
-/// side of the floor just cleared (climb milling: material on the right). `None` where an arc
-/// leaves `region` (sampled) or the two would meet head on.
+/// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` toward the floor just
+/// cleared. `None` where an arc leaves `region` (sampled) on both sides or the two would meet
+/// head on.
 fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
-    let left = |d: Vec2| Vec2::new(-d.y, d.x);
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
     if !(rho > 0.0) || end.dist(start) <= 2.0 * rho {
         return Ok(None);
     }
-    let c0 = end + left(t) * rho;
-    let a0 = (end - c0).y.atan2((end - c0).x);
-    let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: std::f64::consts::FRAC_PI_2 };
-    let c1 = start + left(t1) * rho;
-    let a1 = (start - c1).y.atan2((start - c1).x);
-    let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::FRAC_PI_2 };
-    for arc in [&out_arc, &in_arc] {
+    use std::f64::consts::FRAC_PI_2;
+    // The cleared floor lies to the left for the fronts and to the right for blended passes
+    // (which run as the wall does, the cleared band outside them): the side whose arcs both lie
+    // in the region is taken.
+    for turn in [1.0, -1.0] {
+        let side = |d: Vec2| Vec2::new(-d.y, d.x) * turn;
+        let c0 = end + side(t) * rho;
+        let a0 = (end - c0).y.atan2((end - c0).x);
+        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * FRAC_PI_2 };
+        let c1 = start + side(t1) * rho;
+        let a1 = (start - c1).y.atan2((start - c1).x);
+        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * FRAC_PI_2, sweep: turn * FRAC_PI_2 };
+        let mut fits = true;
+        'check: for arc in [&out_arc, &in_arc] {
+            for i in 1..8 {
+                let p = arc.point_at(i as f64 / 8.0);
+                let mut inside = false;
+                for r in region {
+                    inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+                }
+                if !inside {
+                    fits = false;
+                    break 'check;
+                }
+            }
+        }
+        if fits {
+            return Ok(Some((out_arc, in_arc)));
+        }
+    }
+    Ok(None)
+}
+
+/// One easing arc: out of the cut from `at` travelling `t` (`out`), or into the cut ending at
+/// `at` travelling `t`, a quarter turn of radius `rho` toward whichever side lies in `region`.
+fn ease_arc<K: Regions>(kernel: &K, region: &[Region2], at: Vec2, t: Vec2, rho: f64, out: bool) -> Result<Option<Seg2>, ToolpathError> {
+    use std::f64::consts::FRAC_PI_2;
+    let Some(t) = t.normalized() else { return Ok(None) };
+    if !(rho > 0.0) {
+        return Ok(None);
+    }
+    for turn in [1.0, -1.0] {
+        let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
+        let a = (at - c).y.atan2((at - c).x);
+        let arc = if out {
+            Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * FRAC_PI_2 }
+        } else {
+            Seg2::Arc { center: c, radius: rho, start: a - turn * FRAC_PI_2, sweep: turn * FRAC_PI_2 }
+        };
+        let mut fits = true;
         for i in 1..8 {
             let p = arc.point_at(i as f64 / 8.0);
             let mut inside = false;
@@ -761,11 +803,15 @@ fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, st
                 inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
             }
             if !inside {
-                return Ok(None);
+                fits = false;
+                break;
             }
         }
+        if fits {
+            return Ok(Some(arc));
+        }
     }
-    Ok(Some((out_arc, in_arc)))
+    Ok(None)
 }
 
 /// How far (in tool diameters) a link between passes stays down through cleared floor rather
@@ -1622,6 +1668,7 @@ fn cut_plan_spread<K: Regions>(
                             path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
                         }
                     };
+                    let prev_end = last_end;
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(h) = here
                         && down
@@ -1638,8 +1685,28 @@ fn cut_plan_spread<K: Regions>(
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if !chain.closed {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
+                        // Eased out of the last cut before the lift, and into this one after it
+                        // (George 2026-12-16: "ease in and out of each of the short passes").
+                        if start_arc.is_none()
+                            && down
+                            && let (Some(h), Some((e, t))) = (here0, prev_end)
+                            && h.dist(e) <= TOL
+                            && let Some(a) = ease_arc(kernel, &front.region, e, t, TAPER * cutter.radius, true)?
+                        {
+                            path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
+                        }
+                        let into = match chain.segs.first() {
+                            Some(sg) => ease_arc(kernel, &front.region, q, sg.start_tangent(), TAPER * cutter.radius, false)?,
+                            None => None,
+                        };
                         // An open chain starts on floor an earlier front cut at this level.
-                        path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
+                        match into {
+                            Some(a) => {
+                                path.retract_and_enter(a.start(), z, passes.retract_height, passes.clearance_height);
+                                path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
+                            }
+                            None => path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height),
+                        }
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);

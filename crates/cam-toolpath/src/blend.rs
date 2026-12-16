@@ -177,10 +177,13 @@ pub(crate) fn blend_from_edge(piece: &Region2, r: f64, s: f64, round: f64, cut: 
 
 /// A blended pass's stretch nearer what is already cut than this share of the stepover cuts
 /// little; it is left out unless the pass after it needs it ([`trim_blend`]).
-const LIGHT_SHARE: f64 = 0.75;
+const LIGHT_SHARE: f64 = 0.85;
 
 /// A left-out stretch shorter than this many stepovers is cut anyway (fewer, longer runs).
-const FILL_STEPOVERS: f64 = 10.0;
+const FILL_STEPOVERS: f64 = 6.0;
+
+/// How far (stepovers) each trimmed run carries on past where the trim cut it off.
+const EXTEND_STEPOVERS: f64 = 3.0;
 
 /// A run of a pass shorter than this many stepovers that the next pass doesn't need is dropped.
 const MIN_RUN_STEPOVERS: f64 = 8.0;
@@ -235,6 +238,12 @@ fn trim_blend(field: &Field, passes: &mut [Pass], first: usize, s: f64, cut_alre
             // if they get too small"): what it would have cut, the next pass takes, still within
             // the stepover of what is cut.
             drop_short(&mut need, &must, min_run * s / h);
+            // Each run carried on past where it was cut off, up to [`EXTEND_STEPOVERS`] each way
+            // (George 2026-12-16: "create slightly longer passes up to a certain point"): the cut
+            // thins out there rather than stopping in full load.
+            let extend: f64 = std::env::var("EXTEND").ok().and_then(|v| v.parse().ok()).unwrap_or(EXTEND_STEPOVERS);
+            extend_runs(&mut need, (extend * s / h).round() as usize);
+            fill_gaps(&mut need, fill * s / h);
             if need.iter().all(|&n| n) {
                 runs.push(lp.segs.clone());
                 continue;
@@ -285,6 +294,23 @@ fn drop_short(need: &mut [bool], must: &[bool], least: f64) {
                 }
             }
             run.clear();
+        }
+    }
+}
+
+/// Each run of needed bits on the closed loop `need` grown by `k` bits at both ends.
+fn extend_runs(need: &mut [bool], k: usize) {
+    let n = need.len();
+    if k == 0 || n == 0 || need.iter().all(|&b| b) {
+        return;
+    }
+    let was = need.to_vec();
+    for i in 0..n {
+        if was[i] {
+            for j in 1..=k.min(n) {
+                need[(i + j) % n] = true;
+                need[(i + n - j % n) % n] = true;
+            }
         }
     }
 }
