@@ -44,7 +44,7 @@ use crate::build::{Path, v3};
 use crate::engagement::{engagement, engagement_after, side_cut_angle, uncut_area};
 use crate::geom2::{TOL, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
-use crate::pocket::{link_inside, stay_down};
+use crate::pocket::{link_inside, stay_down_within};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 
 /// The entry helix's centre-path radius, as fractions of the tool radius, tried in turn.
@@ -663,6 +663,46 @@ fn piece_plan<K: Regions>(
     }
     Err(ToolpathError::TooManyPasses)
 }
+
+/// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple
+/// of the tool radius (a quarter of the diameter; George 2026-12-16, "taper off the passes").
+pub const TAPER: f64 = 0.5;
+
+/// The arc easing out of the cut from `end` (travelling `t`) and the arc easing into the next
+/// chain at `start` (travelling `t1`), each a quarter turn of radius `rho` to the left, the
+/// side of the floor just cleared (climb milling: material on the right). `None` where an arc
+/// leaves `region` (sampled) or the two would meet head on.
+fn taper_arcs<K: Regions>(kernel: &K, region: &[Region2], end: Vec2, t: Vec2, start: Vec2, t1: Vec2, rho: f64) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
+    let left = |d: Vec2| Vec2::new(-d.y, d.x);
+    let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
+    if !(rho > 0.0) || end.dist(start) <= 2.0 * rho {
+        return Ok(None);
+    }
+    let c0 = end + left(t) * rho;
+    let a0 = (end - c0).y.atan2((end - c0).x);
+    let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: std::f64::consts::FRAC_PI_2 };
+    let c1 = start + left(t1) * rho;
+    let a1 = (start - c1).y.atan2((start - c1).x);
+    let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::FRAC_PI_2 };
+    for arc in [&out_arc, &in_arc] {
+        for i in 1..8 {
+            let p = arc.point_at(i as f64 / 8.0);
+            let mut inside = false;
+            for r in region {
+                inside |= kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            }
+            if !inside {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some((out_arc, in_arc)))
+}
+
+/// How far (in tool diameters) a link between passes stays down through cleared floor rather
+/// than lift, however quick the lift would be (George 2026-12-16: "keep the tool in the cut as
+/// much as possible"). Longer routes still lift.
+pub const STAY_DOWN_DIAMETERS: f64 = 20.0;
 
 /// The rounding of a front's inside corners when the fronts grow from the air beside the stock,
 /// as a multiple of the tool radius (George 2026-12-11, "fix today's Adaptive": the fronts follow
@@ -1476,36 +1516,64 @@ fn cut_plan_spread<K: Regions>(
             } else if linked {
                 path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), feeds.cutting));
             } else if !(piece.unreached.is_none()
-                && stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds)?)
+                && stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)?)
             {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
             if piece.seed.is_none() {
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
             }
+            // Where the last chain ended at this level, and its direction there.
+            let mut last_end: Option<(Vec2, Vec2)> = None;
             for (k, front) in piece.fronts.iter().enumerate() {
                 for (c, chain) in front.chains.iter().enumerate() {
                     stop.check()?;
                     let slowed = slow_of(pi, k, c);
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
-                    let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
+                    // Taper (George 2026-12-16): from the end of the last chain the tool eases out
+                    // of the cut on an arc into the floor just cleared, links, and eases into the
+                    // next chain on an arc, both a quarter of the diameter, where both arcs lie in
+                    // the front region; else straight as before.
+                    let here0 = path.pos().map(|p| Vec2::new(p[0], p[1]));
+                    let mut start_arc: Option<Seg2> = None;
+                    if down
+                        && let (Some(h), Some((e, t))) = (here0, last_end)
+                        && h.dist(e) <= TOL
+                        && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
+                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, &front.region, e, t, q, t1, TAPER * cutter.radius)?
+                    {
+                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
+                        start_arc = Some(in_arc);
+                    }
+                    let q = start_arc.map(|a| a.start()).unwrap_or(q);
+                    let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
+                    let lead_in = |path: &mut Path| {
+                        if let Some(a) = start_arc {
+                            path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
+                        }
+                    };
+                    last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(h) = here
                         && down
                         && link_inside(kernel, &front.region, h, q)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
+                        lead_in(&mut path);
                         path.segs_at_slowed(&chain.segs, z, slowed);
-                    } else if down && stay_down(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds)? {
+                    } else if down && stay_down_within(kernel, &mut path, &swept_before(piece, k), Some(&front.region), q, z, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)? {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
+                        lead_in(&mut path);
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if !chain.closed {
+                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         // An open chain starts on floor an earlier front cut at this level.
                         path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
+                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);
                         descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
                     }
@@ -1523,7 +1591,7 @@ fn cut_plan_spread<K: Regions>(
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting))
                     }
                     _ => {
-                        if !stay_down(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, feeds)? {
+                        if !stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, feeds, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         }
                     }
