@@ -471,7 +471,7 @@ fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
             let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
             [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
         };
-        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
+        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed, role: Default::default() };
         let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
         moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
         Toolpath { moves, ..wall_pass(0.0) }

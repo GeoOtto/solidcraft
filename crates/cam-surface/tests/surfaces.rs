@@ -704,7 +704,7 @@ fn the_last_check_stops_a_move_into_an_avoided_face_or_outside_the_boundary() {
     let part = Part3d::read_grouped(&[(b.record(), &avoid[..])], &Frame::IDENTITY).unwrap();
     let t = tool(ToolKind::BallEndMill, 10.0, 5.0);
     let stack = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 1.0, axial: 1.0, holder: 1.0 }]).unwrap();
-    let mv = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let mv = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
     let square = vec![vec![[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]]];
     // Down to 0.5 above the sphere's top: clear of the sphere, not of its 1 mm clearance.
     let grazing = [mv(MoveKind::Rapid, [-10.0, 0.0, 40.0]), mv(MoveKind::Linear, [-10.0, 0.0, 26.0]), mv(MoveKind::Linear, [0.0, 0.0, 20.5])];
@@ -897,8 +897,13 @@ fn the_last_check_takes_a_proved_arc_and_stops_one_that_cuts_in() {
         let start = [r * a.sin(), 0.0, r * a.cos() - 5.0];
         let to = [r * b.sin(), 0.0, r * b.cos() - 5.0];
         // In XZ about +Y, (u, v) = (Z, X): from angle 0.4 to -0.4 is clockwise.
-        let m =
-            Move { kind: MoveKind::Arc { center: [0.0, 0.0, -5.0], normal: [0.0, 1.0, 0.0], ccw: false }, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let m = Move {
+            kind: MoveKind::Arc { center: [0.0, 0.0, -5.0], normal: [0.0, 1.0, 0.0], ccw: false },
+            to,
+            axis: [0.0, 0.0, 1.0],
+            feed: 1000.0,
+            role: Default::default(),
+        };
         (start, m)
     };
     let (start, ok_arc) = arc_move(25.5);
@@ -1372,7 +1377,7 @@ fn smoothed_parallel_passes_stay_within_the_tolerance_of_the_followed_heights_an
                 && cutting
                 && let Some((_, pts)) = followed.iter().find(|(y, _)| *y == p[1] && *y == m.to[1])
             {
-                let start = Move { kind: MoveKind::Rapid, to: p, axis: m.axis, feed: 0.0 };
+                let start = Move { kind: MoveKind::Rapid, to: p, axis: m.axis, feed: 0.0, role: Default::default() };
                 let raised: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2] + t / 4.0]).collect();
                 for q in densely(&[start, m.clone()]) {
                     if height_along(pts, q[0]).is_none() {
