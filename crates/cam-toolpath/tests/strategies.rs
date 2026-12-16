@@ -1531,6 +1531,85 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     assert_eq!(uncut(&closed, &tc), 0);
 }
 
+#[test]
+fn round_an_island_one_side_runs_ahead_and_links_run_on_from_the_lead_arcs() {
+    // George 2026-12-16 ("cut like Fusion"): in a closed pocket round an island the passes are
+    // cut a side at a time, not hopping round the island every pass (links were longer than the
+    // cutting), the lead arcs run straight on into the links where a straight link fits (a
+    // routed link or a tight spot keeps a set arc), and the whole floor is cut.
+    use solidcraft_cam_model::ShownMove;
+    let r = 3.0;
+    let ae = 1.2;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let pocket = vec![region(rect(20.0, 4.0, 80.0, 56.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
+    let tc = offset_regions(&K, &pocket, -r).unwrap();
+    let material = vec![region(rect(0.0, 0.0, 100.0, 60.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
+    let cutter = Cutter { radius: r, centre_cutting: None };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        cutter,
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        None,
+    )
+    .unwrap();
+    let (mut at, mut cut, mut links) = ([f64::NAN; 3], 0.0, 0.0);
+    let (mut joins, mut smooth) = (0, 0);
+    let mut out_end: Option<Vec2> = None;
+    for m in &moves {
+        let down = (at[2] + 2.0).abs() < 1e-9 && (m.to[2] + 2.0).abs() < 1e-9;
+        if down && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) {
+            let d = v(m.to[0] - at[0], m.to[1] - at[1]).length();
+            match m.shown_role(at) {
+                ShownMove::Cut => cut += d,
+                ShownMove::Link => links += d,
+                _ => {}
+            }
+            // A lead-out arc's end direction against the straight link after it.
+            if let (Some(t), ShownMove::Link, &MoveKind::Linear) = (out_end, m.shown_role(at), &m.kind)
+                && let Some(l) = v(m.to[0] - at[0], m.to[1] - at[1]).normalized()
+            {
+                joins += 1;
+                if t.dot(l) > 0.9998 {
+                    smooth += 1;
+                }
+            }
+            out_end = match (m.shown_role(at), &m.kind) {
+                (ShownMove::LeadOut, &MoveKind::Arc { center, ccw, .. }) => {
+                    let u = v(m.to[0] - center[0], m.to[1] - center[1]);
+                    (if ccw { v(-u.y, u.x) } else { v(u.y, -u.x) }).normalized()
+                }
+                _ => None,
+            };
+        } else {
+            out_end = None;
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(links < 0.6 * cut, "links {links:.0} mm against {cut:.0} mm cutting");
+    assert!(joins > 10 && smooth * 4 > joins, "{smooth} of {joins} links run on from their lead arc");
+    let cuts = cut_points_at(&moves, -2.0, 0.25);
+    for i in 0..=100 {
+        for j in 0..=60 {
+            let q = v(i as f64, j as f64);
+            if tc.iter().any(|g| K.region_place(g, q).unwrap() == RegionPlace::Inside) {
+                assert!(cuts.iter().any(|c| c.dist(q) <= r + 0.01), "uncut at {q:?}");
+            }
+        }
+    }
+}
+
 // ---- face ----------------------------------------------------------------------------------
 
 #[test]
