@@ -44,7 +44,7 @@ fn job() -> (SolveApp, String) {
 
 /// Picks judged in the setup's WCS.
 fn wcs<'a>(app: &'a SolveApp, st: &'a solidcraft_engine::doc::ModelState, setup: &'a str) -> Level<'a> {
-    Level { session: &app.session, state: st, setup, plane: None }
+    Level { session: &app.session, state: st, setup, plane: None, walls: false }
 }
 
 /// The level edges of Part (round the top and bottom), as picks.
@@ -111,6 +111,12 @@ fn floors_take_flat_faces_facing_the_tool_and_holes_round_walls_along_it_by_name
     let holes = refs_from_selection(&at, &all, Geometry::Holes);
     assert_eq!(holes.skipped, flat.len());
     assert!(!holes.refs.is_empty());
+    // Bore takes walls too (a slot's or pocket's, bored round their loop): the block's four
+    // sides, never its top or bottom.
+    let bore = Level { walls: true, ..wcs(&app, &st, &setup) };
+    let walls = refs_from_selection(&bore, &all, Geometry::Holes);
+    assert_eq!(walls.refs.len(), holes.refs.len() + 4);
+    assert_eq!(walls.skipped, 2);
     // Faces are not edges; a pick twice is one reference.
     assert_eq!(refs_from_selection(&at, &flat, Geometry::Edges).refs.len(), 0);
     let twice = vec![top(&app), top(&app)];
@@ -721,7 +727,7 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
 
     // In that plane the side is a floor and the top is not.
     let st = app.session.world_state().unwrap();
-    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane() };
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane(), walls: false };
     assert_eq!(refs_from_selection(&at, &[top(&app)], Geometry::Floors).refs.len(), 0);
     let floor = refs_from_selection(&at, std::slice::from_ref(&right), Geometry::Floors).refs;
     assert_eq!(floor.len(), 1);

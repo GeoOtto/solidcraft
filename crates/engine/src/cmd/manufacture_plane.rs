@@ -134,6 +134,18 @@ pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     }
 }
 
+/// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
+/// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
+/// these as well as round walls.
+pub fn is_flat_wall(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> bool {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
+    let Some(f) = frame_of(su, plane) else { return false };
+    match solidcraft_kernel::face_surface(&b.body, face) {
+        Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), f.z).abs() < LEVEL,
+        _ => false,
+    }
+}
+
 /// Whether edge `edge` of `body` lies at one height along `plane`'s tool axis (a contour's or a
 /// slot's edge must).
 pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
