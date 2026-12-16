@@ -360,3 +360,164 @@ fn a_hole_drilled_to_size_gets_one_ring_and_no_engagement_warning() {
     let (_, findings) = run(&[hole(20.0, Some(16.0))], &s, &passes(), &mill(10.0));
     assert!(findings.iter().any(|f| matches!(f.kind, solidcraft_cam_model::FindingKind::EngagementOverLimit { .. })), "{findings:?}");
 }
+
+// ---- loops of walls (slot bore, George 2026-12-16) --------------------------------------------
+
+/// A slot `w` wide and `l` long (centre to centre of its round ends), along X, centred on 0.
+fn slot_area(w: f64, l: f64) -> solidcraft_cam_toolpath::Region2 {
+    use solidcraft_cam_toolpath::{Loop2, Region2, Seg2};
+    let r = w / 2.0;
+    let h = l / 2.0;
+    let segs = vec![
+        Seg2::Line { a: Vec2::new(-h, -r), b: Vec2::new(h, -r) },
+        Seg2::Arc { center: Vec2::new(h, 0.0), radius: r, start: -std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::PI },
+        Seg2::Line { a: Vec2::new(h, r), b: Vec2::new(-h, r) },
+        Seg2::Arc { center: Vec2::new(-h, 0.0), radius: r, start: std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::PI },
+    ];
+    Region2 { outer: Loop2 { segs }, holes: vec![] }
+}
+
+fn walls_spec(finishing: u32, spring: bool) -> BoreSpec {
+    BoreSpec { internal: true, pitch: Some(1.0), finishing_passes: finishing, spring_pass: spring, climb: true, ae_limit: None }
+}
+
+/// Where the tool's centre is at each point of `moves` (sampled every 0.05 mm) at height `z`.
+fn centres_at(moves: &[Move], z: f64) -> Vec<Vec2> {
+    let mut at = [f64::NAN; 3];
+    let mut out = Vec::new();
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 {
+            match &m.kind {
+                MoveKind::Arc { center, ccw, .. } => {
+                    let c = Vec2::new(center[0], center[1]);
+                    let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
+                    let mut a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    if *ccw && a1 <= a0 + 1e-12 {
+                        a1 += std::f64::consts::TAU;
+                    }
+                    if !*ccw && a1 >= a0 - 1e-12 {
+                        a1 -= std::f64::consts::TAU;
+                    }
+                    let rad = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
+                    let n = (((a1 - a0).abs() * rad) / 0.05).ceil().max(1.0) as usize;
+                    out.extend((0..=n).map(|i| {
+                        let a = a0 + (a1 - a0) * i as f64 / n as f64;
+                        Vec2::new(c.x + rad * a.cos(), c.y + rad * a.sin())
+                    }));
+                }
+                _ => {
+                    let len = ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt();
+                    let n = (len / 0.05).ceil().max(1.0) as usize;
+                    out.extend((0..=n).map(|i| {
+                        let t = i as f64 / n as f64;
+                        Vec2::new(at[0] + (m.to[0] - at[0]) * t, at[1] + (m.to[1] - at[1]) * t)
+                    }));
+                }
+            }
+        }
+        at = m.to;
+    }
+    out
+}
+
+#[test]
+fn a_slot_is_ramped_round_on_one_ring_at_the_tool_radius_and_cleared_to_its_walls() {
+    use solidcraft_cam_toolpath::bore::wall_loops;
+    use solidcraft_kernel::backend::Solidcore;
+    // 2-10865's OP50 slot in mm: 26.67 wide (1.05 in) with a 19.05 (0.75 in) end mill. The one
+    // ring runs 3.81 off the slot's middle (0.15 in), no wider slot fits a second ring inside.
+    let tool = mill(19.05);
+    let slot = slot_area(26.67, 40.0);
+    let (moves, found) = wall_loops(&Solidcore, std::slice::from_ref(&slot), &walls_spec(1, false), &passes(), &tool, &FEEDS, Stop::NEVER).unwrap();
+    let bottom = centres_at(&moves, -15.0);
+    assert!(!bottom.is_empty());
+    let r = 19.05 / 2.0;
+    for c in &bottom {
+        // On the ring: 3.81 from the slot's middle line (sides) or round the ends' centres.
+        let off = if c.x.abs() <= 20.0 { c.y.abs() } else { ((c.x.abs() - 20.0).powi(2) + c.y.powi(2)).sqrt() };
+        assert!((off - (26.67 / 2.0 - r)).abs() < 1e-6, "{c:?} {off}");
+    }
+    // The ramp goes down at 1 mm a lap: never steeper.
+    let lap = 2.0 * 40.0 + std::f64::consts::TAU * (26.67 / 2.0 - r);
+    let mut at = [f64::NAN; 3];
+    for m in &moves {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && at[2] > m.to[2] + 1e-9 && at[2] <= 0.0 + 1e-9 {
+            // Along the move seen from above: an arc's length, a line's.
+            let chord = ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt();
+            let run = match &m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let rad = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
+                    2.0 * rad * (chord / (2.0 * rad)).clamp(-1.0, 1.0).asin()
+                }
+                _ => chord,
+            };
+            assert!(run > 0.0 && (at[2] - m.to[2]) / run <= 1.0 / lap * (1.0 + 1e-6) + 1e-9, "{at:?} -> {:?}", m.to);
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    // From solid the ring is a full-width cut over the stepover: named.
+    assert!(found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
+}
+
+#[test]
+fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_cleared() {
+    use solidcraft_cam_toolpath::bore::wall_loops;
+    use solidcraft_cam_toolpath::{Loop2, Region2, Seg2};
+    use solidcraft_kernel::backend::Solidcore;
+    // An L-shaped pocket, arms 30 wide, with a 10 mm end mill, stepover 4, two finishing
+    // passes and a spring pass.
+    let pts = [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 30.0), (30.0, 70.0), (0.0, 70.0)];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Seg2::Line { a: Vec2::new(a.0, a.1), b: Vec2::new(b.0, b.1) }
+        })
+        .collect();
+    let pocket = Region2 { outer: Loop2 { segs }, holes: vec![] };
+    let tool = mill(10.0);
+    let (moves, _) = wall_loops(&Solidcore, std::slice::from_ref(&pocket), &walls_spec(2, true), &passes(), &tool, &FEEDS, Stop::NEVER).unwrap();
+    let bottom = centres_at(&moves, -15.0);
+    // At least the tool's radius from every wall, inside the pocket.
+    let walls: Vec<(Vec2, Vec2)> = (0..pts.len()).map(|i| (Vec2::new(pts[i].0, pts[i].1), Vec2::new(pts[(i + 1) % pts.len()].0, pts[(i + 1) % pts.len()].1))).collect();
+    let inside = |p: Vec2| {
+        let in_floor = (p.x <= 80.0 && p.y <= 30.0) || (p.x <= 30.0 && p.y <= 70.0);
+        in_floor
+            && walls.iter().all(|(a, b)| {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                ((a.x + dx * t - p.x).powi(2) + (a.y + dy * t - p.y).powi(2)).sqrt() >= 5.0 - 1e-6
+            })
+    };
+    for c in &bottom {
+        assert!(inside(*c), "the tool's centre {c:?} is closer than its radius to a wall");
+    }
+    // Every floor point is under the tool at the bottom, but for the pocket's own corners (the
+    // tool's radius leaves them round): sampled every 0.5 mm, 0.6 mm or more in from each wall.
+    let mut missed = Vec::new();
+    for i in 0..=160 {
+        for j in 0..=140 {
+            let p = Vec2::new(i as f64 * 0.5, j as f64 * 0.5);
+            let in_floor = (p.x <= 80.0 && p.y <= 30.0) || (p.x <= 30.0 && p.y <= 70.0);
+            let near_corner = [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
+            let off_walls = p.x >= 0.6 && p.y >= 0.6 && (p.x <= 79.4 || p.y > 30.0) && (p.y <= 29.4 || p.x <= 29.4) && p.y <= 69.4;
+            if in_floor && !near_corner && off_walls && !bottom.iter().any(|c| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= 5.0 + 0.05) {
+                missed.push(p);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} floor points left, first {:?}", missed.len(), missed.first());
+}
+
+#[test]
+fn a_slot_narrower_than_the_tool_is_left_out_with_a_note() {
+    use solidcraft_cam_toolpath::bore::wall_loops;
+    use solidcraft_kernel::backend::Solidcore;
+    let (moves, found) = wall_loops(&Solidcore, &[slot_area(8.0, 30.0)], &walls_spec(1, false), &passes(), &mill(10.0), &FEEDS, Stop::NEVER).unwrap();
+    assert!(moves.iter().all(|m| m.to[2] >= 0.0 - 1e-9), "{moves:?}");
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { .. })), "{found:?}");
+}
