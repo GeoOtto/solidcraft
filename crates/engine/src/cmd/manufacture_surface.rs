@@ -268,7 +268,10 @@ fn make_3d(
                 helix_diameter: passes.helix_diameter,
                 retract_height: passes.retract_height,
                 clearance_height: passes.clearance_height,
-                style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                // The 2D Adaptive engine as it cuts (George 2026-12-16: "I want 3d adaptive to
+                // use the 2d adaptive engine"): blended in a band near the part, fronts out in the
+                // open stock.
+                style: solidcraft_cam_toolpath::adaptive::FrontStyle::Blend,
                 fine_stepdown: *fine_stepdown,
                 flats,
             };
