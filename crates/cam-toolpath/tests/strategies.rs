@@ -1106,7 +1106,7 @@ fn adaptive_fronts_reach_the_wall_of_an_l_at_a_tenth_of_a_millimetre() {
     let last = &pieces[0].fronts.last().unwrap().region;
     let left = K.region_boolean(std::slice::from_ref(&pieces[0].region), last, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
     assert!(area(&left) < 1e-3, "{}", area(&left));
-    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 + 1e-12));
+    assert!(pieces[0].fronts.iter().all(|f| f.width <= 0.1 * (1.0 + adaptive::THIN_WALL) + 1e-12));
     eprintln!("L at ae 0.1: {} fronts", pieces[0].fronts.len());
 }
 
@@ -1809,6 +1809,89 @@ fn adaptive_rounded_fronts_keep_the_walls_within_the_limit() {
     }
 }
 
+/// The sharp turns of `moves` between two cutting moves on the level `z`, in radians: the turn
+/// from each cut's end direction to the next cut's start direction.
+fn sharp_cut_turns(moves: &[Move], z: f64, sharper_than: f64) -> Vec<([f64; 3], f64)> {
+    let dir = |m: &Move, from: [f64; 3], at_end: bool| -> Vec2 {
+        let p = if at_end { m.to } else { from };
+        match m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let (dx, dy) = (p[0] - center[0], p[1] - center[1]);
+                if ccw { v(-dy, dx) } else { v(dy, -dx) }
+            }
+            _ => v(m.to[0] - from[0], m.to[1] - from[1]),
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = [0.0, 0.0, 0.0];
+    let mut last: Option<(Vec2, solidcraft_cam_model::ShownMove)> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let role = m.shown_role(at);
+        let on = (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 && (m.to[0] - at[0]).hypot(m.to[1] - at[1]) > 1e-6;
+        if on && role == solidcraft_cam_model::ShownMove::Cut {
+            if let Some((d0, solidcraft_cam_model::ShownMove::Cut)) = last {
+                let d1 = dir(m, at, false);
+                let turn = d0.cross(d1).atan2(d0.dot(d1)).abs();
+                if turn > sharper_than {
+                    out.push((at, turn));
+                }
+            }
+            last = Some((dir(m, at, true), role));
+        } else {
+            last = Some((v(0.0, 0.0), role));
+        }
+        at = m.to;
+    }
+    out
+}
+
+#[test]
+fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
+    // George 2026-12-11: entering from outside, today's passes followed the stock's sharp
+    // corners, and a sharp corner makes the control slow down. A 100 x 60 block round a
+    // 20 x 20 square boss, a 6 mm tool coming down in the air beside it: no two cutting moves
+    // meet at a turn sharper than 20 degrees; the corners are round (a quarter of the tool's
+    // diameter) instead. Today's code turns 90 degrees at every corner of every pass.
+    let r = 3.0;
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(40.0, 20.0, 60.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -2.0,
+        1.2,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    assert!(shown(&moves).iter().any(|(k, _)| *k == solidcraft_cam_model::ShownMove::Cut));
+    // Over the stock (the tool-centre region's own outer edge lies out in the air), and away
+    // from the boss, where a front meets the boss's wall at whatever angle it comes in.
+    let off_boss = |p: [f64; 3]| (p[0] - 50.0).abs().max((p[1] - 30.0).abs()) > 10.0 + r + 1.0;
+    let sharp: Vec<_> = sharp_cut_turns(&moves, -2.0, 20f64.to_radians())
+        .into_iter()
+        .filter(|(p, _)| p[0] > 0.0 && p[0] < 100.0 && p[1] > 0.0 && p[1] < 60.0 && off_boss(*p))
+        .collect();
+    assert!(sharp.is_empty(), "{} sharp turns, first {:?}", sharp.len(), sharp.first());
+}
+
 #[test]
 fn adaptive_each_front_holds_the_last_and_lies_within_its_width_of_it() {
     // The floor-coverage lemma's two conditions on every front: F(k) inside F(k+1), and F(k+1)
@@ -1825,7 +1908,8 @@ fn adaptive_each_front_holds_the_last_and_lies_within_its_width_of_it() {
             let piece_region = std::slice::from_ref(&piece.region);
             let mut last = vec![region(circle(piece.centre, piece.helix), vec![])];
             for (k, front) in piece.fronts.iter().enumerate() {
-                assert!(front.width > 0.0 && front.width <= ae + 1e-12, "{name} front {k}: width {}", front.width);
+                // A front reaches past the stepover only by the thin walls it takes with it.
+                assert!(front.width > 0.0 && front.width <= ae * (1.0 + adaptive::THIN_WALL) + 1e-12, "{name} front {k}: width {}", front.width);
                 let both = K.region_boolean(&front.region, &last, solidcraft_kernel_api::BoolOp::Union, 1e-6).unwrap();
                 let a = area(&front.region);
                 assert!(area(&both) - a <= 1e-6 * a, "{name} front {k} lost {} mm2 of the last", area(&both) - a);

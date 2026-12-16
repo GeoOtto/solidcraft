@@ -29,6 +29,7 @@ pub mod bore;
 mod build;
 pub mod chamfer;
 mod clip;
+mod close;
 pub mod contour;
 mod dilate;
 pub mod drill;
