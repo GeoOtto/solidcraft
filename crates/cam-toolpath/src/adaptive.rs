@@ -736,14 +736,204 @@ fn piece_plan<K: Regions>(
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
 ) -> Result<Piece, ToolpathError> {
+    let mut planned = None;
     if style == FrontStyle::Sharp {
         match with_channels(kernel, &piece, r, ae, radii, stop, reached, air) {
-            Ok(Some(p)) => return Ok(p),
+            Ok(Some(p)) => planned = Some(p),
             Ok(None) | Err(ToolpathError::Kernel(_)) => {}
             Err(e) => return Err(e),
         }
     }
-    piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)
+    let mut planned = match planned {
+        Some(p) => p,
+        None => piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?,
+    };
+    if style == FrontStyle::Sharp {
+        let walls = boundary_segs(std::slice::from_ref(&planned.region));
+        for front in &mut planned.fronts {
+            for chain in &mut front.chains {
+                chain.segs = filleted(std::mem::take(&mut chain.segs), CORNER_ROUND * r, &walls);
+            }
+        }
+    }
+    Ok(planned)
+}
+
+/// `segs` with each sharp turn towards the cleared floor (to the left: a front's region lies on
+/// its left) rounded to radius `rho` where the rounding fits on both moves (George 2026-12-16,
+/// "sharp corners slow the control, use radii by tool diameter"). The rounding cuts inside the
+/// corner, so it never leaves the front's region; the sliver it leaves (at most `0.41 rho` deep
+/// at a square corner) is the next front's. A corner on one of `walls` is left sharp.
+fn filleted(segs: Vec<Seg2>, rho: f64, walls: &[Seg2]) -> Vec<Seg2> {
+    if !(rho > 0.0) || segs.len() < 2 {
+        return segs;
+    }
+    let mut out: Vec<Seg2> = Vec::with_capacity(segs.len() + 8);
+    let mut it = segs.into_iter();
+    let Some(mut prev) = it.next() else { return out };
+    for next in it {
+        // A corner on the wall is where a later pass may start (on floor this one cut there):
+        // kept sharp.
+        let on_wall = walls.iter().any(|w| w.distance_to(prev.end()) <= 1e-6);
+        match if on_wall { None } else { fillet_left(prev, next, rho) } {
+            Some((a, arc, b)) => {
+                out.push(a);
+                out.push(arc);
+                prev = b;
+            }
+            None => {
+                out.push(prev);
+                prev = next;
+            }
+        }
+    }
+    out.push(prev);
+    out
+}
+
+/// The least turn (radians) rounded by [`filleted`]; and the most (a near reversal is left).
+const FILLET_TURN: (f64, f64) = (0.17, 2.9);
+
+/// `a` ending where `b` starts, turning left there by between [`FILLET_TURN`]: `a` cut short, the
+/// rounding arc of radius `rho`, and `b` cut short; `None` where the turn is outside that range,
+/// either move is not a line or an arc, or the rounding does not fit on both.
+fn fillet_left(a: Seg2, b: Seg2, rho: f64) -> Option<(Seg2, Seg2, Seg2)> {
+    let v = a.end();
+    if v.dist(b.start()) > TOL {
+        return None;
+    }
+    let (ta, tb) = (a.end_tangent().normalized()?, b.start_tangent().normalized()?);
+    let turn = ta.cross(tb).atan2(ta.dot(tb));
+    if !(turn > FILLET_TURN.0 && turn < FILLET_TURN.1) {
+        return None;
+    }
+    // Each move's curve moved `rho` to its left; the rounding's centre is where they cross
+    // nearest the corner.
+    let shifted = |s: &Seg2| -> Option<Curve> {
+        match *s {
+            Seg2::Line { a, b } => {
+                let d = (b - a).normalized()?;
+                let n = Vec2::new(-d.y, d.x) * rho;
+                Some(Curve::Line(a + n, d))
+            }
+            Seg2::Arc { center, radius, sweep, .. } => {
+                let r = if sweep > 0.0 { radius - rho } else { radius + rho };
+                (r > TOL).then_some(Curve::Circle(center, r))
+            }
+            _ => None,
+        }
+    };
+    let (ca, cb) = (shifted(&a)?, shifted(&b)?);
+    let c = crossings(ca, cb).into_iter().min_by(|p, q| p.dist(v).total_cmp(&q.dist(v)))?;
+    if c.dist(v) > 4.0 * rho {
+        return None;
+    }
+    let (a2, ta_pt) = cut_end_at(a, c)?;
+    let (b2, tb_pt) = cut_start_at(b, c)?;
+    let a0 = (ta_pt - c).y.atan2((ta_pt - c).x);
+    let a1 = (tb_pt - c).y.atan2((tb_pt - c).x);
+    let mut sweep = a1 - a0;
+    while sweep <= 0.0 {
+        sweep += std::f64::consts::TAU;
+    }
+    // The rounding turns about as far as the corner does (the arcs' own turning between the
+    // corner and the touching points adds a little either way).
+    if !(sweep < std::f64::consts::PI && (sweep - turn).abs() < 0.5) {
+        return None;
+    }
+    Some((a2, Seg2::Arc { center: c, radius: rho, start: a0, sweep }, b2))
+}
+
+#[derive(Clone, Copy)]
+enum Curve {
+    /// Through a point along a unit direction.
+    Line(Vec2, Vec2),
+    Circle(Vec2, f64),
+}
+
+/// Where two curves cross (none where they don't, or are the same).
+fn crossings(a: Curve, b: Curve) -> Vec<Vec2> {
+    match (a, b) {
+        (Curve::Line(p, d), Curve::Line(q, e)) => {
+            let den = d.cross(e);
+            if den.abs() < 1e-12 {
+                return Vec::new();
+            }
+            let t = (q - p).cross(e) / den;
+            vec![p + d * t]
+        }
+        (Curve::Line(p, d), Curve::Circle(c, r)) | (Curve::Circle(c, r), Curve::Line(p, d)) => {
+            let f = p - c;
+            let bq = f.dot(d);
+            let disc = bq * bq - (f.dot(f) - r * r);
+            if disc < 0.0 {
+                return Vec::new();
+            }
+            let s = disc.sqrt();
+            vec![p + d * (-bq - s), p + d * (-bq + s)]
+        }
+        (Curve::Circle(c0, r0), Curve::Circle(c1, r1)) => {
+            let dv = c1 - c0;
+            let d = dv.length();
+            if d < 1e-12 || d > r0 + r1 || d < (r0 - r1).abs() {
+                return Vec::new();
+            }
+            let x = (d * d + r0 * r0 - r1 * r1) / (2.0 * d);
+            let h = (r0 * r0 - x * x).max(0.0).sqrt();
+            let u = dv * (1.0 / d);
+            let m = c0 + u * x;
+            let n = Vec2::new(-u.y, u.x) * h;
+            vec![m + n, m - n]
+        }
+    }
+}
+
+/// The share of `s` (a line or an arc) up to the foot of `c` on it, and that foot; `None` when the
+/// foot is not inside `s` or leaves less than a hair of it.
+fn cut_end_at(s: Seg2, c: Vec2) -> Option<(Seg2, Vec2)> {
+    match s {
+        Seg2::Line { a, b } => {
+            let d = b - a;
+            let t = (c - a).dot(d) / d.dot(d);
+            (t > 1e-3 && t < 1.0).then(|| (Seg2::Line { a, b: a + d * t }, a + d * t))
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let f = arc_param(c - center, start, sweep)?;
+            let p = center + Vec2::new((start + sweep * f).cos(), (start + sweep * f).sin()) * radius;
+            (f > 1e-3).then_some((Seg2::Arc { center, radius, start, sweep: sweep * f }, p))
+        }
+        _ => None,
+    }
+}
+
+/// [`cut_end_at`] from the other end: the share of `s` from the foot of `c` on.
+fn cut_start_at(s: Seg2, c: Vec2) -> Option<(Seg2, Vec2)> {
+    match s {
+        Seg2::Line { a, b } => {
+            let d = b - a;
+            let t = (c - a).dot(d) / d.dot(d);
+            (t > 0.0 && t < 1.0 - 1e-3).then(|| (Seg2::Line { a: a + d * t, b }, a + d * t))
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let f = arc_param(c - center, start, sweep)?;
+            let a0 = start + sweep * f;
+            let p = center + Vec2::new(a0.cos(), a0.sin()) * radius;
+            (f < 1.0 - 1e-3).then_some((Seg2::Arc { center, radius, start: a0, sweep: sweep * (1.0 - f) }, p))
+        }
+        _ => None,
+    }
+}
+
+/// Where direction `d` (from an arc's centre) falls along the arc `start`, `sweep`, from 0 to 1.
+fn arc_param(d: Vec2, start: f64, sweep: f64) -> Option<f64> {
+    if sweep == 0.0 {
+        return None;
+    }
+    let ang = d.y.atan2(d.x);
+    let mut off = (ang - start) * sweep.signum();
+    off = off.rem_euclid(std::f64::consts::TAU);
+    let f = off / sweep.abs();
+    (f > 0.0 && f < 1.0).then_some(f)
 }
 
 /// The widest narrow channel cut in circling passes: a tool-centre width under twice this many
@@ -907,6 +1097,105 @@ fn with_channels<K: Regions>(
         blended: false,
         not_blended: p.not_blended,
     }))
+}
+
+/// How far stock may stand off an island, in tool diameters, for it to be cut in rings round the
+/// island rather than in fronts.
+const RING_DIAMETERS: f64 = 1.5;
+
+/// The share of an island's outline the stock left must wrap for rings round it (George
+/// 2026-12-16: "full rings round a boss once the stock wraps it"); less, and a ring would spend
+/// most of its way in the air.
+const RING_WRAP: f64 = 0.6;
+
+/// The most of the stock's far side (away from the island) that may be the piece's wall for
+/// rings round the island.
+const RING_WALLED: f64 = 0.1;
+
+/// The rings round an island once the stock left in `piece` (outside `prev`) is one area that
+/// wraps most of the island ([`RING_WRAP`] of its outline) and stands nowhere more than
+/// [`RING_DIAMETERS`] off it: each ring the island's outline grown by a distance a stepover less
+/// than the last, clockwise (the stock inside it, on the right: a climb cut), starting where it
+/// crosses floor already cut, with the region cleared once it is cut. `None` where the stock is
+/// not like that.
+fn island_rings<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    r: f64,
+    ae: f64,
+    stop: Stop,
+) -> Result<Option<Vec<(Vec<Region2>, Chain)>>, ToolpathError> {
+    let left = cut(kernel, std::slice::from_ref(piece), prev)?;
+    let [stock] = left.as_slice() else { return Ok(None) };
+    let edge: Vec<Seg2> = stock.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
+    let near = |p: Vec2| edge.iter().map(|t| t.distance_to(p)).fold(f64::INFINITY, f64::min);
+    // The piece's island the stock wraps most of.
+    let mut found: Option<&Loop2> = None;
+    for hole in &piece.holes {
+        let total: f64 = hole.segs.iter().map(|s| s.length()).sum();
+        let wrapped: f64 = hole.segs.iter().filter(|s| near(s.mid()) <= 1e-4).map(|s| s.length()).sum();
+        if total > 0.0 && wrapped >= RING_WRAP * total {
+            found = Some(hole);
+            break;
+        }
+    }
+    let Some(hole) = found else { return Ok(None) };
+    // Each ring cuts a stepover of stock only where the stock beyond it is cut already: the
+    // stock's far side must be cut floor, not the piece's wall (else the first ring slots).
+    let on = |lp: &Loop2, p: Vec2| lp.segs.iter().any(|t| t.distance_to(p) <= 1e-4);
+    let (mut far, mut walled) = (0.0, 0.0);
+    for sg in &edge {
+        let m = sg.mid();
+        if on(hole, m) {
+            continue;
+        }
+        far += sg.length();
+        if on(&piece.outer, m) || piece.holes.iter().any(|h| on(h, m)) {
+            walled += sg.length();
+        }
+    }
+    if !(far > 0.0 && walled <= RING_WALLED * far) {
+        return Ok(None);
+    }
+    let reach = edge
+        .iter()
+        .flat_map(|s| [s.start(), s.mid()])
+        .map(|p| hole.segs.iter().map(|t| t.distance_to(p)).fold(f64::INFINITY, f64::min))
+        .fold(0.0_f64, f64::max);
+    if !(reach > ae && reach <= RING_DIAMETERS * 2.0 * r) {
+        return Ok(None);
+    }
+    let island = vec![Region2 { outer: if hole.is_ccw() { hole.clone() } else { hole.reversed() }, holes: Vec::new() }];
+    let one = std::slice::from_ref(piece);
+    let mut rings = Vec::new();
+    let mut d = reach - ae;
+    let mut cleared = prev.to_vec();
+    while d > 1e-6 {
+        stop.check()?;
+        let grown = offset_regions_until(kernel, &island, d, stop)?;
+        let [g] = grown.as_slice() else { return Ok(None) };
+        let beyond = cut(kernel, one, &grown)?;
+        let lp = if g.outer.is_ccw() { g.outer.reversed() } else { g.outer.clone() };
+        // Start on floor already cut where the ring crosses it, so it begins in the air.
+        let mut at = None;
+        for (i, sg) in lp.segs.iter().enumerate() {
+            let m = sg.mid();
+            if cleared.iter().any(|c| matches!(kernel.region_place(c, m), Ok(RegionPlace::Inside))) {
+                at = Some(i);
+                break;
+            }
+        }
+        let segs = match at {
+            Some(i) => restart_loop(&lp, i, 0.5),
+            None => lp.segs.clone(),
+        };
+        let region = kernel.region_boolean(&beyond, prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        cleared = region.clone();
+        rings.push((region, Chain { segs, closed: true }));
+        d -= ae;
+    }
+    Ok((!rings.is_empty()).then_some(rings))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1257,6 +1546,26 @@ fn piece_plan_whole<K: Regions>(
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
         prev = next;
         reached(prev.iter().map(area_of).sum());
+        // Stock left only round one island, and not far from it: whole rings round the island
+        // from here (George 2026-12-16, "cut like Fusion"; the fronts would be chopped into short
+        // pieces against it).
+        if style == FrontStyle::Sharp && !piece.holes.is_empty() {
+            match island_rings(kernel, &piece, &prev, r, ae, stop) {
+                Ok(Some(rings)) => {
+                    for (region, chain) in rings {
+                        push(&mut fronts, &mut pos, region, vec![chain], ae, 0.0);
+                    }
+                    // What the rings leave by the island is under a stepover: the finish ring
+                    // takes it.
+                    prev = vec![piece.clone()];
+                    base = None;
+                    settling = false;
+                    undo = None;
+                }
+                Ok(None) | Err(ToolpathError::Kernel(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
     Err(ToolpathError::TooManyPasses)
 }
@@ -1316,7 +1625,7 @@ fn taper_arcs<K: Regions>(
     start: Vec2,
     t1: Vec2,
     rho: f64,
-) -> Result<Option<(Seg2, Seg2)>, ToolpathError> {
+) -> Result<Option<(Vec<Seg2>, Seg2)>, ToolpathError> {
     let (Some(t), Some(t1)) = (t.normalized(), t1.normalized()) else { return Ok(None) };
     if !(rho > 0.0) || end.dist(start) <= rho {
         return Ok(None);
@@ -1328,12 +1637,116 @@ fn taper_arcs<K: Regions>(
         let side = |d: Vec2| Vec2::new(-d.y, d.x) * turn;
         let c0 = end + side(t) * rho;
         let a0 = (end - c0).y.atan2((end - c0).x);
-        let out_arc = Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * EASE_SWEEP };
         let c1 = start + side(t1) * rho;
         let a1 = (start - c1).y.atan2((start - c1).x);
-        let in_arc = Seg2::Arc { center: c1, radius: rho, start: a1 - turn * EASE_SWEEP, sweep: turn * EASE_SWEEP };
-        if arc_fits(kernel, region, air, &out_arc)? && arc_fits(kernel, region, air, &in_arc)? {
-            return Ok(Some((out_arc, in_arc)));
+        // The link straight between the arcs runs along both (George 2026-12-16: no sharp turn
+        // at either end of a link): both arcs turn the same way, so the link is the two circles'
+        // outer tangent, and each arc sweeps round to it, up to half a turn; else a set sweep.
+        let mut tries: Vec<(Seg2, Seg2)> = Vec::with_capacity(2);
+        if let Some(d) = (c1 - c0).normalized() {
+            let p0 = c0 - side(d) * rho;
+            let p1 = c1 - side(d) * rho;
+            let sweep_to = |from: f64, to: Vec2, c: Vec2| {
+                let mut s = ((to - c).y.atan2((to - c).x) - from) * turn;
+                s = s.rem_euclid(std::f64::consts::TAU);
+                if s > std::f64::consts::TAU - 1e-9 { 0.0 } else { s }
+            };
+            let s0 = sweep_to(a0, p0, c0);
+            let b1 = (p1 - c1).y.atan2((p1 - c1).x);
+            let s1 = sweep_to(b1, start, c1);
+            if s0 > 1e-6 && s1 > 1e-6 && s0 <= std::f64::consts::PI && s1 <= std::f64::consts::PI {
+                tries.push((
+                    Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * s0 },
+                    Seg2::Arc { center: c1, radius: rho, start: b1, sweep: turn * s1 },
+                ));
+            }
+        }
+        let mut tries: Vec<(Vec<Seg2>, Seg2)> = tries.into_iter().map(|(o, i)| (vec![o], i)).collect();
+        // The next pass starting off to the cutting side (the next loop out): no straight runs
+        // along both arcs, so a third arc turning the other way joins them, all three along each
+        // other where they meet.
+        if tries.is_empty()
+            && let Some(d) = (c1 - c0).normalized()
+            && c0.dist(c1) < 4.0 * rho
+        {
+            let half = c0.dist(c1) / 2.0;
+            let h = (4.0 * rho * rho - half * half).max(0.0).sqrt();
+            let m = (c0 + c1) * 0.5;
+            let mut best: Option<(f64, Vec<Seg2>, Seg2)> = None;
+            for sgn in [1.0, -1.0] {
+                let cm = m + Vec2::new(-d.y, d.x) * (h * sgn);
+                let (p0, p1) = ((c0 + cm) * 0.5, (c1 + cm) * 0.5);
+                let ang = |p: Vec2, c: Vec2| (p - c).y.atan2((p - c).x);
+                let sweep = |from: f64, to: f64, dir: f64| ((to - from) * dir).rem_euclid(std::f64::consts::TAU);
+                let s0 = sweep(a0, ang(p0, c0), turn);
+                let sm = sweep(ang(p0, cm), ang(p1, cm), -turn);
+                let s1 = sweep(ang(p1, c1), a1, turn);
+                if s0 > std::f64::consts::PI || s1 > std::f64::consts::PI || sm > 1.5 * std::f64::consts::PI {
+                    continue;
+                }
+                let total = s0 + sm + s1;
+                if best.as_ref().is_none_or(|b| total < b.0) {
+                    best = Some((
+                        total,
+                        vec![
+                            Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * s0 },
+                            Seg2::Arc { center: cm, radius: rho, start: ang(p0, cm), sweep: -turn * sm },
+                        ],
+                        Seg2::Arc { center: c1, radius: rho, start: ang(p1, c1), sweep: turn * s1 },
+                    ));
+                }
+            }
+            if let Some((_, outs, in_arc)) = best {
+                tries.push((outs.into_iter().filter(|a| matches!(a, Seg2::Arc { sweep, .. } if sweep.abs() > 1e-9)).collect(), in_arc));
+            }
+        }
+        tries.push((
+            vec![Seg2::Arc { center: c0, radius: rho, start: a0, sweep: turn * EASE_SWEEP }],
+            Seg2::Arc { center: c1, radius: rho, start: a1 - turn * EASE_SWEEP, sweep: turn * EASE_SWEEP },
+        ));
+        for (outs, in_arc) in tries {
+            let mut fits = arc_fits(kernel, region, air, &in_arc)?;
+            for a in &outs {
+                fits = fits && arc_fits(kernel, region, air, a)?;
+            }
+            if fits && !outs.is_empty() {
+                return Ok(Some((outs, in_arc)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The lead radii tried at a pass end, largest first, as multiples of the tool radius: the wide
+/// taper where it fits, smaller where the pass ends near a wall (George 2026-12-16, "cut like
+/// Fusion": a lead arc out of every pass and into the next, straight only where none fits).
+const LEAD_RADII: [f64; 4] = [TAPER, 1.0, 0.5, 0.25];
+
+/// [`taper_arcs`] at the largest of [`LEAD_RADII`] (times the tool radius `r`) that fits.
+#[allow(clippy::too_many_arguments)]
+fn lead_arcs<K: Regions>(
+    kernel: &K,
+    region: &[Region2],
+    air: &[Region2],
+    end: Vec2,
+    t: Vec2,
+    start: Vec2,
+    t1: Vec2,
+    r: f64,
+) -> Result<Option<(Vec<Seg2>, Seg2)>, ToolpathError> {
+    for k in LEAD_RADII {
+        if let Some(arcs) = taper_arcs(kernel, region, air, end, t, start, t1, k * r)? {
+            return Ok(Some(arcs));
+        }
+    }
+    Ok(None)
+}
+
+/// [`ease_arc`] out of the cut at the largest of [`LEAD_RADII`] that fits.
+fn ease_arc_any<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec2, t: Vec2, r: f64) -> Result<Option<Seg2>, ToolpathError> {
+    for k in LEAD_RADII {
+        if let Some(a) = ease_arc(kernel, region, air, at, t, k * r, true)? {
+            return Ok(Some(a));
         }
     }
     Ok(None)
@@ -1379,6 +1792,11 @@ pub const STAY_DOWN_DIAMETERS: f64 = 20.0;
 /// the stock's sharp corners from the outside, and sharp corners slow the control; corners are
 /// rounded by tool size, a quarter of the diameter, as the blend's were).
 pub const AIR_ROUND: f64 = 0.5;
+
+/// The radius the sharp turns of a pass are rounded to (see [`filleted`]), as a multiple of the
+/// tool radius: a tenth of the diameter (George 2026-12-16, "sharp corners slow the control, use
+/// radii by tool diameter").
+pub const CORNER_ROUND: f64 = 0.2;
 
 /// Stock a front would leave standing between itself and a wall thinner than this share of the
 /// stepover is taken with that front (George 2026-12-11: thin stock breaks tools at deep
@@ -2172,30 +2590,34 @@ fn pass_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<(Vec<
     }
 }
 
-/// [`pass_order`] where the uncut stock splits; `None` where it never does or a pass can't be
-/// placed in one area.
+/// [`pass_order`] by the bands the fronts cut: each band (the floor one front adds, split where
+/// walls or islands part it) is cut once the bands of the front before that it touches are cut,
+/// so one side of an island runs ahead of the other instead of the tool crossing between them
+/// every pass, and an area the stock splits into is cut to the end before the next. The next
+/// band is the nearest ready one. `None` where it changes nothing or a pass can't be placed.
 fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Option<(Vec<Step>, Vec<Vec<Region2>>)>, ToolpathError> {
-    let one = std::slice::from_ref(&piece.region);
     let swept = |k: usize| -> Vec<Region2> { if k == 0 { piece.first_swept() } else { piece.fronts[k - 1].region.clone() } };
-    let place = |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> {
-        Ok(matches!(kernel.region_place(region, p).map_err(ToolpathError::kernel)?, RegionPlace::Inside | RegionPlace::Boundary))
+    let inside = |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> {
+        Ok(kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside)
     };
-    // comps[k]: the separate areas of stock front k cuts into (the piece less what was swept
-    // before it); member[k][c]: which of them chain c of front k lies in.
     let n = piece.fronts.len();
-    let mut comps: Vec<Vec<Region2>> = Vec::with_capacity(n);
+    // bands[k]: the floor front k adds, in its separate parts; member[k][c]: chain c's part.
+    let mut bands: Vec<Vec<Region2>> = Vec::with_capacity(n);
     let mut member: Vec<Vec<usize>> = Vec::with_capacity(n);
-    let mut split = false;
+    let mut parted = false;
     for (k, front) in piece.fronts.iter().enumerate() {
         stop.check()?;
-        let left = cut(kernel, one, &swept(k))?;
-        split |= left.len() > 1;
+        let band = cut(kernel, &front.region, &swept(k))?;
         let mut of = Vec::with_capacity(front.chains.len());
         for chain in &front.chains {
+            if band.len() <= 1 {
+                of.push(0);
+                continue;
+            }
             let Some(p) = chain.segs.get(chain.segs.len() / 2).map(|s| s.mid()) else { return Ok(None) };
             let mut at = None;
-            for (j, comp) in left.iter().enumerate() {
-                if left.len() == 1 || place(comp, p)? {
+            for (j, b) in band.iter().enumerate() {
+                if inside(b, p)? {
                     at = Some(j);
                     break;
                 }
@@ -2203,63 +2625,99 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
             let Some(j) = at else { return Ok(None) };
             of.push(j);
         }
-        comps.push(left);
+        parted |= band.len() > 1;
+        bands.push(band);
         member.push(of);
     }
-    if !split {
+    if !parted {
         return Ok(None);
     }
-    // parent[k][j]: the area of front k - 1's stock that area j of front k's lies in.
-    let mut parent: Vec<Vec<usize>> = vec![Vec::new()];
+    // needs[k][j]: the parts of front k - 1's band that part j of front k's touches (they meet
+    // along front k - 1's chains).
+    let mut needs: Vec<Vec<Vec<usize>>> = vec![vec![Vec::new(); bands[0].len()]];
     for k in 1..n {
-        let mut of = Vec::with_capacity(comps[k].len());
-        for comp in &comps[k] {
-            let Some(p) = comp.outer.segs.first().map(|s| s.mid()) else { return Ok(None) };
-            let mut at = None;
-            for (j, up) in comps[k - 1].iter().enumerate() {
-                if comps[k - 1].len() == 1 || place(up, p)? {
-                    at = Some(j);
-                    break;
+        let mut of = vec![Vec::new(); bands[k].len()];
+        for (j, b) in bands[k].iter().enumerate() {
+            for i in 0..bands[k - 1].len() {
+                let touch = if bands[k].len() == 1 || bands[k - 1].len() == 1 {
+                    // One part either side: they touch wherever a chain of front k - 1 runs
+                    // (always, unless that front had no chains).
+                    true
+                } else {
+                    let mut t = false;
+                    'chains: for (c, chain) in piece.fronts[k - 1].chains.iter().enumerate() {
+                        if member[k - 1][c] != i {
+                            continue;
+                        }
+                        let m = chain.segs.len();
+                        for q in 0..m.min(6) {
+                            let p = chain.segs[q * m / m.min(6)].mid();
+                            if inside(b, p)? {
+                                t = true;
+                                break 'chains;
+                            }
+                        }
+                    }
+                    t
+                };
+                // A pass of this part that starts or ends on that part's floor (an open pass
+                // starts on floor cut before it) needs it too.
+                let ends = !touch
+                    && bands[k - 1].len() > 1
+                    && piece.fronts[k].chains.iter().zip(&member[k]).filter(|(_, m)| **m == j).any(|(ch, _)| {
+                        [ch.segs.first().map(|s| s.start()), ch.segs.last().map(|s| s.end())]
+                            .into_iter()
+                            .flatten()
+                            .any(|p| inside(&bands[k - 1][i], p).unwrap_or(true))
+                    });
+                if touch || ends {
+                    of[j].push(i);
                 }
             }
-            let Some(j) = at else { return Ok(None) };
-            of.push(j);
         }
-        parent.push(of);
+        needs.push(of);
     }
-    // Depth first from each area of the first front's stock: an area's passes, then the areas its
-    // stock splits into, nearest first. The floor cut by an area's passes is the floor cut before
-    // it and the front's region inside it; where nothing has split yet, just the front's region.
-    // tree[i]: the floor cut once a node's passes are done, within its own line of areas;
-    // areas[i]: all the floor cut so far at this level, what links route across (George
-    // 2026-12-16: the tool crossed back to another area's floor and was lifted there because only
-    // its own line counted).
-    let mut tree: Vec<Vec<Region2>> = vec![piece.first_swept()];
+    // The floor cut so far: grown by each part as it is done.
+    let mut floor: Vec<Region2> = piece.first_swept();
+    let mut done: Vec<Vec<bool>> = bands.iter().map(|b| vec![false; b.len()]).collect();
+    // Below `low` every front is cut whole.
+    let mut low = 0usize;
     let mut areas: Vec<Vec<Region2>> = vec![piece.first_swept()];
-    let mut done = 0usize;
+    let mut so_far = 0usize;
     let mut steps = Vec::new();
     let mut pos = piece.helix_start();
-    // (front, area of its stock, tree index of the floor cut before it, nothing split before it)
-    let mut todo: Vec<(usize, usize, usize, bool)> = (0..comps[0].len()).rev().map(|j| (0, j, 0, comps[0].len() == 1)).collect();
-    while let Some((k, j, before, whole)) = todo.pop() {
+    let total: usize = bands.iter().map(Vec::len).sum();
+    for _ in 0..total {
         stop.check()?;
-        let whole = whole && comps[k].len() == 1;
-        let cleared = if whole {
-            piece.fronts[k].link_area().to_vec()
-        } else {
-            let inside = kernel
-                .region_boolean(&piece.fronts[k].region, std::slice::from_ref(&comps[k][j]), BoolOp::Intersect, BOOLEAN_TOLERANCE)
-                .map_err(ToolpathError::kernel)?;
-            kernel.region_boolean(&tree[before], &inside, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-        };
-        let so_far = kernel.region_boolean(&areas[done], &cleared, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        tree.push(cleared);
-        let node = tree.len() - 1;
-        areas.push(so_far);
-        let area = areas.len() - 1;
-        let route_before = done;
-        done = area;
+        // The nearest ready part.
+        let mut best: Option<(usize, usize, f64)> = None;
+        for k in low..n {
+            if k > low + 1 && done[k - 1].iter().all(|d| !d) {
+                break;
+            }
+            for j in 0..bands[k].len() {
+                if done[k][j] || (k > 0 && needs[k][j].iter().any(|&i| !done[k - 1][i])) {
+                    continue;
+                }
+                let d = piece.fronts[k]
+                    .chains
+                    .iter()
+                    .zip(&member[k])
+                    .filter(|(_, m)| **m == j)
+                    .filter_map(|(ch, _)| ch.segs.first().map(|s| s.start().dist(pos)))
+                    .fold(f64::INFINITY, f64::min);
+                if best.is_none_or(|b| d < b.2) {
+                    best = Some((k, j, d));
+                }
+            }
+        }
+        let Some((k, j, _)) = best else { return Ok(None) };
+        done[k][j] = true;
+        while low < n && done[low].iter().all(|d| *d) {
+            low += 1;
+        }
         let mut mine: Vec<usize> = (0..piece.fronts[k].chains.len()).filter(|c| member[k][*c] == j).collect();
+        let mut order = Vec::with_capacity(mine.len());
         while !mine.is_empty() {
             let (i, _) = mine
                 .iter()
@@ -2270,28 +2728,21 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
             if let Some(e) = piece.fronts[k].chains[c].segs.last() {
                 pos = e.end();
             }
-            steps.push(Step { k, c, area, before: route_before });
+            order.push(c);
         }
-        if k + 1 < n {
-            // Children nearest last on the stack, so cut first.
-            let mut kids: Vec<(usize, f64)> = (0..comps[k + 1].len())
-                .filter(|i| parent[k + 1][*i] == j)
-                .map(|i| {
-                    let d = piece.fronts[k + 1]
-                        .chains
-                        .iter()
-                        .zip(&member[k + 1])
-                        .filter(|(_, m)| **m == i)
-                        .filter_map(|(ch, _)| ch.segs.first().map(|s| s.start().dist(pos)))
-                        .fold(f64::INFINITY, f64::min);
-                    (i, d)
-                })
-                .collect();
-            kids.sort_by(|a, b| b.1.total_cmp(&a.1));
-            for (i, _) in kids {
-                todo.push((k + 1, i, node, whole));
-            }
+        // Every front below `low` whole and nothing beyond: that front's own region.
+        let ahead = (low..n).any(|f| done[f].iter().any(|d| *d));
+        floor = if !ahead && low > 0 {
+            piece.fronts[low - 1].link_area().to_vec()
+        } else {
+            kernel.region_boolean(&floor, std::slice::from_ref(&bands[k][j]), BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+        };
+        areas.push(floor.clone());
+        let area = areas.len() - 1;
+        for c in order {
+            steps.push(Step { k, c, area, before: so_far });
         }
+        so_far = area;
     }
     if steps.len() != piece.fronts.iter().map(|f| f.chains.len()).sum::<usize>() {
         return Ok(None);
@@ -2396,9 +2847,9 @@ fn cut_plan_spread<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arc, in_arc)) = taper_arcs(kernel, arcs_in, air, e, t, q, t1, TAPER * cutter.radius)?
+                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, q, t1, cutter.radius)?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out_arc], z));
+                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
                         start_arc = Some(in_arc);
                     }
                     let q = start_arc.map(|a| a.start()).unwrap_or(q);
@@ -2444,7 +2895,7 @@ fn cut_plan_spread<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc(kernel, arcs_in, air, e, t, TAPER * cutter.radius, true)?
+                            && let Some(a) = ease_arc_any(kernel, arcs_in, air, e, t, cutter.radius)?
                         {
                             path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
                         }
@@ -3245,6 +3696,32 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    #[test]
+    fn a_left_turn_between_passes_moves_is_rounded_to_the_radius_asked() {
+        // A square corner: the rounding touches each line one radius back from the corner.
+        let a = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
+        let b = Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) };
+        let (a2, arc, b2) = fillet_left(a, b, 1.0).unwrap();
+        assert!(a2.end().dist(Vec2::new(9.0, 0.0)) < 1e-9 && b2.start().dist(Vec2::new(10.0, 1.0)) < 1e-9);
+        let Seg2::Arc { center, radius, sweep, .. } = arc else { panic!("{arc:?}") };
+        assert!(center.dist(Vec2::new(9.0, 1.0)) < 1e-9 && (radius - 1.0).abs() < 1e-12 && (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert!(arc.start().dist(a2.end()) < 1e-9 && arc.end().dist(b2.start()) < 1e-9);
+        // A right turn (into the stock) and a corner too short for the radius are left.
+        let right = Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, -10.0) };
+        assert!(fillet_left(a, right, 1.0).is_none());
+        let short = Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 0.5) };
+        assert!(fillet_left(a, short, 1.0).is_none());
+        // A line into an arc turning off it (a front leaving a wall): the rounding meets both.
+        let off = Seg2::Arc { center: Vec2::new(10.0, 10.0), radius: 10.0, start: -std::f64::consts::FRAC_PI_2, sweep: 1.0 };
+        let wall = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
+        assert!(fillet_left(wall, off, 1.0).is_none(), "tangent already: no turn to round");
+        let steep = Seg2::Arc { center: Vec2::new(5.0, 10.0), radius: (25.0f64 + 100.0).sqrt(), start: (-10.0f64).atan2(5.0), sweep: 0.8 };
+        let (w2, arc, s2) = fillet_left(wall, steep, 0.6).unwrap();
+        assert!(arc.start().dist(w2.end()) < 1e-9 && arc.end().dist(s2.start()) < 1e-9);
+        let (ta, tb) = (arc.end_tangent().normalized().unwrap(), s2.start_tangent().normalized().unwrap());
+        assert!(ta.dot(tb) > 1.0 - 1e-9, "the rounding runs on into the arc");
     }
 
     #[test]
