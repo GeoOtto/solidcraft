@@ -51,7 +51,7 @@ mod compensation {
     use solidcraft_cam_model::{CompSide, CompSpan, Move, MoveKind, Toolpath, check_control_profile, compensation_spans};
 
     fn mv(kind: MoveKind) -> Move {
-        Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0 }
+        Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0, role: Default::default() }
     }
     fn on(side: CompSide) -> Move {
         mv(MoveKind::Compensation { side: Some(side) })
