@@ -1381,7 +1381,7 @@ fn blended_passes_with_no_island_close_on_a_circle_from_outside_and_open_from_th
     // climbs (M03: material on the tool's right), and the whole floor is cut.
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // How far the floor cuts turn round the middle (50, 30): + counter-clockwise.
     let turn = |moves: &[Move]| {
