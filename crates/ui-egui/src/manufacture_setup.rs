@@ -268,7 +268,6 @@ pub fn x_choices(z: usize) -> Vec<usize> {
 /// The Part to machine section: the bodies picked for the setup (a new setup starts with every
 /// body showing), one tick each, and Click in view to add or take out a body by clicking it.
 pub fn show_model(ui: &mut egui::Ui, f: &mut Placement) {
-    heading(ui, "ui.cam.section_part", "cam_setup_model");
     ui_kit::text(ui, tr!("ui.cam.part_note"), ui_kit::Text::Note("cam_setup_part_note"));
     let bodies = f.bodies.clone();
     for body in &bodies {
@@ -284,7 +283,6 @@ pub fn show_model(ui: &mut egui::Ui, f: &mut Placement) {
 
 /// The Orientation section: the tool axis, then X among the directions square to it.
 pub fn show_orientation(ui: &mut egui::Ui, f: &mut Placement) {
-    heading(ui, "ui.cam.section_orientation", "cam_setup_orientation");
     let labels: Vec<String> = DIRECTIONS.iter().map(|(key, _)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let as_set = tr!("ui.cam.as_set").to_string();
     // A setup whose axes are not one of the six shows "As set" first until one is picked.
@@ -358,7 +356,6 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
 
 /// The Origin section.
 pub fn show_origin(ui: &mut egui::Ui, f: &mut Placement, editing: bool) {
-    heading(ui, "ui.cam.section_origin", "cam_setup_origin");
     ui_kit::text(ui, tr!("ui.cam.origin_fixed_note"), ui_kit::Text::Note("cam_origin_fixed_note"));
     let kinds = ["ui.cam.as_set", "ui.cam.origin_stock", "ui.cam.origin_model", "ui.cam.origin_picked", "ui.cam.origin_design"];
     let first = usize::from(!editing);
@@ -482,11 +479,6 @@ pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate
 
 /// Length of the zero triad's arrows on screen, points.
 const TRIAD: f32 = 48.0;
-
-fn heading(ui: &mut egui::Ui, key: &str, id: &str) {
-    ui.add_space(4.0);
-    ui_kit::text(ui, solidcraft_ui_text::tr_by_id(key), ui_kit::Text::Heading(id));
-}
 
 #[cfg(test)]
 mod tests {
