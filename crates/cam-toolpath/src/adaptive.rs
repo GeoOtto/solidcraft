@@ -1210,6 +1210,27 @@ fn piece_plan_whole<K: Regions>(
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
 ) -> Result<Piece, ToolpathError> {
+    // Rounder fronts are a nicety: where the kernel refuses their shapes, today's fronts.
+    match piece_plan_rounding(kernel, piece.clone(), r, ae, radii, style, stop, reached, air, true) {
+        Err(ToolpathError::Kernel(_)) => piece_plan_rounding(kernel, piece, r, ae, radii, style, stop, reached, air, false),
+        other => other,
+    }
+}
+
+/// [`piece_plan_whole`], the fronts from the air growing rounder pass by pass when `grow_round`.
+#[allow(clippy::too_many_arguments)]
+fn piece_plan_rounding<K: Regions>(
+    kernel: &K,
+    piece: Region2,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    style: FrontStyle,
+    stop: Stop,
+    reached: &dyn Fn(f64),
+    air: Option<&[Region2]>,
+    grow_round: bool,
+) -> Result<Piece, ToolpathError> {
     let one = std::slice::from_ref(&piece);
     // Entered from outside the stock where the piece has air in it (see `clear_level_air`), else
     // by the helix.
@@ -1445,6 +1466,10 @@ fn piece_plan_whole<K: Regions>(
     let mut settling = true;
     // The last front as it was before [`settled`] changed it, to grow the next from.
     let mut base: Option<Vec<Region2>> = None;
+    // The round the last rounder front was cut with, and the engagement it must keep within.
+    let mut rounder = air_round;
+    let mut met = !grow_round;
+    let limit_angle = side_cut_angle(ae, r);
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
         // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
@@ -1476,8 +1501,42 @@ fn piece_plan_whole<K: Regions>(
             };
             match grown {
                 Ok(front) => {
-                    let (front, grew, plain) =
-                        if settling { settled(kernel, front, &prev, one, &mut walls, air_round, stop)? } else { (front, 0.0, None) };
+                    let (front, grew, plain) = if settling {
+                        // Rounder pass by pass in from the outside, as Fusion's (George
+                        // 2026-12-16, "fusions is rounder"): the round grows while the
+                        // tool's engagement along the rounded front stays within the limit,
+                        // today's round where it would not.
+                        // Once a front meets the piece's walls or islands, today's round: the
+                        // stock left between rounded fronts and a wall closes as a slot.
+                        if front.1.iter().any(|c| !c.closed) {
+                            rounder = air_round;
+                            met = true;
+                        }
+                        let round = (rounder + ROUND_GROW * ae).min(ROUND_MAX * r);
+                        if air_round > 0.0 && !met && round > air_round {
+                            let tried = settled(kernel, front.clone(), &prev, one, &mut walls, round, stop)?;
+                            let worst = worst_angle(measure_front(kernel, one, &prev, 0, &(tried.0).1, r, ROUND_SPACING * ae, stop))?;
+                            if worst <= limit_angle + ANGLE_SLACK {
+                                rounder = round;
+                                tried
+                            } else {
+                                // The last round again (the corners keep the round they
+                                // have), unless that loads the tool as much somewhere else.
+                                let kept = settled(kernel, front, &prev, one, &mut walls, rounder, stop)?;
+                                let kept_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(kept.0).1, r, ROUND_SPACING * ae, stop))?;
+                                if worst.is_finite() && worst <= kept_worst + ANGLE_SLACK {
+                                    rounder = round;
+                                    tried
+                                } else {
+                                    kept
+                                }
+                            }
+                        } else {
+                            settled(kernel, front, &prev, one, &mut walls, air_round, stop)?
+                        }
+                    } else {
+                        (front, 0.0, None)
+                    };
                     built = Some((front, w + grew, plain.map(|(r, c)| (r, c, w))));
                     break;
                 }
@@ -1485,6 +1544,12 @@ fn piece_plan_whole<K: Regions>(
                 Err(e) => return Err(e),
             }
         }
+        // A front that clears nothing past the last after rounder fronts (they can reach the
+        // whole piece with a sliver of chain left) ends the fronts.
+        let built = built.map(|((next, chains), w, plain)| {
+            let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
+            if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
+        });
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -1869,6 +1934,28 @@ pub const STAY_DOWN_DIAMETERS: f64 = 20.0;
 /// rounded by tool size, a quarter of the diameter, as the blend's were).
 pub const AIR_ROUND: f64 = 0.5;
 
+/// The largest engagement of `samples`; infinite when the kernel could not measure them (the
+/// rounder front is then not taken).
+fn worst_angle(samples: Result<Vec<Sample>, ToolpathError>) -> Result<f64, ToolpathError> {
+    match samples {
+        Ok(s) => Ok(s.iter().fold(0.0f64, |m, sm| m.max(sm.angle))),
+        Err(ToolpathError::Kernel(_)) => Ok(f64::INFINITY),
+        Err(e) => Err(e),
+    }
+}
+
+/// How much rounder, in stepovers, each front from the air tries to be than the last (George
+/// 2026-12-16, "fusions is rounder": Fusion's passes get rounder corners as they move in). A
+/// front takes the larger round only where the tool's engagement along it stays within the
+/// limit (or no higher than keeping the last round).
+const ROUND_GROW: f64 = 0.5;
+
+/// The roundest a front's corners get, in tool radii.
+const ROUND_MAX: f64 = 6.0;
+
+/// How often, in stepovers, a rounder front's engagement is sampled.
+const ROUND_SPACING: f64 = 0.25;
+
 /// The radius the sharp turns of a pass are rounded to (see [`filleted`]), as a multiple of the
 /// tool radius: a tenth of the diameter (George 2026-12-16, "sharp corners slow the control, use
 /// radii by tool diameter").
@@ -1888,8 +1975,8 @@ struct ThinWalls {
     /// front meets a wall, which the next front takes at its own width.
     least: f64,
     room: Option<Option<Vec<Region2>>>,
-    /// Whether closing the piece by the rounding leaves it as it is (made on first use).
-    piece_closed: Option<bool>,
+    /// Whether closing the piece by a round leaves it as it is, with the round it was made for.
+    piece_closed: Option<(f64, bool)>,
 }
 
 /// Whether some stretch of `chains` at least `least` long runs closer than `thin` to the piece's
@@ -1942,10 +2029,16 @@ fn settled<K: Regions>(
         && let Some(c) = crate::close::closed(&next, round)
     {
         // A piece that closing leaves as it is holds every closed front already: no clipping.
-        let piece_closed = *walls.piece_closed.get_or_insert_with(|| {
-            let a: f64 = piece.iter().map(area_of).sum();
-            crate::close::closed(piece, round).is_some_and(|c| c.iter().map(area_of).sum::<f64>() <= a * (1.0 + 1e-9))
-        });
+        // (Known for the round it was checked with: the fronts' round can grow.)
+        let piece_closed = match walls.piece_closed {
+            Some((at, closed)) if at == round => closed,
+            _ => {
+                let a: f64 = piece.iter().map(area_of).sum();
+                let closed = crate::close::closed(piece, round).is_some_and(|c| c.iter().map(area_of).sum::<f64>() <= a * (1.0 + 1e-9));
+                walls.piece_closed = Some((round, closed));
+                closed
+            }
+        };
         let c = if piece_closed {
             Some(c)
         } else {
