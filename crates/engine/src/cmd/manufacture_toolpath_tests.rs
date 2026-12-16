@@ -1298,6 +1298,33 @@ fn a_bore_round_an_open_slots_walls_comes_in_from_beside_the_stock() {
 }
 
 #[test]
+fn a_square_bosss_walls_picked_inside_are_a_boss_not_an_open_slot() {
+    // Iggy 2026-12-16: walls on the part's outline are an open slot only when they and the mouth
+    // close round air (a notch into the metal). A 10 x 10 boss on the plate's top: one side, or
+    // two sides round its corner, picked in an inside bore are its outside, refused as a boss.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 5, "corner": [40, 25, 20], "operation": "join", "targets": ["Part"]}));
+    let wall = |s: &Session, nx: f64, ny: f64, at: f64| {
+        face_named(
+            s,
+            move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx + normal.y * ny > 0.99 && ((nx.abs() > 0.5 && (point.x - at).abs() < 1e-9) || (ny.abs() > 0.5 && (point.y - at).abs() < 1e-9))),
+        )
+    };
+    let side = wall(&s, 1.0, 0.0, 50.0);
+    let corner = [side.clone(), wall(&s, 0.0, 1.0, 35.0)];
+    for picks in [vec![side.clone()], corner.to_vec()] {
+        let op = add_op_with(
+            &mut s,
+            &setup,
+            "T1",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": passes(25.0, 20.0)}),
+        );
+        let why = geometry_of(&s, &op).unwrap_err();
+        assert!(why.contains("is a boss"), "{why}");
+    }
+}
+
+#[test]
 fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() {
     // George 2026-12-16 ("ramp around it like Bore's helix"): one wall of the plate's 20 x 20
     // pocket picked in a Bore reads the whole loop of walls; the 10 mm end mill's centre stays
