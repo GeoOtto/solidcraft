@@ -94,6 +94,10 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
+    /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
+    /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
+    pub wall_loops: Vec<Region2>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -752,13 +756,42 @@ fn made<K: Regions>(
                 None => geometry.bores.clone(),
             };
             // Every hole skipped for a fixture: the operation is still made, with no moves.
-            if kept.is_empty() && !geometry.bores.is_empty() {
+            let mut moves = if kept.is_empty() {
                 Vec::new()
             } else {
                 let (moves, found) = cut(&kept)?;
                 findings.extend(found);
                 moves
+            };
+            // Loops of walls (a slot, a pocket's outline), each kept only clear of the fixtures.
+            if !geometry.wall_loops.is_empty() {
+                let walls: Vec<Region2> = match fixtures {
+                    Some(fx) => {
+                        let keep = fixtures::KeepOut::new(fx, tool, passes);
+                        let mut kept = Vec::new();
+                        use solidcraft_math::prelude::*;
+                        // The tool stays inside the walls: the loop is kept when no fixture's
+                        // keep-out reaches inside them at the bottom.
+                        for w in &geometry.wall_loops {
+                            match keep.blocking(kernel, std::slice::from_ref(w), passes.bottom)? {
+                                Some(fixture) => {
+                                    let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
+                                    findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+                                }
+                                None => kept.push(w.clone()),
+                            }
+                        }
+                        kept
+                    }
+                    None => geometry.wall_loops.clone(),
+                };
+                if !walls.is_empty() {
+                    let (more, found) = bore::wall_loops(kernel, &walls, &spec, passes, tool, &feeds, stop)?;
+                    findings.extend(found);
+                    moves.extend(more);
+                }
             }
+            moves
         }
         Strategy::Trace { passes, axial_offset, chamfer, .. } => {
             let spec = trace::TraceSpec { axial_offset: *axial_offset, chamfer: chamfer.map(|c| (c.width, c.tip_offset)) };

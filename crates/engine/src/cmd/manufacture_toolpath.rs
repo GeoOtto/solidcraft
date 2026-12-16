@@ -684,11 +684,29 @@ fn geometry(
         }
         Strategy::Bore { holes, internal, .. } => {
             for reference in holes {
-                match locate(st, bodies, reference, RefKind::Face)
-                    .and_then(|(b, i)| Ok((bore_hole(frame, b, i, reference, *internal)?, b.name.clone())))
-                {
-                    Ok((h, body)) => {
-                        g.bores.push(h);
+                let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
+                    // A whole round hole is bored as before; inside, any other wall (a slot's
+                    // side or round end, a pocket's) is bored round the loop of walls it is on.
+                    match bore_hole(frame, b, i, reference, *internal) {
+                        Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
+                        Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
+                        Err(why) if *internal => match wall_loop(frame, b, i, reference) {
+                            Ok(w) => Ok((None, Some(w), b.name.clone())),
+                            // A round face keeps the bore's own reason (a boss to bore outside).
+                            Err(other) => Err(if matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) { other } else { why }),
+                        },
+                        Err(why) => Err(why),
+                    }
+                });
+                match found {
+                    Ok((h, w, body)) => {
+                        g.bores.extend(h);
+                        // Two walls of one loop bore it once.
+                        if let Some(w) = w
+                            && !g.wall_loops.iter().any(|o| same_loop(o, &w))
+                        {
+                            g.wall_loops.push(w);
+                        }
                         used.push(body);
                     }
                     Err(why) => leave_out(reference, why),
@@ -751,6 +769,65 @@ fn geometry(
         }
     }
     Ok((g, used, left))
+}
+
+/// Whether `face` of `b` is a flat or round wall along `frame`'s tool axis.
+fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
+    match solidcraft_kernel::face_surface(&b.body, face) {
+        Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), frame.z).abs() < 1e-9,
+        Some(FaceSurface::Cylinder { axis, .. }) => dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9,
+        _ => false,
+    }
+}
+
+/// The loop of walls `face` of `b` is on, as the area inside them (metal outside) in `frame`'s
+/// XY plane: the hole in the part's section, halfway up the wall, whose outline the wall's level
+/// edges lie on (the kernel decides that exactly). A wall on the part's outside (an open slot)
+/// is not bored round yet.
+fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Region2, String> {
+    if !is_plain_wall(frame, b, face) {
+        return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
+    }
+    let edges: Vec<Vec<Vec3>> = b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    let (lo, hi) = span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    if hi - lo <= 1e-6 {
+        return Err(format!("`{reference}` has no height: pick the slot's walls"));
+    }
+    // The wall's level edges, seen from above, lie on its loop.
+    let on: Vec<Vec2> = edges
+        .iter()
+        .filter(|pts| span(pts.iter().map(|p| frame.height(*p))).is_some_and(|(a, z)| z - a <= 1e-6))
+        .flatten()
+        .map(|p| {
+            let q = frame.point_in(arr(*p));
+            Vec2::new(q[0], q[1])
+        })
+        .collect();
+    if on.is_empty() {
+        return Err(format!("`{reference}`: the wall's top and bottom edges could not be read"));
+    }
+    let plane = frame.plane_at((lo + hi) / 2.0)?;
+    let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+    for region in &section {
+        if on.iter().all(|p| matches!(Solidcore.region_place(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, *p), Ok(RegionPlace::Boundary))) {
+            return Err(format!("`{reference}` is on the part's outside: an open slot is not bored round yet"));
+        }
+        for lp in &region.holes {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { continue };
+            let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+            if on.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Boundary))) {
+                return Ok(inside);
+            }
+        }
+    }
+    Err(format!("`{reference}`: no closed loop of walls runs through it"))
+}
+
+/// Whether two wall loops are the same loop (the same sides, from wherever each starts).
+fn same_loop(a: &Region2, b: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    a.outer.segs.len() == b.outer.segs.len()
+        && a.outer.segs.iter().all(|s| b.outer.segs.iter().any(|t| s.start().dist(t.start()) <= 1e-9 && s.end().dist(t.end()) <= 1e-9))
 }
 
 /// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
