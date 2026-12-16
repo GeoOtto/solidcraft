@@ -1717,6 +1717,82 @@ fn taper_arcs<K: Regions>(
     Ok(None)
 }
 
+/// How much longer than the straight distance a way round an island may be ([`round_the_island`]):
+/// and at most [`HUG_SHARE`] of the island's outline.
+const HUG_DETOUR: f64 = 6.0;
+
+/// The most of an island's outline a way round it may follow.
+const HUG_SHARE: f64 = 0.75;
+
+/// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
+/// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
+/// `None` otherwise.
+fn round_the_island<K: Regions>(
+    kernel: &K,
+    region: &Region2,
+    cleared: &[Region2],
+    a: Vec2,
+    b: Vec2,
+    most: f64,
+) -> Result<Option<Vec<Seg2>>, ToolpathError> {
+    let on = |lp: &Loop2, p: Vec2| -> Option<(usize, f64)> {
+        lp.segs.iter().enumerate().find(|(_, s)| s.distance_to(p) <= 1e-6).map(|(i, s)| (i, s.closest_param(p)))
+    };
+    for hole in &region.holes {
+        if on(hole, a).is_none() || on(hole, b).is_none() {
+            continue;
+        }
+        let mut best: Option<(f64, Vec<Seg2>)> = None;
+        let whole: f64 = hole.segs.iter().map(|s| s.length()).sum();
+        for lp in [hole.clone(), hole.reversed()] {
+            let Some((i, t)) = on(&lp, a) else { continue };
+            // The loop from `a`, then up to `b`.
+            let from_a = restart_loop(&lp, i, t);
+            let mut way = Vec::new();
+            let mut reached = false;
+            for s in &from_a {
+                // `b` on this stretch, past where it starts (the first starts at `a`).
+                if s.distance_to(b) <= 1e-6 {
+                    let f = s.closest_param(b);
+                    if f > 1e-9 {
+                        way.push(s.part(0.0, f));
+                    }
+                    reached = true;
+                    break;
+                }
+                way.push(*s);
+            }
+            if !reached || way.is_empty() {
+                continue;
+            }
+            let len: f64 = way.iter().map(|s| s.length()).sum();
+            // No great detour: at most about half round the island.
+            if len > most || len > HUG_DETOUR * a.dist(b) || len > HUG_SHARE * whole || best.as_ref().is_some_and(|w| w.0 <= len) {
+                continue;
+            }
+            let mut fits = true;
+            'check: for s in &way {
+                for f in [0.25, 0.5, 0.75] {
+                    let p = s.point_at(f);
+                    let mut any = false;
+                    for c in cleared {
+                        any |= kernel.region_place(c, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
+                    }
+                    if !any {
+                        fits = false;
+                        break 'check;
+                    }
+                }
+            }
+            if fits {
+                best = Some((len, way));
+            }
+        }
+        return Ok(best.map(|b| b.1));
+    }
+    Ok(None)
+}
+
 /// The lead radii tried at a pass end, largest first, as multiples of the tool radius: the wide
 /// taper where it fits, smaller where the pass ends near a wall (George 2026-12-16, "cut like
 /// Fusion": a lead arc out of every pass and into the next, straight only where none fits).
@@ -2842,8 +2918,19 @@ fn cut_plan_spread<K: Regions>(
                     // the front region; else straight as before.
                     let here0 = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let mut start_arc: Option<Seg2> = None;
+                    // A pass that ends on an island's wall, the next starting on the same wall:
+                    // round the island along its wall, over floor already cut, so the passes
+                    // and links make rings round it (George 2026-12-16, "full rings round a
+                    // boss", not passes chopped against it with links cut across).
+                    let hug = match (here0, last_end) {
+                        (Some(h), Some((e, _))) if down && h.dist(e) <= TOL && !link_inside(kernel, cleared, h, q)? => {
+                            round_the_island(kernel, &piece.region, cleared, h, q, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)?
+                        }
+                        _ => None,
+                    };
                     // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
-                    if down
+                    if hug.is_none()
+                        && down
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
@@ -2861,7 +2948,10 @@ fn cut_plan_spread<K: Regions>(
                     };
                     let prev_end = last_end;
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
-                    if let Some(h) = here
+                    if let Some(way) = &hug {
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at(way, z));
+                        path.segs_at_slowed(&chain.segs, z, slowed);
+                    } else if let Some(h) = here
                         && down
                         && link_inside(kernel, cleared, h, q)?
                     {
