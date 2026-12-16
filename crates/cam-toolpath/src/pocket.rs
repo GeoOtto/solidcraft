@@ -325,10 +325,11 @@ pub(crate) fn stay_down<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
 ) -> Result<bool, ToolpathError> {
-    stay_down_within(kernel, path, swept, ends, to, z, passes, feeds, 0.0)
+    stay_down_within(kernel, path, swept, ends, to, z, passes, feeds, 0.0, false)
 }
 
-/// [`stay_down`], routing up to `at_least` (mm) even where a lift would be quicker: 2D adaptive
+/// [`stay_down`], routing up to `at_least` (mm) even where a lift would be quicker (and with
+/// `legs_only`, as [`link::route_legs`]): 2D adaptive
 /// keeps the tool down through cleared floor wherever it can (George 2026-12-16, "keep the tool
 /// in the cut as much as possible").
 #[allow(clippy::too_many_arguments)]
@@ -342,13 +343,14 @@ pub(crate) fn stay_down_within<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
     at_least: f64,
+    legs_only: bool,
 ) -> Result<bool, ToolpathError> {
     let Some(at) = path.pos() else { return Ok(false) };
     if (at[2] - z).abs() > TOL {
         return Ok(false);
     }
     let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge).max(at_least);
-    let Some(points) = link::route(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget)? else { return Ok(false) };
+    let Some(points) = link::route_legs(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget, legs_only)? else { return Ok(false) };
     path.tagged(solidcraft_cam_model::MoveRole::Link, |path| {
         for q in points {
             path.line(v3(q, z), feeds.cutting);
