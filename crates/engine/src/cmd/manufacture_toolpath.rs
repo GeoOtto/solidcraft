@@ -1275,6 +1275,15 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // The library fixtures it keeps out of: the folder, the library file and the model files as
+    // they are now (the setup and the operation's frame are hashed above; the design's fixture
+    // bodies are among the bodies read).
+    if !setup.workholding.is_empty()
+        && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
+    {
+        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+    }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
     if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
@@ -1598,11 +1607,56 @@ fn strategy_toolpath(
                     }
                     None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
+                // operation's avoid distances; a fixture it ignores is a note instead.
+                _ => match fixtures_of(s, st, setup, op) {
+                    Some((fixtures, notes, bodies)) => {
+                        used.extend(bodies);
+                        let stop = solidcraft_cam_toolpath::Stop::NEVER;
+                        let mut t =
+                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                                .map_err(|e| e.to_string())?;
+                        t.findings.extend(notes);
+                        t
+                    }
+                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                },
             };
             raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
         }
+    }
+}
+
+/// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
+/// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
+/// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
+/// claimed clear (the fixture findings say only what was checked).
+fn fixtures_of(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
+    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
+        return None;
+    }
+    let to_frame = wcs_to_operation(op)?;
+    let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    let stock_box = fixture_stock_box(s, setup);
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let (keepout, notes) = keepout.for_operation(setup, op);
+    Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
+/// result (a box, cylinder or tube stock is its own: `None`).
+fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+    match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
     }
 }
 

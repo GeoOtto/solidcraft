@@ -1381,3 +1381,41 @@ fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() 
         }
     }
 }
+
+#[test]
+fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_ignores_it() {
+    // The plate's front side contoured outside: the tool centre runs on y = -5. A clamp body
+    // stands in front of the middle (x 20..40, y -20..-12, top 25), 7 mm off the path.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 8, "height": 25, "corner": [20, -20, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"}),
+    );
+    let blocked = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found
+    };
+    // The .100" default (5 + 2.54 > 7): the stretch by the clamp is left out and named, and no
+    // cut below the clamp's top comes within it.
+    let found = blocked(&mut s);
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "Clamp")), "{found:?}");
+    for m in moves_of(&mut s, &op) {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 25.0 && m.to[0] > 20.0 && m.to[0] < 40.0 {
+            assert!(m.to[1] > -12.0 + 7.5 || m.to[1] < -20.0 - 7.5, "a cut at {:?}", m.to);
+        }
+    }
+    // The operation's own 1 mm sideways (5 + 1 < 7): nothing is in the way.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": {"set": {"radial": 1.0, "axial": 1.0}}}));
+    let found = blocked(&mut s);
+    assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
+    // Ignored: cut as if it were not there, and a note says so.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": {"set": null}, "fixtures_ignored": ["Clamp"]}));
+    let found = blocked(&mut s);
+    assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+}
