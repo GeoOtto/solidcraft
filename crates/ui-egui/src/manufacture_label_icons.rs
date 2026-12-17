@@ -52,12 +52,106 @@ const LABELS: &[(&str, &str)] = &[
     // The Manufacture panel's own sections.
     ("ui.cam.tools", "cam_tool"),
     ("ui.cam.toolpaths", "cam_generate"),
+    // Operation forms.
+    ("ui.cam_op_name", "rename"),
+    ("ui.cam_op_strategy", "cam"),
+    ("ui.cam_op_tool", "cam_tool"),
+    ("ui.cam_op_geometry", "select_faces_edges"),
+    ("ui.cam_op_boundary", "boundary"),
+    ("ui.cam_op_by_colour", "appearance"),
+    ("ui.cam_op_orientation", "axis"),
+    ("ui.cam_op_plane_face", "axis_normal_to_face"),
+    ("ui.cam_op_plane_x", "axis_edge"),
+    ("ui.cam_op_clearance", "plane"),
+    ("ui.cam_op_retract", "plane_midplane"),
+    ("ui.cam_op_engrave_clearance", "plane"),
+    ("ui.cam_op_probe_clearance", "plane"),
+    ("ui.cam_op_group_clearance", "plane"),
+    ("ui.cam_op_top", "offset_face"),
+    ("ui.cam_op_bottom", "offset_face"),
+    ("ui.cam_op_face_height", "offset_face"),
+    ("ui.cam_op_depth", "measure"),
+    ("ui.cam_op_stepover", "offset"),
+    ("ui.cam_op_finish_stepover", "offset"),
+    ("ui.cam_op_stepdown", "thicken"),
+    ("ui.cam_op_rough_passes", "pattern_rect"),
+    ("ui.cam_op_finish_passes", "pattern_rect"),
+    ("ui.cam_op_radial_passes", "pattern_rect"),
+    ("ui.cam_op_radial_stock", "offset_two_sides"),
+    ("ui.cam_op_axial_stock", "offset_face"),
+    ("ui.cam_op_axial_offset", "offset_face"),
+    ("ui.cam_op_tip_offset", "offset_face"),
+    ("ui.cam_op_spindle", "spin"),
+    ("ui.cam_op_cutting_feed_unit", "drive"),
+    ("ui.cam_op_plunge_feed_unit", "presspull"),
+    ("ui.cam_op_probe_feed_unit", "cam_probe"),
+    ("ui.cam_op_coolant", "dots"),
+    ("ui.cam_op_compensation", "offset_symmetric"),
+    ("ui.cam_op_direction", "turn_around"),
+    ("ui.cam_op_side", "boundary_fill"),
+    ("ui.cam_op_lead_radius", "arc_tangent"),
+    ("ui.cam_op_ramp_angle", "plane_angle"),
+    ("ui.cam_op_slope", "draft"),
+    ("ui.cam_op_parallel_angle", "constraint_angle"),
+    ("ui.cam_op_angle", "constraint_angle"),
+    ("ui.cam_op_tolerance", "compare"),
+    ("ui.cam_op_cycle", "cam_drill"),
+    ("ui.cam_op_peck", "cam_drill"),
+    ("ui.cam_op_dwell", "timeline_stop"),
+    ("ui.cam_op_hole_from", "hole"),
+    ("ui.cam_op_hole_to", "hole"),
+    ("ui.cam_op_hole_chamfer_by", "chamfer"),
+    ("ui.cam_op_chamfer_width", "chamfer"),
+    ("ui.cam_op_thread", "thread"),
+    ("ui.cam_op_thread_series", "thread"),
+    ("ui.cam_op_thread_size", "thread"),
+    ("ui.cam_op_major", "thread"),
+    ("ui.cam_op_pitch", "thread"),
+    ("ui.cam_op_thread_on", "thread"),
+    ("ui.cam_op_thread_top", "thread"),
+    ("ui.cam_op_thread_bottom", "thread"),
+    ("ui.cam_op_thread_depth", "thread"),
+    ("ui.cam_op_hand", "coil"),
+    ("ui.cam_op_starts", "coil"),
+    ("ui.cam_op_bore_on", "cam_bore"),
+    ("ui.cam_op_bore_finish", "cam_bore"),
+    ("ui.cam_op_bore_pitch", "cam_bore"),
+    ("ui.cam_op_engrave_text", "text"),
+    ("ui.cam_op_engrave_what", "cam_engrave"),
+    ("ui.cam_op_letter_height", "text"),
+    ("ui.cam_op_digits", "text"),
+    ("ui.cam_op_group_role", "feature_group"),
+    ("ui.cam_op_group_offset", "feature_group"),
+    ("ui.cam_op_heavy_bite", "cam_adaptive"),
+    ("ui.cam_op_optimal_load", "cam_adaptive"),
+    ("ui.cam_op_teeth_per_step", "cam_adaptive"),
+    ("ui.cam_op_overtravel", "cam_probe"),
+    ("ui.cam_op_probe_kind", "cam_probe"),
+    ("ui.cam_op_probe_offset", "cam_probe"),
+    ("ui.cam_op_probe_null_band", "cam_probe"),
+    ("ui.cam_op_probe_update", "cam_probe"),
+    ("ui.cam_op_probe_update_tool_pick", "cam_tool"),
+    ("ui.cam_op_start_x", "point"),
+    ("ui.cam_op_start_y", "point"),
+    ("ui.cam_op_cusp", "curvature_comb"),
+    ("ui.cam_op_cusp_walls", "curvature_comb"),
+    ("ui.cam_op_more", "settings"),
 ];
 
+/// The table in the current language.
+#[derive(Default)]
+struct Shown {
+    /// The first key's words: the table is built again when they change (a new language).
+    first: String,
+    /// Plain labels: words -> icon.
+    words: HashMap<String, &'static str>,
+    /// Labels with a filled-in value such as "Cutting feed ({unit}/min)": the words before
+    /// and after the value.
+    filled: Vec<(String, String, &'static str)>,
+}
+
 thread_local! {
-    /// The table in the current language: (the first key's words, words -> icon). Built again
-    /// when the language changes (the first key's words change with it).
-    static SHOWN: RefCell<(String, HashMap<String, &'static str>)> = RefCell::new((String::new(), HashMap::new()));
+    static SHOWN: RefCell<Shown> = RefCell::new(Shown::default());
 }
 
 /// The picture for a label or heading whose shown words are `text`, for
@@ -66,11 +160,31 @@ pub(crate) fn for_label(text: &str) -> Option<&'static str> {
     SHOWN.with(|shown| {
         let mut shown = shown.borrow_mut();
         let first = solidcraft_ui_text::tr_by_id(LABELS[0].0);
-        if shown.0 != first || shown.1.is_empty() {
-            shown.0 = first.to_string();
-            shown.1 = LABELS.iter().map(|(key, icon)| (solidcraft_ui_text::tr_by_id(key).trim().to_string(), *icon)).collect();
+        if shown.first != first || shown.words.is_empty() {
+            let mut fresh = Shown { first: first.to_string(), ..Shown::default() };
+            for (key, icon) in LABELS {
+                let words = solidcraft_ui_text::tr_by_id(key).trim();
+                match (words.find('{'), words.rfind('}')) {
+                    (Some(open), Some(close)) if open < close => {
+                        fresh.filled.push((words[..open].to_string(), words[close + 1..].to_string(), *icon));
+                    }
+                    _ => {
+                        fresh.words.insert(words.to_string(), *icon);
+                    }
+                }
+            }
+            *shown = fresh;
         }
-        shown.1.get(text.trim()).copied()
+        let text = text.trim();
+        shown.words.get(text).copied().or_else(|| {
+            shown
+                .filled
+                .iter()
+                .find(|(before, after, _)| {
+                    text.len() > before.len() + after.len() && text.starts_with(before.as_str()) && text.ends_with(after.as_str())
+                })
+                .map(|(_, _, icon)| *icon)
+        })
     })
 }
 
@@ -92,5 +206,8 @@ mod tests {
         assert_eq!(for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine")), Some("cam_machine"));
         assert_eq!(for_label(&format!(" {} ", solidcraft_ui_text::tr_by_id("ui.cam.work_offset"))), Some("cam_work_offset"));
         assert_eq!(for_label("Not a Manufacture label"), None);
+        // A label with a value filled in is found by the words around the value.
+        let feed = solidcraft_ui_text::tr_by_id("ui.cam_op_cutting_feed_unit").replace("{unit}", "in");
+        assert_eq!(for_label(&feed), Some("drive"));
     }
 }
