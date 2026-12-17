@@ -734,7 +734,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let prog = program(&mut h.app);
     let s = prog["setups"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
     let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
-    assert!(edit.stock.round_to.is_empty());
+    assert_eq!(edit.stock.round_to, "0 in", "not rounded shows 0, never a blank box");
     assert_eq!(edit.workholding.parallels_height, "1.5 in");
     let _ = std::fs::remove_dir_all(&folder);
 }
