@@ -2153,6 +2153,7 @@ fn strategy_toolpath(
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
     // simulation's conservative stock (never less than is there).
     let chain = rest_chain(mfg, si, oi);
+    let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
     // the raw stock's top (said in a note); a stop still stops it.
@@ -2173,6 +2174,9 @@ fn strategy_toolpath(
         }
         None => None,
     };
+    if chain.is_some() {
+        solidcraft_cam_surface::stage_times::print("3D toolpath: in-process stock simulated", stock_clock.elapsed().as_secs_f64());
+    }
     let from = if chain.is_some() { STOCK_SHARE } else { 0.0 };
     let share = |f: f64| stop.report(from + (1.0 - from) * f);
     let inner = only_flag(stop).with_progress(&share);
@@ -2228,7 +2232,9 @@ fn strategy_toolpath(
         match made_3d {
             Some(mut made) => {
                 if finishing {
+                    let t = std::time::Instant::now();
                     feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
+                    solidcraft_cam_surface::stage_times::print("3D toolpath: feed plunges over the stock left", t.elapsed().as_secs_f64());
                 }
                 made
             }

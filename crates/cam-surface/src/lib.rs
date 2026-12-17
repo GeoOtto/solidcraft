@@ -34,6 +34,7 @@ pub mod search;
 pub mod silhouette;
 pub mod smooth;
 pub mod stack;
+pub mod stage_times;
 pub mod steep;
 pub mod trim;
 pub mod verify;

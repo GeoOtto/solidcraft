@@ -182,7 +182,9 @@ fn make_3d(
         with_caps.push(SurfaceGroup { faces: Vec::new(), role: SurfaceRole::Ride { offset: 0.0 } });
     }
     let surfaces = &with_caps;
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("3D toolpath");
     let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance, cap.map(|w| (w, surfaces.len())))?;
+    clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     let part: &dyn Surface = match &facets {
@@ -263,6 +265,7 @@ fn make_3d(
         }
         _ => boundary_loops(setup, boundary, work_plane.as_ref())?,
     };
+    clock.lap("boundary (part outline)");
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
@@ -416,6 +419,7 @@ fn make_3d(
         }
         _ => return Ok(None),
     };
+    clock.lap("link height and strategy");
     // Finishing passes are made over the part alone; then every stretch that comes within the
     // avoid distances of a fixture is dropped and the gaps linked over the fixtures (3D Adaptive
     // keeps its levels clear as it goes).
@@ -429,6 +433,8 @@ fn make_3d(
         }
         _ => moves,
     };
+    clock.lap("fixture keep-out");
+    clock.report();
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     findings.extend(measured.into_iter().map(|(text, lengths)| Finding { at, kind: FindingKind::note(text, &lengths) }));

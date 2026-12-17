@@ -272,15 +272,20 @@ fn plan(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepSh
     let Some((min, max)) = extent(region) else { return Ok(Planned::default()) };
     let link_z = part.bounds().map_or(s.link_z, |b| (b.max[2] + stack.below_tip() + s.tolerance).max(s.link_z));
 
+    let mut clock = crate::stage_times::Clock::new(if shallow { "Steep and shallow" } else { "3D Contour" });
     let sp = split(part, stack, min, max, s, stop)?;
+    clock.lap("split into steep and shallow");
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     let from = out.moves.len();
     steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    clock.lap("steep contours, all");
     named(&mut out, from, "Steep contours");
     if shallow {
         shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+        clock.lap("shallow passes, all");
     }
+    clock.report();
     if let Some(end) = at
         && end[2] < link_z
     {
@@ -765,13 +770,16 @@ fn steep_passes(
     // and put together in their order. (Whole levels at once would wait on the one or two levels
     // that take far longer than the rest.)
     let flag = stop.flag();
+    let mut clock = crate::stage_times::Clock::new("steep contours");
     let mut forward = true;
     let mut levels: Vec<(f64, Option<Finding>, Vec<Vec<Pushed>>)> = Vec::new();
     for k in 1..=count {
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
         let z = zhi - dz * k as f64;
+        clock.lap("other");
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
+        clock.lap("waterline levels");
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
         for lp in &level.loops {
@@ -786,6 +794,7 @@ fn steep_passes(
                     _ => None,
                 })
             })?;
+            clock.lap("push points onto the walls");
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -823,6 +832,7 @@ fn steep_passes(
             pieces.iter().enumerate().flat_map(move |(pi, piece)| (0..piece.len().saturating_sub(1)).map(move |i| (li, pi, i)))
         })
         .collect();
+    clock.lap("other");
     let stretches = solidcraft_cam_par::try_map(jobs.len(), |j| {
         let stop = Stop::quiet(flag);
         let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3])>> = Vec::new();
@@ -888,6 +898,7 @@ fn steep_passes(
         }
         Ok(steps)
     })?;
+    clock.lap("prove moves between points");
     let mut stretches = stretches.into_iter();
     let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
     for (z, unsettled, pieces) in levels {
@@ -959,8 +970,12 @@ fn steep_passes(
             .collect();
         groups.push(left);
     }
+    clock.lap("roll trim and holder check");
     let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, room, resolve, stop)? } else { groups };
+    clock.lap("spiral");
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
+    clock.lap("link and smooth");
+    clock.report();
     Ok(())
 }
 
@@ -1206,6 +1221,8 @@ fn shallow_passes(
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
         Ok(gx.hypot(gy) / tan)
     };
+    let mut clock = crate::stage_times::Clock::new("shallow passes");
+    clock.lap("other");
     let edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, Some(&steepness), stop)? {
             band::Planned::Band(b) => Some(b),
@@ -1220,6 +1237,7 @@ fn shallow_passes(
         },
         _ => None,
     };
+    clock.lap("Blend band plan");
     let along = back([1.0, 0.0]);
     // A shallow pass that runs onto a wall climbs it: a vertical wall has no width seen from
     // above, so the overlap into the steep part takes in the whole climb (George's picture,
@@ -1293,6 +1311,7 @@ fn shallow_passes(
     if let Some(b) = &edge {
         lines = without_micro_moves(lines, b, region, sp, s.stepover, s.tolerance);
     }
+    clock.lap("parallel lines laid out");
     // The band's runs, each followed over the part piece by piece on every core at once, cut in
     // their order before the parallel passes.
     if let Some(b) = &edge {
@@ -1325,7 +1344,9 @@ fn shallow_passes(
                 runs.extend(runs_of(&f, held.take(), s.floor, out));
             }
         }
+        clock.lap("Blend passes followed over the part");
         keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+        clock.lap("link and smooth");
         named(out, from, "Blend passes");
     }
     // Each line followed over the part on every core at once (a line's heights depend on nothing
@@ -1355,7 +1376,9 @@ fn shallow_passes(
             runs.extend(runs_of(&f, held.take(), s.floor, out));
         }
     }
+    clock.lap("parallel passes followed over the part");
     keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+    clock.lap("link and smooth");
     named(out, from, "Parallel passes");
     // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
     // kept line), away from the boundary; a miss is named, never silent.
@@ -1402,6 +1425,8 @@ fn shallow_passes(
             }
         }
     }
+    clock.lap("coverage check");
+    clock.report();
     Ok(())
 }
 
