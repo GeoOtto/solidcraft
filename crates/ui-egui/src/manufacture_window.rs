@@ -885,7 +885,8 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     {
         ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
-    program_view(app, ui, &program, &mut w, &mut run, &mut import);
+    // The panel's section headings and check boxes carry their pictures, as the forms' do.
+    ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run);
     app.manufacture = Some(w);
