@@ -1856,6 +1856,8 @@ fn tool() -> Tool {
 
 fn op(strategy: Strategy) -> Operation {
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: "op1".into(),
         name: "op".into(),
         tool: "t1".into(),
@@ -1875,6 +1877,7 @@ fn op(strategy: Strategy) -> Operation {
 
 fn setup() -> Setup {
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: "OP1".into(),
         op_number: Some(1),
