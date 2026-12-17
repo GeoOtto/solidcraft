@@ -505,11 +505,12 @@ pub(crate) fn marks_holding(marks: &[PlayMark], checked: &Toolpaths, now: &Toolp
 ///
 /// What `cam.simulate` reads besides the toolpaths is all in the design, so the design's revision
 /// covers it: the machine, the tools and their holders, the stock (a stock body is a design body)
-/// and the setup's zero. It reads no file today (library fixtures are "not checked yet"). When it
-/// starts reading fixture models from the library folder, each model's content hash and the folder
-/// setting must join this key (never path, size and modified time: a copy over the shared drive
-/// can keep the time, and its clock can drift), or a changed or restored model would leave an old
-/// answer standing (Verify Vera, on #339 and #333).
+/// and the setup's zero. The library fixtures are read from the library folder: the folder
+/// setting, the library file and each model file are in every toolpath's key in a setup with
+/// workholding (`fixture_keepout_key`), so a changed or restored model, or another folder, makes
+/// the toolpaths again, and new toolpaths are never [`same_toolpaths`] as the ones checked. Verify
+/// Vera (#339, #333) asked for each model's content hash, never size and modified time: that key
+/// reads size and time, which is owed before the cam PR.
 pub(crate) fn is_current(done: &Checked, setup: &str, at: Revision, now: &Toolpaths) -> bool {
     done.setup == setup && done.revision == at && same_toolpaths(&done.toolpaths, now)
 }
