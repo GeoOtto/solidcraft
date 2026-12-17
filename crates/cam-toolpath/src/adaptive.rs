@@ -754,6 +754,7 @@ fn piece_plan<K: Regions>(
         for front in &mut planned.fronts {
             for chain in &mut front.chains {
                 chain.segs = filleted(std::mem::take(&mut chain.segs), CORNER_ROUND * r, &walls);
+                chain.segs = looped(std::mem::take(&mut chain.segs), CORNER_ROUND * r, &planned.region, &walls);
             }
         }
     }
@@ -790,6 +791,102 @@ fn filleted(segs: Vec<Seg2>, rho: f64, walls: &[Seg2]) -> Vec<Seg2> {
     }
     out.push(prev);
     out
+}
+
+/// `segs` with each hairpin, where a pass stops, turns back on itself and runs round a small U to
+/// carry on beside where it stopped, made one smooth loop instead (George 2026-12-17: "the rad is
+/// backwards in the cut", drawn as a loop out to the side): from where the pass stopped, round
+/// over the top (radius `c` plus half the step across) out past where the next pass starts,
+/// down, round the bottom (radius `c`) back, and up into the next pass, crossing the top: an
+/// alpha loop, never stopping to turn back. Kept as it was where the loop would leave the tool
+/// centres' `region` (its edge `walls`).
+fn looped(segs: Vec<Seg2>, c: f64, region: &Region2, walls: &[Seg2]) -> Vec<Seg2> {
+    if !(c > 0.0) || segs.len() < 2 {
+        return segs;
+    }
+    // In the region or on its edge (a pass along a wall runs on it).
+    let inside = |p: Vec2| {
+        walls.iter().any(|w| w.distance_to(p) <= 1e-6)
+            || (crate::grow::winding(&region.outer, p) != 0 && region.holes.iter().all(|h| crate::grow::winding(h, p) == 0))
+    };
+    let mut out: Vec<Seg2> = Vec::with_capacity(segs.len() + 8);
+    let mut i = 0;
+    while i < segs.len() {
+        let s = segs[i];
+        // The U: the arcs after `s` about one centre (a feed change can split one arc).
+        let mut j = i + 1;
+        let mut turned = 0.0;
+        let mut u_radius = f64::INFINITY;
+        while let Some(Seg2::Arc { center, radius, sweep, .. }) = segs.get(j).copied() {
+            let same = match segs.get(i + 1).copied() {
+                Some(Seg2::Arc { center: c0, radius: r0, .. }) => center.dist(c0) < 1e-6 && (radius - r0).abs() < 1e-6,
+                _ => false,
+            };
+            if !same {
+                break;
+            }
+            turned += sweep;
+            u_radius = radius;
+            j += 1;
+        }
+        if j > i + 1
+            && let (Some(first), Some(last)) = (segs.get(i + 1), segs.get(j - 1))
+            && let (Some(h), Some(t0), Some(t1)) = (s.end_tangent().normalized(), first.start_tangent().normalized(), last.end_tangent().normalized())
+            && h.dot(t0) < HAIRPIN_COS
+            && h.dot(t1) > -HAIRPIN_COS
+            && f64::abs(turned) > std::f64::consts::FRAC_PI_2
+            && u_radius <= 2.0 * c
+            && let Some(loop_segs) = alpha_loop(s.end(), last.end(), h, c)
+            && loop_segs.iter().all(|l| (0..=8).all(|k| inside(l.point_at(f64::from(k) / 8.0))))
+        {
+            out.push(s);
+            out.extend(loop_segs);
+            i = j;
+            continue;
+        }
+        out.push(s);
+        i += 1;
+    }
+    out
+}
+
+/// How far back a pass must turn to be a hairpin for [`looped`]: the cosine of the turn (150°).
+const HAIRPIN_COS: f64 = -0.866;
+
+/// The loop of [`looped`] from `p1` (heading `h`, a unit vector) to `p2` heading `h` again, `None`
+/// when `p2` is not beside `p1`.
+fn alpha_loop(p1: Vec2, p2: Vec2, h: Vec2, c: f64) -> Option<Vec<Seg2>> {
+    let w = p2 - p1;
+    let along = w.dot(h);
+    let side = w - h * along;
+    let d = side.length();
+    if d < TOL {
+        return None;
+    }
+    // Out past `p2`'s side and back: `u` points across from `p1` towards `p2`.
+    let u = side * (1.0 / d);
+    let sense = if h.cross(u) > 0.0 { 1.0 } else { -1.0 };
+    let a = c + d / 2.0;
+    let pi = std::f64::consts::PI;
+    let angle = |v: Vec2| v.y.det_atan2(v.x);
+    // Over the top, across past `p2`.
+    let top_c = p1 + u * a;
+    let top = Seg2::Arc { center: top_c, radius: a, start: angle(u * -1.0), sweep: sense * pi };
+    let q = p1 + u * (2.0 * a);
+    // Down, as far as the bottom turn's radius.
+    let down = c;
+    let q2 = q - h * down;
+    let mid = Seg2::Line { a: q, b: q2 };
+    // Round the bottom, back towards `p2`.
+    let bot_c = q2 - u * c;
+    let bottom = Seg2::Arc { center: bot_c, radius: c, start: angle(u), sweep: sense * pi };
+    let q3 = q2 - u * (2.0 * c);
+    // Up into the next pass.
+    let up_len = down + along;
+    if up_len <= TOL || q3.dist(p2 - h * up_len) > 1e-6 {
+        return None;
+    }
+    Some(vec![top, mid, bottom, Seg2::Line { a: q3, b: p2 }])
 }
 
 /// The least turn (radians) rounded by [`filleted`]; and the most (a near reversal is left).
