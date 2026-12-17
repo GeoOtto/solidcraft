@@ -1100,7 +1100,7 @@ fn program_view(
                 // A double-click opens the tool's form, as Edit does in the Tools window (George,
                 // 2026-12-17: "you should be able to edit the tools from here").
                 let row = ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                let id = ui.id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
+                let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
                 let row = ui.interact(row.rect, id, egui::Sense::click()).on_hover_text(tr!("ui.cam_tool_row_edit_help"));
                 if row.double_clicked() {
                     crate::manufacture_tools::edit(app, t);
