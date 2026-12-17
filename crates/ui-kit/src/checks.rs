@@ -65,7 +65,9 @@ pub fn checkbox_icon(ui: &mut Ui, label: &str, icon: &str, value: &mut bool) -> 
 /// Mixed values become checked when activated; the caller owns whether selection is mixed.
 /// Tokens: space_14/3/2/6, radius_sm, control_fill/border, form_primary/ink, hover, on_accent.
 pub fn checkbox_indeterminate(ui: &mut Ui, label: &str, value: &mut bool, mixed: bool) -> Response {
-    check_row(ui, label, "", value, mixed)
+    // Inside [`crate::with_label_icons`] a check box it knows shows its picture, as labels do.
+    let icon = crate::layout::label_icon(ui, label).unwrap_or("");
+    check_row(ui, label, icon, value, mixed)
 }
 
 /// The box, then `icon` when it is not empty, then the label.
