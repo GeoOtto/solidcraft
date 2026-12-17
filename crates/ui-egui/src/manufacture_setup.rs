@@ -485,15 +485,7 @@ const TRIAD: f32 = 48.0;
 
 fn heading(ui: &mut egui::Ui, key: &str, id: &str) {
     ui.add_space(4.0);
-    let words = solidcraft_ui_text::tr_by_id(key);
-    ui.horizontal(|ui| {
-        if let Some(icon) = crate::manufacture_label_icons::for_label(words) {
-            let side = ui_kit::row_height() * 0.6;
-            let (at, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
-            crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
-        }
-        ui_kit::text(ui, words, ui_kit::Text::Heading(id));
-    });
+    ui_kit::text(ui, solidcraft_ui_text::tr_by_id(key), ui_kit::Text::Heading(id));
 }
 
 #[cfg(test)]

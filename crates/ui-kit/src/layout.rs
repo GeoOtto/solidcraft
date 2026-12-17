@@ -489,6 +489,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let icon = label_icon(ui, text);
     let add_label = |ui: &mut Ui| {
         if let Some(icon) = icon {
+            ui.spacing_mut().item_spacing.x = 0.0;
             let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
             crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
             ui.add_space(t.space_4);
@@ -1174,6 +1175,18 @@ enum CellTooltip<'a> {
 }
 
 pub fn text(ui: &mut Ui, text: &str, style: Text<'_>) -> Response {
+    // A heading [`with_label_icons`] knows carries its picture, as section headings do.
+    if let (Text::Heading(_), Some(icon)) = (&style, label_icon(ui, text)) {
+        let t = Tokens::get();
+        return ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_4;
+                let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
+                crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+                text_impl(ui, text, style, CellTooltip::Own)
+            })
+            .inner;
+    }
     text_impl(ui, text, style, CellTooltip::Own)
 }
 
