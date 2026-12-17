@@ -1018,14 +1018,17 @@ pub(crate) enum RowAction {
 pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
-        (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "new"), RowAction::NewOperation(id.into())),
+        (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
         (
-            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
+            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
         ),
         // Watch the setup cut, from its start (George, 2026-12-09: "right click and simulate").
-        (ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"), RowAction::Simulate { setup: id.into(), operation: None }),
-        (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "save"), RowAction::SaveTemplate(id.into())),
+        (
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
+            RowAction::Simulate { setup: id.into(), operation: None },
+        ),
+        (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "cam_template"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
     ]
 }
@@ -1036,24 +1039,24 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
     let mut menu = vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditOperation(id.into())),
         (
-            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
+            ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             // An operation brings the rest roughing after it, which starts from what it leaves.
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": id, "dependents": true })),
         ),
         // Watch it cut: the setup's playback, from the start of this operation (George, 2026-12-09).
         (
-            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "play"),
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
             RowAction::Simulate { setup: setup.into(), operation: Some(id.into()) },
         ),
     ];
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
     menu.push((
-        ui_kit::Item::action("cam:suppress", label, "hide"),
+        ui_kit::Item::action("cam:suppress", label, "suppress"),
         RowAction::Run("cam.operation.update", json!({ "operation": id, "suppressed": !suppressed })),
     ));
     if at > 0 {
         menu.push((
-            ui_kit::Item::action("cam:move_up", tr!("ui.cam.move_up"), ""),
+            ui_kit::Item::action("cam:move_up", tr!("ui.cam.move_up"), "reorder"),
             RowAction::Run("cam.operation.move", json!({ "operation": id, "before": ops[at - 1] })),
         ));
     }
@@ -1062,7 +1065,7 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
             Some(after) => json!({ "operation": id, "before": after }),
             None => json!({ "operation": id }),
         };
-        menu.push((ui_kit::Item::action("cam:move_down", tr!("ui.cam.move_down"), ""), RowAction::Run("cam.operation.move", params)));
+        menu.push((ui_kit::Item::action("cam:move_down", tr!("ui.cam.move_down"), "reorder"), RowAction::Run("cam.operation.move", params)));
     }
     menu.push((
         ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"),

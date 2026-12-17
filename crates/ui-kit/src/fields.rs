@@ -1414,10 +1414,28 @@ fn dropdown_indexed(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str
     let before = *selected;
     let text = options.get(*selected).copied().map(solidcraft_ui_text::tr_label).unwrap_or("");
     let row = label(ui).to_string();
+    // Inside [`crate::with_label_icons`], options it knows show their picture, as its labels do.
+    // Looked up here: the open list is drawn in its own layer, outside that scope.
+    let icons: Vec<Option<&'static str>> = options.iter().map(|option| crate::layout::label_icon(ui, solidcraft_ui_text::tr_label(option))).collect();
+    let pictured = icons.iter().any(Option::is_some);
     let mut restore_focus = false;
-    let mut trigger = dropdown_menu(ui, id, text, |ui| {
+    let current = icons.get(*selected).copied().flatten().filter(|_| pictured);
+    let leading = pictured.then_some(current.unwrap_or(""));
+    let mut trigger = dropdown_menu_width(ui, id, text, leading, false, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         for (index, option) in options.iter().enumerate() {
-            let response = ui.selectable_value(selected, index, solidcraft_ui_text::tr_label(option));
+            let words = solidcraft_ui_text::tr_label(option);
+            let response = if pictured {
+                let response = ui.selectable_label(*selected == index, dropdown_icon_text(words));
+                if let Some(icon) = icons.get(index).copied().flatten() {
+                    paint_dropdown_icon(ui, response.rect, icon);
+                }
+                if response.clicked() {
+                    *selected = index;
+                }
+                response
+            } else {
+                ui.selectable_value(selected, index, words)
+            };
             solidcraft_ui_registry::publish_target(&format!("dialog:{row}:{option}"), response.rect);
             // Non-pointer activation does not trigger the popup's click-to-close.
             if close_on_keyboard && response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
@@ -1672,7 +1690,8 @@ fn dropdown_menu_width(
     if popup.inner.is_some() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         response.request_focus();
     }
-    if let Some(icon) = leading_icon {
+    // An empty icon keeps the room (the list's other options have pictures) but paints nothing.
+    if let Some(icon) = leading_icon.filter(|icon| !icon.is_empty()) {
         paint_dropdown_icon(ui, response.rect, icon);
     }
     if response.has_focus() && ui.visuals().widgets.active.bg_stroke == ui.visuals().widgets.inactive.bg_stroke {

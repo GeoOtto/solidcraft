@@ -60,7 +60,6 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_boundary", "boundary"),
     ("ui.cam_op_by_colour", "appearance"),
     ("ui.cam_op_orientation", "axis"),
-    ("ui.cam_op_plane_face", "axis_normal_to_face"),
     ("ui.cam_op_plane_x", "axis_edge"),
     ("ui.cam_op_clearance", "plane"),
     ("ui.cam_op_retract", "plane_midplane"),
@@ -150,6 +149,98 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_feeds_mm_tooth", "gear"),
     ("ui.cam_feeds_ipr", "spun"),
     ("ui.cam_feeds_mm_rev", "spun"),
+    // Dropdown options: operation forms.
+    ("ui.cam_op_strategy_adaptive", "cam_adaptive"),
+    ("ui.cam_op_strategy_adaptive3d", "cam_adaptive_3d"),
+    ("ui.cam_op_strategy_bore", "cam_bore"),
+    ("ui.cam_op_strategy_chamfer", "cam_chamfer"),
+    ("ui.cam_op_strategy_contour", "cam_contour"),
+    ("ui.cam_op_strategy_drill", "cam_drill"),
+    ("ui.cam_op_strategy_engrave", "cam_engrave"),
+    ("ui.cam_op_strategy_face", "cam_face"),
+    ("ui.cam_op_strategy_parallel", "cam_parallel"),
+    ("ui.cam_op_strategy_pocket", "cam_pocket"),
+    ("ui.cam_op_strategy_probe", "cam_probe"),
+    ("ui.cam_op_strategy_slot", "cam_slot"),
+    ("ui.cam_op_strategy_steep_shallow", "cam_steep_shallow"),
+    ("ui.cam_op_strategy_thread_mill", "cam_thread_mill"),
+    ("ui.cam_op_strategy_trace", "cam_trace"),
+    ("ui.cam_op_coolant_off", "close"),
+    ("ui.cam_op_coolant_flood", "dots"),
+    ("ui.cam_op_coolant_mist", "dots"),
+    ("ui.cam_op_coolant_air", "dots"),
+    ("ui.cam_op_coolant_through", "cam_tool"),
+    ("ui.cam_op_cycle_drill", "cam_drill"),
+    ("ui.cam_op_cycle_peck", "cam_drill"),
+    ("ui.cam_op_cycle_chip_break", "cam_drill"),
+    ("ui.cam_op_cycle_bore", "cam_bore"),
+    ("ui.cam_op_cycle_tap", "thread"),
+    ("ui.cam_op_direction_climb", "spin"),
+    ("ui.cam_op_direction_conventional", "reverse_normal"),
+    ("ui.cam_op_direction_both", "swap"),
+    ("ui.cam_op_side_inside", "boundary_fill"),
+    ("ui.cam_op_side_outside", "offset"),
+    ("ui.cam_op_side_on", "line"),
+    ("ui.cam_op_hand_right", "coil"),
+    ("ui.cam_op_hand_left", "reverse_normal"),
+    ("ui.cam_op_orientation_face", "axis_normal_to_face"),
+    ("ui.cam_op_orientation_wcs", "origin"),
+    ("ui.cam_op_probe_bore", "cam_bore"),
+    ("ui.cam_op_probe_boss", "boss"),
+    ("ui.cam_op_probe_corner_external", "corner_join"),
+    ("ui.cam_op_probe_corner_internal", "corner_join"),
+    ("ui.cam_op_probe_pocket_x", "cam_pocket"),
+    ("ui.cam_op_probe_pocket_y", "cam_pocket"),
+    ("ui.cam_op_probe_rect_boss", "boss"),
+    ("ui.cam_op_probe_rect_pocket", "cam_pocket"),
+    ("ui.cam_op_probe_surface_x", "plane"),
+    ("ui.cam_op_probe_surface_y", "plane"),
+    ("ui.cam_op_probe_surface_z", "plane"),
+    ("ui.cam_op_probe_web_x", "rib"),
+    ("ui.cam_op_probe_web_y", "rib"),
+    ("ui.cam_op_probe_update_work", "cam_work_offset"),
+    ("ui.cam_op_probe_update_tool", "cam_tool"),
+    ("ui.cam_op_compensation_computer", "offset_symmetric"),
+    ("ui.cam_op_thread_inside", "hole"),
+    ("ui.cam_op_thread_outside", "cylinder"),
+    ("ui.cam_op_hole_chamfer_by_width", "chamfer"),
+    ("ui.cam_op_hole_chamfer_by_diameter", "measure"),
+    ("ui.cam_op_group_cut", "cut"),
+    ("ui.cam_op_group_avoid", "shield"),
+    // Dropdown options: setup form.
+    ("ui.cam.origin_design", "origin"),
+    ("ui.cam.origin_model", "body"),
+    ("ui.cam.origin_stock", "cam_stock"),
+    ("ui.cam.stock_relative_box", "box"),
+    ("ui.cam.stock_fixed_box", "box"),
+    ("ui.cam.stock_relative_cylinder", "cylinder"),
+    ("ui.cam.stock_fixed_cylinder", "cylinder"),
+    ("ui.cam.stock_relative_tube", "pipe"),
+    ("ui.cam.stock_fixed_tube", "pipe"),
+    ("ui.cam.stock_relative_dovetail", "cam_dovetail"),
+    ("ui.cam.stock_fixed_dovetail", "cam_dovetail"),
+    ("ui.cam.stock_body", "body"),
+    ("ui.cam.stock_from_setup", "cam_setup"),
+    // Dropdown options: tool types.
+    ("ui.cam_tool_kind_flat_end_mill", "cylinder"),
+    ("ui.cam_tool_kind_ball_end_mill", "sphere"),
+    ("ui.cam_tool_kind_face_mill", "cylinder"),
+    ("ui.cam_tool_kind_lollipop_mill", "sphere"),
+    ("ui.cam_tool_kind_chamfer_mill", "chamfer"),
+    ("ui.cam_tool_kind_counter_sink", "chamfer"),
+    ("ui.cam_tool_kind_spot_drill", "chamfer"),
+    ("ui.cam_tool_kind_center_drill", "chamfer"),
+    ("ui.cam_tool_kind_tapered_mill", "cone"),
+    ("ui.cam_tool_kind_dovetail_mill", "cam_dovetail"),
+    ("ui.cam_tool_kind_slot_mill", "slot"),
+    ("ui.cam_tool_kind_thread_mill", "cam_thread_mill"),
+    ("ui.cam_tool_kind_tap", "thread"),
+    ("ui.cam_tool_kind_drill", "cam_drill"),
+    ("ui.cam_tool_kind_reamer", "cam_bore"),
+    ("ui.cam_tool_kind_boring_bar", "cam_bore"),
+    ("ui.cam_tool_kind_counter_bore", "hole"),
+    ("ui.cam_tool_kind_probe", "cam_probe"),
+    ("ui.cam_tool_kind_other", "cam_tool"),
 ];
 
 /// The table in the current language.
@@ -212,6 +303,17 @@ mod tests {
         for (key, icon) in LABELS {
             assert!(seen.insert(*key), "{key} is listed twice");
             assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{key}: {icon} has no artwork");
+        }
+    }
+
+    #[test]
+    fn the_same_words_never_get_two_pictures() {
+        let mut by_words: std::collections::HashMap<&str, (&str, &str)> = std::collections::HashMap::new();
+        for (key, icon) in LABELS {
+            let words = solidcraft_ui_text::tr_by_id(key).trim();
+            if let Some((other, was)) = by_words.insert(words, (key, icon)) {
+                assert_eq!(was, *icon, "{key} and {other} both read {words:?} but want different pictures");
+            }
         }
     }
 
