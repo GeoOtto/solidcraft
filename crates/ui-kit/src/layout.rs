@@ -11,6 +11,53 @@ pub(super) const HANDLE: &str = "sc_form_handle";
 pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
+const LABEL_ICONS: &str = "sc_label_icons";
+
+/// What [`with_label_icons`] keeps on the UI stack.
+#[derive(Clone, Copy)]
+struct LabelIcons(fn(&str) -> Option<&'static str>);
+
+/// Within `add`, a row's label or a section's heading whose (shown) text `icons` knows gets that
+/// small picture in front of it, so a form reads at a glance and not only word by word. Rows and
+/// headings `icons` does not know are drawn as before. Tokens: `space_14, space_4, dialog_label,
+/// form_dim`.
+pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
+}
+
+/// The picture [`with_label_icons`] gives `text` here, if any.
+pub(super) fn label_icon(ui: &Ui, text: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        return None;
+    }
+    let icons = ui.stack().iter().find_map(|node| node.tags().get_downcast::<LabelIcons>(LABEL_ICONS).copied())?;
+    (icons.0)(text.trim())
+}
+
+/// The room a label's picture takes before its words: the picture and a small gap.
+pub(super) fn label_icon_room() -> f32 {
+    let t = Tokens::get();
+    t.space_14 + t.space_4
+}
+
+/// Paint `icon` at the left of `rect` (the right in a right-to-left row) and return the rest.
+fn paint_label_icon(ui: &Ui, rect: egui::Rect, icon: &str, rtl: bool) -> egui::Rect {
+    let t = Tokens::get();
+    let side = t.space_14.min(rect.height()).min(rect.width());
+    let (at, rest) = if rtl {
+        (
+            egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), vec2(side, side)),
+            egui::Rect::from_min_max(rect.min, egui::pos2((rect.right() - label_icon_room()).max(rect.left()), rect.bottom())),
+        )
+    } else {
+        (
+            egui::Rect::from_center_size(egui::pos2(rect.left() + side / 2.0, rect.center().y), vec2(side, side)),
+            egui::Rect::from_min_max(egui::pos2((rect.left() + label_icon_room()).min(rect.right()), rect.top()), rect.max),
+        )
+    };
+    crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+    rest
+}
 
 /// A form whose card widens so its widest label fits (#10620). Each pass the form publishes,
 /// under `key`, the width its label column needs beyond the design's 1.6x cap; the card's
@@ -434,7 +481,13 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, rect.height()));
     let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(super::preferences_small::ROW_HELP)).cloned();
     let tooltip = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+    let icon = label_icon(ui, text);
     let add_label = |ui: &mut Ui| {
+        if let Some(icon) = icon {
+            let (at, _) = ui.allocate_exact_size(vec2(t.space_14, t.space_14), egui::Sense::hover());
+            crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+            ui.add_space(t.space_4);
+        }
         let response = ui.add(
             egui::Label::new(RichText::new(shown.clone()).size(t.font_label).color(t.dialog_label))
                 .truncate()
@@ -618,6 +671,11 @@ pub fn removable_heading(ui: &mut Ui, title: &str, action_name: &str, tooltip: &
 
 fn paint_section_heading(ui: &Ui, title: &str, rect: egui::Rect) {
     let t = Tokens::get();
+    let rtl = solidcraft_ui_text::bidi::has_rtl(solidcraft_ui_text::tr_label(title));
+    let rect = match label_icon(ui, title) {
+        Some(icon) => paint_label_icon(ui, rect, icon, rtl),
+        None => rect,
+    };
     paint_text(ui, rect, &solidcraft_ui_text::tr_label(title).to_uppercase(), crate::type_face::semibold(t.font_caption), t.form_dim, true);
     solidcraft_ui_registry::publish_rect(&format!("dialog:heading:{title}"), rect);
 }
@@ -853,6 +911,11 @@ fn section_with_key_and_badge<R>(
     );
     super::disclosure(ui.painter(), icon_rect.center(), open, t.form_dim);
     let text_rect = egui::Rect::from_min_max(egui::pos2((icon_rect.right() + t.form_gap_y).min(rect.right()), rect.top()), rect.max);
+    // A heading [`with_label_icons`] knows shows its picture between the arrow and the words.
+    let text_rect = match label_icon(ui, title) {
+        Some(picture) => paint_label_icon(ui, text_rect, picture, false),
+        None => text_rect,
+    };
     let caption = solidcraft_ui_text::tr_label(title).to_uppercase();
     let badge_value = count;
     let badge_width = badge_value.as_ref().map_or(0.0, |value| label_width(ui, value) + t.space_12);

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Work offset</title>
+  <circle cx="10.15" cy="54.85" r="3.4" fill="#34465b"/>
+  <path d="M10.15 54.85L26.15 38.85" fill="none" stroke="#236ead" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="0.1 4.6"/>
+  <path d="M30.15 34.85L30.15 14.85" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30.15 6.85L34.65 15.85L25.65 15.85Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30.15 34.85L30.15 14.85" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30.15 6.85L34.65 15.85L25.65 15.85Z" fill="#236ead"/>
+  <path d="M30.15 34.85L48.15 34.85" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M56.15 34.85L47.15 39.35L47.15 30.35Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30.15 34.85L48.15 34.85" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M56.15 34.85L47.15 39.35L47.15 30.35Z" fill="#236ead"/>
+  <path d="M30.15 34.85L41.49 42.41" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48.15 46.85L38.17 45.6L43.16 38.11Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30.15 34.85L41.49 42.41" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48.15 46.85L38.17 45.6L43.16 38.11Z" fill="#236ead"/>
+  <circle cx="30.15" cy="34.85" r="3.4" fill="#236ead"/>
+</svg>

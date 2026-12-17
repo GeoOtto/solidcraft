@@ -821,25 +821,28 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
-        if let Some(e) = &w.error {
-            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-        }
-        match w.form.take() {
-            Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-            Some(Form::Operation(mut f)) => {
-                // How far the form's toolpath has got, or why it could not be made.
-                if let Some((line, bad)) = w.live.status() {
-                    let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
-                    ui_kit::text(ui, &line, kind);
+        // Every form's headings and field labels carry their picture (George, 2026-12-17).
+        ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| {
+            if let Some(e) = &w.error {
+                ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
+            }
+            match w.form.take() {
+                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                Some(Form::Operation(mut f)) => {
+                    // How far the form's toolpath has got, or why it could not be made.
+                    if let Some((line, bad)) = w.live.status() {
+                        let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                        ui_kit::text(ui, &line, kind);
+                    }
+                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
                 }
-                w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                Some(Form::SaveTemplate(mut f)) => {
+                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                }
+                Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                None => {}
             }
-            Some(Form::SaveTemplate(mut f)) => {
-                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-            }
-            Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
-            None => {}
-        }
+        });
     });
     if w.form.is_none() {
         w.error = None;

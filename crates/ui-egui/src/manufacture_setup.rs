@@ -336,8 +336,8 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
     };
     let armed = f.pick == Some(what);
     ui.horizontal(|ui| {
-        let look = if armed { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
-        if ui_kit::button(ui, tr!("ui.cam.click_in_view"), look).on_hover_text(tip).clicked() {
+        // Armed (waiting for the click) shows as the strong button.
+        if ui_kit::icon_label_action(ui, tr!("ui.cam.click_in_view"), Some("select"), true, armed).on_hover_text(tip).clicked() {
             f.pick = if armed { None } else { Some(what) };
         }
         let flip = match what {
@@ -345,7 +345,7 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
             PickFor::X => f.x_dir().is_some(),
             PickFor::Origin | PickFor::Part => false,
         };
-        if flip && ui_kit::button(ui, tr!("ui.cam.flip"), ui_kit::Button::Small).on_hover_text(tr!("ui.cam.flip_tip")).clicked() {
+        if flip && ui_kit::icon_label_button(ui, tr!("ui.cam.flip"), "reverse_normal", true, false).on_hover_text(tr!("ui.cam.flip_tip")).clicked() {
             if what == PickFor::ToolAxis { f.flip_z() } else { f.flip_x() }
         }
     });
