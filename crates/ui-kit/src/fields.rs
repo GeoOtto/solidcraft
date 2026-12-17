@@ -1675,7 +1675,14 @@ fn dropdown_menu_width(
     } else {
         dimension(ui.available_width())
     };
-    let selected_text = if leading_icon.is_some() { egui::WidgetText::from(dropdown_icon_text(current)) } else { current.into() };
+    let selected_text = if leading_icon.is_some() {
+        // A long value is cut short with "…", as a plain one is, instead of widening the form.
+        let mut job = dropdown_icon_text(current);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((width - t.space_24 - t.space_8).max(t.space_24));
+        egui::WidgetText::from(job)
+    } else {
+        current.into()
+    };
     let widget = ui.make_persistent_id(egui::IdSalt::new(&id));
     let combo = egui::ComboBox::from_id_salt(id)
         .width(width)
