@@ -5,7 +5,7 @@ use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Tool, Toolpath};
+use solidcraft_cam_model::{MoveRole, Tool, Toolpath};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
@@ -423,7 +423,9 @@ pub struct PartCheckOptions {
     /// strategy made against the part itself (3D finishing and roughing drop the tool on the
     /// part, so its flutes cannot go in deeper than the strategy's own tolerance): checking it
     /// again was most of Simulate's time (George, 2026-12-10: "We don't have to gouge check if we
-    /// never gouge"). The shank, the holder, rapids and the fixtures are checked all the same.
+    /// never gouge"). Only on cuts (and moves not tagged): links, leads, ramps, plunges and
+    /// retracts are routed between cuts, so their flutes are checked. The shank, the holder,
+    /// rapids and the fixtures are checked all the same.
     #[serde(default = "checked")]
     pub flutes_on_feeds: bool,
 }
@@ -1066,6 +1068,10 @@ pub(crate) struct PartPlan {
     axial: f64,
     cap: usize,
     flutes_on_feeds: bool,
+    /// Per move: whether it removes material as the strategy made it against the part (a cut,
+    /// or a move not tagged), so `flutes_on_feeds` off may leave its flutes out. Links, leads,
+    /// ramps, plunges and retracts are never left out: they are routed, not cut against the part.
+    cut_moves: Vec<bool>,
     /// Per span, for a retract straight up out of the feed move before it by a tool that widens
     /// up its whole length ([`Cutter::widens_whole`]): the column its top sweeps (foot, length,
     /// radius). Below its top at the start, the climbing tool stays inside the pose it starts
@@ -1106,6 +1112,7 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
+        let cut_moves = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
         let widens = cutter.widens_whole();
         let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
         let climbs = (0..spans.len())
@@ -1125,6 +1132,7 @@ impl PartPlan {
             axial,
             cap: options.max_events,
             flutes_on_feeds: options.flutes_on_feeds,
+            cut_moves,
             climbs,
             spans,
             left_out,
@@ -1390,7 +1398,8 @@ impl PartPlan {
                 for (part_kind, surf) in &self.by_part {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
-                    if let Some(obstacle) = part.filter(|_| (self.flutes_on_feeds || !grow) && !climb_clear) {
+                    let flutes_left_out = !self.flutes_on_feeds && self.cut_moves.get(pose.move_index).copied().unwrap_or(false);
+                    if let Some(obstacle) = part.filter(|_| !(flutes_left_out && grow) && !climb_clear) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.

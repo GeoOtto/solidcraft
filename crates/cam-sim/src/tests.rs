@@ -2779,6 +2779,17 @@ fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() 
     let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
     let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
     assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    // A link (or lead, ramp, plunge, retract) between cuts is routed, not cut against the
+    // part: its flutes are checked (Iggy on 102936, 2026-12-17: 3D Adaptive's stay-down links
+    // left the check with 0 cells searched).
+    let mut linked = wall_pass(-4.0);
+    for m in &mut linked.moves {
+        if matches!(m.kind, MoveKind::Linear) {
+            m.role = solidcraft_cam_model::MoveRole::Link;
+        }
+    }
+    let r = check_part(&linked, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.first_gouge().is_some(), "{:?}", r.events);
     // And the fixtures: flutes in a jaw on a feed move.
     let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -8.0, 40.0) };
     let r = check_part(&wall_pass(-5.0), &flat(10.0), None, Some(&jaw), &trusted).unwrap();
