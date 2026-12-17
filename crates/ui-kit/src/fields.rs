@@ -1677,9 +1677,17 @@ fn dropdown_menu_width(
     };
     let selected_text = if leading_icon.is_some() {
         // A long value is cut short with "…", as a plain one is, instead of widening the form.
-        let mut job = dropdown_icon_text(current);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((width - t.space_24 - t.space_8).max(t.space_24));
-        egui::WidgetText::from(job)
+        let room = width - t.space_24 - t.space_8 - (t.space_16 + t.space_6);
+        let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_label), t.form_ink).size().x <= room;
+        let mut shown = current.to_owned();
+        if !fits(&shown) {
+            let mut chars: Vec<char> = current.chars().collect();
+            while !chars.is_empty() && !fits(&format!("{}…", chars.iter().collect::<String>().trim_end())) {
+                chars.pop();
+            }
+            shown = format!("{}…", chars.iter().collect::<String>().trim_end());
+        }
+        egui::WidgetText::from(dropdown_icon_text(&shown))
     } else {
         current.into()
     };
