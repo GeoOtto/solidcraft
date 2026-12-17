@@ -2198,10 +2198,12 @@ fn strategy_toolpath(
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
     let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
-    // 3D Adaptive keeps clear of the setup's fixtures as 2.5D does.
+    // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
     let made_3d = {
         let fixtures = match strategy {
-            Strategy::Adaptive3d { .. } => fixtures_of(s, st, setup, op),
+            Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
+                fixtures_of(s, st, setup, op)
+            }
             _ => None,
         };
         let made = super::manufacture_surface::generate_3d_with(

@@ -1033,3 +1033,51 @@ fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     assert!(low_cuts > 0, "the levels by the jaws are still cut");
     assert!(!got.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == NO_WORKHOLDING)), "{:?}", got.findings);
 }
+
+#[test]
+fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_them() {
+    // One pass across the jaws at z 5 (under their top 10 plus the axial avoid), fed down at its
+    // start and up off its end, then one over them at z 15. The low pass keeps only the stretch at
+    // least the tool radius plus the radial avoid off each jaw, and is linked over the jaws; the
+    // high one is kept whole. One finding names the vise with the cutting it took.
+    use solidcraft_cam_model::{Move, MoveRole};
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 10.0])]);
+    let tool = flat_tool(10.0);
+    let moves = vec![
+        Move::rapid([0.0, -30.0, 20.0]),
+        Move::linear([0.0, -30.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::linear([0.0, 30.0, 5.0], 1000.0, MoveRole::Cut),
+        Move::rapid([0.0, 30.0, 20.0]),
+        Move::rapid([5.0, 30.0, 20.0]),
+        Move::linear([5.0, 30.0, 15.0], 300.0, MoveRole::Plunge),
+        Move::linear([5.0, -30.0, 15.0], 1000.0, MoveRole::Cut),
+    ];
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let edge = 25.0 - 5.0 - avoid.radial - solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL;
+    let mut from = kept[0].to;
+    for m in &kept[1..] {
+        for k in 0..=20 {
+            let t = f64::from(k) / 20.0;
+            let p = [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, from[2] + (m.to[2] - from[2]) * t];
+            if p[2] < 10.0 + avoid.axial {
+                assert!(p[1].abs() <= edge + 1e-6, "{p:?} is inside the keep-out of a jaw");
+            }
+        }
+        from = m.to;
+    }
+    // The low pass's kept stretch and the high pass whole.
+    let cut: Vec<_> = kept.iter().filter(|m| m.role == MoveRole::Cut).collect();
+    assert_eq!(cut.len(), 2, "{kept:#?}");
+    assert!((cut[0].to[1] - edge).abs() < 1e-6 && (cut[1].to[1] + 30.0).abs() < 1e-9, "{cut:#?}");
+    let blocked: Vec<_> = findings.iter().filter_map(|f| match &f.kind {
+        FindingKind::FixtureBlocked { fixture, length } => Some((fixture.clone(), *length)),
+        _ => None,
+    }).collect();
+    // The plunge (15) and both ends of the low pass.
+    assert_eq!(blocked.len(), 1, "{findings:?}");
+    assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
+}

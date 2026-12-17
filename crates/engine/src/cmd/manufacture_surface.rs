@@ -88,7 +88,8 @@ pub(crate) fn generate_3d(
 }
 
 /// [`generate_3d`] among the setup's fixtures: 3D Adaptive keeps every level clear of them by the
-/// operation's avoid distances, and its retract and clearance heights over them.
+/// operation's avoid distances, and its retract and clearance heights over them; the finishing
+/// strategies drop every stretch that comes within those distances and link over the fixtures.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_3d_with(
     st: &ModelState,
@@ -270,6 +271,12 @@ fn make_3d(
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
+    // And over the fixtures by the axial avoid distance (George, 2026-12-16: fixtures avoided
+    // by default by the setup's avoid distances).
+    let link_z = match fixtures {
+        Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
+        None => link_z,
+    };
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
@@ -408,6 +415,19 @@ fn make_3d(
             (got.moves, findings)
         }
         _ => return Ok(None),
+    };
+    // Finishing passes are made over the part alone; then every stretch that comes within the
+    // avoid distances of a fixture is dropped and the gaps linked over the fixtures (3D Adaptive
+    // keeps its levels clear as it goes).
+    let moves = match fixtures {
+        Some(f) if !matches!(strategy, Strategy::Adaptive3d { .. }) => {
+            let (kept, taken) =
+                solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
+                    .map_err(|e| e.to_string())?;
+            findings.extend(taken);
+            kept
+        }
+        _ => moves,
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
