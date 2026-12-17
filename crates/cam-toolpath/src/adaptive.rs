@@ -1126,6 +1126,15 @@ fn island_rings<K: Regions>(
     ae: f64,
     stop: Stop,
 ) -> Result<Option<Vec<(Vec<Region2>, Chain)>>, ToolpathError> {
+    // Without the kernel first: rings need the stock left within `RING_DIAMETERS` of one island,
+    // and no more area lies that near an outline than its length times the distance plus the
+    // disc's (the stock left, `piece` less `prev`, has at least the difference of their areas).
+    let w = RING_DIAMETERS * 2.0 * r;
+    let longest = piece.holes.iter().map(|h| h.segs.iter().map(|s| s.length()).sum::<f64>()).fold(0.0_f64, f64::max);
+    let left_area = area_of(piece) - prev.iter().map(area_of).sum::<f64>();
+    if left_area > longest * w + std::f64::consts::PI * w * w + TOL {
+        return Ok(None);
+    }
     let left = cut(kernel, std::slice::from_ref(piece), prev)?;
     let [stock] = left.as_slice() else { return Ok(None) };
     let edge: Vec<Seg2> = stock.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
