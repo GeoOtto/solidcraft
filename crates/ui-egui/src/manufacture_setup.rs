@@ -265,7 +265,7 @@ pub fn x_choices(z: usize) -> Vec<usize> {
     (0..DIRECTIONS.len()).filter(|i| i / 2 != z / 2).collect()
 }
 
-/// The Part to machine section: the bodies picked for the setup (a new setup starts with every
+/// The Part section: the bodies picked for the setup (a new setup starts with every
 /// body showing), one tick each, and Click in view to add or take out a body by clicking it.
 pub fn show_model(ui: &mut egui::Ui, f: &mut Placement) {
     heading(ui, "ui.cam.section_part", "cam_setup_model");
