@@ -467,6 +467,19 @@ pub fn open(app: &mut crate::SolveApp) {
     app.manufacture_tools = Some(ToolsWindow::new(app, true));
 }
 
+/// Open the Tools window on `tool`'s form, as its Edit button does, with the tool picked (a
+/// double-click on a tool in the Manufacture tree's TOOLS list).
+pub fn edit(app: &mut crate::SolveApp, tool: &Value) {
+    let form = ToolForm::edit(&app.session.doc, tool);
+    open(app);
+    if let Some(w) = app.manufacture_tools.as_mut() {
+        w.pick = tool["id"].as_str().map(str::to_string);
+        w.picker = None;
+        w.error = None;
+        w.form = Some(Box::new(form));
+    }
+}
+
 /// The icon for a tool type in the list, from the model icons whose shape is closest to the
 /// tool's cutting end, until tool-type icons are drawn.
 pub fn kind_icon(kind: ToolKind) -> &'static str {

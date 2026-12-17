@@ -1351,12 +1351,21 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                ui.horizontal(|ui| {
-                    let size = ui_kit::row_height() * 0.8;
-                    let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                    crate::icons::paint_icon(ui.painter(), at, "cam_tool", 1.0);
-                    ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                });
+                // A double-click opens the tool's form, as Edit does in the Tools window (George,
+                // 2026-12-17: "you should be able to edit the tools from here").
+                let row = ui
+                    .horizontal(|ui| {
+                        let size = ui_kit::row_height() * 0.8;
+                        let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                        crate::icons::paint_icon(ui.painter(), at, "cam_tool", 1.0);
+                        ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                    })
+                    .response;
+                let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
+                let row = ui.interact(row.rect, id, egui::Sense::click()).on_hover_text(tr!("ui.cam_tool_row_edit_help"));
+                if row.double_clicked() {
+                    crate::manufacture_tools::edit(app, t);
+                }
             }
         });
         ui.horizontal_wrapped(|ui| {
