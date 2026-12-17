@@ -127,7 +127,10 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
         ui.ctx().data_mut(|d| d.insert_temp(key, extra));
         return needed.max(base).min(row_width * 0.7);
     }
-    needed.clamp(base, base * LABEL_COLUMN_MAX).min(row_width * 0.5)
+    // A form whose labels carry pictures gives the column the pictures' room on top, so a label
+    // that fitted before still fits beside its picture.
+    let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
+    needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room)
 }
 
 #[cfg(test)]

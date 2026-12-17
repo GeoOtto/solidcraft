@@ -19,10 +19,15 @@ struct LabelIcons(fn(&str) -> Option<&'static str>);
 
 /// Within `add`, a row's label or a section's heading whose (shown) text `icons` knows gets that
 /// small picture in front of it, so a form reads at a glance and not only word by word. Rows and
-/// headings `icons` does not know are drawn as before. Tokens: `space_14, space_4, dialog_label,
-/// form_dim`.
+/// headings `icons` does not know are drawn as before; the label column grows by the pictures'
+/// room. Tokens: `form_icon_size, space_4`.
 pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
+}
+
+/// Whether rows here are inside [`with_label_icons`].
+pub(super) fn has_label_icons(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(LABEL_ICONS))
 }
 
 /// The picture [`with_label_icons`] gives `text` here, if any.
@@ -37,13 +42,13 @@ pub(super) fn label_icon(ui: &Ui, text: &str) -> Option<&'static str> {
 /// The room a label's picture takes before its words: the picture and a small gap.
 pub(super) fn label_icon_room() -> f32 {
     let t = Tokens::get();
-    t.space_14 + t.space_4
+    t.form_icon_size + t.space_4
 }
 
 /// Paint `icon` at the left of `rect` (the right in a right-to-left row) and return the rest.
 fn paint_label_icon(ui: &Ui, rect: egui::Rect, icon: &str, rtl: bool) -> egui::Rect {
     let t = Tokens::get();
-    let side = t.space_14.min(rect.height()).min(rect.width());
+    let side = t.form_icon_size.min(rect.height()).min(rect.width());
     let (at, rest) = if rtl {
         (
             egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), vec2(side, side)),
@@ -484,7 +489,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let icon = label_icon(ui, text);
     let add_label = |ui: &mut Ui| {
         if let Some(icon) = icon {
-            let (at, _) = ui.allocate_exact_size(vec2(t.space_14, t.space_14), egui::Sense::hover());
+            let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
             crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
             ui.add_space(t.space_4);
         }
