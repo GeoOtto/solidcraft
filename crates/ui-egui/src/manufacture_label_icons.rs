@@ -136,6 +136,20 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_cusp", "curvature_comb"),
     ("ui.cam_op_cusp_walls", "curvature_comb"),
     ("ui.cam_op_more", "settings"),
+    // Tool form, and the speeds and feeds rows it shares with the operation forms.
+    ("ui.cam_tool_number", "cam_op_number"),
+    ("ui.cam_tool_kind", "cam_tool"),
+    ("ui.cam_tool_description", "text"),
+    ("ui.cam_tool_flutes", "coil"),
+    ("ui.cam_tool_centre_cutting", "cam_drill"),
+    ("ui.cam_feeds_sfm", "spin"),
+    ("ui.cam_feeds_m_min", "spin"),
+    ("ui.cam_feeds_ipm", "drive"),
+    ("ui.cam_feeds_mm_min", "drive"),
+    ("ui.cam_feeds_ipt", "gear"),
+    ("ui.cam_feeds_mm_tooth", "gear"),
+    ("ui.cam_feeds_ipr", "spun"),
+    ("ui.cam_feeds_mm_rev", "spun"),
 ];
 
 /// The table in the current language.
