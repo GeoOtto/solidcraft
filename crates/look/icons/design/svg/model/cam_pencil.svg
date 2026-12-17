@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Pencil (inside corners)</title>
+  <path d="M5 35.34L32 50.93L32 57.61L5 42.02Z" fill="#b8c3cf"/>
+  <path d="M59 35.34L32 50.93L32 57.61L59 42.02Z" fill="#8e9faf"/>
+  <path d="M32 19.75L59 35.34L32 50.93L5 35.34Z" fill="#e2e8ef"/>
+  <path d="M32 19.75L59 35.34L59 42.02L32 57.61L5 42.02L5 35.34Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 35.34L32 50.93L59 35.34" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 50.93L32 57.61" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 21.98L12.71 26.43L12.71 39.79L5 35.34Z" fill="#b8c3cf"/>
+  <path d="M39.71 10.84L12.71 26.43L12.71 39.79L39.71 24.21Z" fill="#8e9faf"/>
+  <path d="M32 6.39L39.71 10.84L12.71 26.43L5 21.98Z" fill="#e2e8ef"/>
+  <path d="M32 6.39L39.71 10.84L39.71 24.21L12.71 39.79L5 35.34L5 21.98Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 21.98L12.71 26.43L39.71 10.84" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12.71 26.43L12.71 39.79" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M38.75 25.21L15.61 38.57" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

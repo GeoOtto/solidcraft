@@ -64,6 +64,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; from: a STEP file; kind: vise|plate|dovetail|custom → path (in the folder), sha256, bodies, copied"),
     CommandSpec::new("cam.fixtures.seat_from_faces", "Fixture Seat From Faces", crate::checked!("cam.fixtures.seat_from_faces", seat_from_faces))
+        .icon("cam_fixture")
         .contract(&SEAT)
         .output(output_schema_for::<FixtureSeatFound>)
         .noundo()
@@ -71,6 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; path: the model in the folder; jaw: {body, face}: the fixed jaw's clamping face; floor: {body, face}; moving?: {body, face}: the moving jaw's clamping face → seat, slide_axis, model_opening?"),
     CommandSpec::new("cam.fixtures.station_from_holes", "Fixture Station From Holes", crate::checked!("cam.fixtures.station_from_holes", station_from_holes))
+        .icon("cam_fixture")
         .contract(&STATION)
         .output(output_schema_for::<FixtureStationFound>)
         .noundo()
@@ -78,6 +80,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; path; top: {body, face}; holes: [{body, face}] (1 to 4 round faces) → frame, centres, warnings"),
     CommandSpec::new("cam.fixtures.pick", "Pick On Fixture Model", crate::checked!("cam.fixtures.pick", pick_cmd))
+        .icon("cam_fixture")
         .contract(&PICK)
         .output(output_schema_for::<FixturePicked>)
         .noundo()

@@ -32,7 +32,7 @@ const MODEL_BODIES: TypedContract<FixtureModelBodiesParams> = TypedContract::new
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.fixtures.library", "Fixtures", crate::checked!("cam.fixtures.library", library))
-        .icon("list")
+        .icon("cam_fixture")
         .contract(&LIBRARY)
         .output(output_schema_for::<FixtureLibraryListing>)
         .noundo()
@@ -47,12 +47,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder: the fixture library folder; fixture: CAM-model fixture (its model file must be in the folder; its sha256 is worked out); make_default? → fixture: id, replaced, sha256"),
     CommandSpec::new("cam.fixtures.config.save", "Save Fixture Setup", crate::checked!("cam.fixtures.config.save", config_save))
+        .icon("save")
         .contract(&CONFIG_SAVE)
         .output(output_schema_for::<FixtureConfigSaved>)
         .noundo()
         .doc_only()
         .params("folder; fixture: id; config: CAM-model fixture configuration with a name → fixture, config, replaced"),
     CommandSpec::new("cam.setup.placement", "Workholding Placement", crate::checked!("cam.setup.placement", placement))
+        .icon("cam_fixture")
         .contract(&PLACEMENT)
         .output(output_schema_for::<SetupPlacement>)
         .noundo()
@@ -60,6 +62,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("setup: id; folder?: the fixture library folder (to check each model file); stock_box?: [[min], [max]] for a body stock; check_models? (read the models, check the part against the jaws) → fixtures, bodies, parallels, findings, unchecked"),
     CommandSpec::new("cam.fixtures.model_bodies", "Fixture Model Bodies", crate::checked!("cam.fixtures.model_bodies", model_bodies))
+        .icon("cam_fixture")
         .contract(&MODEL_BODIES)
         .output(output_schema_for::<FixtureModelBodies>)
         .noundo()
