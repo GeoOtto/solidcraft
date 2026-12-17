@@ -57,6 +57,8 @@ fn passes() -> Passes {
 
 fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: id.into(),
         name: name.into(),
         tool: tool.into(),
@@ -329,6 +331,7 @@ fn hostile_moves_never_panic() {
 
 fn setup(name: &str, ops: Vec<Operation>) -> Setup {
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: name.into(),
         op_number: None,

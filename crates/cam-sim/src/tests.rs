@@ -1140,6 +1140,7 @@ use solidcraft_cam_model::{Setup, Stock as SetupStockKind, Wcs, WorkOffset};
 
 fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStockKind) -> Setup {
     Setup {
+        fixture_avoid: None,
         id: id.into(),
         name: id.into(),
         op_number: None,

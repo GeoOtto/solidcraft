@@ -139,6 +139,7 @@ fn offset_of(n: u32) -> WorkOffset {
 fn setup(offset: u32) -> Setup {
     let offset = offset_of(offset);
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: "Top".into(),
         op_number: Some(10),
@@ -1445,6 +1446,8 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         leads: None,
     };
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: id.into(),
         name: format!("{id} name"),
         tool: "em".into(),
