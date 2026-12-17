@@ -2366,6 +2366,31 @@ fn fixtures_of(
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
 
+/// Where `t` (`op`'s toolpath, in its own frame) meets the setup's library fixtures, with no
+/// avoid distance: real contact only. The design's fixture bodies are left out (the part check
+/// measures them itself). With them, the library fixtures that could not be read.
+///
+/// # Errors
+/// The operation's frame, a fixture section or the kernel refused, in words.
+pub(crate) fn library_fixture_hits(
+    s: &Session,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    t: &Toolpath,
+) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
+    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    let to_frame = wcs_to_operation(op).ok_or_else(|| "the operation's work plane could not be read".to_string())?;
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    let mut keepout = fixture_keepout(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, &|| false);
+    keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
+    let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
+    Ok((hits, more, keepout.unchecked.clone()))
+}
+
+/// The most fixture contacts [`library_fixture_hits`] names for one operation.
+const LIBRARY_HITS: usize = 200;
+
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
 fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {

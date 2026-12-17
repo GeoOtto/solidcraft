@@ -318,3 +318,100 @@ pub fn keep_moves_clear<K: Regions>(
     let findings = taken.into_iter().map(|(fixture, p, length)| Finding { at: p, kind: FindingKind::FixtureBlocked { fixture, length } }).collect();
     Ok((out, findings))
 }
+
+/// Where a toolpath's tool meets a fixture: the move (its index in the list), the fixture, the
+/// point of the move found inside, and how far inside the fixture grown by the tool band's radius
+/// it is (mm, at least 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FixtureHit {
+    pub move_index: usize,
+    pub fixture: String,
+    pub at: Vec3,
+    pub depth: f64,
+    /// Whether the tool's tip was below the fixture's top there (the flutes or shank beside it),
+    /// rather than only a wider band higher up (the holder).
+    pub low: bool,
+}
+
+/// How far `p` is from the nearest of `regions`' boundaries (mm).
+fn to_boundary(regions: &[Region2], p: Vec2) -> f64 {
+    let mut best = f64::INFINITY;
+    for r in regions {
+        for lp in r.loops() {
+            for s in &lp.segs {
+                let d = match *s {
+                    Seg2::Line { a, b } => {
+                        let (dx, dy) = (b.x - a.x, b.y - a.y);
+                        let l2 = dx * dx + dy * dy;
+                        let t = if l2 > 0.0 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
+                    }
+                    Seg2::Arc { center, radius, .. } => ((p.x - center.x).hypot(p.y - center.y) - radius).abs(),
+                    _ => {
+                        let b = s.bounds();
+                        (p.x - 0.5 * (b.min.x + b.max.x)).hypot(p.y - 0.5 * (b.min.y + b.max.y))
+                    }
+                };
+                best = best.min(d);
+            }
+        }
+    }
+    best
+}
+
+/// The moves of a toolpath whose tool meets `fixtures` (their own avoid distances added: give
+/// zero to find only real contact), each named once at its first point inside, at most `max`
+/// of them (the bool: more were found). Read as [`keep_moves_clear`] reads them: each move
+/// against the keep-out at its lowest point, the tool's bands reaching up to the tallest
+/// fixture, so a move clear here is clear.
+///
+/// # Errors
+/// A section the fixtures refuse, or a kernel refusal.
+pub fn fixture_hits<K: Regions>(
+    kernel: &K,
+    fixtures: &dyn Fixtures,
+    tool: &Tool,
+    moves: &[Move],
+    max: usize,
+) -> Result<(Vec<FixtureHit>, bool), ToolpathError> {
+    let Some(top) = fixtures.top().filter(|t| t.is_finite()) else {
+        return Ok((Vec::new(), false));
+    };
+    let keep = KeepOut::for_holes(fixtures, tool, f64::NEG_INFINITY);
+    let top_k = top + crate::fixtures::avoid_of(fixtures).axial;
+    let mut levels = Levels { keep, top: top_k, read: BTreeMap::new() };
+    let mut hits = Vec::new();
+    let mut prev: Option<Vec3> = None;
+    for (i, m) in moves.iter().enumerate() {
+        let from = prev.unwrap_or(m.to);
+        prev = Some(m.to);
+        let points: Vec<Vec3> = match m.kind {
+            MoveKind::Rapid | MoveKind::Linear => {
+                let span = (m.to[0] - from[0]).hypot(m.to[1] - from[1]);
+                let n = (span / (0.25 * tool.diameter.max(0.4))).ceil().clamp(1.0, 4096.0) as usize;
+                (0..=n).map(|k| lerp(from, m.to, k as f64 / n as f64)).collect()
+            }
+            MoveKind::Arc { center, normal, ccw } => arc_points(from, m, center, normal, ccw),
+            _ => vec![m.to],
+        };
+        let low = points.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        let Some(fences) = levels.at(kernel, low)? else { continue };
+        // Crossings of the boundary too, for a move that passes through a thin keep-out.
+        let mut found = None;
+        for p in &points {
+            let q = Vec2::new(p[0], p[1]);
+            if let Some(name) = holder(kernel, fences, q)? {
+                let depth = fences.iter().filter(|f| f.name == name).map(|f| to_boundary(&f.regions, q)).fold(f64::INFINITY, f64::min);
+                found = Some((name, *p, depth));
+                break;
+            }
+        }
+        if let Some((fixture, at, depth)) = found {
+            if hits.len() == max {
+                return Ok((hits, true));
+            }
+            hits.push(FixtureHit { move_index: i, fixture, at, depth: if depth.is_finite() { depth } else { 0.0 }, low: low < top });
+        }
+    }
+    Ok((hits, false))
+}

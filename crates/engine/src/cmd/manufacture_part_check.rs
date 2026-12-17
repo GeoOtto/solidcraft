@@ -359,11 +359,9 @@ fn check_inner(
     if !missing.is_empty() {
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
-    if !su.workholding.is_empty() {
-        // Said as what WAS checked, so it never reads as the part going unchecked (Sully on
-        // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
-        notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
-    }
+    // The library fixtures (vises, plates) are checked per operation below, against the boxes
+    // the toolpaths keep out of (Bill, 2026-12-17: every op kept saying "not yet against the
+    // setup's library fixtures").
     notes.extend(workholding_notes(su));
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
@@ -435,6 +433,29 @@ fn check_inner(
                 if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
+        }
+        if !su.workholding.is_empty() {
+            match super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t) {
+                Ok((hits, more, unread)) => {
+                    for h in hits {
+                        let part = if h.low { solidcraft_cam_sim::ToolPart::Flutes } else { solidcraft_cam_sim::ToolPart::Holder };
+                        out.hits.push(PartHit {
+                            operation: op_id.clone(),
+                            move_index: h.move_index,
+                            kind: EventKind::FixtureCollision { part },
+                            depth: h.depth,
+                            at: v(frame.point_out(h.at)),
+                        });
+                    }
+                    if more {
+                        out.partly.push((op_id.clone(), "too many fixture hits to list: only the first are shown".into()));
+                    }
+                    for (fixture, why) in unread {
+                        out.partly.push((op_id.clone(), format!("fixture {fixture} could not be read, so nothing checks against it: {why}")));
+                    }
+                }
+                Err(e) => out.partly.push((op_id.clone(), format!("it was checked against the part, but not against the setup's library fixtures: {e}"))),
+            }
         }
         match answer {
             Ok(report) if report.cancelled => {

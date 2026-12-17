@@ -215,7 +215,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
-    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    // No library folder: the vise can't be read, which is said (never taken as clear).
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("could not be read") && why.contains("no fixture library folder")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
 }

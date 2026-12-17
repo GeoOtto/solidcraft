@@ -1081,3 +1081,49 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
     assert_eq!(blocked.len(), 1, "{findings:?}");
     assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
 }
+
+#[test]
+fn a_move_through_a_vise_jaw_is_a_fixture_hit_and_one_beside_it_is_not() {
+    // With no avoid distance: the tool (radius 5) touching the jaw at y -25 is a hit, at its
+    // section's widening plus a hair off is not; above the jaws' top nothing is.
+    use solidcraft_cam_model::{Move, MoveRole};
+    struct Touching(Jaws);
+    impl solidcraft_cam_toolpath::fixtures::Fixtures for Touching {
+        fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+            self.0.section(low, high, tol)
+        }
+        fn top(&self) -> Option<f64> {
+            self.0.top()
+        }
+        fn unchecked(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn names(&self) -> Vec<String> {
+            self.0.names()
+        }
+        fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+            solidcraft_cam_model::FixtureAvoid { radial: 0.0, axial: 0.0 }
+        }
+    }
+    let jaws = Touching(Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0])]));
+    let tool = flat_tool(10.0);
+    let clear = -25.0 + 5.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL + 0.01;
+    let moves = vec![
+        Move::rapid([0.0, clear, 30.0]),
+        Move::linear([0.0, clear, 0.0], 300.0, MoveRole::Plunge),
+        Move::linear([20.0, clear, 0.0], 1000.0, MoveRole::Cut),
+        Move::linear([20.0, -22.0, 0.0], 1000.0, MoveRole::Cut),
+        Move::rapid([20.0, -22.0, 30.0]),
+        Move::rapid([0.0, -35.0, 30.0]),
+    ];
+    let (hits, more) = match solidcraft_cam_toolpath::keep_clear::fixture_hits(&K, &jaws, &tool, &moves, 10) {
+        Ok(h) => h,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(!more);
+    // The cut into the jaw and the climb out of it; the rapids over it are clear.
+    assert_eq!(hits.iter().map(|h| h.move_index).collect::<Vec<_>>(), vec![3, 4], "{hits:?}");
+    assert!(hits.iter().all(|h| h.fixture == "vise" && h.low), "{hits:?}");
+    // How far the tool's centre went into the jaw grown by the radius: 2 mm and the widening.
+    assert!((hits[0].depth - (2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL)).abs() < 1e-6, "{hits:?}");
+}
