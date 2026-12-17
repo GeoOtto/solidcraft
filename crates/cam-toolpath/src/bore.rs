@@ -224,6 +224,8 @@ pub fn bore(
                         angle: ring_engagement(spec.internal, rc, r, open),
                         limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
                         length: 2.0 * PI * rc * (turns + 1) as f64,
+                        spots: 1,
+                        longest: 0.0,
                     },
                 });
             }
@@ -509,7 +511,13 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
         if d > ae_limit + 1e-9 {
             findings.push(Finding {
                 at: at3,
-                kind: FindingKind::EngagementOverLimit { angle: PI, limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(), length: 0.0 },
+                kind: FindingKind::EngagementOverLimit {
+                    angle: PI,
+                    limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
+                    length: 0.0,
+                    spots: 1,
+                    longest: 0.0,
+                },
             });
         }
         path.section("bore", false);

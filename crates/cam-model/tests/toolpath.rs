@@ -17,7 +17,7 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 } },
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
@@ -118,7 +118,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
-        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },
@@ -202,4 +202,15 @@ fn an_untagged_move_is_shown_by_what_it_does_and_a_tag_wins() {
     }
     // A move that goes nowhere is a cut (nothing to tell it by).
     assert_eq!(Move::linear(from, 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+}
+
+#[test]
+fn an_overload_finding_from_an_older_file_is_one_stretch() {
+    let f: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,-3.0],"kind":"engagement_over_limit","angle":1.2,"limit":0.6,"length":4.0}"#).unwrap();
+    assert_eq!(f.kind, FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 });
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(!text.contains("spots") && !text.contains("longest"), "{text}");
+    let many = FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 };
+    let back: FindingKind = serde_json::from_value(serde_json::to_value(&many).unwrap()).unwrap();
+    assert_eq!(back, many);
 }

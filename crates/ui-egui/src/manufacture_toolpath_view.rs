@@ -271,7 +271,16 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        FindingKind::EngagementOverLimit { angle, limit, length } => {
+        FindingKind::EngagementOverLimit { angle, limit, length, spots, longest } if *spots > 1 => tr!(
+            "ui.cam.finding.engagement_over_limit_spots",
+            spots = &spots.to_string(),
+            longest = &millimetres(*longest),
+            length = &millimetres(*length),
+            angle = &degrees(*angle),
+            limit = &degrees(*limit)
+        )
+        .to_string(),
+        FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length))
                 .to_string()
         }
