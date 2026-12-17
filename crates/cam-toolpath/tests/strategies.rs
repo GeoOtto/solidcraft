@@ -3754,7 +3754,8 @@ fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
 fn a_floor_just_above_a_parallel_is_kept_off_it() {
     // A 60 x 40 pocket 10 deep over a parallel (y 5..15) whose top is 0.5 mm under the floor:
     // within the clearance, so the floor over it is not cut and the parallel is named. With its
-    // top 1.5 mm under the floor it is clear and nothing is named (Vera, #209).
+    // top half a millimetre more than the clearance under the floor it is clear and nothing is
+    // named (Vera, #209).
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let run = |top: f64| {
@@ -3768,7 +3769,7 @@ fn a_floor_just_above_a_parallel_is_kept_off_it() {
     for m in near.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] + 10.0).abs() < 1e-9) {
         assert!(outside_box(m.to, parallel.1, parallel.2) >= keep - 0.01, "a cut at {:?}", m.to);
     }
-    let (_, clear) = run(-11.5);
+    let (_, clear) = run(-10.5 - solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert!(!named(&clear), "{:?}", clear.findings);
 }
 
