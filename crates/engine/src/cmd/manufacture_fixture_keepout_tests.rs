@@ -1,7 +1,7 @@
 //! The fixtures as toolpath generation reads them: boxes by use, bands, a tilted frame, the
 //! design's own fixture bodies, what is unchecked, and the key.
 
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
 use super::super::manufacture_fixture_solids::frame_matrix;
@@ -56,15 +56,17 @@ fn a_vise_is_three_boxes_and_a_band_meets_only_what_reaches_into_it() {
 }
 
 #[test]
-fn three_of_one_vise_and_parallels_are_named_by_their_use() {
+fn two_vises_and_parallels_are_named_by_their_fixture() {
     let dir = folder();
     let hash = write_vise(dir.path());
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let mut st = setup(stock(), vise(&hash), config);
     let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: idle(240.0) });
+    // On `cam` one library fixture is placed once per setup, so the second vise is its own.
+    let second = FixtureDef { id: "vise-2".into(), ..vise(&hash) };
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: second, config: plain(), at: idle(240.0) });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
-    assert_eq!(k.names(), ["vise", "vise-2"]);
+    assert_eq!(k.names(), ["vise", "vise-2"], "{:?}", k.unchecked);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
     // Only the idle vise is under x 200..300.
