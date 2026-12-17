@@ -378,9 +378,9 @@ pub struct FixtureAvoid {
 }
 
 impl FixtureAvoid {
-    /// The shop's default, .040" both ways (2.5D keep-out used a fixed 1.0 mm before it was a
-    /// setting).
-    pub const DEFAULT: FixtureAvoid = FixtureAvoid { radial: 1.016, axial: 1.016 };
+    /// The shop's default, .100" both ways (George, 2026-12-16: "Let's default to .1in"; 2.5D
+    /// keep-out used a fixed 1.0 mm before it was a setting).
+    pub const DEFAULT: FixtureAvoid = FixtureAvoid { radial: 2.54, axial: 2.54 };
 
     /// The distances an operation keeps: its own when set, else its setup's, else the default.
     #[must_use]
