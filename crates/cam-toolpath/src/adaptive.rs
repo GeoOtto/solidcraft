@@ -1506,33 +1506,47 @@ fn piece_plan_rounding<K: Regions>(
                         // 2026-12-16, "fusions is rounder"): the round grows while the
                         // tool's engagement along the rounded front stays within the limit,
                         // today's round where it would not.
-                        // Once a front meets the piece's walls or islands, today's round: the
-                        // stock left between rounded fronts and a wall closes as a slot.
+                        // Once a front meets the piece's walls or islands, the round shrinks back
+                        // to today's a stepover a front (George 2026-12-17, "what is going on with
+                        // the large and small radius": all at once was a jump), while the load
+                        // allows: the stock left between rounded fronts and a wall closes as a slot.
                         if front.1.iter().any(|c| !c.closed) {
-                            rounder = air_round;
                             met = true;
                         }
-                        let round = (rounder + ROUND_GROW * ae).min(ROUND_MAX * r);
-                        if air_round > 0.0 && !met && round > air_round {
+                        if met && rounder > air_round {
+                            let round = (rounder - ROUND_SHRINK * ae).max(air_round);
                             let tried = settled(kernel, front.clone(), &prev, one, &mut walls, round, stop)?;
                             let worst = worst_angle(measure_front(kernel, one, &prev, 0, &(tried.0).1, r, ROUND_SPACING * ae, stop))?;
-                            if worst <= limit_angle + ANGLE_SLACK {
-                                rounder = round;
-                                tried
-                            } else {
-                                // The last round again (the corners keep the round they
-                                // have), unless that loads the tool as much somewhere else.
-                                let kept = settled(kernel, front, &prev, one, &mut walls, rounder, stop)?;
-                                let kept_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(kept.0).1, r, ROUND_SPACING * ae, stop))?;
-                                if worst.is_finite() && worst <= kept_worst + ANGLE_SLACK {
+                            let take = worst <= limit_angle + ANGLE_SLACK || {
+                                let plain = settled(kernel, front.clone(), &prev, one, &mut walls, air_round, stop)?;
+                                let plain_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(plain.0).1, r, ROUND_SPACING * ae, stop))?;
+                                worst.is_finite() && worst <= plain_worst + ANGLE_SLACK
+                            };
+                            rounder = if take { round } else { air_round };
+                            if take { tried } else { settled(kernel, front, &prev, one, &mut walls, air_round, stop)? }
+                        } else {
+                            let round = (rounder + ROUND_GROW * ae).min(ROUND_MAX * r);
+                            if air_round > 0.0 && !met && round > air_round {
+                                let tried = settled(kernel, front.clone(), &prev, one, &mut walls, round, stop)?;
+                                let worst = worst_angle(measure_front(kernel, one, &prev, 0, &(tried.0).1, r, ROUND_SPACING * ae, stop))?;
+                                if worst <= limit_angle + ANGLE_SLACK {
                                     rounder = round;
                                     tried
                                 } else {
-                                    kept
+                                    // The last round again (the corners keep the round they
+                                    // have), unless that loads the tool as much somewhere else.
+                                    let kept = settled(kernel, front, &prev, one, &mut walls, rounder, stop)?;
+                                    let kept_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(kept.0).1, r, ROUND_SPACING * ae, stop))?;
+                                    if worst.is_finite() && worst <= kept_worst + ANGLE_SLACK {
+                                        rounder = round;
+                                        tried
+                                    } else {
+                                        kept
+                                    }
                                 }
+                            } else {
+                                settled(kernel, front, &prev, one, &mut walls, air_round, stop)?
                             }
-                        } else {
-                            settled(kernel, front, &prev, one, &mut walls, air_round, stop)?
                         }
                     } else {
                         (front, 0.0, None)
@@ -1949,6 +1963,10 @@ fn worst_angle(samples: Result<Vec<Sample>, ToolpathError>) -> Result<f64, Toolp
 /// front takes the larger round only where the tool's engagement along it stays within the
 /// limit (or no higher than keeping the last round).
 const ROUND_GROW: f64 = 0.5;
+
+/// How much less round, in stepovers, each front gets once the fronts meet a wall or island, back
+/// down to [`AIR_ROUND`].
+const ROUND_SHRINK: f64 = 0.5;
 
 /// The roundest a front's corners get, in tool radii.
 const ROUND_MAX: f64 = 6.0;
