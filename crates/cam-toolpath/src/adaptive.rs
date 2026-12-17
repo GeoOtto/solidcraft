@@ -75,6 +75,18 @@ pub struct Front {
     /// The radius every left turn of this front is rounded to (mm): the front is its core
     /// grown by it ([`ROUNDING_MAX`]); 0 for a front of the helix's disk or of the last phase.
     pub rounding: f64,
+    /// Where the links between this front's chains (and their easing arcs) may run, when that is
+    /// less than `region`: in [`banded`] open stock, clear of the band's uncut stock by the tool's
+    /// radius, so no link runs along the band with stock beside it (a routed link's first and last
+    /// legs may cross `region`). `None`: all of `region`.
+    pub links: Option<Vec<Region2>>,
+}
+
+impl Front {
+    /// Where the links of this front may run ([`Front::links`]).
+    pub fn link_area(&self) -> &[Region2] {
+        self.links.as_deref().unwrap_or(&self.region)
+    }
 }
 
 /// The plan of one piece of the tool-centre region.
@@ -391,6 +403,197 @@ fn area_of(region: &Region2) -> f64 {
 /// tool going round the circle clears the floor.
 const BLEND_CENTRE_SHARE: f64 = 0.5;
 
+/// The band round the walls and islands that is cut in blended passes ([`banded`]): this many
+/// tool diameters...
+pub const BAND_DIAMETERS: f64 = 1.0;
+/// ...and this many stepovers wide.
+pub const BAND_STEPOVERS: f64 = 2.0;
+
+/// Test switch: plan blended pieces whole, as before the band (picture comparisons only).
+pub static BANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How near the air (mm) a loop of the piece counts as out in it ([`banded`]).
+const AIR_LOOP_GAP: f64 = 0.01;
+
+const NOT_BLENDED_NO_WALL: &str = "there is no wall to blend to";
+const NOT_BLENDED_NO_ROOM: &str = "the band round the walls fills the whole area";
+
+/// `lp` as a filled region (counter-clockwise).
+fn filled(lp: &Loop2) -> Region2 {
+    Region2 { outer: if lp.is_ccw() { lp.clone() } else { lp.reversed() }, holes: Vec::new() }
+}
+
+/// The even-odd fill of `loops`: inside an odd number of them.
+fn odd_fill<K: Regions>(kernel: &K, loops: &[Loop2]) -> Result<Vec<Region2>, ToolpathError> {
+    let mut acc: Vec<Region2> = Vec::new();
+    for lp in loops {
+        let d = vec![filled(lp)];
+        if acc.is_empty() {
+            acc = d;
+            continue;
+        }
+        let both = kernel.region_boolean(&acc, &d, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let any = kernel.region_boolean(&acc, &d, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        acc =
+            if both.is_empty() { any } else { kernel.region_boolean(&any, &both, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+    }
+    Ok(acc)
+}
+
+/// The piece cut in fronts up to a band round its walls and islands ([`BAND_DIAMETERS`] tool
+/// diameters and [`BAND_STEPOVERS`] stepovers wide), then the band in blended passes from the
+/// cut floor's edge to the walls, the walls' ring last. A loop of the piece out in the air
+/// beside the stock (`seed`) is no wall. `Err` says why the piece is not cut so.
+#[allow(clippy::too_many_arguments)]
+fn banded<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    stop: Stop,
+    reached: &dyn Fn(f64),
+    air: Option<&[Region2]>,
+    seed: Option<&[Region2]>,
+) -> Result<Result<Piece, &'static str>, ToolpathError> {
+    let w = BAND_DIAMETERS * 2.0 * r + BAND_STEPOVERS * ae;
+    let air_segs: Vec<Seg2> = seed.unwrap_or(&[]).iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect();
+    let near = |q: Vec2, segs: &[Seg2], d: f64| segs.iter().any(|sg| sg.distance_to(q) <= d);
+    // A loop out in the air: each of its corners in (or on) the air, or within a hair of it.
+    let air_at = |q: Vec2| {
+        near(q, &air_segs, AIR_LOOP_GAP)
+            || seed.unwrap_or(&[]).iter().any(|g| matches!(kernel.region_place(g, q), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+    };
+    let in_air = |lp: &Loop2| !air_segs.is_empty() && lp.segs.iter().all(|sg| air_at(sg.start()) && air_at(sg.point_at(0.5)));
+    let walls: Vec<&Loop2> = piece.loops().filter(|lp| !in_air(lp)).collect();
+    if walls.is_empty() {
+        return Ok(Err(NOT_BLENDED_NO_WALL));
+    }
+    // What the band takes: within `w` of a wall, on the piece's side of it.
+    let mut from_walls: Vec<Region2> = Vec::new();
+    for lp in &walls {
+        if std::ptr::eq(*lp, &piece.outer) {
+            let b = lp.segs.iter().fold(None::<(Vec2, Vec2)>, |acc, sg| {
+                let bb = sg.bounds();
+                Some(match acc {
+                    None => (bb.min, bb.max),
+                    Some((lo, hi)) => (Vec2::new(lo.x.min(bb.min.x), lo.y.min(bb.min.y)), Vec2::new(hi.x.max(bb.max.x), hi.y.max(bb.max.y))),
+                })
+            });
+            let Some((lo, hi)) = b else { continue };
+            let m = 2.0 * w + 1.0;
+            let frame = Loop2::polygon(&[
+                Vec2::new(lo.x - m, lo.y - m),
+                Vec2::new(hi.x + m, lo.y - m),
+                Vec2::new(hi.x + m, hi.y + m),
+                Vec2::new(lo.x - m, hi.y + m),
+            ]);
+            let o = filled(lp).outer;
+            from_walls.push(Region2 { outer: frame, holes: vec![o.reversed()] });
+        } else {
+            from_walls.push(filled(lp));
+        }
+    }
+    let grown = crate::offset::offset_regions(kernel, &from_walls, w)?;
+    let one = std::slice::from_ref(piece);
+    let zone = kernel.region_boolean(one, &grown, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let zone: Vec<Region2> = zone.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
+    if zone.is_empty() {
+        return Ok(Err(NOT_BLENDED_NO_ROOM));
+    }
+    // Clear of the band by the tool's radius: where links in the open stock may run.
+    let grown_more = crate::offset::offset_regions(kernel, &from_walls, w + r)?;
+    let clear = kernel.region_boolean(one, &grown_more, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    // And the air beside the stock, where the tool touches no stock at all.
+    let clear = match seed {
+        Some(sd) if !sd.is_empty() => kernel.region_boolean(&clear, sd, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
+        _ => clear,
+    };
+    let band = kernel.region_boolean(one, &zone, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let band: Vec<Region2> = band.into_iter().filter(|g| area_of(g) > TOL).collect();
+    let wall_segs: Vec<Seg2> = walls.iter().flat_map(|lp| lp.segs.iter().copied()).collect();
+    let on_wall = |lp: &Loop2| lp.segs.iter().all(|sg| near(sg.start(), &wall_segs, 1e-5) && near(sg.point_at(0.5), &wall_segs, 1e-5));
+    // The band's passes, each band's whole, before any cut.
+    let round = BLEND_ROUND_SHARE * 2.0 * r;
+    let mut bands: Vec<(Region2, Vec<Loop2>, Vec<Vec<Loop2>>)> = Vec::new();
+    for b in &band {
+        let ends = crate::blend::Ends { to_outer: on_wall(&b.outer), to_holes: b.holes.iter().map(on_wall).collect() };
+        let to: Vec<Loop2> = b.loops().filter(|lp| on_wall(lp)).cloned().collect();
+        if to.is_empty() {
+            // A band piece with no wall (out in the air): nothing to blend.
+            continue;
+        }
+        let Some(levels) = crate::blend::blend_band(b, &ends, r, ae, round, stop)? else { return Ok(Err(NOT_BLENDED_WIDTH)) };
+        let inner: Vec<Vec<Loop2>> = levels.iter().skip(1).take(levels.len().saturating_sub(2)).map(|p| p.loops.clone()).collect();
+        bands.push((b.clone(), to, inner));
+    }
+    // The open stock: the whole piece's fronts, as they would be cut with no band, each less
+    // its stretches in the band. A front so crosses the band's edge and stops there, never runs
+    // along it (along it the tool would have the band's uncut stock beside it).
+    let zp = piece_plan(kernel, piece.clone(), r, ae, radii, FrontStyle::Rounded, stop, reached, air)?;
+    let mut fronts = Vec::with_capacity(zp.fronts.len());
+    for f in zp.fronts {
+        stop.check()?;
+        let chains = out_of_air(kernel, f.chains, &band)?;
+        if chains.is_empty() {
+            continue;
+        }
+        let region = kernel.region_boolean(&f.region, &zone, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let links = kernel.region_boolean(&f.region, &clear, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        fronts.push(Front { region, chains, links: Some(links), ..f });
+    }
+    let mut pos = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map_or(zp.centre, |sg| sg.end());
+    // Each band from the cut edge to the walls. Swept after a level: the piece less what lies
+    // between that level and the walls, and less the bands still to come.
+    for (j, (b, to, levels)) in bands.iter().enumerate() {
+        for loops in levels {
+            stop.check()?;
+            let mut edges = loops.clone();
+            edges.extend(to.iter().cloned());
+            let high = odd_fill(kernel, &edges)?;
+            let high = kernel.region_boolean(&high, std::slice::from_ref(b), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            let mut uncut = high;
+            uncut.extend(bands.iter().skip(j + 1).map(|(later, _, _)| later.clone()));
+            let region = if uncut.is_empty() {
+                vec![piece.clone()]
+            } else {
+                kernel.region_boolean(one, &uncut, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+            };
+            // Climb (M03: the material on the tool's right): the level's higher side (the walls,
+            // uncut) is on its left, so it runs the other way.
+            let chains: Vec<Chain> = loops.iter().map(|lp| Chain { segs: lp.reversed().segs, closed: true }).collect();
+            let chains = match seed {
+                Some(sd) => out_of_air(kernel, chains, sd)?,
+                None => chains,
+            };
+            if chains.is_empty() {
+                continue;
+            }
+            let chains = order(chains, &mut pos);
+            fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None });
+        }
+    }
+    let whole = |lp: &Loop2| Chain { segs: lp.segs.clone(), closed: true };
+    let ring: Vec<Chain> = piece.loops().map(whole).collect();
+    let ring = match seed {
+        Some(sd) => out_of_air(kernel, ring, sd)?,
+        None => ring,
+    };
+    let ring = order(ring, &mut pos);
+    reached(area_of(piece));
+    Ok(Ok(Piece {
+        region: piece.clone(),
+        centre: zp.centre,
+        helix: zp.helix,
+        fronts,
+        ring,
+        unreached: zp.unreached,
+        seed: zp.seed,
+        blended: true,
+        not_blended: None,
+    }))
+}
+
 /// What one blended level cuts: the region swept once it is cut, and its chains.
 type BlendedFront = (Vec<Region2>, Vec<Chain>);
 
@@ -568,7 +771,7 @@ fn piece_plan<K: Regions>(
     };
     let push = |fronts: &mut Vec<Front>, pos: &mut Vec2, region: Vec<Region2>, chains: Vec<Chain>, width: f64, rounding: f64| {
         let chains = order(chains, pos);
-        fronts.push(Front { region, chains, width, rounding });
+        fronts.push(Front { region, chains, width, rounding, links: None });
     };
 
     // Blended (George 2026-12-16: "the blended passes should be the only way it cuts"): whole
@@ -577,14 +780,32 @@ fn piece_plan<K: Regions>(
     // instead; a closed piece entered by the helix (no island) blends from the helix's circle out
     // to the wall.
     let mut not_blended = None;
+    // George 2026-12-16 (his card: "blend only near the part"; "we should blend when we get
+    // within a function of the tool diameter and stepover"): the open stock in fronts, then
+    // blended passes in a band round the walls and islands.
+    // A closed area with no island, entered by the helix, is blended whole: its passes from the
+    // helix out are as quick as fronts there (measured 2026-12-16).
+    let band_it = seed.is_some() || !piece.holes.is_empty();
+    let mut open_only = false;
+    if style == FrontStyle::Blend && band_it && !BANDED_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        match banded(kernel, &piece, r, ae, radii, stop, reached, air, seed.as_deref())? {
+            Ok(p) => return Ok(p),
+            // No wall: nothing near to blend toward, so fronts as for any open stock, with no
+            // Note (blended whole, a plate faced from outside took half as long again).
+            Err(NOT_BLENDED_NO_WALL) => open_only = true,
+            Err(why) => not_blended = Some(why),
+        }
+    }
     let made = match style {
-        FrontStyle::Blend => match blended_fronts(kernel, &piece, r, ae, centre, helix, seed.as_deref(), stop)? {
-            Ok(made) => Some(made),
-            Err(why) => {
-                not_blended = Some(why);
-                None
+        FrontStyle::Blend if not_blended.is_none() && !open_only => {
+            match blended_fronts(kernel, &piece, r, ae, centre, helix, seed.as_deref(), stop)? {
+                Ok(made) => Some(made),
+                Err(why) => {
+                    not_blended = Some(why);
+                    None
+                }
             }
-        },
+        }
         _ => None,
     };
     if let Some(made) = made {
@@ -805,7 +1026,7 @@ fn piece_plan<K: Regions>(
             Some((at, region, chains, width)) => {
                 fronts.truncate(at);
                 let mut from = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map(|s| s.end()).unwrap_or(centre);
-                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0 });
+                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0, links: None });
                 pos = from;
                 *prev = region;
                 *settling = false;
@@ -1789,6 +2010,7 @@ fn cut_plan_spread<K: Regions>(
                     passes,
                     feeds,
                     cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
+                    false,
                 )?)
             {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
@@ -1811,9 +2033,8 @@ fn cut_plan_spread<K: Regions>(
                     // the front region; else straight as before.
                     let here0 = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let mut start_arc: Option<Seg2> = None;
-                    // Blended pieces only: 3D Adaptive (fronts) cuts as it did before.
-                    if piece.blended
-                        && down
+                    // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
+                    if down
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
@@ -1833,7 +2054,7 @@ fn cut_plan_spread<K: Regions>(
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(h) = here
                         && down
-                        && link_inside(kernel, &front.region, h, q)?
+                        && link_inside(kernel, front.link_area(), h, q)?
                     {
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
                         lead_in(&mut path);
@@ -1842,13 +2063,14 @@ fn cut_plan_spread<K: Regions>(
                         && stay_down_within(
                             kernel,
                             &mut path,
-                            &swept_before(piece, k),
+                            &links_before(piece, k),
                             Some(&front.region),
                             q,
                             z,
                             passes,
                             feeds,
                             cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
+                            front.links.is_some(),
                         )?
                     {
                         // Routed through the front before (all swept), its first and last legs
@@ -1860,8 +2082,7 @@ fn cut_plan_spread<K: Regions>(
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         // Eased out of the last cut before the lift, and into this one after it
                         // (George 2026-12-16: "ease in and out of each of the short passes").
-                        if piece.blended
-                            && start_arc.is_none()
+                        if start_arc.is_none()
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
@@ -1903,6 +2124,7 @@ fn cut_plan_spread<K: Regions>(
                             passes,
                             feeds,
                             cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
+                            false,
                         )? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         }
@@ -2127,11 +2349,11 @@ pub fn clear_level_air<K: Regions>(
     Ok(made)
 }
 
-/// The tool-centre region swept before front `k` of `piece` is cut: the front before's, or the
-/// entry helix's disc for the first.
-fn swept_before(piece: &Piece, k: usize) -> Vec<Region2> {
+/// Where the tool may link through before front `k` of `piece` is cut: the front before's
+/// [`Front::link_area`], or the entry helix's disc for the first.
+fn links_before(piece: &Piece, k: usize) -> Vec<Region2> {
     match k.checked_sub(1).and_then(|j| piece.fronts.get(j)) {
-        Some(f) => f.region.clone(),
+        Some(f) => f.link_area().to_vec(),
         None => piece.first_swept(),
     }
 }
@@ -2230,8 +2452,8 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
             let factor = if worst > limit + slow_tolerance(limit) {
                 ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN)
-            } else if piece.blended && worst < limit && worst < std::f64::consts::FRAC_PI_2 {
-                // A light cut on a blended pass goes faster, so the chip stays as thick as at the
+            } else if worst < limit && worst < std::f64::consts::FRAC_PI_2 {
+                // A light cut goes faster, so the chip stays as thick as at the
                 // full stepover (George 2026-12-16: "vary the feed with the load"): the chip
                 // thins as the sine of the engagement angle.
                 let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(FEED_UP_MAX);
