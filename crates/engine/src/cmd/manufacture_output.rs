@@ -936,6 +936,15 @@ impl OutputJob {
 
     /// Runs it, on any thread; `stop` is asked between pieces of work and `progress` told what
     /// it is doing.
+    /// [`OutputJob::run`] for work nobody is waiting on (the Manufacture window's check in the
+    /// background): on half the cores CAM work may take, so the view stays smooth while it runs.
+    /// On every core but one it held the PC at 100% and an orbit of the part stuttered (George,
+    /// 2026-12-17).
+    pub fn run_quietly(self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
+        let threads = (solidcraft_cam_par::threads() / 2).max(1);
+        solidcraft_cam_par::with_threads(threads, || self.run(stop, progress))
+    }
+
     pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
         let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
         let w = Watch { cancel: &cancel, progress };

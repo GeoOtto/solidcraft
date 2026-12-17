@@ -307,3 +307,40 @@ fn a_generate_error_on_an_operations_row_is_said_without_command_names_or_stored
     // Plain words pass through.
     assert_eq!(shop_words_with("pick the holes", pick), "pick the holes");
 }
+
+/// On a graphics card a toolpath's moves at feed are lines in the model scene, made once and kept
+/// while the camera moves; only its rapids are drawn again each frame. Projecting and re-making
+/// every point of a 3D toolpath on every frame made an orbit or zoom choppy (George, 2026-12-17).
+#[test]
+fn on_a_graphics_card_the_moves_at_feed_are_kept_in_the_model_scene() {
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    set_selected(&h.ctx, std::slice::from_ref(&op));
+    let t = Tokens::get();
+    let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
+    // Without a card (as here until now) everything is painted, and the scene holds no toolpath.
+    prepare(&h.app, &h.ctx);
+    assert!(painted(&h).contains(&cut));
+    let overlay_without = crate::viewport::build_scene(&h.app).overlay.len();
+    h.app.viewport.gpu = Some(crate::gpu::GpuTarget {
+        format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm,
+        depth: None,
+        samples: 1,
+        tess: false,
+        oit: false,
+        edges: false,
+    });
+    let key_before = scene_key(&h.app);
+    prepare(&h.app, &h.ctx);
+    assert_eq!(scene_key(&h.app), key_before, "the same toolpaths, the same look: the scene is kept");
+    let overlay = crate::viewport::build_scene(&h.app).overlay.len();
+    assert!(overlay > overlay_without, "the cuts are lines in the model scene: {overlay} vs {overlay_without}");
+    let colours = painted(&h);
+    assert!(!colours.contains(&cut), "the cuts are not painted again each frame: {colours:?}");
+    assert!(colours.contains(&rapid), "rapids, dashed, still are");
+    // Hidden by its eye: the scene changes and holds none of it.
+    set_ops_shown(&h.ctx, &[op.as_str()], false);
+    prepare(&h.app, &h.ctx);
+    assert_ne!(scene_key(&h.app), key_before);
+    assert_eq!(crate::viewport::build_scene(&h.app).overlay.len(), overlay_without);
+}

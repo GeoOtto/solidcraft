@@ -373,7 +373,8 @@ fn outcome_of(setup: &str, command: &str, answer: Result<Value, String>) -> Outc
 
 /// Starts `command` with `params` beside the window. `Ok(None)`: no thread can start here (the
 /// browser), so the caller runs it at once.
-fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value) -> Result<Option<Running>, String> {
+/// `quiet`: the check in the background, on half the cores (`OutputJob::run_quietly`).
+fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool) -> Result<Option<Running>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use solidcraft_engine::cmd::manufacture_output::begin_output;
@@ -390,14 +391,15 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value) -> Result<O
                     *now = Some(s);
                 }
             };
-            let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
+            let answer = if quiet { job.run_quietly(&worker_stop, &said) } else { job.run(&worker_stop, &said) };
+            let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
             return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step }));
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (app, setup, command, params);
+    let _ = (app, setup, command, params, quiet);
     Ok(None)
 }
 
@@ -407,7 +409,7 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
     if app.manufacture_actions.running.is_some() {
         return;
     }
-    match spawn(app, setup, command, &params) {
+    match spawn(app, setup, command, &params, false) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
             let answer = app.run(command, params);
@@ -584,7 +586,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let (toolpaths, _) = toolpaths_of(app, setup);
     let params = json!({ "setup": setup });
     app.manufacture_actions.check.running = None;
-    match spawn(app, setup, "cam.simulate", &params) {
+    match spawn(app, setup, "cam.simulate", &params, true) {
         Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths }),
         Ok(None) => {
             let answer = app.run("cam.simulate", params);
