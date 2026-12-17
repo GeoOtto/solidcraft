@@ -676,19 +676,22 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     with_pinned_buttons(ui, "cam_form", |ui| {
-        if let Some(e) = &w.error {
-            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-        }
-        match w.form.take() {
-            Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-            Some(Form::Operation(mut f)) => {
-                w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+        // Every form's headings and field labels carry their picture (George, 2026-12-17).
+        ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| {
+            if let Some(e) = &w.error {
+                ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
             }
-            Some(Form::SaveTemplate(mut f)) => {
-                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+            match w.form.take() {
+                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                Some(Form::Operation(mut f)) => {
+                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                }
+                Some(Form::SaveTemplate(mut f)) => {
+                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                }
+                None => {}
             }
-            None => {}
-        }
+        });
     });
     if w.form.is_none() {
         w.error = None;
