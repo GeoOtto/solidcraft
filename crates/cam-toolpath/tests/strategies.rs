@@ -1329,6 +1329,49 @@ fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     assert_eq!(e, ToolpathError::ToolDoesNotFit);
 }
 
+#[test]
+fn a_narrow_slot_is_cut_in_circles_walking_up_it() {
+    // George 2026-12-16 ("cut like Fusion"): a slot 1.5 tool diameters wide out of the top of a
+    // triangle pocket is cut after the triangle, in whole circles each a stepover further up it,
+    // not in flat sweeps wall to wall (which took about 140 degrees of the tool there).
+    let (r, ae) = (3.0, 1.2);
+    let pts = [(8.0, 4.0), (92.0, 4.0), (54.5, 40.0), (54.5, 58.0), (45.5, 58.0), (45.5, 40.0)];
+    let outline = Loop2 {
+        segs: (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                Seg2::Line { a: v(a.0, a.1), b: v(b.0, b.1) }
+            })
+            .collect(),
+    };
+    let cutter = Cutter { radius: r, centre_cutting: None };
+    let plan = adaptive::plan(&K, &[region(outline, vec![])], cutter, 0.0, ae, None, Stop::NEVER).unwrap();
+    let piece = &plan.pieces[0];
+    assert!(piece.unreached.is_none() && !piece.ring.is_empty());
+    let circles: Vec<(Vec2, f64)> = piece
+        .fronts
+        .iter()
+        .filter_map(|f| match f.chains.as_slice() {
+            [c] if c.closed => match c.segs.first() {
+                Some(Seg2::Arc { center, radius, .. }) if center.y > 41.0 => Some((*center, *radius)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(circles.len() >= 10, "{} circles in the slot", circles.len());
+    for w in circles.windows(2) {
+        let step = w[1].0.y - w[0].0.y;
+        assert!((w[1].0.x - 50.0).abs() < 1e-6 && step > 0.0 && step <= ae + 1e-9, "{w:?}");
+        assert!(w[1].1 <= 1.5 + 1e-9, "inside the walls: {w:?}");
+    }
+    // The slot's circles come after every other front.
+    let first = piece.fronts.iter().position(|f| {
+        f.chains.len() == 1 && f.chains[0].closed && matches!(f.chains[0].segs.first(), Some(Seg2::Arc { center, .. }) if center.y > 41.0)
+    });
+    assert!(first.is_some_and(|i| piece.fronts[i..].iter().all(|f| f.chains.iter().all(|c| c.closed))));
+}
+
 /// A level entered from the air beside the stock round a square boss, in blended passes: no
 /// pass takes more than the asked load (the corners of the stock and of the boss included), the
 /// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
@@ -1457,7 +1500,7 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     assert_eq!(uncut(&open, &tc), 0);
     // A closed pocket, 70 x 36 in the plate: the helix in the middle, passes out to the wall.
     let pocket = vec![region(rect(15.0, 12.0, 85.0, 48.0), vec![])];
-    let plan = adaptive::plan(&K, &pocket, cutter, 0.0, ae, None, Stop::NEVER).unwrap();
+    let plan = adaptive::plan_with(&K, &pocket, cutter, 0.0, ae, None, adaptive::FrontStyle::Blend, Stop::NEVER).unwrap();
     let piece = &plan.pieces[0];
     assert!(piece.blended && piece.fronts.len() > 5, "{} fronts", piece.fronts.len());
     let mut last = 0.0;
@@ -1486,6 +1529,85 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     .unwrap();
     assert!(turn(&closed) > 0.0, "from the helix out the passes run counter-clockwise");
     assert_eq!(uncut(&closed, &tc), 0);
+}
+
+#[test]
+fn round_an_island_one_side_runs_ahead_and_links_run_on_from_the_lead_arcs() {
+    // George 2026-12-16 ("cut like Fusion"): in a closed pocket round an island the passes are
+    // cut a side at a time, not hopping round the island every pass (links were longer than the
+    // cutting), the lead arcs run straight on into the links where a straight link fits (a
+    // routed link or a tight spot keeps a set arc), and the whole floor is cut.
+    use solidcraft_cam_model::ShownMove;
+    let r = 3.0;
+    let ae = 1.2;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let pocket = vec![region(rect(20.0, 4.0, 80.0, 56.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
+    let tc = offset_regions(&K, &pocket, -r).unwrap();
+    let material = vec![region(rect(0.0, 0.0, 100.0, 60.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
+    let cutter = Cutter { radius: r, centre_cutting: None };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        cutter,
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        None,
+    )
+    .unwrap();
+    let (mut at, mut cut, mut links) = ([f64::NAN; 3], 0.0, 0.0);
+    let (mut joins, mut smooth) = (0, 0);
+    let mut out_end: Option<Vec2> = None;
+    for m in &moves {
+        let down = (at[2] + 2.0).abs() < 1e-9 && (m.to[2] + 2.0).abs() < 1e-9;
+        if down && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) {
+            let d = v(m.to[0] - at[0], m.to[1] - at[1]).length();
+            match m.shown_role(at) {
+                ShownMove::Cut => cut += d,
+                ShownMove::Link => links += d,
+                _ => {}
+            }
+            // A lead-out arc's end direction against the straight link after it.
+            if let (Some(t), ShownMove::Link, &MoveKind::Linear) = (out_end, m.shown_role(at), &m.kind)
+                && let Some(l) = v(m.to[0] - at[0], m.to[1] - at[1]).normalized()
+            {
+                joins += 1;
+                if t.dot(l) > 0.9998 {
+                    smooth += 1;
+                }
+            }
+            out_end = match (m.shown_role(at), &m.kind) {
+                (ShownMove::LeadOut, &MoveKind::Arc { center, ccw, .. }) => {
+                    let u = v(m.to[0] - center[0], m.to[1] - center[1]);
+                    (if ccw { v(-u.y, u.x) } else { v(u.y, -u.x) }).normalized()
+                }
+                _ => None,
+            };
+        } else {
+            out_end = None;
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(links < 0.6 * cut, "links {links:.0} mm against {cut:.0} mm cutting");
+    assert!(joins > 10 && smooth * 4 > joins, "{smooth} of {joins} links run on from their lead arc");
+    let cuts = cut_points_at(&moves, -2.0, 0.25);
+    for i in 0..=100 {
+        for j in 0..=60 {
+            let q = v(i as f64, j as f64);
+            if tc.iter().any(|g| K.region_place(g, q).unwrap() == RegionPlace::Inside) {
+                assert!(cuts.iter().any(|c| c.dist(q) <= r + 0.01), "uncut at {q:?}");
+            }
+        }
+    }
 }
 
 // ---- face ----------------------------------------------------------------------------------
@@ -2459,8 +2581,8 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
 #[test]
 fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     // George (2026-12-06): "choose either". SlowFeed (the default) is the feed slowed over the
-    // heavy spots, cut in blended passes since George 2026-12-16 ("the blended passes should be
-    // the only way it cuts now"; it had still picked the sharp fronts); EvenBite is the rounded
+    // heavy spots, cut in passes grown from the entry since George 2026-12-16 ("cut like
+    // Fusion", his card; blended passes for a few hours before that); EvenBite is the rounded
     // fronts. Each matches adaptive_with in that style, and each names its spots as findings.
     let floor = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let geo = Geometry { regions: floor.clone(), holes: vec![], ..Default::default() };
@@ -2473,14 +2595,14 @@ fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
     assert_eq!(HeavyBite::default(), HeavyBite::SlowFeed);
     let cutter = Cutter { radius: tool().diameter / 2.0, centre_cutting: None };
-    for (tp, style) in [(&slow, adaptive::FrontStyle::Blend), (&even, adaptive::FrontStyle::Rounded)] {
+    for (tp, style) in [(&slow, adaptive::FrontStyle::Sharp), (&even, adaptive::FrontStyle::Rounded)] {
         let (moves, _) = adaptive::adaptive_with(&K, &floor, cutter, &p, 1.0, &feeds(), style, Stop::NEVER).unwrap();
         let cuts = |ms: &[Move]| ms.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();
         assert_eq!(cuts(&tp.moves), cuts(&moves), "{style:?}");
     }
     assert!(slow.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.feed < feeds().cutting - 1e-9));
     assert!(slow.moves.len() != even.moves.len());
-    // A plain closed square is blended in the app, with no note that it fell back.
+    // No blending asked, so no note that it fell back.
     assert!(!format!("{:?}", slow.findings).contains("not blended passes"));
 }
 
