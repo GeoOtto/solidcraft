@@ -19,7 +19,7 @@ George, 2026-12-16 6:32 PM ET: "i want the fixture components to be avoided by d
 ## The design
 
 1. **Setup** (contract, Vera): `Setup.fixture_avoid: Avoid { radial, axial }`, in mm, never negative.
-   - Default .040" both ways (= today's 1.0 mm, so nothing changes for jobs already made). Missing in old files = default.
+   - Default .100" both ways (George 2026-12-16: "Let's default to .1in"; today 2.5D keep-out uses 1.0 mm). Missing in old files = default.
    - It covers every fixture in the setup, library vises and modelled fixture bodies alike.
 2. **Operation** (contract, Vera): `Operation.fixture_avoid: Option<Avoid>`. Blank = the setup's value.
    - Plus `fixtures_ignored: Vec<fixture id>`: Fusion's Ignore, for a clamp or screw that is gone by this op. Ignored fixtures get one yellow note, so it is never silent.
@@ -30,11 +30,11 @@ George, 2026-12-16 6:32 PM ET: "i want the fixture components to be avoided by d
    - (b) **3D finishing** (Parallel, Scallop, Pencil, Contour, Steep & Shallow): the engine passes each fixture's faces as an extra Avoid group with the setup/op clearance, so the drop-cutter lifts over them, holder included. This needs the faces of library vises as a mesh-free exact body. Felix's fixture bodies already are one.
    - (c) Engrave, Dovetail flanks, Scribe: the clip-and-relink path the 2D path strategies use (`clip::runs`).
 5. **Form** (Fern):
-   - Setup form, Workholding fold: "Fixture clearance" with Sideways and Below boxes (.040 default), with a hover picture.
-   - Op form: a "Fixtures" row at the top of the avoid/surfaces list, Fusion-style: "Fixtures from setup: keep .040 sideways, .040 below". Two boxes stay blank to use the setup's value, and each fixture gets an Ignore tick. On 2.5D ops (no surfaces list today) the same row sits in the Geometry fold.
+   - Setup form, Workholding fold: "Fixture clearance" with Sideways and Below boxes (.100 default), with a hover picture.
+   - Op form: a "Fixtures" row at the top of the avoid/surfaces list, Fusion-style: "Fixtures from setup: keep .100 sideways, .100 below". The two boxes open filled with the setup's value (never blank, George's 2026-12-17 rule) and follow it until typed over, and each fixture gets an Ignore tick. On 2.5D ops (no surfaces list today) the same row sits in the Geometry fold.
 6. **Findings**:
    - A stretch that can't be cut because of the clearance stays `FixtureBlocked` (as today).
-   - An op override that is *smaller* than the setup's gets a yellow note ("closer to the fixtures than the setup's .040").
+   - An op override that is *smaller* than the setup's gets a yellow note ("closer to the fixtures than the setup's .100").
 
 ## Order and owners
 
@@ -45,6 +45,3 @@ George, 2026-12-16 6:32 PM ET: "i want the fixture components to be avoided by d
 5. 3D finishing via Avoid groups (4b). Theo with Sully's code when he is back.
 6. Engrave/dovetail/scribe (4c).
 
-## Questions for George
-
-- Is .040" sideways and below the right shop default, or something else (e.g. .100" below for clamps)?
