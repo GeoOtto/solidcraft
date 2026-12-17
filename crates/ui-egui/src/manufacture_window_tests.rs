@@ -633,3 +633,44 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }
+
+#[test]
+fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
+    let tags = [
+        "face",
+        "contour2d",
+        "pocket2d",
+        "adaptive2d",
+        "slot",
+        "chamfer2d",
+        "drill",
+        "thread_mill",
+        "bore",
+        "trace",
+        "adaptive3d",
+        "parallel3d",
+        "scallop3d",
+        "pencil3d",
+        "contour3d",
+        "steep_shallow3d",
+        "engrave",
+        "probe",
+        "scribe",
+        "dovetail_flanks",
+        "locked",
+        "manual_nc",
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for tag in tags {
+        let icon = strategy_icon(tag);
+        assert!(icon != "cam_generate" && seen.insert(icon), "{tag}: {icon}");
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{tag}: no artwork for {icon}");
+    }
+    for icon in ["cam_setup", "cam_tool", "cam_stock", "cam_fixture", "cam_simulate", "cam_post", "cam_generate", "cam_program", "cam_template"] {
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "no artwork for {icon}");
+    }
+    // A 3-axis operation names its strategy beside its kind; a 3+2 one inside it.
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "three_axis", "strategy": "pocket2d"}})), "cam_pocket");
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
+    assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
+}
