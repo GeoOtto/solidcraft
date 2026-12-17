@@ -258,7 +258,7 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
     let (_, findings) = run(&[hole(30.0, None)], &spec(true), &passes(), &mill(10.0));
     let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
     assert_eq!(over.len(), 1, "{findings:?}");
-    let FindingKind::EngagementOverLimit { angle, limit, length } = over[0].kind else { unreachable!() };
+    let FindingKind::EngagementOverLimit { angle, limit, length, .. } = over[0].kind else { unreachable!() };
     assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.acos()).abs() < 1e-12);
     // The ring's orbit is 7.5 - 5 = 2.5 for 15 turns and the flat one: 2 pi 2.5 x 16.
     assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9, "{length}");

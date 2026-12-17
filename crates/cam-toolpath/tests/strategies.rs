@@ -1017,7 +1017,7 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
     let walls: Vec<(Vec2, f64, f64)> = found
         .iter()
         .filter_map(|f| match f.kind {
-            FindingKind::EngagementOverLimit { angle, limit: l, length } => {
+            FindingKind::EngagementOverLimit { angle, limit: l, length, .. } => {
                 assert!((l - limit).abs() < 1e-15 && angle > limit && length > 0.0 && outside(v(f.at[0], f.at[1])), "{f:?}");
                 Some((v(f.at[0], f.at[1]), angle, length))
             }
@@ -1079,7 +1079,7 @@ fn an_adaptive_clearing_names_its_over_limit_stretches_once() {
     let (_, found) = adaptive::adaptive(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, ae, &feeds(), Stop::NEVER).unwrap();
     let over: Vec<_> = found.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
     assert_eq!(over.len(), 1, "{over:?}");
-    let FindingKind::EngagementOverLimit { angle, length, limit: l } = over[0].kind else { unreachable!() };
+    let FindingKind::EngagementOverLimit { angle, length, limit: l, .. } = over[0].kind else { unreachable!() };
     let worst = each.iter().copied().fold((0.0, 0.0, [0.0; 3]), |a, b| if b.0 > a.0 { b } else { a });
     let total: f64 = each.iter().map(|e| e.1).sum();
     assert!((angle - worst.0).abs() < 1e-12 && (length - total).abs() < 1e-9 && (l - limit).abs() < 1e-12, "{angle} {length} vs {worst:?} {total}");
@@ -2092,7 +2092,7 @@ fn findings_named_again_on_each_level_are_listed_once() {
     use solidcraft_cam_model::Finding;
     let at = |x: f64, z: f64| [x, 0.0, z];
     let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
-    let over = |l: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l };
+    let over = |l: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, spots: 1, longest: 0.0 };
     let levels = vec![
         Finding { at: at(10.0, -2.0), kind: corner(60.0) },
         Finding { at: at(30.0, -2.0), kind: corner(45.0) },
@@ -2108,6 +2108,20 @@ fn findings_named_again_on_each_level_are_listed_once() {
     assert_eq!(once.len(), 5, "{once:?}");
     assert!(matches!(once[0].kind, FindingKind::CornerEngagement { angle, .. } if (angle - 75f64.to_radians()).abs() < 1e-12));
     assert!(matches!(once[2].kind, FindingKind::EngagementOverLimit { length, .. } if (length - 8.0).abs() < 1e-12));
+    // The two stretches are counted, with the longer one, so short bites read as short.
+    assert!(matches!(once[2].kind, FindingKind::EngagementOverLimit { spots: 2, longest, .. } if (longest - 4.0).abs() < 1e-12), "{:?}", once[2]);
+    let mixed = adaptive::grouped(vec![
+        Finding { at: at(1.0, -2.0), kind: over(1.5) },
+        Finding { at: at(2.0, -2.0), kind: FindingKind::EngagementOverLimit { angle: 2.5, limit: 0.6, length: 9.0, spots: 3, longest: 6.0 } },
+        Finding { at: at(3.0, -2.0), kind: over(2.0) },
+    ]);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].at, at(2.0, -2.0), "the worst stretch's place");
+    assert!(
+        matches!(mixed[0].kind, FindingKind::EngagementOverLimit { spots: 5, longest, length, .. } if (longest - 6.0).abs() < 1e-12 && (length - 12.5).abs() < 1e-12),
+        "{:?}",
+        mixed[0]
+    );
 }
 
 /// The four parts the rounded fronts were measured on (`Plan - 2D adaptive rounded fronts`):
