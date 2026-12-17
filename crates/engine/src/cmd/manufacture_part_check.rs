@@ -343,7 +343,10 @@ fn check_inner(
             }
         }))
     };
-    let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
+    let solids_began = web_time::Instant::now();
+    let solids = (solid(&su.part_bodies), solid(&su.fixture_bodies));
+    solidcraft_cam_surface::stage_times::print("part check: part and fixture bodies read", solids_began.elapsed().as_secs_f64());
+    let (part, fixtures) = match solids {
         (Ok(p), Ok(f)) => (p, f),
         (Err(e), _) | (_, Err(e)) => {
             out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
@@ -390,6 +393,7 @@ fn check_inner(
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        solidcraft_cam_surface::stage_times::begin(&format!("part check (background check / Simulate): {} ({} moves)", op.name, t.moves.len()));
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
@@ -436,7 +440,10 @@ fn check_inner(
             );
         }
         if !su.workholding.is_empty() {
-            match super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t) {
+            let fixtures_began = web_time::Instant::now();
+            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t);
+            solidcraft_cam_surface::stage_times::print(&format!("part check: {}: against the library fixtures", op.name), fixtures_began.elapsed().as_secs_f64());
+            match library {
                 Ok((hits, more, unread)) => {
                     for h in hits {
                         let part = if h.low { solidcraft_cam_sim::ToolPart::Flutes } else { solidcraft_cam_sim::ToolPart::Holder };

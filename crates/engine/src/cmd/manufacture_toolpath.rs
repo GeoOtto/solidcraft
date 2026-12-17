@@ -2007,6 +2007,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
+    solidcraft_cam_surface::stage_times::begin(&format!("generate (whole): {}", op.name));
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("generate (whole)");
@@ -2067,7 +2068,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     clock.lap("findings and stats");
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
-    solidcraft_cam_surface::stage_times::print("generate (whole): shown as the generate time", stats.generate_time_s);
+    solidcraft_cam_surface::stage_times::print(&format!("generate (whole): {}: shown as the generate time", op.name), stats.generate_time_s);
     let toolpath = Arc::new(toolpath);
     let bodies = match bodies_read {
         Some(b) => b,

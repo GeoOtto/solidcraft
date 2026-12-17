@@ -1,6 +1,9 @@
 //! Stage times for speed work (Iggy 2026-12-17): with `MILLMOLD_STAGE_TIMES` set in the
 //! environment, the 3D finishing strategies print how long each stage took (wall time) on the
-//! error output, one line per stage, `[stage] <what>: <seconds> s`. Off, nothing is timed.
+//! error output, one line per stage, `[stage +<t> <thread>] <what>: <seconds> s`, where `t` is
+//! when the stage ended, in seconds since the first stage line, and `thread` the thread it ran
+//! on: so stages that ran at the same time on other cores show as overlapping. Off, nothing is
+//! timed.
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -11,11 +14,32 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("MILLMOLD_STAGE_TIMES").is_some())
 }
 
+/// When the first stage line was asked for: the zero of every line's `+t`.
+fn since_first() -> f64 {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// `+<t> <thread>` for a line.
+fn stamp() -> String {
+    let thread = std::thread::current();
+    let name = thread.name().map_or_else(|| format!("{:?}", thread.id()), str::to_owned);
+    format!("+{:.3} {name}", since_first())
+}
+
 /// Prints one stage's time on the error output: a switch for speed runs, off unless asked for.
 #[allow(clippy::print_stderr)]
 pub fn print(what: &str, seconds: f64) {
     if on() {
-        eprintln!("[stage] {what}: {seconds:.3} s");
+        eprintln!("[stage {}] {what}: {seconds:.3} s", stamp());
+    }
+}
+
+/// Prints that a stage begins, so a stage that never ends (or ends long after) still shows.
+#[allow(clippy::print_stderr)]
+pub fn begin(what: &str) {
+    if on() {
+        eprintln!("[stage {}] {what}: begins", stamp());
     }
 }
 
