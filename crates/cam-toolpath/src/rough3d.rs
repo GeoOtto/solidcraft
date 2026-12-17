@@ -19,7 +19,7 @@ use solidcraft_math::Seg2Geom;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::adaptive::{Area, Entry, FrontStyle, clear_level_air};
-use crate::fixtures::{FIXTURE_CLEARANCE, FIXTURE_SECTION_TOL, Fixtures};
+use crate::fixtures::{FIXTURE_SECTION_TOL, Fixtures, avoid_of};
 use crate::link::TOL_LINK;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::outline::regions_of;
@@ -299,7 +299,7 @@ pub struct Outside<'a> {
     /// stock outline as a prism): every part of the tool comes down outside it, grown by the part's
     /// radius and [`TOL_LINK`], at every height from its bottom up to the stock's top.
     pub stock: &'a dyn Remaining,
-    /// The setup's fixtures, kept out of the same way ([`FIXTURE_CLEARANCE`] past each part).
+    /// The setup's fixtures, kept out of the same way (their avoid distances, [`Fixtures::avoid`], past each part).
     /// `None`, or none checked: entered from outside anyway, with one red warning (George's card,
     /// 2026-12-09: "Yes, with a red warning").
     pub fixtures: Option<&'a (dyn Fixtures + Sync)>,
@@ -1160,6 +1160,9 @@ impl<K: Regions + Sync> Job<'_, K> {
             crate::remaining::combine(kernel, &near, fixture_cover, BoolOp::Cut)?
         };
         let joined = crate::remaining::combine(kernel, area, &open, BoolOp::Union)?;
+        // The level's own area keeps clear of the fixtures too (a jaw reaching over the stock's
+        // edge, a clamp on top): never cut into them, wherever the tool comes from.
+        let joined = if fixture_cover.is_empty() { joined } else { crate::remaining::combine(kernel, &joined, fixture_cover, BoolOp::Cut)? };
         // Keep the pieces that hold some of the area: a piece of air alone has nothing to cut.
         let mut kept = Vec::new();
         for piece in joined {
@@ -1219,11 +1222,12 @@ impl<K: Regions + Sync> Job<'_, K> {
         let checked = match o.fixtures {
             Some(f) if !f.names().is_empty() => {
                 if let Some(ftop) = f.top().filter(|t| t.is_finite()) {
+                    let avoid = avoid_of(f);
                     for p in &self.stack.pieces {
-                        let low = z + p.lift - FIXTURE_CLEARANCE;
+                        let low = z + p.lift - avoid.axial;
                         if low < ftop {
                             for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
-                                let grown = offset_regions(kernel, &[region], p.radius + FIXTURE_CLEARANCE)?;
+                                let grown = offset_regions(kernel, &[region], p.radius + avoid.radial)?;
                                 add(grown.clone(), &mut fixture_cover)?;
                                 add(grown, &mut cover)?;
                             }

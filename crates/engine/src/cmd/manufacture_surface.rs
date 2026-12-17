@@ -74,6 +74,7 @@ fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
 /// stops a 3D operation being made (a value it can't use, a strategy not built yet, a body it
 /// can't read) gives an empty toolpath with a finding that says why, in the person's words. The
 /// one error left is a stop: the person pressed Stop.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setups: &[Setup],
@@ -83,8 +84,24 @@ pub(crate) fn generate_3d(
     stock: Option<&dyn Remaining>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    generate_3d_with(st, setups, setup, op, tool, stock, None, stop)
+}
+
+/// [`generate_3d`] among the setup's fixtures: 3D Adaptive keeps every level clear of them by the
+/// operation's avoid distances, and its retract and clearance heights over them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_3d_with(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let stopped = stop.flag();
-    match make_3d(st, setups, setup, op, tool, stock, stop) {
+    match make_3d(st, setups, setup, op, tool, stock, fixtures, stop) {
         Err(why) if !stopped.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
         other => other,
     }
@@ -111,6 +128,7 @@ fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
 }
 
 /// [`generate_3d`]'s work; an error says why nothing could be made.
+#[allow(clippy::too_many_arguments)]
 fn make_3d(
     st: &ModelState,
     setups: &[Setup],
@@ -118,6 +136,7 @@ fn make_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -258,6 +277,10 @@ fn make_3d(
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
+            let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
+            let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
+            let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
                 bottom: passes.bottom,
@@ -266,8 +289,8 @@ fn make_3d(
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
-                retract_height: passes.retract_height,
-                clearance_height: passes.clearance_height,
+                retract_height,
+                clearance_height,
                 // The 2D Adaptive engine as it cuts (George 2026-12-16: "I want 3d adaptive to
                 // use the 2d adaptive engine"; then "cut like Fusion": passes grown from the
                 // entry, narrow slots in circles).
@@ -286,8 +309,8 @@ fn make_3d(
                 }),
             };
             let outside = match (stock, prism.as_ref()) {
-                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures: None }),
-                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures: None }),
+                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures }),
                 (None, None) => None,
             };
             let got = rough3d::rough_outside(

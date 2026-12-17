@@ -2198,8 +2198,32 @@ fn strategy_toolpath(
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
     let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
+    // 3D Adaptive keeps clear of the setup's fixtures as 2.5D does.
+    let made_3d = {
+        let fixtures = match strategy {
+            Strategy::Adaptive3d { .. } => fixtures_of(s, st, setup, op),
+            _ => None,
+        };
+        let made = super::manufacture_surface::generate_3d_with(
+            st,
+            &mfg.setups,
+            setup,
+            op,
+            tool,
+            rest_stock,
+            fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
+            inner,
+        )?;
+        made.map(|(mut t, mut used)| {
+            if let Some((_, notes, bodies)) = fixtures {
+                t.findings.extend(notes);
+                used.extend(bodies);
+            }
+            (t, used)
+        })
+    };
     let (mut raw, mut used) =
-        match super::manufacture_surface::generate_3d(st, &mfg.setups, setup, op, tool, rest_stock, inner)? {
+        match made_3d {
             Some(mut made) => {
                 if finishing {
                     feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);

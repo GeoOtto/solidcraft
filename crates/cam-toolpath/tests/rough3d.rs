@@ -968,3 +968,68 @@ fn a_piece_of_material_thinner_than_the_wall_skin_is_left_quietly() {
     let thick = run(&Finned { thick: 2.0, skin: 0.3 });
     assert!(by_fin(&thick) > 0, "a real fin is left: {:?}", thick.findings);
 }
+
+/// Vise jaws as boxes `[x0, y0, z0]..[x1, y1, z1]`, at the shop's default avoid distances.
+struct Jaws(Vec<([f64; 3], [f64; 3])>);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|(a, b)| a[2] <= high && b[2] >= low)
+            .map(|(a, b)| {
+                let (p, q, r, s) = (Vec2::new(a[0] - tol, a[1] - tol), Vec2::new(b[0] + tol, a[1] - tol), Vec2::new(b[0] + tol, b[1] + tol), Vec2::new(a[0] - tol, b[1] + tol));
+                let segs = vec![Seg2::Line { a: p, b: q }, Seg2::Line { a: q, b: r }, Seg2::Line { a: r, b: s }, Seg2::Line { a: s, b: p }];
+                ("vise".to_string(), Region2 { outer: Loop2 { segs }, holes: Vec::new() })
+            })
+            .collect())
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.iter().map(|(_, b)| b[2]).reduce(f64::max)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".to_string()]
+    }
+}
+
+#[test]
+fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
+    // The open-level stock (50 x 50, top 16) held by jaws on its -Y and +Y sides up to z 10: the
+    // levels at and below the jaws' top plus the axial avoid come in only from the open X sides,
+    // and no cut or descent at those heights comes within the tool radius plus the radial avoid
+    // of a jaw. One warning-free run: the jaws were checked.
+    let stock = BoxStock { half: 25.0, top: 16.0 };
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 10.0])]);
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let outside = Outside { stock: &stock, fixtures: Some(&jaws) };
+    let got = match rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside)) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let keep = 5.0 + avoid.radial - 0.01;
+    let off = |p: [f64; 3], (a, b): &([f64; 3], [f64; 3])| {
+        let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
+        let dy = (a[1] - p[1]).max(p[1] - b[1]).max(0.0);
+        (dx * dx + dy * dy).sqrt()
+    };
+    let mut low_cuts = 0;
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid) || m.to[2] > 10.0 + avoid.axial {
+            continue;
+        }
+        low_cuts += 1;
+        for j in &jaws.0 {
+            assert!(off(m.to, j) >= keep, "a move at {:?} is {:.3} off a jaw", m.to, off(m.to, j));
+        }
+    }
+    assert!(low_cuts > 0, "the levels by the jaws are still cut");
+    assert!(!got.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == NO_WORKHOLDING)), "{:?}", got.findings);
+}
