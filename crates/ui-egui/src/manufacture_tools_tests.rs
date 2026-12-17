@@ -323,3 +323,22 @@ fn the_operation_form_lists_job_tools_first_then_the_library() {
     assert_eq!(free_number(&program, 1), 2);
     assert_eq!(free_number(&json!({}), 7), 7);
 }
+
+#[test]
+fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
+    let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut f = ToolForm::new(&app.session.doc, &program);
+    f.diameter = "10".into();
+    f.flute_length = "20".into();
+    let (id, p) = f.command(&app.session.doc, &program).unwrap();
+    app.run(id, p).unwrap();
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let tool = program["tools"][0].clone();
+    let tool_id = tool["id"].as_str().unwrap().to_string();
+    edit(&mut app, &tool);
+    let w = app.manufacture_tools.as_ref().unwrap();
+    assert!(w.floating, "the Tools window opens");
+    assert_eq!(w.pick.as_deref(), Some(tool_id.as_str()));
+    assert_eq!(w.form.as_ref().and_then(|f| f.editing.as_deref()), Some(tool_id.as_str()), "its form edits that tool");
+}
