@@ -280,6 +280,7 @@ fn make_3d(
         Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
         None => link_z,
     };
+    clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
@@ -419,7 +420,7 @@ fn make_3d(
         }
         _ => return Ok(None),
     };
-    clock.lap("link height and strategy");
+    clock.lap("strategy");
     // Finishing passes are made over the part alone; then every stretch that comes within the
     // avoid distances of a fixture is dropped and the gaps linked over the fixtures (3D Adaptive
     // keeps its levels clear as it goes).

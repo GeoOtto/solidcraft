@@ -2009,7 +2009,9 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let op = &setup.operations[oi];
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("generate (whole)");
     let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    clock.lap("heights read from the model");
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);
@@ -2020,6 +2022,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         (_, Ok(frame)) => strategy_toolpath(s, st, (si, oi), op, tool, frame, stop),
         (_, Err(why)) => Err(why.clone()),
     };
+    clock.lap("strategy (with in-process stock)");
     // A stop is never kept, nor turned into a finding: the operation is simply not made yet.
     if stopped(stop) {
         return Err(STOPPED.into());
@@ -2053,13 +2056,18 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
+    clock.lap("hand edits run and checked");
     import_findings(setup, op, tool, super::manufacture_import_compare::original_tool(mfg, setup, op), &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
+    clock.lap("display paths");
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let mut stats = stats_of(&toolpath);
+    clock.lap("findings and stats");
+    clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
+    solidcraft_cam_surface::stage_times::print("generate (whole): shown as the generate time", stats.generate_time_s);
     let toolpath = Arc::new(toolpath);
     let bodies = match bodies_read {
         Some(b) => b,

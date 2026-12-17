@@ -420,6 +420,7 @@ fn check_inner(
             &options,
             cancel,
         );
+        solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
             log::info!(
