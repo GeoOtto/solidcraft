@@ -752,6 +752,7 @@ pub(super) fn decode_serial(bytes: &[u8]) -> Result<StepImport> {
     };
     Ok(StepImport {
         bodies,
+        curves: kept.curves,
         tree: kept.tree,
         warnings: kept.warnings,
         report: ImportReport { checks, ..kept.report },
