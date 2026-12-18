@@ -154,8 +154,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
 dependencies = [
  "cfg-if",
- "cipher",
+ "cipher 0.4.4",
  "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "aes"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
+dependencies = [
+ "cipher 0.5.2",
+ "cpubits",
+ "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -165,8 +176,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
 dependencies = [
  "aead",
- "aes",
- "cipher",
+ "aes 0.8.4",
+ "cipher 0.4.4",
  "ctr",
  "ghash",
  "subtle",
@@ -178,7 +189,7 @@ version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69fa2b352dcefb5f7f3a5fb840e02665d311d878955380515e4fd50095dd3d8c"
 dependencies = [
- "aes",
+ "aes 0.8.4",
 ]
 
 [[package]]
@@ -203,6 +214,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -654,6 +680,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-padding"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "block2"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -691,7 +726,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e412e2cd0f2b2d93e02543ceae7917b3c70331573df19ee046bcbc35e45e87d7"
 dependencies = [
  "byteorder",
- "cipher",
+ "cipher 0.4.4",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1022,7 +1067,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3264e2574e9ef2b53ce6f536dea83a69ac0bc600b762d1523ff83fe07230ce30"
 dependencies = [
  "byteorder",
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1061,7 +1106,7 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b07d673db1ccf000e90f54b819db9e75a8348d6eb056e9b8ab53231b7a9911"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1091,7 +1136,16 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
+]
+
+[[package]]
+name = "cbc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -1112,7 +1166,7 @@ version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "738b8d467867f80a71351933f70461f5b56f24d5c93e0cf216e59229c968d330"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1205,7 +1259,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common 0.1.7",
- "inout",
+ "inout 0.1.4",
+]
+
+[[package]]
+name = "cipher"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout 0.2.6",
 ]
 
 [[package]]
@@ -1223,7 +1287,7 @@ version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8543454e3c3f5126effff9cd44d562af4e31fb8ce1cc0d3dcd8f084515dbc1aa"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
  "dbl",
  "digest 0.10.7",
 ]
@@ -1415,6 +1479,12 @@ checksum = "0667304c32ea56cb4cd6d2d7c0cfe9a2f8041229db8c033af7f8d69492429def"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "cpubits"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
@@ -1715,7 +1785,7 @@ version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1835,9 +1905,9 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "708b509edf7889e53d7efb0ffadd994cc6c2345ccb62f55cfd6b0682165e4fa6"
 dependencies = [
- "aes",
- "block-padding",
- "cbc",
+ "aes 0.8.4",
+ "block-padding 0.3.3",
+ "cbc 0.1.2",
  "dbus",
  "fastrand",
  "hkdf",
@@ -1918,7 +1988,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -2075,10 +2145,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9954fabd903b82b9d7a68f65f97dc96dd9ad368e40ccc907a7c19d53e6bfac28"
 dependencies = [
  "aead",
- "cipher",
+ "cipher 0.4.4",
  "cmac",
  "ctr",
  "subtle",
+]
+
+[[package]]
+name = "ecb"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26f2a8b3e564eba0877223dc343703ad0385794e882e6d13f3a4dd5c6b1f41ac"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -2797,7 +2876,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
  "color_quant",
- "weezl",
+ "weezl 0.1.12",
 ]
 
 [[package]]
@@ -3289,7 +3368,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "075557004419d7f2031b8bb7f44bb43e55a83ca7b63076a8fb8fe75753836477"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -3378,8 +3457,18 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "block-padding",
+ "block-padding 0.3.3",
  "generic-array",
+]
+
+[[package]]
+name = "inout"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+dependencies = [
+ "block-padding 0.4.2",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -3732,6 +3821,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "lopdf"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e32d92ba4102ffe82657c3a174078dac23c6ba3190357ff0dd4e8c10585a3328"
+dependencies = [
+ "aes 0.9.4",
+ "bitflags 2.13.2",
+ "brotli-decompressor",
+ "cbc 0.2.1",
+ "ecb",
+ "encoding_rs",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap",
+ "itoa",
+ "log",
+ "md-5 0.11.0",
+ "nom",
+ "rangemap",
+ "sha2 0.11.1",
+ "stringprep",
+ "thiserror 2.0.21",
+ "weezl 0.2.1",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3751,6 +3866,16 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -4482,7 +4607,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c196e0276c471c843dd5777e7543a36a298a4be942a2a688d8111cd43390dedb"
 dependencies = [
  "aead",
- "cipher",
+ "cipher 0.4.4",
  "ctr",
  "subtle",
 ]
@@ -4887,13 +5012,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7275cbf21850789239e1be05d9a887e6bba6aa8085a81be09ca021c8379baef"
 dependencies = [
  "aead",
- "aes",
+ "aes 0.8.4",
  "aes-gcm",
  "aes-kw",
  "argon2",
  "base64 0.22.1",
  "bitfields",
- "block-padding",
+ "block-padding 0.3.3",
  "blowfish",
  "buffer-redux",
  "byteorder",
@@ -4901,7 +5026,7 @@ dependencies = [
  "camellia",
  "cast5",
  "cfb-mode",
- "cipher",
+ "cipher 0.4.4",
  "const-oid 0.9.6",
  "crc24",
  "curve25519-dalek",
@@ -4923,7 +5048,7 @@ dependencies = [
  "idea",
  "k256",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "memchr",
  "nom",
  "num-bigint-dig",
@@ -5363,6 +5488,12 @@ name = "range-alloc"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
+
+[[package]]
+name = "rangemap"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "raw-window-handle"
@@ -5968,8 +6099,8 @@ version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4d35ad99a181be0a60ffcbe85d680d98f87bdc4d7644ade319b87076b9dbfd4"
 dependencies = [
- "aes",
- "cbc",
+ "aes 0.8.4",
+ "cbc 0.1.2",
  "futures-util",
  "generic-array",
  "hkdf",
@@ -6704,6 +6835,7 @@ dependencies = [
  "smed-client",
  "solidcraft-3dx-client",
  "solidcraft-bookmarks",
+ "solidcraft-cam-sheet",
  "solidcraft-cli",
  "solidcraft-control",
  "solidcraft-engine",
@@ -6761,6 +6893,170 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cam-calc"
+version = "0.67.1"
+dependencies = [
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+]
+
+[[package]]
+name = "solidcraft-cam-edit"
+version = "0.67.1"
+dependencies = [
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-cam-sim",
+]
+
+[[package]]
+name = "solidcraft-cam-engrave"
+version = "0.67.1"
+dependencies = [
+ "serde_json",
+ "solidcraft-cam-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-fixture"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+ "solidcraft-math",
+]
+
+[[package]]
+name = "solidcraft-cam-import"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solidcraft-cam-library",
+ "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-kinematics"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-library"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-format",
+]
+
+[[package]]
+name = "solidcraft-cam-model"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "solidcraft-cam-par"
+version = "0.67.1"
+
+[[package]]
+name = "solidcraft-cam-part"
+version = "0.67.1"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-par",
+ "solidcraft-cam-sim",
+ "solidcraft-kernel",
+ "solidcraft-math",
+]
+
+[[package]]
+name = "solidcraft-cam-post"
+version = "0.67.1"
+dependencies = [
+ "cad-values",
+ "serde_json",
+ "solidcraft-cam-engrave",
+ "solidcraft-cam-kinematics",
+ "solidcraft-cam-model",
+ "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-scribe"
+version = "0.67.1"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-cam-surface",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-sheet"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-sim"
+version = "0.67.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solidcraft-cam-model",
+ "solidcraft-cam-par",
+ "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-smooth"
+version = "0.67.1"
+dependencies = [
+ "solidcraft-cam-model",
+]
+
+[[package]]
+name = "solidcraft-cam-surface"
+version = "0.67.1"
+dependencies = [
+ "solidcraft-cam-model",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "solidcraft-cam-toolpath"
+version = "0.67.1"
+dependencies = [
+ "cad-values",
+ "solidcraft-cam-model",
+ "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "solidcraft-math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-cli"
 version = "0.67.1"
 dependencies = [
@@ -6770,6 +7066,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "signal-hook",
  "solidcraft-engine",
  "solidcraft-engine-app",
@@ -6841,6 +7138,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "solidcraft-cam-fixture",
+ "solidcraft-cam-model",
  "solidcraft-color",
  "solidcraft-derive",
  "solidcraft-feature-cam",
@@ -6859,6 +7158,7 @@ dependencies = [
  "solidcraft-format",
  "solidcraft-geom",
  "solidcraft-image-orientation",
+ "solidcraft-iso-fits",
  "solidcraft-kernel",
  "solidcraft-profile",
  "solidcraft-render",
@@ -6907,12 +7207,26 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.10.9",
  "solidcraft-bookmarks",
+ "solidcraft-cam-edit",
+ "solidcraft-cam-engrave",
+ "solidcraft-cam-fixture",
+ "solidcraft-cam-import",
+ "solidcraft-cam-kinematics",
+ "solidcraft-cam-library",
+ "solidcraft-cam-part",
+ "solidcraft-cam-post",
+ "solidcraft-cam-scribe",
+ "solidcraft-cam-sheet",
+ "solidcraft-cam-sim",
+ "solidcraft-cam-surface",
+ "solidcraft-cam-toolpath",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-derive",
  "solidcraft-doc",
  "solidcraft-dynamics",
  "solidcraft-engine-app",
+ "solidcraft-feature-cam",
  "solidcraft-feature-cell-grid",
  "solidcraft-feature-contact",
  "solidcraft-feature-drawing",
@@ -6930,6 +7244,8 @@ dependencies = [
  "solidcraft-icon-svg",
  "solidcraft-io",
  "solidcraft-kernel",
+ "solidcraft-kernel-api",
+ "solidcraft-math",
  "solidcraft-panel-layout",
  "solidcraft-profile",
  "solidcraft-render",
@@ -7245,11 +7561,14 @@ dependencies = [
  "coset",
  "ed25519-dalek",
  "encoding_rs",
+ "fax",
  "flate2",
  "gerber_parser",
  "gethostname",
  "gltf",
+ "image",
  "log",
+ "lopdf",
  "pdf-writer",
  "pgp",
  "png",
@@ -7283,6 +7602,10 @@ dependencies = [
  "unicode-properties",
  "zip",
 ]
+
+[[package]]
+name = "solidcraft-iso-fits"
+version = "0.67.1"
 
 [[package]]
 name = "solidcraft-kernel"
@@ -7482,7 +7805,7 @@ dependencies = [
  "solidcraft-viewport",
  "sysinfo",
  "web-time",
- "weezl",
+ "weezl 0.1.12",
 ]
 
 [[package]]
@@ -7573,6 +7896,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "solidcraft-bookmarks",
+ "solidcraft-cam-engrave",
+ "solidcraft-cam-library",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",
@@ -7839,6 +8164,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "stringprep"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4df3d392d81bd458a8a621b8bffbd2302a12ffe288a9d931670948749463b1"
+dependencies = [
+ "unicode-bidi",
+ "unicode-normalization",
+ "unicode-properties",
+]
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8055,7 +8391,7 @@ dependencies = [
  "flate2",
  "half",
  "quick-error",
- "weezl",
+ "weezl 0.1.12",
  "zune-jpeg",
 ]
 
@@ -8269,7 +8605,7 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a78e83a30223c757c3947cd144a31014ff04298d8719ae10d03c31c0448c8013"
 dependencies = [
- "cipher",
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -9152,6 +9488,12 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "weezl"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
 
 [[package]]
 name = "wgpu"
