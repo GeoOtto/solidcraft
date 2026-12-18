@@ -1,7 +1,7 @@
 //! Points along an imported curve ([`ImportedCurve`]), for drawing it and for measuring to it.
 
 use solidcore_record::brep::Curve;
-use solidcraft_geom::brep::eval::CurveEval;
+use solidcraft_kernel_services::brep::eval::CurveEval;
 
 use super::ImportedCurve;
 

@@ -6754,6 +6754,8 @@ impl Session {
             defer_edit_refresh: false,
             deferred_edits: Vec::new(),
             deferred_dirty: false,
+            cam_job: self.cam_job.clone(),
+            cam_fixture_folder: self.cam_fixture_folder.clone(),
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),

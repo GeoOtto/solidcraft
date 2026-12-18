@@ -8404,6 +8404,7 @@ impl Document {
             plugin_data,
             plugin_data_omissions,
             markup_images,
+            manufacture,
         } = self;
         let leave = |part: DesignPart| apart.contains(&part);
         // A model edit keeps every drawing's and the render settings' `Arc`: the same pointer is the
@@ -8415,6 +8416,7 @@ impl Document {
             && (leave(DesignPart::Appearances) || *appearances == other.appearances)
             && (leave(DesignPart::Browser)
                 || (*browser_groups == other.browser_groups && *browser_order == other.browser_order && *next_id == other.next_id))
+            && (std::sync::Arc::ptr_eq(manufacture, &other.manufacture) || *manufacture == other.manufacture)
             && *visibility == other.visibility
             && *view_frame == other.view_frame
             && *home_view == other.home_view
