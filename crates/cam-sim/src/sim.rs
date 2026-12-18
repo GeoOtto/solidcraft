@@ -1060,6 +1060,10 @@ struct PartPlan {
     /// or a move not tagged), so `flutes_on_feeds` off may leave its flutes out. Links, leads,
     /// ramps, plunges and retracts are never left out: they are routed, not cut against the part.
     cut_moves: Vec<bool>,
+    /// The shank is no wider than the flutes: on a move made against the part it stays inside
+    /// the column over the flutes, which the 3D strategies keep clear of the part (their cutter
+    /// is open upward, `cam_surface::stack`), so it is left out with them.
+    shank_in_flutes: bool,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1093,6 +1097,7 @@ impl PartPlan {
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
         let cut_moves = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
+        let shank_in_flutes = cutter.max_radius(|k| k == ToolPart::Shank) <= cutter.max_radius(|k| k == ToolPart::Flutes) + 1e-9;
         Ok(PartPlan {
             cutter,
             by_part,
@@ -1104,6 +1109,7 @@ impl PartPlan {
             cap: options.max_events,
             flutes_on_feeds: options.flutes_on_feeds,
             cut_moves,
+            shank_in_flutes,
             spans,
             left_out,
         })
@@ -1293,8 +1299,17 @@ impl PartPlan {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let flutes_left_out = !self.flutes_on_feeds && self.cut_moves.get(pose.move_index).copied().unwrap_or(false);
-                    if let Some(obstacle) = part.filter(|_| !flutes_left_out || !grow) {
+                    // 102936's Steep and Shallow: a shank as wide as the flutes, searched along
+                    // every deep wall it runs beside at no distance, took most of the check.
+                    let shank_left_out = flutes_left_out && !span.rapid && *part_kind == ToolPart::Shank && self.shank_in_flutes;
+                    if let Some(obstacle) = part.filter(|_| !(flutes_left_out && grow) && !shank_left_out) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // Only the flutes' clearance is measured; for the shank and holder all
+                        // that is reported is whether they meet the part, so their search stops
+                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // Shallow: the shank along deep walls, searched to the limit at every
+                        // pose, took 68 of the check's 69 s).
+                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);

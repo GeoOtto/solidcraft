@@ -747,3 +747,34 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     feed_into_stock(&mut moves, &StockTops::Unknown, 1.0, 2.54, 300.0);
     assert_eq!(moves.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), [MoveKind::Linear, MoveKind::Linear], "{moves:?}");
 }
+
+/// Bill (2026-12-18, 102936): a pass start beside a wall's leftover, clear of it as read inside
+/// the leftover band but not over the whole disc, is not rapided down beside it: the tool comes
+/// down in a column on the pass's own path a little way on, clear of the whole disc, and feeds
+/// back along the path to the start (it never leaves the path, so it can't meet the part). With
+/// no such column on the path (it climbs above the start), the rapid stays as it was.
+#[test]
+fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
+    // A wall's leftover at x <= 0, top 10, the rest flat at 0. Read inside the band (`near`) the
+    // disc reaches half a radius, over the whole disc a whole one.
+    let wall = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 0.0 }));
+    let tops = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(wall(1.0)));
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.8, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    assert_eq!(fed.changed, 1, "{moves:?}");
+    let got: Vec<_> = moves.iter().map(|m| (m.kind.clone(), m.to, m.feed)).collect();
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    assert_eq!(got.len(), 7, "{got:?}");
+    // Across high to x 1.05 (a quarter radius on along the pass, the first clear of the wall's
+    // leftover over the whole disc), down there at a rapid, fed back to the start.
+    assert!(got[2].0 == MoveKind::Rapid && near(got[2].1, [1.05, 0.0, 20.0]), "{got:?}");
+    assert!(got[3].0 == MoveKind::Rapid && near(got[3].1, [1.05, 0.0, 3.0]), "{got:?}");
+    assert!(got[4].0 == MoveKind::Linear && near(got[4].1, [0.8, 0.0, 3.0]) && got[4].2 == 300.0, "{got:?}");
+    assert!(near(got[5].1, [0.8, 0.0, 1.0]) && near(got[6].1, [4.0, 0.0, 1.0]), "{got:?}");
+    // The pass climbs over the start before any clear column: the rapid down stays.
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.9, 0.0, 3.5]), line([4.0, 0.0, 3.5])];
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    assert_eq!(fed, Fed::default(), "{moves:?}");
+    assert_eq!(moves.len(), 5);
+}
