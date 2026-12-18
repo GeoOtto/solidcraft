@@ -763,7 +763,7 @@ mod tests {
                 for d in [0.3, 1.0, 4.957] {
                     let Some(g) = grow_exactly(shape, d) else { continue };
                     quick += 1;
-                    let b = crate::offset::offset_regions(&k, shape, d).expect("grown by booleans");
+                    let b = crate::offset::offset_by_booleans(&k, shape, d, crate::Stop::NEVER).expect("grown by booleans");
                     assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&g), area(&b));
                     let off = k.region_boolean(&g, &b, BoolOp::Cut, 1e-6).expect("difference");
                     assert!(area(&off) <= 1e-9 * area(&b));
@@ -835,7 +835,7 @@ mod tests {
         assert!(front.outer.signed_area() > 0.0);
         for d in [0.6, 1.0, 1.1257, 1.27] {
             let g = grow_exactly(std::slice::from_ref(&front), d).unwrap_or_else(|| panic!("grows across the seam at {d}"));
-            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&front), d).expect("grown by booleans");
+            let b = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&front), d, crate::Stop::NEVER).expect("grown by booleans");
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
                 let off = solidcraft_kernel_api::regions::Regions::region_boolean(&k, x, y, BoolOp::Cut, 1e-6).expect("difference");
@@ -912,7 +912,7 @@ mod tests {
             shapes += 1;
             let d = 0.2 + next() * 1.6;
             let Some(g) = grow_exactly(&union, d) else { continue };
-            let Ok(b) = crate::offset::offset_regions(&k, &union, d) else { continue };
+            let Ok(b) = crate::offset::offset_by_booleans(&k, &union, d, crate::Stop::NEVER) else { continue };
             checked += 1;
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "shape {shapes} d {d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
@@ -955,7 +955,7 @@ mod tests {
         for d in [0.8, 1.2, 1.5, 2.0, 3.0] {
             let g = grow_exactly(std::slice::from_ref(&c), d).unwrap_or_else(|| panic!("grows at {d}"));
             assert_eq!((g.len(), g[0].holes.len()), (1, usize::from(d > 1.0)), "{d}");
-            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&c), d).expect("grown by booleans");
+            let b = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&c), d, crate::Stop::NEVER).expect("grown by booleans");
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
                 let off = k.region_boolean(x, y, BoolOp::Cut, 1e-6).expect("difference");
@@ -1032,7 +1032,7 @@ mod tests {
             // booleans' region; where the kernel cannot read the shape, every point of the grown
             // boundary is exactly `d` from the shape.
             if let Some(exact) = grow_exactly(one, d) {
-                match crate::offset::offset_regions(&solidcraft_kernel::backend::Solidcore, one, d) {
+                match crate::offset::offset_by_booleans(&solidcraft_kernel::backend::Solidcore, one, d, crate::Stop::NEVER) {
                     Ok(b) => assert!((area(&exact) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&exact), area(&b)),
                     Err(_) => {
                         let from_shape = |p: Vec2| shape.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
@@ -1067,7 +1067,7 @@ mod tests {
             outer: Loop2::polygon(&[v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.0, 50.0), v(0.0, 50.0)]),
             holes: Vec::new(),
         };
-        let whole = crate::offset::offset_regions(&k, std::slice::from_ref(&l), d).expect("grown by booleans");
+        let whole = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&l), d, crate::Stop::NEVER).expect("grown by booleans");
         let g = grow_tidied(std::slice::from_ref(&first), d).expect("tidied, it grows");
         let lost = k.region_boolean(std::slice::from_ref(&l), &g, BoolOp::Cut, 1e-6).expect("difference");
         assert!(area(&lost) <= 1e-9 * area(&whole));

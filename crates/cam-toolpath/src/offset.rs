@@ -39,12 +39,123 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     if distance.abs() <= TOL || regions.is_empty() {
         return Ok(regions.to_vec());
     }
+    let quick = if distance > 0.0 { grown_quickly(regions, distance) } else { shrunk_quickly(regions, -distance) };
+    if let Some(q) = quick {
+        return Ok(q);
+    }
+    offset_by_booleans(kernel, regions, distance, stop)
+}
+
+/// [`offset_regions_until`] by the bands and the kernel's booleans alone: the reference the
+/// quick constructions are held to.
+pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], distance: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    if distance.abs() <= TOL || regions.is_empty() {
+        return Ok(regions.to_vec());
+    }
     let band = boundary_band(kernel, regions, distance.abs(), stop)?;
     if band.is_empty() {
         return Ok(regions.to_vec());
     }
     let op = if distance > 0.0 { BoolOp::Union } else { BoolOp::Cut };
     kernel.region_boolean(regions, &band, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+}
+
+/// `regions` grown by `d` (> 0) without booleans ([`crate::grow`], then [`crate::dilate`]), or
+/// `None` where neither is sure of its answer. One kernel boolean per side made a contour round a
+/// part outline of a few dozen sides take about a second; this takes milliseconds.
+fn grown_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d)).filter(|g| clear_of_itself(g))
+}
+
+/// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
+/// the booleans: inside the zone where the kernel itself decides whether they meet.
+const PINCH: f64 = 1e-5;
+
+/// Whether no side of `regions` comes within [`PINCH`] of another side that is not its
+/// neighbour. A shrink that pinches to nothing at a point (a keyhole's circle, grown, just
+/// touching a wall: Sam's slit contour, 2026-12-10) gives the same area as one loop touching
+/// itself or as two loops; the booleans split it in two, and so a touch, or a gap too thin for
+/// the kernel to tell from one, is theirs to decide.
+fn clear_of_itself(regions: &[Region2]) -> bool {
+    let segs: Vec<(usize, usize, usize, &Seg2)> = regions
+        .iter()
+        .flat_map(|r| r.loops())
+        .enumerate()
+        .flat_map(|(l, lp)| lp.segs.iter().enumerate().map(move |(i, s)| (l, i, lp.segs.len(), s)))
+        .collect();
+    let boxes: Vec<_> = segs.iter().map(|(_, _, _, s)| s.bounds()).collect();
+    for a in 0..segs.len() {
+        for b in a + 1..segs.len() {
+            let (ba, bb) = (&boxes[a], &boxes[b]);
+            if ba.min.x > bb.max.x + PINCH || bb.min.x > ba.max.x + PINCH || ba.min.y > bb.max.y + PINCH || bb.min.y > ba.max.y + PINCH {
+                continue;
+            }
+            let ((la, ia, n, sa), (lb, ib, _, sb)) = (segs[a], segs[b]);
+            if la == lb && (n <= 2 || (ia + 1) % n == ib || (ib + 1) % n == ia) {
+                continue;
+            }
+            if crate::grow::seg_gap(sa, sb) <= PINCH {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `regions` shrunk by `d` (> 0) without booleans, or `None` where that can't be done surely.
+/// Shrinking a region is growing what lies outside it: a box round everything with each region
+/// as a hole in it, and each of their holes as an island. That is grown by `d` ([`grown_quickly`]);
+/// the holes of the grown box are the shrunk regions, and a grown island lying in one is a hole
+/// of it. A region inside another's hole is left to the booleans, as is anything the pieces
+/// don't say plainly (an island in no piece or in two, a grown island with a hole).
+fn shrunk_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+    use crate::grow::winding;
+    let first = |l: &Loop2| l.segs.first().map(|s| s.start());
+    for (i, a) in regions.iter().enumerate() {
+        for (j, b) in regions.iter().enumerate() {
+            if i != j && a.holes.iter().any(|h| first(&b.outer).is_some_and(|p| winding(h, p) != 0)) {
+                return None;
+            }
+        }
+    }
+    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for s in regions.iter().flat_map(|r| r.outer.segs.iter()) {
+        let b = s.bounds();
+        lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+        hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+    }
+    if !(lo.x.is_finite() && hi.x.is_finite()) {
+        return None;
+    }
+    let m = 2.0 * d + 1.0;
+    let (lo, hi) = (Vec2::new(lo.x - m, lo.y - m), Vec2::new(hi.x + m, hi.y + m));
+    let frame = Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]);
+    let mut outside = vec![Region2 { outer: frame, holes: regions.iter().map(|r| r.outer.reversed()).collect() }];
+    outside.extend(regions.iter().flat_map(|r| r.holes.iter()).map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }));
+    let grown = grown_quickly(&outside, d)?;
+    // The grown box is the one region reaching past the box's own corner.
+    let mut boxes = grown.iter().enumerate().filter(|(_, r)| winding(&r.outer, lo) != 0);
+    let (at, frame) = boxes.next()?;
+    if boxes.next().is_some() {
+        return None;
+    }
+    let mut pieces: Vec<Region2> = frame.holes.iter().map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }).collect();
+    for (i, island) in grown.iter().enumerate() {
+        if i == at {
+            continue;
+        }
+        if !island.holes.is_empty() {
+            return None;
+        }
+        let p = first(&island.outer)?;
+        let mut within = pieces.iter_mut().filter(|piece| winding(&piece.outer, p) != 0);
+        let piece = within.next()?;
+        if within.next().is_some() {
+            return None;
+        }
+        piece.holes.push(island.outer.reversed());
+    }
+    clear_of_itself(&pieces).then_some(pieces)
 }
 
 /// The union of the radius-`r` bands round every boundary segment of `regions`.
@@ -133,4 +244,165 @@ pub fn segment_band(seg: &Seg2, r: f64) -> Result<Vec<Region2>, ToolpathError> {
 
 fn circle(center: Vec2, radius: f64) -> Seg2 {
     Seg2::Arc { center, radius, start: 0.0, sweep: std::f64::consts::TAU }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_kernel::backend::Solidcore;
+
+    fn area(r: &[Region2]) -> f64 {
+        r.iter().flat_map(|r| r.loops()).map(|l| l.signed_area()).sum()
+    }
+
+    /// `quick` holds no area the booleans' offset lacks, nor the other way.
+    fn same_region(k: &Solidcore, quick: &[Region2], slow: &[Region2], what: &str) {
+        let scale = area(slow).abs().max(1.0);
+        assert!((area(quick) - area(slow)).abs() <= 1e-9 * scale, "{what}: {} vs {}", area(quick), area(slow));
+        for (a, b) in [(quick, slow), (slow, quick)] {
+            let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
+            assert!(area(&extra).abs() <= 1e-9 * scale, "{what}: {} mm2 apart", area(&extra));
+        }
+    }
+
+    /// A 50.8 x 25.4 bar outline with round corners, a chamfered end and a slit into one side,
+    /// and two holes: a part outline of a few dozen lines and arcs.
+    fn bar() -> Region2 {
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let arc = |cx: f64, cy: f64, start: f64| Seg2::Arc { center: v(cx, cy), radius: 3.0, start, sweep: std::f64::consts::FRAC_PI_2 };
+        let h = std::f64::consts::FRAC_PI_2;
+        let outer = Loop2 {
+            segs: vec![
+                line(v(3.0, 0.0), v(45.8, 0.0)),
+                line(v(45.8, 0.0), v(50.8, 5.0)),
+                line(v(50.8, 5.0), v(50.8, 22.4)),
+                arc(47.8, 22.4, 0.0),
+                line(v(47.8, 25.4), v(26.4, 25.4)),
+                line(v(26.4, 25.4), v(26.4, 12.0)),
+                line(v(26.4, 12.0), v(24.4, 12.0)),
+                line(v(24.4, 12.0), v(24.4, 25.4)),
+                line(v(24.4, 25.4), v(3.0, 25.4)),
+                arc(3.0, 22.4, h),
+                line(v(0.0, 22.4), v(0.0, 3.0)),
+                arc(3.0, 3.0, 2.0 * h),
+            ],
+        };
+        let hole = |x: f64, y: f64, r: f64| Loop2::circle(v(x, y), r).reversed();
+        Region2 { outer, holes: vec![hole(10.0, 8.0, 3.0), hole(40.0, 12.0, 2.5)] }
+    }
+
+    #[test]
+    fn a_part_outline_grows_and_shrinks_quickly_as_the_booleans_do() {
+        let k = Solidcore;
+        let b = [bar()];
+        for d in [0.5, 1.5875, 3.175, 6.35] {
+            for dist in [d, -d] {
+                let quick = if dist > 0.0 { grown_quickly(&b, d) } else { shrunk_quickly(&b, d) };
+                let quick = quick.unwrap_or_else(|| panic!("offset {dist} not made quickly"));
+                let slow = offset_by_booleans(&k, &b, dist, Stop::NEVER).expect("booleans");
+                same_region(&k, &quick, &slow, &format!("offset {dist}"));
+            }
+        }
+        // Shrunk till the holes meet the walls, then gone.
+        let deep = shrunk_quickly(&b, 5.0).expect("shrunk quickly");
+        same_region(&k, &deep, &offset_by_booleans(&k, &b, -5.0, Stop::NEVER).expect("booleans"), "deep");
+        let gone = offset_regions(&k, &b, -20.0).expect("gone");
+        assert!(area(&gone).abs() < 1e-9, "{}", area(&gone));
+    }
+
+    #[test]
+    fn a_shrink_that_pinches_to_a_point_is_left_to_the_booleans() {
+        // Sam's slit contour (2026-12-10): a 50.8 x 25.4 plate with a keyhole cut in from the
+        // bottom (slit 21.59..29.21 up to 7.62, circle r 6.35 at (25.4, 12.7)). Shrunk by 3.175
+        // the circle's top meets the shrunk top edge exactly: the booleans give two regions, and
+        // the quick shrink, which would give one loop touching itself there, gives way.
+        let k = Solidcore;
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let (c, r) = (v(25.4, 12.7), 6.35);
+        let (y0, x0, x1) = (7.62, 21.59, 29.21);
+        let a0 = (v(x0, y0) - c).angle();
+        let a1 = (v(x1, y0) - c).angle();
+        let sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU) - std::f64::consts::TAU;
+        let outer = Loop2 {
+            segs: vec![
+                line(v(0.0, 0.0), v(x0, 0.0)),
+                line(v(x0, 0.0), v(x0, y0)),
+                Seg2::Arc { center: c, radius: r, start: a0, sweep },
+                line(v(x1, y0), v(x1, 0.0)),
+                line(v(x1, 0.0), v(50.8, 0.0)),
+                line(v(50.8, 0.0), v(50.8, 25.4)),
+                line(v(50.8, 25.4), v(0.0, 25.4)),
+                line(v(0.0, 25.4), v(0.0, 0.0)),
+            ],
+        };
+        let plate = [Region2 { outer, holes: Vec::new() }];
+        assert!(shrunk_quickly(&plate, 3.175).is_none());
+        let shrunk = offset_regions(&k, &plate, -3.175).expect("shrunk");
+        let slow = offset_by_booleans(&k, &plate, -3.175, Stop::NEVER).expect("booleans");
+        assert_eq!(shrunk.len(), slow.len());
+        same_region(&k, &shrunk, &slow, "pinched");
+        // A hair less and the neck is real: still the booleans' one region, made quickly.
+        let quick = shrunk_quickly(&plate, 3.1).expect("a neck shrinks quickly");
+        same_region(&k, &quick, &offset_by_booleans(&k, &plate, -3.1, Stop::NEVER).expect("booleans"), "neck");
+    }
+
+    #[test]
+    fn random_shapes_offset_quickly_as_the_booleans_do() {
+        // Seeded unions of disks and boxes, some with a box cut out: wherever a quick offset
+        // answers, it is the booleans' region, and it answers for most of them.
+        let k = Solidcore;
+        let mut seed: u64 = 0x0ff5_e700_2026_1210;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut tried, mut quick_grow, mut quick_shrink) = (0, 0, 0);
+        while tried < 60 {
+            let mut pieces = Vec::new();
+            for _ in 0..(2 + (next() * 4.0) as usize) {
+                let (x, y) = (next() * 30.0, next() * 20.0);
+                let outer = if next() < 0.5 {
+                    Loop2::circle(Vec2::new(x, y), 3.0 + next() * 8.0)
+                } else {
+                    let (w, h) = (4.0 + next() * 16.0, 4.0 + next() * 10.0);
+                    Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + w, y), Vec2::new(x + w, y + h), Vec2::new(x, y + h)])
+                };
+                pieces.push(Region2 { outer, holes: Vec::new() });
+            }
+            let Ok(mut shape) =
+                pieces.into_iter().try_fold(
+                    Vec::new(),
+                    |acc: Vec<Region2>, p| {
+                        if acc.is_empty() { Ok(vec![p]) } else { k.region_boolean(&acc, &[p], BoolOp::Union, 1e-6) }
+                    },
+                )
+            else {
+                continue;
+            };
+            if next() < 0.5 {
+                let (x, y) = (5.0 + next() * 20.0, 3.0 + next() * 12.0);
+                let cut = Region2 { outer: Loop2::circle(Vec2::new(x, y), 1.0 + next() * 2.0), holes: Vec::new() };
+                let Ok(c) = k.region_boolean(&shape, &[cut], BoolOp::Cut, 1e-6) else { continue };
+                shape = c;
+            }
+            tried += 1;
+            let d = 0.3 + next() * 4.0;
+            if let Some(g) = grown_quickly(&shape, d) {
+                quick_grow += 1;
+                let b = offset_by_booleans(&k, &shape, d, Stop::NEVER).expect("booleans");
+                same_region(&k, &g, &b, &format!("shape {tried} grown {d}"));
+            }
+            if let Some(s) = shrunk_quickly(&shape, d) {
+                quick_shrink += 1;
+                let b = offset_by_booleans(&k, &shape, -d, Stop::NEVER).expect("booleans");
+                same_region(&k, &s, &b, &format!("shape {tried} shrunk {d}"));
+            }
+        }
+        println!("60 shapes: {quick_grow} grown and {quick_shrink} shrunk quickly");
+        assert!(quick_grow >= 45 && quick_shrink >= 45, "{quick_grow} grown, {quick_shrink} shrunk quickly");
+    }
 }
