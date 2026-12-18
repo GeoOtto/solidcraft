@@ -113,3 +113,29 @@ fn the_preview_is_the_setup_the_form_would_make_and_changes_nothing() {
     assert_eq!(zero_kind(&st, &format!("Part::{face}")), Some(Zero::FaceHeight));
     assert_eq!(zero_kind(&st, "Part::nothing"), None);
 }
+
+/// George, from the Preview: "the dovetail doesn't show on my stock".
+#[test]
+fn a_dovetail_stock_is_drawn_with_its_tenon_under_the_block() {
+    let s = part();
+    // 60 x 40 x 30 with a 0.080 in tenon along X: 25 wide at the block, 45 degree flanks.
+    let h = 2.032;
+    let tenon = json!({"width": 25.0, "height": h, "angle": std::f64::consts::FRAC_PI_4, "along": "x"});
+    let p = json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 40, 0], "tenon": tenon}});
+    let v = preview(&s, &p).unwrap();
+    assert_eq!((v.stock_edges.len(), v.stock_faces.len()), (12 + 10, 6 + 5));
+    // The block stops at the tenon's top; the tenon is centered across Y and 25 wide there, and
+    // wider by its height each side at the stock's bottom.
+    let block_bottom = v.stock_edges[..12].iter().flatten().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+    assert!((block_bottom - (-30.0 + h)).abs() < 1e-9, "{block_bottom}");
+    let ys = |z: f64| -> Vec<f64> { v.stock_edges[12..].iter().flatten().filter(|q| (q[2] - z).abs() < 1e-9).map(|q| q[1]).collect() };
+    let (top, bottom) = (ys(-30.0 + h), ys(-30.0));
+    let span = |v: &[f64]| (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    assert!((span(&top).0 - 7.5).abs() < 1e-9 && (span(&top).1 - 32.5).abs() < 1e-9, "{top:?}");
+    assert!((span(&bottom).0 - (7.5 - h)).abs() < 1e-9 && (span(&bottom).1 - (32.5 + h)).abs() < 1e-9, "{bottom:?}");
+    // Along Y instead, with straight flanks.
+    let p =
+        json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 40, 0], "tenon": {"width": 25.0, "height": h, "angle": 0.0, "along": "y"}}});
+    let v = preview(&s, &p).unwrap();
+    assert!(v.stock_edges[12..].iter().flatten().all(|q| (q[0] - 17.5).abs() < 1e-9 || (q[0] - 42.5).abs() < 1e-9));
+}
