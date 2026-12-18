@@ -62,14 +62,16 @@ fn two_vises_and_parallels_are_named_by_their_fixture() {
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let mut st = setup(stock(), vise(&hash), config);
     let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
-    // On `cam` one library fixture is placed once per setup, so the second vise is its own.
-    let second = FixtureDef { id: "vise-2".into(), ..vise(&hash) };
+    // On `cam` one library fixture is placed once per setup, so the second vise is its own; and
+    // a fixture with a seat is always placed by the stock, so the second has none and stands
+    // where its place on the table says.
+    let second = FixtureDef { id: "vise-2".into(), seat: None, slide: None, ..vise(&hash) };
     st.workholding.push(FixtureUse { id: "vise-2".into(), def: second, config: plain(), at: idle(240.0) });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
-    assert_eq!(k.names(), ["vise", "vise-2"], "{:?}", k.unchecked);
+    assert_eq!(k.names(), ["vise", "vise-2"], "unchecked {:?} boxes {:?}", k.unchecked, k.boxes.len());
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
-    // Only the idle vise is under x 200..300.
+    // Only the second vise, on the table at x 240, is under x 200..300.
     let far: Vec<String> = k.section(-60.0, 0.0, 0.0).into_iter().filter(|(_, r)| rect(r).0 > 150.0).map(|(n, _)| n).collect();
     assert!(!far.is_empty() && far.iter().all(|n| n == "vise-2"), "{far:?}");
 }
