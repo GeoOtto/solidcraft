@@ -459,6 +459,11 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
             let op = name_of(op);
             let line = match &f.kind {
+                // No vise or fixture in the setup at all (George's card, 2026-12-09: entered from
+                // outside anyway, with a red warning): said as that, not as a fixture left out.
+                FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
+                    format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
+                }
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
                 }

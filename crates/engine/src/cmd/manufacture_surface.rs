@@ -28,7 +28,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -716,6 +716,9 @@ pub(crate) enum StockTops<'a> {
     /// Heights given by hand, for tests: the answer of [`StockTops::near`] for `(x, y, r)`.
     #[cfg(test)]
     Given(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
+    /// For tests: [`StockTops::near`] by the first, [`StockTops::near_whole`] by the second.
+    #[cfg(test)]
+    GivenWhole(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
 }
 
 impl StockTops<'_> {
@@ -736,9 +739,31 @@ impl StockTops<'_> {
             StockTops::Unknown => None,
             #[cfg(test)]
             StockTops::Given(f) => f(x, y, r),
+            #[cfg(test)]
+            StockTops::GivenWhole(f, _) => f(x, y, r),
+        }
+    }
+
+    /// As [`StockTops::near`] but over the tool's whole disc, a wall's leftover included.
+    fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+        match self {
+            StockTops::Left(s) => s.top_near(x, y, r).ok(),
+            #[cfg(test)]
+            StockTops::GivenWhole(_, f) => f(x, y, r),
+            _ => self.near(x, y, r),
         }
     }
 }
+
+/// How far along a pass (in tool radii) [`feed_into_stock`] starts looking for a column clear
+/// of a wall's leftover to come down in.
+const COLUMN_FROM: f64 = 0.25;
+
+/// How far along a pass (in tool radii) [`feed_into_stock`] looks for that column at most.
+const COLUMN_TO: f64 = 3.0;
+
+/// How far apart (in tool radii) [`feed_into_stock`] tries columns along a straight move.
+const COLUMN_STEP: f64 = 0.25;
 
 /// How much (mm) a roughed wall may stand proud of the part, past the conservative skin, and
 /// still not count as stock for a finishing tool touching it: 3 × the 0.1 mm roughing
@@ -776,7 +801,8 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     let mut out = Vec::with_capacity(moves.len());
     let mut fed = Fed::default();
     let mut at: Option<[f64; 3]> = None;
-    for m in moves.drain(..) {
+    let src = std::mem::take(moves);
+    for (i, m) in src.iter().cloned().enumerate() {
         // A marker is not a move: its point means nothing.
         if m.kind.is_marker() {
             out.push(m);
@@ -805,6 +831,30 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 Some(None) => f64::NEG_INFINITY,
                 None => f64::INFINITY,
             };
+            // Clear of the stock read inside the wall's leftover, but the whole disc meets it
+            // (a pass starting on a sloped wall, 0.25 mm of roughing left on it: Bill,
+            // 2026-12-18, a thousand rapids skimming it on 102936): come down instead in a
+            // column clear over the whole disc, and feed across onto the start (Verify Vera's
+            // offset column). The column stands on the pass's own path a little way on, and the
+            // feed goes back along that path at this height: the pass goes there lower down, so
+            // none of it can touch the part (the stock read alone can't say that: an operation
+            // before may have cut below the part).
+            let whole = match tops.near_whole(to[0], to[1], radius) {
+                Some(Some(top)) => top + clearance,
+                Some(None) => f64::NEG_INFINITY,
+                None => f64::INFINITY,
+            };
+            if to[2] >= floor
+                && to[2] < whole
+                && from.is_some()
+                && let Some((q, back)) = clear_column(tops, p, to, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
+            {
+                fed.changed += 1;
+                out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                out.push(Move { to: [q[0], q[1], to[2]], ..m.clone() });
+                out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
+                continue;
+            }
             if to[2] >= floor {
                 out.push(m);
                 continue;
@@ -843,6 +893,100 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     }
     *moves = out;
     fed
+}
+
+/// A point on the pass after `to` (`ahead`: the moves after the rapid down to it), between
+/// [`COLUMN_FROM`] and [`COLUMN_TO`] tool radii along it (every [`COLUMN_STEP`] along a
+/// straight move, at an arc's end), whose whole disc is `clearance` under
+/// `to`'s height and which a rapid from `p` at `p`'s height reaches with its tip
+/// [`SIDEWAYS_CLEAR`] over the stock; with the moves (kind, end) that feed from it back along
+/// the pass to `to`, at `to`'s height. Only moves at or under `to`'s height count, straight or
+/// arcs about the tool axis, up to the first rapid: the pass goes over each of them lower down,
+/// so the same moves at `to`'s height stay off the part. `None` when there is no such point.
+fn clear_column(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], ahead: &[Move], radius: f64, clearance: f64) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
+    let below = |x: f64, y: f64, r: f64, z: f64| match tops.near_whole(x, y, r) {
+        Some(None) => true,
+        Some(Some(top)) => top < z,
+        None => false,
+    };
+    let z = to[2];
+    let mut prev = [to[0], to[1]];
+    let mut along = 0.0;
+    let mut back: Vec<(MoveKind, [f64; 3])> = Vec::new();
+    for m in ahead {
+        if m.kind.is_marker() {
+            continue;
+        }
+        if m.to[2] > z + 1e-9 {
+            return None;
+        }
+        let end = [m.to[0], m.to[1]];
+        let step = match &m.kind {
+            MoveKind::Linear => (end[0] - prev[0]).hypot(end[1] - prev[1]),
+            MoveKind::Arc { center, normal, ccw } if normal[0].abs() < 1e-9 && normal[1].abs() < 1e-9 => {
+                // About the tool axis: its swept angle (a full turn when it ends where it began).
+                let a0 = (prev[1] - center[1]).atan2(prev[0] - center[0]);
+                let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
+                let turns_ccw = *ccw == (normal[2] > 0.0);
+                let mut sweep = if turns_ccw { a1 - a0 } else { a0 - a1 }.rem_euclid(std::f64::consts::TAU);
+                if sweep < 1e-12 {
+                    sweep = std::f64::consts::TAU;
+                }
+                (prev[0] - center[0]).hypot(prev[1] - center[1]) * sweep
+            }
+            _ => return None,
+        };
+        if step <= 1e-9 {
+            prev = end;
+            continue;
+        }
+        let kind = match &m.kind {
+            MoveKind::Arc { center, normal, ccw } => MoveKind::Arc { center: [center[0], center[1], z], normal: *normal, ccw: !ccw },
+            _ => MoveKind::Linear,
+        };
+        back.push((kind, [prev[0], prev[1], z]));
+        // The points tried on this move: every quarter radius along a straight one, the end of
+        // an arc.
+        let first = (along / (COLUMN_STEP * radius)).floor() as usize + 1;
+        let tries: Vec<[f64; 2]> = if matches!(m.kind, MoveKind::Linear) {
+            (first..)
+                .map(|k| k as f64 * COLUMN_STEP * radius)
+                .take_while(|d| *d <= (along + step).min(COLUMN_TO * radius))
+                .filter(|d| *d >= COLUMN_FROM * radius)
+                .map(|d| {
+                    let t = (d - along) / step;
+                    [prev[0] + t * (end[0] - prev[0]), prev[1] + t * (end[1] - prev[1])]
+                })
+                .collect()
+        } else if along + step >= COLUMN_FROM * radius && along + step <= COLUMN_TO * radius {
+            vec![end]
+        } else {
+            Vec::new()
+        };
+        for q in tries {
+            if !below(q[0], q[1], radius, z - clearance) {
+                continue;
+            }
+            // Across at `p`'s height to it, sampled like a sideways rapid.
+            let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
+            let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+            let reach = radius.hypot(0.5 * flat / n as f64);
+            let across = (0..=n).all(|j| {
+                let t = j as f64 / n as f64;
+                below(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), reach, p[2] - SIDEWAYS_CLEAR)
+            });
+            if across {
+                back.reverse();
+                return Some((q, back));
+            }
+        }
+        along += step;
+        prev = end;
+        if along >= COLUMN_TO * radius {
+            return None;
+        }
+    }
+    None
 }
 
 impl Remaining for StockLeft<'_> {
