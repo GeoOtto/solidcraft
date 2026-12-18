@@ -4,6 +4,7 @@
 //! where zero is. Plan: `cam-plan/Plan - Zero from picks on part, stock and fixture
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_doc::manufacture::model::zero::{self, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -74,7 +75,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge, or pick a round edge as an axis or its centre".into());
             }
-            let c = solidcraft_geom::brep::eval::CurveEval::new(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+            let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
             let [t0, t1] = exact.interval;
             let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };
             Ok(ZeroRule::Line { point: arr(p), direction: arr(q - p) })

@@ -2,6 +2,7 @@
 //! let me select a face"). The setup form calls these with what was clicked; every direction is
 //! read from exact geometry here, never from the mesh, and the form only shows and sends it.
 
+use solidcraft_kernel::api::eval::CurveEval as _;
 use serde_json::Value;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Stock, Wcs};
@@ -75,7 +76,7 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge: an axis is taken along a straight edge".into());
             }
-            let c = solidcraft_geom::brep::eval::CurveEval::new(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+            let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
             let [t0, t1] = exact.interval;
             let (Some(a), Some(e)) = (c.point(t0), c.point(t1)) else {
                 return Err("the edge could not be read".into());

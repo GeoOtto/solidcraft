@@ -390,7 +390,7 @@ fn the_tool_axis_points_out_of_the_material_on_faces_made_by_cuts_and_chamfers()
         let z = three(&r["z_axis"]);
         let st = s.world_state().unwrap();
         let b = &st.body("Part").unwrap().body;
-        let at = |d: f64| b.classify_point(solidcore_record::Vec3::new(on[0] + z[0] * d, on[1] + z[1] * d, on[2] + z[2] * d)).unwrap();
+        let at = |d: f64| b.classify_point(solidcraft_kernel::api::record::Vec3::new(on[0] + z[0] * d, on[1] + z[1] * d, on[2] + z[2] * d)).unwrap();
         assert_eq!(at(1.0), solidcraft_kernel::PointClass::Outside, "{what}: 1 mm along the tool axis must be air: {r}");
         assert_eq!(at(-1.0), solidcraft_kernel::PointClass::Inside, "{what}: 1 mm back along the tool axis must be the part: {r}");
     }
@@ -476,7 +476,7 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
 /// tool axis; its top and bottom are not, and a side is no wall to an axis leaning across it.
 #[test]
 fn a_flat_wall_held_as_a_spline_is_a_wall() {
-    use solidcore_record::brep::Surface;
+    use solidcraft_kernel::api::record::brep::Surface;
     let (s, _) = plate();
     let st = s.world_state().unwrap();
     let mut record = st.body("Part").unwrap().body.record().clone();
