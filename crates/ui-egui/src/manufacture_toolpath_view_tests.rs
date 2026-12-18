@@ -315,13 +315,15 @@ fn a_generate_error_on_an_operations_row_is_said_without_command_names_or_stored
 fn on_a_graphics_card_the_moves_at_feed_are_kept_in_the_model_scene() {
     let mut h = Harness::new();
     let op = generated(&mut h);
+    // Not selected: no toolpath drawn, so the model scene holds none of it.
+    prepare(&h.app, &h.ctx);
+    let overlay_without = crate::viewport::build_scene(&h.app).overlay.len();
     set_selected(&h.ctx, std::slice::from_ref(&op));
     let t = Tokens::get();
     let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
-    // Without a card (as here until now) everything is painted, and the scene holds no toolpath.
+    // Without a card (as here until now) everything is painted.
     prepare(&h.app, &h.ctx);
     assert!(painted(&h).contains(&cut));
-    let overlay_without = crate::viewport::build_scene(&h.app).overlay.len();
     h.app.viewport.gpu = Some(crate::gpu::GpuTarget {
         format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm,
         depth: None,
