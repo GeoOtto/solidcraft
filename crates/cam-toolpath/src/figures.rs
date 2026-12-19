@@ -9,6 +9,7 @@
 //! text counts and draws as its `strokes` (rapids and moves at feed in the same frame), which is
 //! the path a control without an engraving cycle runs and close to one with it.
 
+use cad_geom::det::DetMath;
 use std::borrow::Cow;
 use std::f64::consts::TAU;
 
@@ -85,7 +86,7 @@ fn sweep(from: P, to: P, center: P, normal: P, ccw: bool) -> Option<Sweep> {
     if !(r.is_finite() && r > 1e-12) {
         return None;
     }
-    let mut a = dot(n, cross(up, vp)).atan2(dot(up, vp));
+    let mut a = dot(n, cross(up, vp)).det_atan2(dot(up, vp));
     if !ccw {
         a = -a;
     }
@@ -149,7 +150,7 @@ pub fn figures(t: &Toolpath) -> Figures {
             MoveKind::Arc { center, normal, ccw } => {
                 if let Some(p) = at {
                     let l = match sweep(p, m.to, *center, *normal, *ccw) {
-                        Some(s) => ((s.radius * s.angle).powi(2) + s.rise * s.rise).sqrt(),
+                        Some(s) => ((s.radius * s.angle).det_powi(2) + s.rise * s.rise).sqrt(),
                         None => len(sub(m.to, p)),
                     };
                     f.cutting_length += l;
@@ -255,7 +256,7 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                                 .map(|i| {
                                     let k = i as f64 / pieces as f64;
                                     let phi = sign * s.angle * k;
-                                    add(add(base, add(scale(s.start, phi.cos()), scale(side, phi.sin()))), scale(s.normal, s.rise * k))
+                                    add(add(base, add(scale(s.start, phi.det_cos()), scale(side, phi.det_sin()))), scale(s.normal, s.rise * k))
                                 })
                                 .collect();
                             if let Some(last) = pts.last_mut() {
