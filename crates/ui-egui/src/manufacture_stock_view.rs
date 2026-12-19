@@ -223,7 +223,10 @@ fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
-/// The see-through faces as one mesh: the last one when the view hasn't moved, else projected
+/// How solid one stock face is drawn: light enough that a toolpath under it still reads.
+const FACE_ALPHA: u8 = 50;
+
+/// The see-through faces toward the eye as one mesh: the last one when the view hasn't moved, else projected
 /// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
 fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
     let id = stock.triangles.as_ptr() as usize;
@@ -247,7 +250,12 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
             if l <= 0.0 {
                 continue;
             }
-            let facing = (n.dot(eye) / l).abs() as f32;
+            // Only the faces toward the eye (wound outward, so their normal points back at it):
+            // one see-through layer over the toolpaths, never a stack of them (Bill, 12-19).
+            let facing = (-n.dot(eye) / l) as f32;
+            if facing <= 0.0 {
+                continue;
+            }
             let depth = ((a + b + c) * (1.0 / 3.0)).dot(eye);
             faces.push((depth, i as u32, facing));
         }
@@ -265,7 +273,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
             (f32::from(accent.r()) * shade) as u8,
             (f32::from(accent.g()) * shade) as u8,
             (f32::from(accent.b()) * shade) as u8,
-            70,
+            FACE_ALPHA,
         );
         let base = mesh.vertices.len() as u32;
         for p in [pa, pb, pc] {
