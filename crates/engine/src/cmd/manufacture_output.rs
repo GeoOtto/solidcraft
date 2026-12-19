@@ -121,6 +121,7 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
         depth: e.depth.is_finite().then_some(e.depth),
         design_at: None,
         move_index: Some(e.move_index),
+        also_at: Vec::new(),
     }
 }
 
@@ -426,6 +427,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             depth: None,
             design_at: None,
             move_index: None,
+            also_at: Vec::new(),
         });
     }
     if toolpaths.is_empty() {
