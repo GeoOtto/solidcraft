@@ -29,6 +29,8 @@ fn op(kind: OperationKind) -> Operation {
         feeds_source: FeedsSource::Typed,
         imported: None,
         formulas: Vec::new(),
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
     }
 }
 
