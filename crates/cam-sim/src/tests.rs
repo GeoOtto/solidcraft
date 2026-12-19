@@ -2516,7 +2516,9 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
         assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
         assert_eq!(quick.events, full.events, "stock to leave {leave}");
         eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
-        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        // (The shank and holder are searched only to the tolerance either way, so the saving is
+        // the flutes' alone.)
+        assert!(quick.cells_searched * 3 < full.cells_searched * 2, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
     }
 }
 
@@ -2829,7 +2831,8 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
     assert!(full.events.is_empty(), "{:?}", full.events);
     eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
-    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    // (The shank is searched only to the tolerance either way: the saving is the flutes'.)
+    assert!(touching.cells_searched * 2 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
     let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");

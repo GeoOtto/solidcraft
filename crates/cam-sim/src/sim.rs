@@ -1259,6 +1259,12 @@ impl PartPlan {
                     if let Some(obstacle) = part {
                         let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // Only the flutes' clearance is measured; for the shank and holder all
+                        // that is reported is whether they meet the part, so their search stops
+                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // Shallow: the shank along deep walls, searched to the limit at every
+                        // pose, took most of the check).
+                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);
