@@ -8,6 +8,7 @@
 //! decide anything. It is slow on a real part, so the window runs [`StockViewJob::run`] on a
 //! thread of its own, from a copy of the session that shares its toolpaths.
 
+use cad_geom::det::DetMath;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -268,7 +269,7 @@ pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<Strin
             by_edge.entry((a.min(b), a.max(b))).or_default().push(n);
         }
     }
-    let cos = CREASE.cos();
+    let cos = CREASE.det_cos();
     let at = |k: u32| m.positions.get(k as usize).copied().unwrap_or_default();
     let mut edges: Vec<[[f64; 3]; 2]> = by_edge
         .into_iter()
