@@ -1235,6 +1235,58 @@ impl PartPlan {
         Some(true)
     }
 
+    /// Whether `obstacle` misses the tool's `part_kind` at `frame` shrunk by the tolerance's
+    /// share `inward` from the side and `up` along the axis, `up² + inward² = 1` (each pair of
+    /// [`WHOLE_POSE_SHRINKS`] in turn), so that no point of the tool's surface is deeper than
+    /// the tolerance in the solid: the part's heights in bands, each a cylinder as wide as the
+    /// widest piece within `up` of the band, less `inward`. A surface point `q` deeper than the
+    /// tolerance has the ball of that radius about it in the solid, and that ball holds `q`
+    /// moved `inward` toward the axis and `up` toward the middle of the part's heights (the
+    /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
+    /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
+    /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
+    /// the part is too slim or short for the argument (a point near the axis).
+    fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, cells: &mut u64) -> bool {
+        let pieces: Vec<(f64, f64, f64)> = self
+            .cutter
+            .pieces()
+            .iter()
+            .filter(|(k, _)| *k == part_kind)
+            .map(|(_, p)| {
+                let (h0, h1) = p.h_range();
+                (h0, h1, p.max_radius())
+            })
+            .collect();
+        let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
+            return false;
+        };
+        WHOLE_POSE_SHRINKS.iter().any(|&(up, inward)| {
+            let (up, inward) = (up * self.tol, inward * self.tol);
+            let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
+            let mut bands = vec![(lo + up, hi - up, 0u32)];
+            while let Some((a, b, depth)) = bands.pop() {
+                let r = widest(a, b);
+                // A point within `inward` of the axis moved toward it may cross it: only a
+                // band at least that wide after the shrink holds it.
+                if b <= a || r < inward {
+                    return false;
+                }
+                *cells += 1;
+                match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, r) {
+                    Some(Ok(true)) => {}
+                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
+                        let m = (a + b) / 2.0;
+                        bands.push((a, m, depth + 1));
+                        bands.push((m, b, depth + 1));
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        })
+    }
+
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
     fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
         let mut out = Vec::new();
@@ -1284,7 +1336,13 @@ impl PartPlan {
                         // from a few points on the axis (along a wall at the stock to leave) needs
                         // no search of the tool's surface.
                         let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
-                        let d = if whole {
+                        // The shank, the holder and a rapid's flutes are not grown, and here only
+                        // whether they reach past the tolerance into the part is asked: none of
+                        // them does where the part misses them shrunk by the tolerance (102936
+                        // read from STEP: the shank along deep walls fell to the facets' slack band
+                        // at every pose and took minutes per operation).
+                        let apart = near && !grow && limit <= tol && self.part_misses_shrunk(obstacle, &frame, *part_kind, &mut found.cells);
+                        let d = if whole || apart {
                             -tol
                         } else if near {
                             match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
