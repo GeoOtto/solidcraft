@@ -23,6 +23,7 @@
 //!   never missed (a point deeper than `gate` is deeper than that on the facets too), and one
 //!   is never reported that is not one.
 
+use cad_geom::det::DetMath;
 use std::collections::HashMap;
 
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
@@ -264,7 +265,7 @@ impl Facets {
             for k in 0..3 {
                 let (p, q, r) = (at(t[k]), at(t[(k + 1) % 3]), at(t[(k + 2) % 3]));
                 let angle = match ((q - p).normalized(), (r - p).normalized()) {
-                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).acos(),
+                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).det_acos(),
                     _ => 0.0,
                 };
                 if let Some(v) = node_normal.get_mut(t[k] as usize) {
@@ -499,7 +500,7 @@ fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = dx * dx + dy * dy;
         let s = if len2 > 0.0 { (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        best = best.min((ax + dx * s).hypot(ay + dy * s));
+        best = best.min((ax + dx * s).det_hypot(ay + dy * s));
     }
     // Every edge turning the same way about the axis (none against): the axis is inside. A
     // polygon seen edge-on has no inside, and its edges give the distance.

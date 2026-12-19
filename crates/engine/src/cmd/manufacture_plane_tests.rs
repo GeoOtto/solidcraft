@@ -202,6 +202,16 @@ fn points_rays_and_levels_follow_the_plane() {
     let (_, upright) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-9 && p.y.abs() < 1e-9);
     assert!(edge_is_level(&st, &s, &setup, Some(&plane), "Part", upright));
     assert!(!edge_is_level(&st, &s, &setup, None, "Part", upright));
+    // Why a click was not taken (George, 2026-12-10): with the tool on the side plane the top is
+    // turned a right angle from it, the right side faces it, the left side points away, and a
+    // hole's wall is not flat.
+    let left = face_index(&s, plane_facing([-1.0, 0.0, 0.0]));
+    let tilt = |plane: Option<&Plane>, f: usize| face_tilt(&st, &s, &setup, plane, "Part", f);
+    assert!((tilt(Some(&plane), top).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    assert!(tilt(Some(&plane), right).unwrap().abs() < 1e-9);
+    assert!((tilt(Some(&plane), left).unwrap() - std::f64::consts::PI).abs() < 1e-9);
+    assert!(tilt(None, top).unwrap().abs() < 1e-9);
+    assert_eq!(tilt(None, top_hole), None);
 }
 
 #[test]
@@ -380,7 +390,7 @@ fn the_tool_axis_points_out_of_the_material_on_faces_made_by_cuts_and_chamfers()
         let z = three(&r["z_axis"]);
         let st = s.world_state().unwrap();
         let b = &st.body("Part").unwrap().body;
-        let at = |d: f64| b.classify_point(solidcore_record::Vec3::new(on[0] + z[0] * d, on[1] + z[1] * d, on[2] + z[2] * d)).unwrap();
+        let at = |d: f64| b.classify_point(solidcraft_kernel::api::record::Vec3::new(on[0] + z[0] * d, on[1] + z[1] * d, on[2] + z[2] * d)).unwrap();
         assert_eq!(at(1.0), solidcraft_kernel::PointClass::Outside, "{what}: 1 mm along the tool axis must be air: {r}");
         assert_eq!(at(-1.0), solidcraft_kernel::PointClass::Inside, "{what}: 1 mm back along the tool axis must be the part: {r}");
     }
@@ -466,7 +476,7 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
 /// tool axis; its top and bottom are not, and a side is no wall to an axis leaning across it.
 #[test]
 fn a_flat_wall_held_as_a_spline_is_a_wall() {
-    use solidcore_record::brep::Surface;
+    use solidcraft_kernel::api::record::brep::Surface;
     let (s, _) = plate();
     let st = s.world_state().unwrap();
     let mut record = st.body("Part").unwrap().body.record().clone();
