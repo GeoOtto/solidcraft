@@ -282,6 +282,10 @@ fn same_runs(was: &[(String, String, Arc<Toolpath>)], is: &[(String, String, Arc
 /// How many stocks are kept for each open design.
 const MAX_KEPT_STOCKS: usize = 3;
 
+/// How many stocks are kept in all, the oldest out first: each holds every setup's stock, and a
+/// design closed leaves its own behind (Vera, 2026-12-19).
+const MAX_KEPT_STOCKS_IN_ALL: usize = 6;
+
 /// The stock checks' simulations, newest last: the background check and Simulate, or a check
 /// after the last operation changed, simulate only what is new (Sam, 2026-12-19: Simulate
 /// simulated the whole job again right after the background check had). In memory only, never in
@@ -366,6 +370,9 @@ fn kept_process(
             && let Some(oldest) = kept.iter().position(|e| e.session == s.uid)
         {
             kept.remove(oldest);
+        }
+        while kept.len() >= MAX_KEPT_STOCKS_IN_ALL {
+            kept.remove(0);
         }
         kept.push(KeptStock { session: s.uid, setups, bodies: shapes.to_vec(), runs, skipped: skipped.to_vec(), options, ends: stock.clone() });
     }
