@@ -233,6 +233,91 @@ fn an_edge_click_stands_for_its_whole_level_loop() {
     assert_eq!(edge_loop(&st, &s, &setup, Some(&plane), "Part", upright).len(), 4);
 }
 
+#[test]
+fn a_wall_click_stands_for_its_floor_side_or_top_loop() {
+    let (s, setup) = plate();
+    let st = s.world_state().unwrap();
+    let pts = st.body("Part").unwrap().body.edge_faces_and_points();
+    let z_of = |lp: &[usize]| lp.iter().map(|e| pts[*e].1[0].z).collect::<Vec<_>>();
+    // The front wall: its floor side is the bottom outline, its top the top face's outer loop.
+    let front = face_index(&s, plane_facing([0.0, -1.0, 0.0]));
+    let low = wall_click(&st, &s, &setup, None, "Part", front, false).unwrap();
+    assert_eq!(low.len(), 4, "{low:?}");
+    assert!(z_of(&low).iter().all(|z| z.abs() < 1e-9), "{:?}", z_of(&low));
+    let high = wall_click(&st, &s, &setup, None, "Part", front, true).unwrap();
+    assert_eq!(high.len(), 4, "{high:?}");
+    assert!(z_of(&high).iter().all(|z| (z - 20.0).abs() < 1e-9), "{:?}", z_of(&high));
+    // The blind hole's wall: its floor side is the round edge 10 mm down.
+    let hole = face_index(&s, |f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.z.abs() > 0.99));
+    let ring = wall_click(&st, &s, &setup, None, "Part", hole, false).unwrap();
+    assert!(!ring.is_empty() && z_of(&ring).iter().all(|z| (z - 10.0).abs() < 1e-9), "{:?}", z_of(&ring));
+    // The top face is a floor and the bottom an underside: a click on either stands for no loop.
+    let top = face_index(&s, plane_facing([0.0, 0.0, 1.0]));
+    assert_eq!(wall_click(&st, &s, &setup, None, "Part", top, false), Err(NotAWall::Floor));
+    let bottom = face_index(&s, plane_facing([0.0, 0.0, -1.0]));
+    assert_eq!(wall_click(&st, &s, &setup, None, "Part", bottom, false), Err(NotAWall::Underside));
+}
+
+/// Never a gouge (Verify Vera on the picking plan): a drafted-open wall stands for its bottom
+/// loop, an overhanging one for its top loop, a wall leaning past [`WALL_DRAFT_MAX`] for none.
+/// A 60 x 40 x 20 block with two tapered holes 8 deep from the top, radius 6 at one end and 4 at
+/// the other (14 degrees off the axis): at x 15 wide at the top, at x 45 wide at the bottom.
+#[test]
+fn a_drafted_wall_follows_its_bottom_and_an_overhang_its_top() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"base": [15, 20, 20], "axis": [0, 0, -1], "radius": 6, "top_radius": 4, "height": 8, "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"base": [45, 20, 12], "axis": [0, 0, 1], "radius": 6, "top_radius": 4, "height": 8, "operation": "cut", "targets": ["Part"]}),
+    );
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let pts = b.body.edge_faces_and_points();
+    let cone_at = |x: f64| {
+        (0..solidcraft_doc::naming::face_names(b).len())
+            .find(|i| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. }))
+                    && b.body
+                        .topology()
+                        .face_edge_loops(*i)
+                        .unwrap_or_default()
+                        .iter()
+                        .flatten()
+                        .any(|(e, _)| pts[*e as usize].1.iter().all(|p| ((p.x - x).powi(2) + (p.y - 20.0).powi(2)).sqrt() < 7.0))
+            })
+            .expect("cone")
+    };
+    let z_of = |lp: &[usize]| lp.iter().map(|e| pts[*e].1[0].z).collect::<Vec<_>>();
+    let drafted = wall_click(&st, &s, &setup, None, "Part", cone_at(15.0), false).unwrap();
+    assert!(z_of(&drafted).iter().all(|z| (z - 12.0).abs() < 1e-6), "the bottom: {:?}", z_of(&drafted));
+    let overhang = wall_click(&st, &s, &setup, None, "Part", cone_at(45.0), false).unwrap();
+    assert!(z_of(&overhang).iter().all(|z| (z - 20.0).abs() < 1e-6), "the top: {:?}", z_of(&overhang));
+    // A chamfer takes the top either way.
+    let top = wall_click(&st, &s, &setup, None, "Part", cone_at(15.0), true).unwrap();
+    assert!(z_of(&top).iter().all(|z| (z - 20.0).abs() < 1e-6), "{:?}", z_of(&top));
+}
+
+/// A wall whose bottom edges go round two loops stands for neither (Verify Vera): the front wall
+/// of a 60 x 40 x 20 block with a 10 wide, 5 high slot cut right across its underside.
+#[test]
+fn a_wall_on_two_loops_asks_for_an_edge() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 5, "corner": [25, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let front = face_index(&s, plane_facing([0.0, -1.0, 0.0]));
+    assert_eq!(wall_click(&st, &s, &setup, None, "Part", front, false), Err(NotAWall::TwoLoops));
+    assert!(wall_click(&st, &s, &setup, None, "Part", front, true).is_ok(), "its top is one loop");
+}
+
 /// `body`'s faces that read as a modelled chamfer in `setup`'s WCS, with their size.
 fn chamfers(s: &Session, setup: &str) -> Vec<(usize, ChamferFace)> {
     let st = s.world_state().unwrap();
