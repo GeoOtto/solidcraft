@@ -90,6 +90,9 @@ pub struct StockFields {
     /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
     /// the axis it runs along (0 X, 1 Y).
     pub tenon_width: String,
+    /// The tenon width the form last filled in itself (2/3 of a fixed box across the tenon): while
+    /// the box still holds it, it follows the sizes; typed over, it stays.
+    pub tenon_width_filled: Option<String>,
     pub tenon_height: String,
     pub tenon_angle: String,
     pub tenon_along: usize,
@@ -504,6 +507,26 @@ fn trim_number(v: f64) -> String {
     if text == "-0" || text.is_empty() { "0".into() } else { text.into() }
 }
 
+/// The share of the stock across a tenon that a new tenon takes (George, 2026-12-09: "a dovetail
+/// should by default be 2/3 of the stock in that direction").
+const TENON_SHARE: f64 = 2.0 / 3.0;
+
+/// A fixed dovetail blank's tenon width, when its box is blank or still holds what the form put
+/// there: 2/3 of the box across the tenon (George, 2026-12-17: nothing opens blank).
+pub fn drive_tenon_width(doc: &Document, f: &mut StockFields) {
+    let t = f.stock_type();
+    if !t.dovetail() || t.relative() {
+        return;
+    }
+    let across = if f.tenon_along == 1 { &f.size[0] } else { &f.size[1] };
+    let Ok(across) = length_input::eval(doc, across, Kind::Length) else { return };
+    let value = length_input::shown(doc, across * TENON_SHARE);
+    if f.tenon_width.trim().is_empty() || f.tenon_width_filled.as_deref() == Some(f.tenon_width.as_str()) {
+        f.tenon_width.clone_from(&value);
+        f.tenon_width_filled = Some(value);
+    }
+}
+
 /// The tenon's rows under a dovetail blank's sizes.
 fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
     ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
@@ -542,6 +565,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let before = f.stock_type();
     ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
     room_for_tenon(&app.session.doc, f, before);
+    drive_tenon_width(&app.session.doc, f);
     let t = f.stock_type();
     match t {
         StockType::Body => {

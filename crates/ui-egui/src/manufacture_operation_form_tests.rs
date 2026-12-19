@@ -382,6 +382,45 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     assert_eq!(pocket.stepdown, "5 mm");
 }
 
+/// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
+/// follows the heights, a bore's pitch shows 10% of the tool and is saved as the tool's own, the
+/// hole size range shows the tool's diameter. A typed value stays.
+#[test]
+fn boxes_that_were_blank_show_what_drives_them_until_typed_over() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
+    let doc = &app.session.doc;
+    let mut contour = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    contour.bottom = "12 mm".into();
+    contour.drive_defaults(doc);
+    assert_eq!(contour.stepdown, "9 mm", "21 mm down to 12 mm: one pass");
+    contour.bottom = "15 mm".into();
+    contour.drive_defaults(doc);
+    assert_eq!(contour.stepdown, "6 mm", "follows the bottom");
+    contour.stepdown = "2 mm".into();
+    contour.bottom = "12 mm".into();
+    contour.drive_defaults(doc);
+    assert_eq!(contour.stepdown, "2 mm", "a typed stepdown stays");
+    contour.stepdown.clear();
+    contour.drive_defaults(doc);
+    assert_eq!(contour.stepdown, "9 mm", "cleared, it is driven again");
+
+    let mut bore = OperationForm::new(doc, &p, &setup, StrategyChoice::Bore);
+    bore.drive_defaults(doc);
+    assert_eq!(bore.bore_pitch, "1 mm", "10% of the 10 mm end mill");
+    assert_eq!((bore.hole_from.as_str(), bore.hole_to.as_str()), ("10 mm", "10 mm"));
+    bore.geometry = holes;
+    bore.bottom = "5 mm".into();
+    assert!(bore.command(doc).unwrap().1["kind"]["pitch"].is_null(), "the shown 10% is the tool's own");
+    bore.bore_pitch = "1.5 mm".into();
+    bore.drive_defaults(doc);
+    assert_eq!(bore.bore_pitch, "1.5 mm");
+    assert_eq!(bore.command(doc).unwrap().1["kind"]["pitch"], 1.5);
+}
+
 /// A new drilling picks every hole its drill fits, in one operation (George, 2026-12-07); a
 /// hole picked by hand stops the next tool replacing the list.
 #[test]
@@ -1884,4 +1923,71 @@ fn a_saved_drilling_with_a_dwell_off_the_shop_default_opens_the_more_fold() {
 
 fn length_input_eval(doc: &solidcraft_engine::doc::Document, text: &str) -> f64 {
     crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+}
+
+/// One wall gives the whole loop (George, 2026-12-19): a contour takes the floor-side loop of a
+/// clicked wall, a floor is left out and says so, each wall adds its own loop and a second click
+/// takes it out; a 2D chamfer takes the wall's top loop; hovering lights what a click would add.
+#[test]
+fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let face_where = |app: &SolveApp, f: &dyn Fn(&FaceSurface) -> bool| {
+        let Some(Sel::Face { index, .. }) = faces(app).into_iter().find(|(_, s)| s.as_ref().is_some_and(f)).map(|(p, _)| p) else { panic!("face") };
+        index
+    };
+    let click_face = |app: &mut SolveApp, index: usize| {
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    };
+    let front = face_where(&app, &|s| matches!(s, FaceSurface::Plane { normal, .. } if normal.y < -0.99));
+    let hole = face_where(&app, &|s| matches!(s, FaceSurface::Cylinder { .. }));
+    let top_face = face_where(&app, &|s| matches!(s, FaceSurface::Plane { normal, .. } if normal.z > 0.99));
+    let st = app.session.world_state().unwrap();
+    let pts = st.body("Part").unwrap().body.edge_faces_and_points();
+    let height = |r: &str, app: &SolveApp| {
+        let st = app.session.world_state().unwrap();
+        let names = solidcraft_engine::doc::naming::edge_names(st.body("Part").unwrap());
+        let name = r.rsplit_once("::").map_or(r, |(_, n)| n);
+        let i = names.iter().position(|n| n == name).expect("edge name");
+        pts[i].1[0].z
+    };
+
+    // The front wall: the bottom outline, four edges at the floor side.
+    click_face(&mut app, front);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4, "{:?} {:?}", form.geometry, form.note);
+    assert!(form.geometry.iter().all(|r| height(r, &app).abs() < 1e-9));
+    assert!(app.session.selection.is_empty());
+    // The top face is a floor: left out, and the form says so.
+    click_face(&mut app, top_face);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_floor_for_walls").as_ref()));
+    // The hole's wall adds its own loop beside the outline.
+    click_face(&mut app, hole);
+    live_pick(&mut app, &mut form, false);
+    let with_hole = form.geometry.len();
+    assert!(with_hole > 4, "{:?}", form.geometry);
+    // The front wall again takes its loop out and keeps the hole's.
+    click_face(&mut app, front);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), with_hole - 4);
+
+    // Hovering the front wall lights the four edges a click would add.
+    app.viewport.hover = Some(crate::viewport::Hit::Face { body: "Part".into(), index: front, point: Vec3::new(0.0, 0.0, 0.0) });
+    preview_hover(&app, &mut form, false);
+    assert_eq!(form.hover_pick.1.len(), 4);
+    assert!(form.hover_pick.1.iter().all(|s| matches!(s, Sel::Edge { .. })));
+    // Over the top face nothing is lit: a contour would not take it.
+    app.viewport.hover = Some(crate::viewport::Hit::Face { body: "Part".into(), index: top_face, point: Vec3::new(0.0, 0.0, 0.0) });
+    preview_hover(&app, &mut form, false);
+    assert!(form.hover_pick.1.is_empty());
+
+    // A 2D chamfer takes the wall's top loop, the sharp edges round the top.
+    let mut chamfer = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    click_face(&mut app, front);
+    live_pick(&mut app, &mut chamfer, false);
+    assert_eq!(chamfer.geometry.len(), 4, "{:?} {:?}", chamfer.geometry, chamfer.note);
+    assert!(chamfer.geometry.iter().all(|r| (height(r, &app) - 20.0).abs() < 1e-9));
 }

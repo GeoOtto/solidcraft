@@ -374,9 +374,15 @@
     "ui.cam_op_top": "Top height",
     "ui.cam_op_trace_chamfer": "Chamfer along it",
     "ui.cam_op_why_edge_not_level": "That edge isn't level with the tool: pick edges at one height along the tool, or change Tool orientation.",
+    "ui.cam_op_why_face_for_walls": "That face isn't a wall along the tool: click a wall or an edge of what to cut.",
+    "ui.cam_op_why_floor_for_walls": "That's a floor: click a wall or an edge of what to cut.",
     "ui.cam_op_why_not_flat": "That face isn't flat: pick flat faces.",
+    "ui.cam_op_why_slope_for_walls": "That face slopes more than 30° off the tool: click a wall or an edge of what to cut.",
     "ui.cam_op_why_tilted": "That face is turned {angle}° from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
-    "ui.cam_op_why_underneath": "That face points away from the tool. Pick faces the tool looks straight down on, or change Tool orientation."
+    "ui.cam_op_why_underneath": "That face points away from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
+    "ui.cam_op_why_underside_for_walls": "That face is underneath: click a wall or an edge of what to cut.",
+    "ui.cam_op_why_wall_edge_not_level": "That wall's edge isn't level to the tool: click the edge to cut along.",
+    "ui.cam_op_why_wall_two_loops": "That wall runs along more than one loop: click an edge of the one to cut."
   },
   "ar": {
     "cmd.cam.work_plane": "مستوى العمل",
@@ -753,9 +759,15 @@
     "ui.cam_op_top": "الارتفاع العلوي",
     "ui.cam_op_trace_chamfer": "شطف على طوله",
     "ui.cam_op_why_edge_not_level": "هذه الحافة ليست مستوية مع الأداة: اختر حوافًا على ارتفاع واحد على طول الأداة، أو غيّر اتجاه الأداة.",
+    "ui.cam_op_why_face_for_walls": "هذا الوجه ليس جدارًا على طول الأداة: انقر جدارًا أو حافة لما تريد قطعه.",
+    "ui.cam_op_why_floor_for_walls": "هذه أرضية: انقر جدارًا أو حافة لما تريد قطعه.",
     "ui.cam_op_why_not_flat": "هذا الوجه ليس مستويًا: اختر أوجهًا مستوية.",
+    "ui.cam_op_why_slope_for_walls": "هذا الوجه مائل بأكثر من 30° عن الأداة: انقر جدارًا أو حافة لما تريد قطعه.",
     "ui.cam_op_why_tilted": "هذا الوجه مائل بزاوية {angle}° عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
-    "ui.cam_op_why_underneath": "هذا الوجه متجه بعيدًا عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة."
+    "ui.cam_op_why_underneath": "هذا الوجه متجه بعيدًا عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
+    "ui.cam_op_why_underside_for_walls": "هذا الوجه من الأسفل: انقر جدارًا أو حافة لما تريد قطعه.",
+    "ui.cam_op_why_wall_edge_not_level": "حافة هذا الجدار ليست مستوية بالنسبة للأداة: انقر الحافة التي تريد القطع على امتدادها.",
+    "ui.cam_op_why_wall_two_loops": "هذا الجدار يمتد على أكثر من حلقة: انقر حافة الحلقة التي تريد قطعها."
   },
   "de": {
     "cmd.cam.work_plane": "Arbeitsebene",
@@ -1132,9 +1144,15 @@
     "ui.cam_op_top": "Obere Höhe",
     "ui.cam_op_trace_chamfer": "Entlang anfasen",
     "ui.cam_op_why_edge_not_level": "Diese Kante liegt nicht eben zum Werkzeug: wählen Sie Kanten auf einer Höhe entlang des Werkzeugs, oder ändern Sie die Werkzeugausrichtung.",
+    "ui.cam_op_why_face_for_walls": "Diese Fläche ist keine Wand entlang des Werkzeugs: klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
+    "ui.cam_op_why_floor_for_walls": "Das ist ein Boden: klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
     "ui.cam_op_why_not_flat": "Diese Fläche ist nicht eben: wählen Sie ebene Flächen.",
+    "ui.cam_op_why_slope_for_walls": "Diese Fläche ist um mehr als 30° zum Werkzeug geneigt: Klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
     "ui.cam_op_why_tilted": "Diese Fläche ist um {angle}° zum Werkzeug gedreht. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
-    "ui.cam_op_why_underneath": "Diese Fläche zeigt vom Werkzeug weg. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung."
+    "ui.cam_op_why_underneath": "Diese Fläche zeigt vom Werkzeug weg. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
+    "ui.cam_op_why_underside_for_walls": "Diese Fläche liegt unten: Klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
+    "ui.cam_op_why_wall_edge_not_level": "Die Kante dieser Wand liegt nicht waagerecht zum Werkzeug: Klicken Sie die Kante, entlang der geschnitten werden soll.",
+    "ui.cam_op_why_wall_two_loops": "Diese Wand verläuft entlang mehr als einer Schleife: Klicken Sie eine Kante der Schleife, die geschnitten werden soll."
   },
   "he": {
     "cmd.cam.work_plane": "מישור עבודה",
@@ -1511,9 +1529,15 @@
     "ui.cam_op_top": "גובה עליון",
     "ui.cam_op_trace_chamfer": "שיפוע לאורכו",
     "ui.cam_op_why_edge_not_level": "הקצה הזה אינו מפולס ביחס לכלי: בחרו קצוות בגובה אחד לאורך הכלי, או שנו את כיוון הכלי.",
+    "ui.cam_op_why_face_for_walls": "הפאה הזו אינה דופן לאורך הכלי: לחצו על דופן או על קצה של מה שיש לחתוך.",
+    "ui.cam_op_why_floor_for_walls": "זו רצפה: לחצו על דופן או על קצה של מה שיש לחתוך.",
     "ui.cam_op_why_not_flat": "הפאה הזו אינה שטוחה: בחרו פאות שטוחות.",
+    "ui.cam_op_why_slope_for_walls": "הפאה הזו נוטה ביותר מ-30° מהכלי: לחצו על דופן או על קצה של מה שיש לחתוך.",
     "ui.cam_op_why_tilted": "הפאה הזו מוטה ב-{angle}° מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
-    "ui.cam_op_why_underneath": "הפאה הזו פונה הרחק מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי."
+    "ui.cam_op_why_underneath": "הפאה הזו פונה הרחק מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
+    "ui.cam_op_why_underside_for_walls": "הפאה הזו בצד התחתון: לחצו על דופן או על קצה של מה שיש לחתוך.",
+    "ui.cam_op_why_wall_edge_not_level": "הקצה של הדופן הזו אינו מפולס ביחס לכלי: לחצו על הקצה שלאורכו יש לחתוך.",
+    "ui.cam_op_why_wall_two_loops": "הדופן הזו עוברת לאורך יותר מלולאה אחת: לחצו על קצה של הלולאה שיש לחתוך."
   },
   "ja": {
     "cmd.cam.work_plane": "作業平面",
@@ -1890,9 +1914,15 @@
     "ui.cam_op_top": "上端の高さ",
     "ui.cam_op_trace_chamfer": "沿って面取り",
     "ui.cam_op_why_edge_not_level": "そのエッジは工具に対して水平ではありません。工具方向に同じ高さのエッジを選ぶか、工具の向きを変えてください。",
+    "ui.cam_op_why_face_for_walls": "その面は工具方向の壁ではありません。削る箇所の壁かエッジをクリックしてください。",
+    "ui.cam_op_why_floor_for_walls": "それは底面です。削る箇所の壁かエッジをクリックしてください。",
     "ui.cam_op_why_not_flat": "その面は平面ではありません。平らな面を選んでください。",
+    "ui.cam_op_why_slope_for_walls": "その面は工具から 30° を超えて傾いています。削るものの壁かエッジをクリックしてください。",
     "ui.cam_op_why_tilted": "その面は工具から {angle}° 傾いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
-    "ui.cam_op_why_underneath": "その面は工具と反対を向いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。"
+    "ui.cam_op_why_underneath": "その面は工具と反対を向いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
+    "ui.cam_op_why_underside_for_walls": "その面は下向きです。削るものの壁かエッジをクリックしてください。",
+    "ui.cam_op_why_wall_edge_not_level": "その壁のエッジは工具に対して水平ではありません。沿って削るエッジをクリックしてください。",
+    "ui.cam_op_why_wall_two_loops": "その壁は複数のループに沿っています。削るループのエッジをクリックしてください。"
   },
   "ko": {
     "cmd.cam.work_plane": "작업 평면",
@@ -2269,9 +2299,15 @@
     "ui.cam_op_top": "위 높이",
     "ui.cam_op_trace_chamfer": "따라 모따기",
     "ui.cam_op_why_edge_not_level": "그 모서리는 공구와 수평이 아닙니다. 공구 방향으로 한 높이에 있는 모서리를 고르거나 공구 방향을 바꾸세요.",
+    "ui.cam_op_why_face_for_walls": "그 면은 공구 방향의 벽이 아닙니다. 가공할 곳의 벽이나 모서리를 클릭하세요.",
+    "ui.cam_op_why_floor_for_walls": "그것은 바닥면입니다. 가공할 곳의 벽이나 모서리를 클릭하세요.",
     "ui.cam_op_why_not_flat": "그 면은 평면이 아닙니다. 평평한 면을 고르세요.",
+    "ui.cam_op_why_slope_for_walls": "그 면은 공구에서 30° 넘게 기울어져 있습니다. 가공할 부분의 벽이나 모서리를 클릭하세요.",
     "ui.cam_op_why_tilted": "그 면은 공구에서 {angle}° 기울어져 있습니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
-    "ui.cam_op_why_underneath": "그 면은 공구 반대쪽을 향합니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요."
+    "ui.cam_op_why_underneath": "그 면은 공구 반대쪽을 향합니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
+    "ui.cam_op_why_underside_for_walls": "그 면은 아래쪽을 향합니다. 가공할 부분의 벽이나 모서리를 클릭하세요.",
+    "ui.cam_op_why_wall_edge_not_level": "그 벽의 모서리는 공구에 대해 수평이 아닙니다. 따라 가공할 모서리를 클릭하세요.",
+    "ui.cam_op_why_wall_two_loops": "그 벽은 둘 이상의 루프를 따라 이어집니다. 가공할 루프의 모서리를 클릭하세요."
   },
   "vi": {
     "cmd.cam.work_plane": "Mặt phẳng gia công",
@@ -2648,9 +2684,15 @@
     "ui.cam_op_top": "Chiều cao đỉnh",
     "ui.cam_op_trace_chamfer": "Vát mép dọc theo",
     "ui.cam_op_why_edge_not_level": "Cạnh đó không nằm ngang so với dao: hãy chọn các cạnh ở cùng một độ cao dọc theo dao, hoặc đổi hướng dao.",
+    "ui.cam_op_why_face_for_walls": "Mặt đó không phải là thành dọc theo dao: hãy nhấp vào một thành hoặc một cạnh của phần cần cắt.",
+    "ui.cam_op_why_floor_for_walls": "Đó là mặt đáy: hãy nhấp vào một thành hoặc một cạnh của phần cần cắt.",
     "ui.cam_op_why_not_flat": "Mặt đó không phẳng: hãy chọn các mặt phẳng.",
+    "ui.cam_op_why_slope_for_walls": "Mặt đó nghiêng hơn 30° so với dao: hãy bấm vào một thành hoặc một cạnh của phần cần cắt.",
     "ui.cam_op_why_tilted": "Mặt đó lệch {angle}° so với dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
-    "ui.cam_op_why_underneath": "Mặt đó quay ra xa dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao."
+    "ui.cam_op_why_underneath": "Mặt đó quay ra xa dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
+    "ui.cam_op_why_underside_for_walls": "Mặt đó nằm ở mặt dưới: hãy bấm vào một thành hoặc một cạnh của phần cần cắt.",
+    "ui.cam_op_why_wall_edge_not_level": "Cạnh của thành đó không nằm ngang so với dao: hãy bấm vào cạnh cần cắt dọc theo.",
+    "ui.cam_op_why_wall_two_loops": "Thành đó chạy dọc theo nhiều hơn một vòng: hãy bấm vào một cạnh của vòng cần cắt."
   },
   "zh": {
     "cmd.cam.work_plane": "工作平面",
@@ -3027,8 +3069,14 @@
     "ui.cam_op_top": "顶部高度",
     "ui.cam_op_trace_chamfer": "沿线倒角",
     "ui.cam_op_why_edge_not_level": "该边与刀具不水平：请选择沿刀具方向在同一高度的边，或更改刀具方向。",
+    "ui.cam_op_why_face_for_walls": "该面不是沿刀具方向的侧壁：请点击要切削部分的侧壁或边。",
+    "ui.cam_op_why_floor_for_walls": "那是底面：请点击要切削部分的侧壁或边。",
     "ui.cam_op_why_not_flat": "该面不是平面：请选择平面。",
+    "ui.cam_op_why_slope_for_walls": "该面与刀具倾斜超过 30°：请点击要切削部分的侧壁或边。",
     "ui.cam_op_why_tilted": "该面与刀具偏转 {angle}°。请选择刀具正对俯视的面，或更改刀具方向。",
-    "ui.cam_op_why_underneath": "该面背向刀具。请选择刀具正对俯视的面，或更改刀具方向。"
+    "ui.cam_op_why_underneath": "该面背向刀具。请选择刀具正对俯视的面，或更改刀具方向。",
+    "ui.cam_op_why_underside_for_walls": "该面朝下：请点击要切削部分的侧壁或边。",
+    "ui.cam_op_why_wall_edge_not_level": "该侧壁的边与刀具不水平：请点击要沿其切削的边。",
+    "ui.cam_op_why_wall_two_loops": "该侧壁沿多个环延伸：请点击要切削的那个环的边。"
   }
 }
