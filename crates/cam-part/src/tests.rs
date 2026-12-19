@@ -107,7 +107,7 @@ fn flat(d: f64) -> Tool {
 }
 
 fn wall_pass(y: f64) -> Toolpath {
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     Toolpath {
         operation: "op".into(),
         tool: "t".into(),
@@ -269,7 +269,7 @@ fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
     // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
     // raster lines: the kind of pass George's plate sat on in Simulate.
     let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
     for k in 0..24 {
         let y = 5.0 + 0.8 * k as f64;
@@ -390,8 +390,8 @@ fn round_the_boss(z: f64, into: f64, degrees: f64) -> Toolpath {
     let at = |deg: f64| [57.0 + r * deg.to_radians().cos(), 56.0 + r * deg.to_radians().sin(), z];
     let arc = MoveKind::Arc { center: [57.0, 56.0, z], normal: [0.0, 0.0, 1.0], ccw: true };
     let moves = vec![
-        Move { kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
-        Move { kind: arc, to: at(degrees), axis: [0.0, 0.0, 1.0], feed: 1000.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: arc, to: at(degrees), axis: [0.0, 0.0, 1.0], feed: 1000.0 },
     ];
     Toolpath { moves, ..wall_pass(0.0) }
 }
@@ -436,7 +436,7 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
             let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
             [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
         };
-        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
+        let m = |kind, deg: u32, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
         let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
         moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
         Toolpath { moves, ..wall_pass(0.0) }
@@ -457,7 +457,7 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let r = 9.525 / 2.0;
     let ring = |rad: f64, z: f64| {
         let mut v = vec![m(MoveKind::Rapid, [57.0 + rad, 56.0, z], 0.0)];

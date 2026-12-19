@@ -23,7 +23,8 @@
 //! which end where they started; the protected move `P9810` is read as a feed move), the checks
 //! the control makes at the machine (`IF[...]#3000=n`, read as passing), and a turn by `G68 R#v`
 //! after a check on `#v` (read as no turn until `G69`: the post turns by the angle probed at the
-//! machine, within the check's tolerance). Any other `G68` (a typed angle, or a variable with no
+//! machine, within the check's tolerance; [`read_back_probed`] turns them by a value given for
+//! that angle). Any other `G68` (a typed angle, or a variable with no
 //! check) is unread and X and Y are unknown until `G69`; an `IF` that is not a `#3000` alarm is
 //! unread. A block the reader does not know is a
 //! finding with its line, never skipped silently; the blocks after it are still read.
@@ -59,7 +60,21 @@ const MAX_PECKS: f64 = 10_000.0;
 /// names of the operations posted in it: a comment with one of their names (as the post writes
 /// it) starts that operation's moves.
 pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBack {
+    read_back_probed(text, machine, operations, &[])
+}
+
+/// [`read_back`], with the values the program's probed variables are taken to hold at the
+/// machine (`(520, 0.3)`: `#520` holds 0.3), for a "what if the part sits turned" reading.
+///
+/// A `G68 X Y R#v` after its check (`IF[ABS[#v]GT<B>]#3000=...`) whose variable is given here,
+/// within `B`, is followed: every move after it until `G69` is turned about X Y by the value,
+/// counter-clockwise for a positive angle seen from +Z (Haas G68, G17 plane), as the control
+/// turns it. The targets then are where the tool goes in the work offset's coordinates. A value
+/// past `B` is a program the control stops at its check (the `#3000` alarm): the turn is read as
+/// unknown, and said so. A variable not given is read unturned, as [`read_back`] does.
+pub fn read_back_probed(text: &str, machine: &Machine, operations: &[&str], probed: &[(u32, f64)]) -> NcReadBack {
     let mut r = Reader::new(machine, operations);
+    r.probed = probed.to_vec();
     for (i, raw) in text.lines().enumerate() {
         r.line = i + 1;
         r.read_line(raw.trim());
@@ -124,6 +139,11 @@ struct Reader {
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
+    /// The values the probed variables are taken to hold ([`read_back_probed`]).
+    probed: Vec<(u32, f64)>,
+    /// A `G68` followed by a probed value: the centre X Y (mm, in the work offset) and the angle
+    /// (radians, counter-clockwise seen from +Z), until `G69`.
+    turn: Option<([f64; 2], f64)>,
 }
 
 /// The words of one block, sorted out.
@@ -181,6 +201,8 @@ impl Reader {
             units_named: false,
             guards: Vec::new(),
             turned_unknown: false,
+            probed: Vec::new(),
+            turn: None,
         }
     }
 
@@ -200,6 +222,10 @@ impl Reader {
     }
 
     fn push(&mut self, kind: NcMotionKind, target: NcAxes, mode: NcMode) {
+        let (kind, target) = match (self.turn, mode) {
+            (Some(t), NcMode::Work { .. } | NcMode::Dwo { .. } | NcMode::Tcpc { .. }) => turned(t, kind, target),
+            _ => (kind, target),
+        };
         self.out.motions.push(NcMotion {
             line: self.line,
             section: self.section.clone(),
@@ -357,7 +383,10 @@ impl Reader {
                 28 => home = true,
                 // G69 ends a G68 turn (see `turn`). After one the reader couldn't follow, X and
                 // Y stay unknown until a move names them again.
-                69 => self.turned_unknown = false,
+                69 => {
+                    self.turned_unknown = false;
+                    self.turn = None;
+                }
                 40 | 94 => {}
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
@@ -732,6 +761,28 @@ impl Reader {
         let Some(b) = limit else {
             return self.leave_turned(raw, "G68 turns the moves after it by an angle with no check on it before (IF[ABS[#n]GT...]#3000)");
         };
+        let value = r_variable(raw).and_then(|v| self.probed.iter().find(|(p, _)| *p == v).map(|(_, a)| *a));
+        if let Some(a) = value {
+            if !a.is_finite() || a.abs() > b {
+                return self.leave_turned(
+                    raw,
+                    format!("the check before it stops the program here (#3000 alarm): the angle taken, {a} degrees, is past its {b} degrees"),
+                );
+            }
+            let at = |l: char| ws.iter().find(|w| w.letter == l).and_then(|w| w.number);
+            let (Some(x), Some(y)) = (at('X'), at('Y')) else {
+                return self.leave_turned(raw, "G68 with no X or Y: the centre of the turn is not written");
+            };
+            if self.plane != 17 {
+                return self.leave_turned(raw, "G68 outside the XY plane (G17)");
+            }
+            self.turn = Some(([self.length(x), self.length(y)], a.to_radians()));
+            self.out.findings.push(NcFinding::NotFollowed {
+                line: self.line,
+                what: format!("G68 turns the moves after it by the angle probed at the machine, taken here as {a} degrees (up to {b}, the check before it), until G69"),
+            });
+            return;
+        }
         self.out.findings.push(NcFinding::NotFollowed {
             line: self.line,
             what: format!("G68 turns the moves after it by the angle probed at the machine, up to {b} degrees (the check before it) until G69: they are read unturned"),
@@ -780,6 +831,36 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+/// `kind` and `target` turned by a `G68` in force (centre, angle in radians, counter-clockwise
+/// seen from +Z): X Y about the centre (both unknown when either is), and an arc's centre and
+/// axis, an engraving's start, with them.
+fn turned((c, a): ([f64; 2], f64), kind: NcMotionKind, mut target: NcAxes) -> (NcMotionKind, NcAxes) {
+    let (s, k) = a.sin_cos();
+    let point = |p: [f64; 2]| [c[0] + k * (p[0] - c[0]) - s * (p[1] - c[1]), c[1] + s * (p[0] - c[0]) + k * (p[1] - c[1])];
+    let (x, y) = match (target.x, target.y) {
+        (Some(x), Some(y)) => {
+            let p = point([x, y]);
+            (Some(p[0]), Some(p[1]))
+        }
+        _ => (None, None),
+    };
+    target.x = x;
+    target.y = y;
+    let kind = match kind {
+        NcMotionKind::Arc { center, normal, ccw } => {
+            let p = point([center[0], center[1]]);
+            let n = [k * normal[0] - s * normal[1], s * normal[0] + k * normal[1], normal[2]];
+            NcMotionKind::Arc { center: [p[0], p[1], center[2]], normal: n, ccw }
+        }
+        NcMotionKind::Engrave { start, depth, retract } => {
+            let p = point([start[0], start[1]]);
+            NcMotionKind::Engrave { start: [p[0], p[1], start[2]], depth, retract }
+        }
+        other => other,
+    };
+    (kind, target)
 }
 
 /// `IF[<condition>]<then>` split at the bracket that closes the condition.
