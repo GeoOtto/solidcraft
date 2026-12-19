@@ -16,8 +16,9 @@ use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
+use crate::motion::MoveLeftOut;
 use crate::obstacle::Obstacle;
-use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded};
+use crate::sim::{Erosion, SimEvent, SimOptions, SimReport, simulate_eroded};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -654,7 +655,12 @@ fn run_core(
                 (start, 0)
             }
         };
+        // The toolpath before, for the move-on link the post writes between two operations with
+        // one tool on one tilt (#538): its rapids are checked here, found on the later operation.
+        let mut prev = skip.checked_sub(1).and_then(|k| s.operations.get(k)).map(|o| o.toolpath);
         for op in s.operations.iter().skip(skip) {
+            let link = prev.and_then(|p| solidcraft_cam_model::move_on_toolpath(s.setup, p, s.setup, op.toolpath));
+            prev = Some(op.toolpath);
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
                     e.end = current;
@@ -673,7 +679,17 @@ fn run_core(
                     // a column's cell is square to the tool and its Z is exact.
                     let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
                     let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
-                    simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
+                    let link = match &link {
+                        Some(l) => {
+                            Some(simulate_eroded(&into_stock(l, &s.setup.wcs, &current.frame)?, op.tool, &mut current.dexels, &options.sim, erode)?)
+                        }
+                        None => None,
+                    };
+                    let mut report = simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)?;
+                    if let Some(l) = link {
+                        on_first_move(&mut report, l);
+                    }
+                    Ok(report)
                 })
                 .map_err(|e| e.to_string());
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
@@ -689,6 +705,20 @@ fn run_core(
     }
     ends.complete = true;
     Ok(ends)
+}
+
+/// What a check found on the move-on link before an operation ([`solidcraft_cam_model::move_on_toolpath`]),
+/// put on the operation's first move, the one the link reaches: a rapid of the link into the
+/// stock is a red warning on the later operation (Verify Vera, #538).
+pub(crate) fn on_first_move(report: &mut SimReport, link: SimReport) {
+    let mut events: Vec<SimEvent> = link.events.into_iter().map(|e| SimEvent { move_index: 0, ..e }).collect();
+    events.append(&mut report.events);
+    report.events = events;
+    report.truncated |= link.truncated;
+    let mut left: Vec<MoveLeftOut> =
+        link.left_out.into_iter().map(|l| MoveLeftOut { move_index: 0, why: format!("the move from the operation before: {}", l.why) }).collect();
+    left.append(&mut report.left_out);
+    report.left_out = left;
 }
 
 /// A stock read in another frame.

@@ -3300,3 +3300,95 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
 }
+
+/// An operation of the setup with only a clearance height that matters (a face's passes).
+fn op_with_clearance(id: &str, clearance: f64) -> solidcraft_cam_model::Operation {
+    use solidcraft_cam_model::{Compensation, Operation, OperationKind, Passes, Strategy};
+    let passes = Passes {
+        top: 0.0,
+        bottom: -1.0,
+        stepdown: 1.0,
+        stepover: 5.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: clearance,
+        retract_height: 2.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
+    };
+    Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
+        id: id.into(),
+        name: id.into(),
+        tool: "t".into(),
+        preset: None,
+        spindle_rpm: 5000.0,
+        cutting_feed: 500.0,
+        plunge_feed: 250.0,
+        coolant: solidcraft_cam_model::Coolant::Off,
+        compensation: Compensation::Computer,
+        kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
+        suppressed: false,
+        edits: Vec::new(),
+        feeds_source: Default::default(),
+        imported: None,
+    }
+}
+
+/// Two operations with one tool on one tilt: the post goes on from one to the next without going
+/// home (#538), up to the higher clearance, across, down. The simulation checks that same link
+/// (cam-model's `move_on_toolpath`) and puts a rapid of it into the stock on the later
+/// operation's first move: here a boss left between two pockets (Verify Vera's test).
+#[test]
+fn the_move_from_one_operation_to_the_next_is_checked_on_the_later_one() {
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let mut s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // Another tool opens two pockets 10 deep, leaving a boss from x 35 to 65 at full height.
+    let mut open = path(vec![
+        rapid([-10.0, 20.0, 30.0]),
+        rapid([-10.0, 20.0, 10.0]),
+        line([30.0, 20.0, 10.0]),
+        rapid([30.0, 20.0, 30.0]),
+        rapid([70.0, 20.0, 30.0]),
+        rapid([70.0, 20.0, 10.0]),
+        line([110.0, 20.0, 10.0]),
+        rapid([110.0, 20.0, 30.0]),
+    ]);
+    open.operation = "open".into();
+    open.tool = "big".into();
+    // One tool works in each pocket, never rapiding higher than 12.
+    let mut a = path(vec![rapid([10.0, 20.0, 12.0]), line([10.0, 20.0, 9.0]), rapid([10.0, 20.0, 12.0])]);
+    a.operation = "a".into();
+    let mut b = path(vec![rapid([90.0, 20.0, 12.0]), line([90.0, 20.0, 9.0]), rapid([90.0, 20.0, 12.0])]);
+    b.operation = "b".into();
+    let tool = flat(10.0);
+    let link_hits = |s: &Setup| {
+        let runs = [SetupRun {
+            setup: s,
+            operations: vec![
+                OperationRun { toolpath: &open, tool: &tool },
+                OperationRun { toolpath: &a, tool: &tool },
+                OperationRun { toolpath: &b, tool: &tool },
+            ],
+        }];
+        let p = process::run(&runs, &[], &opts, &|| false).unwrap();
+        let report = p.operation("op1", "b").unwrap().report.clone().unwrap();
+        let a_report = p.operation("op1", "a").unwrap().report.clone().unwrap();
+        assert!(a_report.events.is_empty(), "nothing links into a: {:?}", a_report.events);
+        report.events.iter().filter(|e| e.move_index == 0 && matches!(e.kind, EventKind::RapidIntoStock { .. })).count()
+    };
+    // Clearances 12: across at 12 runs through the boss, said on b.
+    s.operations = vec![op_with_clearance("a", 12.0), op_with_clearance("b", 12.0)];
+    assert!(link_hits(&s) >= 1);
+    // The higher of the two clearances (b's 25) clears it.
+    s.operations = vec![op_with_clearance("a", 12.0), op_with_clearance("b", 25.0)];
+    assert_eq!(link_hits(&s), 0);
+    // No clearance to read: the post starts b afresh from home, and no link is checked.
+    s.operations = vec![op_with_clearance("a", 12.0)];
+    assert_eq!(link_hits(&s), 0);
+}
