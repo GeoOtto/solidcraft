@@ -351,7 +351,7 @@ fn fillet(
     let u1 = [(l1[1].x - l1[0].x) / len1, (l1[1].y - l1[0].y) / len1];
     let u2 = [(l2[1].x - l2[0].x) / len2, (l2[1].y - l2[0].y) / len2];
     let cross = u1[0] * u2[1] - u1[1] * u2[0];
-    let turn = cross.atan2(u1[0] * u2[0] + u1[1] * u2[1]);
+    let turn = cross.det_atan2(u1[0] * u2[0] + u1[1] * u2[1]);
     if !(MIN_CORNER_TURN..=MAX_CORNER_TURN).contains(&turn.abs()) {
         return None;
     }
@@ -361,7 +361,7 @@ fn fillet(
     // Along `l1` from its start to the crossing, and along `l2` from the crossing to its end.
     let d1 = len1 + w;
     let d2 = (l2[1].x - x[0]) * u2[0] + (l2[1].y - x[1]) * u2[1];
-    let half = (0.5 * turn.abs()).tan();
+    let half = (0.5 * turn.abs()).det_tan();
     let side = if turn > 0.0 { 1.0 } else { -1.0 };
     // The tangent lengths that put the arc's ends at the lines' ends, and between; then the
     // fitted arcs' own radii.
@@ -411,7 +411,7 @@ fn fillet(
                 }
             }
         }
-        let start = (t1[1] - c[1]).atan2(t1[0] - c[0]);
+        let start = (t1[1] - c[1]).det_atan2(t1[0] - c[0]);
         Some((Vec2::new(t1[0], t1[1]), Seg2::Arc { center: Vec2::new(c[0], c[1]), radius: r, start, sweep: turn }, Vec2::new(t2[0], t2[1])))
     })
 }

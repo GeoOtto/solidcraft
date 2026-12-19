@@ -272,7 +272,7 @@ fn a_level_outline_round_a_block_has_one_arc_at_each_corner_tangent_to_the_sides
             (d, d)
         }
         Seg2::Arc { start, sweep, .. } => {
-            let at = |t: f64| Vec2::new(-t.sin(), t.cos()) * sweep.signum();
+            let at = |t: f64| Vec2::new(-t.det_sin(), t.det_cos()) * sweep.signum();
             (at(start), at(start + sweep))
         }
         _ => panic!("a fitted outline is lines and arcs"),
@@ -285,7 +285,7 @@ fn a_level_outline_round_a_block_has_one_arc_at_each_corner_tangent_to_the_sides
         assert!(kink < 1e-9, "the direction jumps by {kink} after piece {k}");
     }
     // How far a point is from the block.
-    let away = |p: Vec2| (p.x.abs() - 20.0).max(0.0).hypot((p.y.abs() - 15.0).max(0.0));
+    let away = |p: Vec2| (p.x.abs() - 20.0).max(0.0).det_hypot((p.y.abs() - 15.0).max(0.0));
     for p in along(&fitted) {
         let d = away(p);
         assert!(d >= 3.0 - slack - 1e-9, "the fit takes in {d}, inside 3 - {slack}");
