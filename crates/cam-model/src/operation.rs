@@ -396,6 +396,28 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// The scallop height to leave (mm). Set, the passes are spaced so a ball or bull nose
+        /// leaves no taller ridge at the surface's own slope, in place of `passes.stepdown` and
+        /// `passes.stepover`; a flat end mill leaves no defined ridge, so it keeps those and the
+        /// toolpath says so. `None` uses `passes`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        /// How far each kind of pass reaches into the other's part (mm). `None` is half the
+        /// stepover.
+        #[serde(default)]
+        overlap: Option<f64>,
+        /// The shallow passes' direction (radians, counter-clockwise from +X seen from +Z).
+        /// `None` runs them along X.
+        #[serde(default)]
+        shallow_angle: Option<f64>,
+        /// How wide a band along the edge of each shallow area is finished by passes that follow
+        /// the edge, wrapping round fillets and corners, before parallel passes finish the
+        /// middle, as a share of the tool's diameter (0.3 = 30%). George, 2026-12-06: parallel
+        /// leaves step marks where the tool is a little too big for a radius, and the band
+        /// should follow the tool size and stepover, not a set number of passes. 0 is parallel
+        /// only. At most [`MAX_EDGE_BAND`].
+        #[serde(default)]
+        edge_band: f64,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
@@ -463,6 +485,62 @@ pub enum Strategy {
     ManualNc(crate::manual::ManualNc),
 }
 
+fn one() -> u32 {
+    1
+}
+
+/// A thread's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
+/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
+/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDirection {
+    #[default]
+    Climb,
+    Conventional,
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
+}
+
+/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
+/// the chamfer (mm), as `Strategy::Chamfer2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceChamfer {
+    pub width: f64,
+    pub tip_offset: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one_pass() -> u32 {
+    1
+}
+
+/// The widest edge band a steep and shallow operation may ask for, as a share of the tool's
+/// diameter.
+pub const MAX_EDGE_BAND: f64 = 2.0;
+
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {
     0.1016
@@ -514,58 +592,6 @@ pub enum SurfaceRole {
     /// Helper faces, not part of the part: the tool rides on them as if they were solid, `offset`
     /// above them (a cap over a hole keeps the tool from dropping in). Never cut.
     Ride { offset: f64 },
-}
-
-fn one() -> u32 {
-    1
-}
-
-/// A thread's hand.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadHand {
-    #[default]
-    Right,
-    Left,
-}
-
-/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
-/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
-/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadDirection {
-    #[default]
-    Climb,
-    Conventional,
-}
-
-/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
-/// Climb or Conventional, the 3D finishing passes all three.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CutDirection {
-    #[default]
-    Climb,
-    Conventional,
-    /// Both ways, the tool staying down between passes where it can.
-    Both,
-}
-
-/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
-/// the chamfer (mm), as `Strategy::Chamfer2d`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TraceChamfer {
-    pub width: f64,
-    pub tip_offset: f64,
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn one_pass() -> u32 {
-    1
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule,
-    Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
+    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -670,9 +670,23 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if let Some(o) = overlap {
+                non_negative_length("overlap", *o)?;
+            }
+            if shallow_angle.is_some_and(|a| !a.is_finite()) {
+                return Err("`shallow_angle` must be an angle in radians".into());
+            }
+            if !(edge_band.is_finite() && (0.0..=solidcraft_cam_model::MAX_EDGE_BAND).contains(edge_band)) {
+                return Err(format!("`edge_band` must be a share of the tool diameter from 0 to {}", solidcraft_cam_model::MAX_EDGE_BAND));
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -759,6 +773,62 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         }
         Strategy::Locked(l) => check_locked(l),
         Strategy::ManualNc(m) => m.check(),
+    }
+}
+
+/// Largest 3D tolerance (mm): looser than this is not a toolpath.
+pub const MAX_TOLERANCE_3D: f64 = 5.0;
+/// Most points in a 3D boundary region, over all its loops.
+pub const MAX_BOUNDARY_POINTS: usize = 100_000;
+
+/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
+fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
+    refs("faces", faces)?;
+    let mut seen = std::collections::HashSet::new();
+    for g in surfaces {
+        if g.faces.is_empty() {
+            return Err("a surface group must name at least one face".into());
+        }
+        refs("surfaces.faces", &g.faces)?;
+        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
+            return Err(format!("face `{f}` is in two surface groups"));
+        }
+        match &g.role {
+            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
+                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
+            }
+            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
+            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
+        }
+    }
+    check_passes(passes)?;
+    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
+        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
+    }
+    match boundary {
+        Boundary3d::Stock => Ok(()),
+        Boundary3d::Faces { faces } => {
+            if faces.is_empty() {
+                return Err("a `faces` boundary must name at least one face".into());
+            }
+            refs("boundary.faces", faces)
+        }
+        Boundary3d::Region { loops } => {
+            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
+                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
+            }
+            for lp in loops {
+                if lp.len() < 3 {
+                    return Err("each boundary loop needs at least 3 points".into());
+                }
+                for p in lp {
+                    length("boundary point", p[0])?;
+                    length("boundary point", p[1])?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -892,62 +962,6 @@ fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_
         (Compensation::Computer, Some(_)) => Err("an imported toolpath under computer comp has no `comp_side`".into()),
         (_, Some(Side::Outside | Side::Inside)) => Ok(()),
         (_, _) => Err("an imported toolpath under control or wear comp needs `comp_side` outside or inside".into()),
-    }
-}
-
-/// Largest 3D tolerance (mm): looser than this is not a toolpath.
-pub const MAX_TOLERANCE_3D: f64 = 5.0;
-/// Most points in a 3D boundary region, over all its loops.
-pub const MAX_BOUNDARY_POINTS: usize = 100_000;
-
-/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
-fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
-    refs("faces", faces)?;
-    let mut seen = std::collections::HashSet::new();
-    for g in surfaces {
-        if g.faces.is_empty() {
-            return Err("a surface group must name at least one face".into());
-        }
-        refs("surfaces.faces", &g.faces)?;
-        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
-            return Err(format!("face `{f}` is in two surface groups"));
-        }
-        match &g.role {
-            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
-                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
-                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
-            }
-            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
-            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
-        }
-    }
-    check_passes(passes)?;
-    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
-        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
-    }
-    match boundary {
-        Boundary3d::Stock => Ok(()),
-        Boundary3d::Faces { faces } => {
-            if faces.is_empty() {
-                return Err("a `faces` boundary must name at least one face".into());
-            }
-            refs("boundary.faces", faces)
-        }
-        Boundary3d::Region { loops } => {
-            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
-                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
-            }
-            for lp in loops {
-                if lp.len() < 3 {
-                    return Err("each boundary loop needs at least 3 points".into());
-                }
-                for p in lp {
-                    length("boundary point", p[0])?;
-                    length("boundary point", p[1])?;
-                }
-            }
-            Ok(())
-        }
     }
 }
 
@@ -1969,6 +1983,10 @@ mod tests {
             boundary,
             surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
+            cusp: None,
+            overlap: None,
+            shallow_angle: None,
+            edge_band: 0.0,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -1981,6 +1999,48 @@ mod tests {
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let with = |cusp: Option<f64>, overlap: Option<f64>, shallow_angle: Option<f64>| match steep(0.7, 0.01016, Boundary3d::Stock) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp,
+                overlap,
+                shallow_angle,
+                edge_band: 0.0,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&with(Some(0.005), Some(0.0), Some(-0.5))).is_ok());
+        assert!(check_strategy(&with(Some(0.0), None, None)).is_err(), "no cusp height");
+        assert!(check_strategy(&with(Some(f64::NAN), None, None)).is_err());
+        assert!(check_strategy(&with(None, Some(-0.1), None)).is_err(), "negative overlap");
+        assert!(check_strategy(&with(None, None, Some(f64::INFINITY))).is_err());
+        let edges = |band: f64| match with(None, None, None) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp: None,
+                overlap: None,
+                shallow_angle: None,
+                edge_band: band,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&edges(0.3)).is_ok());
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND)).is_ok());
+        assert!(check_strategy(&edges(-0.1)).is_err(), "negative band");
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND + 0.1)).is_err(), "band too wide");
+        assert!(check_strategy(&edges(f64::NAN)).is_err());
         let rough = Strategy::Adaptive3d {
             faces: vec![],
             passes: Passes { bottom: 5.0, ..passes() },

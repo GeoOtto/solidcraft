@@ -12,6 +12,7 @@
 //! Arcs lie only in the toolpath frame's XY, XZ or YZ planes, which the post writes as G17, G18
 //! and G19. Their ends are original points and their centres are the same distance from both.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind};
 
 /// A point in the toolpath's frame (mm).
@@ -59,8 +60,8 @@ impl Arc {
     /// never zero and at most a full turn. `None` for an arc with no plane.
     pub fn sweep(&self, from: P) -> Option<f64> {
         let (u, v, _, plus) = self.axes()?;
-        let a = (from[v] - self.center[v]).atan2(from[u] - self.center[u]);
-        let b = (self.to[v] - self.center[v]).atan2(self.to[u] - self.center[u]);
+        let a = (from[v] - self.center[v]).det_atan2(from[u] - self.center[u]);
+        let b = (self.to[v] - self.center[v]).det_atan2(self.to[u] - self.center[u]);
         let ccw = self.ccw == plus;
         let tau = std::f64::consts::TAU;
         let mut s = (b - a).rem_euclid(tau);
@@ -85,18 +86,19 @@ impl Arc {
         let (Some((u, v, _, _)), Some(sweep)) = (self.axes(), self.sweep(from)) else {
             return vec![self.to];
         };
-        let r = self.radius(from);
+        // The radius in the plane: a helix's centre may stand at another height than its start.
+        let r = (from[u] - self.center[u]).det_hypot(from[v] - self.center[v]);
         let sag = max_sag.max(1.0e-9);
         // A chord over angle phi sags r (1 - cos(phi / 2)).
-        let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).acos() };
+        let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).det_acos() };
         let n = if phi > 0.0 { ((sweep.abs() / phi).ceil() as usize).clamp(1, 1 << 20) } else { 1 << 20 };
-        let a = (from[v] - self.center[v]).atan2(from[u] - self.center[u]);
+        let a = (from[v] - self.center[v]).det_atan2(from[u] - self.center[u]);
         let mut out = Vec::with_capacity(n);
         for k in 1..n {
             let t = a + sweep * k as f64 / n as f64;
             let mut p = from;
-            p[u] = self.center[u] + r * t.cos();
-            p[v] = self.center[v] + r * t.sin();
+            p[u] = self.center[u] + r * t.det_cos();
+            p[v] = self.center[v] + r * t.det_sin();
             out.push(p);
         }
         out.push(self.to);
@@ -244,10 +246,10 @@ fn arc_holds(pts: &[P], i: usize, j: usize, c: usize, tol: f64) -> Option<Arc> {
     }
     let ccw = bx * cy - by * cx > 0.0;
     let sign = if ccw { 1.0 } else { -1.0 };
-    let angle = |p: P| (p[v] - center[v]).atan2(p[u] - center[u]);
+    let angle = |p: P| (p[v] - center[v]).det_atan2(p[u] - center[u]);
     let to_circle = |p: P| {
-        let rho = ((p[u] - center[u]).powi(2) + (p[v] - center[v]).powi(2)).sqrt();
-        ((p[c] - w).powi(2) + (rho - r).powi(2)).sqrt()
+        let rho = ((p[u] - center[u]).det_powi(2) + (p[v] - center[v]).det_powi(2)).sqrt();
+        ((p[c] - w).det_powi(2) + (rho - r).det_powi(2)).sqrt()
     };
     let pi = std::f64::consts::PI;
     let mut swept = 0.0;
@@ -273,7 +275,7 @@ fn arc_holds(pts: &[P], i: usize, j: usize, c: usize, tol: f64) -> Option<Arc> {
         let (fx, fy) = (center[u] - prev[u], center[v] - prev[v]);
         let l2 = ex * ex + ey * ey;
         let t = if l2 > 0.0 { ((fx * ex + fy * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
-        let rho_min = ((fx - t * ex).powi(2) + (fy - t * ey).powi(2)).sqrt();
+        let rho_min = ((fx - t * ex).det_powi(2) + (fy - t * ey).det_powi(2)).sqrt();
         if !(rho_min > 0.0) {
             return None;
         }
@@ -408,14 +410,51 @@ pub fn smooth(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Smoothed, SmoothError> {
     check_tolerance(tolerance)?;
-    let mut out = Vec::with_capacity(moves.len());
-    let (mut replaced, mut fitted) = (0, 0);
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = runs.iter().map(|r| fit_run(&r.pts, tolerance, guard, cancelled)).collect::<Result<Vec<_>, _>>()?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// [`smooth`] with the runs fitted on every core at once (`solidcraft_cam_par`): a run's fit
+/// depends on nothing but the run, so the result is the same, move for move. For a guard and a
+/// cancel that may be asked from several threads.
+///
+/// # Errors
+/// As [`smooth`].
+pub fn smooth_spread(
+    moves: &[Move],
+    start: Option<P>,
+    tolerance: f64,
+    guard: &(dyn Guard + Sync),
+    keep_apart: &dyn Fn(usize) -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Smoothed, SmoothError> {
+    check_tolerance(tolerance)?;
+    let runs = runs_of(moves, start, keep_apart);
+    let fits = solidcraft_cam_par::try_map(runs.len(), |k| match runs.get(k) {
+        Some(r) => fit_run(&r.pts, tolerance, guard, cancelled),
+        None => Ok(Vec::new()),
+    })?;
+    Ok(put_together(moves, &runs, fits))
+}
+
+/// A run of moves to fit: moves `first..end`, and the points they pass (the start, then each
+/// move's end).
+struct Run {
+    first: usize,
+    end: usize,
+    pts: Vec<P>,
+}
+
+/// The runs of `moves`, in order (what [`smooth`] says a run is). Where a run ends does not depend
+/// on how it is fitted.
+fn runs_of(moves: &[Move], start: Option<P>, keep_apart: &dyn Fn(usize) -> bool) -> Vec<Run> {
+    let mut runs = Vec::new();
     let mut pos = start;
     let mut i = 0;
     while i < moves.len() {
         let m = &moves[i];
         let Some(from) = pos.filter(|p| finite(*p) && fits_in_run(m, *p)) else {
-            out.push(m.clone());
             pos = end_of(m, pos);
             i += 1;
             continue;
@@ -430,13 +469,27 @@ pub fn smooth(
             pts.push(n.to);
             j += 1;
         }
-        let run = j - i;
+        runs.push(Run { first: i, end: j, pts });
+        pos = Some(moves[j - 1].to);
+        i = j;
+    }
+    runs
+}
+
+/// The moves with each run replaced by its fit.
+fn put_together(moves: &[Move], runs: &[Run], fits: Vec<Vec<Fitted>>) -> Smoothed {
+    let mut out = Vec::with_capacity(moves.len());
+    let (mut replaced, mut fitted) = (0, 0);
+    let mut i = 0;
+    for (r, fit) in runs.iter().zip(fits) {
+        out.extend(moves[i..r.first].iter().cloned());
+        let m = &moves[r.first];
         let mut kept = 0;
-        for f in fit_run(&pts, tolerance, guard, cancelled)? {
+        for f in fit {
             match f {
                 Fitted::Kept(k) => {
                     kept += 1;
-                    out.push(moves[i + k - 1].clone());
+                    out.push(moves[r.first + k - 1].clone());
                 }
                 Fitted::Line(to) => {
                     fitted += 1;
@@ -454,9 +507,9 @@ pub fn smooth(
                 }
             }
         }
-        replaced += run - kept;
-        pos = Some(moves[j - 1].to);
-        i = j;
+        replaced += (r.end - r.first) - kept;
+        i = r.end;
     }
-    Ok(Smoothed { moves: out, replaced, fitted })
+    out.extend(moves[i..].iter().cloned());
+    Smoothed { moves: out, replaced, fitted }
 }

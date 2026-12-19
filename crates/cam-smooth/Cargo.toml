@@ -9,4 +9,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cad-geom = { workspace = true }
 solidcraft-cam-model = { workspace = true }
+solidcraft-cam-par = { workspace = true }
