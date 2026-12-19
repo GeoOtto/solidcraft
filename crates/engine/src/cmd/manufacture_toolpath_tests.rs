@@ -1,6 +1,7 @@
 //! Toolpath commands: geometry read from the design's exact faces, the session's toolpaths kept
 //! until what they depend on changes, figures worked out by hand.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
@@ -416,7 +417,8 @@ fn a_slot_runs_along_a_picked_straight_edge_and_a_curved_one_is_left_out() {
         let i = edges
             .iter()
             .position(|(_, pts)| {
-                pts.len() > 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2) - 9.0).abs() < 1e-6)
+                pts.len() > 2
+                    && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2) - 9.0).abs() < 1e-6)
             })
             .expect("rim");
         format_geometry_ref("Part", &names[i])
@@ -569,7 +571,7 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
     for m in moves_of(&mut s, &op) {
         if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
-            assert!(((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() <= 1.5 + 1e-6, "{m:?}");
+            assert!(((m.to[0] - 45.0).det_powi(2) + (m.to[1] - 20.0).det_powi(2)).sqrt() <= 1.5 + 1e-6, "{m:?}");
         }
     }
     // A spot drill before it is no pilot: still from solid.
@@ -605,7 +607,7 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
         })
         .unwrap();
     assert!((cycle.0[0] - 45.0).abs() < 1e-9 && (cycle.0[1] - 20.0).abs() < 1e-9);
-    let full = cycle.0[2] - cycle.1 + 1.0 / 59.0_f64.to_radians().tan();
+    let full = cycle.0[2] - cycle.1 + 1.0 / 59.0_f64.to_radians().det_tan();
     let b = geometry_of(&s, &op).unwrap().bores[0];
     assert_eq!(b.start_diameter, Some(2.0));
     assert!(b.start_bottom.is_some_and(|z| (z - full).abs() < 1e-9), "{b:?} vs {full}");
@@ -673,7 +675,9 @@ fn a_trace_follows_picked_straight_and_round_edges() {
             .iter()
             .position(|(_, pts)| {
                 pts.len() > 2
-                    && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6)
+                    && pts
+                        .iter()
+                        .all(|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() - 3.0).abs() < 1e-6)
             })
             .expect("the hole's top edge");
         format_geometry_ref("Part", &names[i])
@@ -759,7 +763,9 @@ fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
     assert_eq!(at(&tool("flat_end_mill", 0.0, None)), Some(10.0));
     assert_eq!(at(&tool("bull_nose_end_mill", 0.5, None)), Some(9.5));
     // A drill's point: 118 degrees given, 90 assumed when none is.
-    assert!(at(&tool("drill", 0.0, Some(118.0_f64.to_radians()))).is_some_and(|d| (d - (10.0 - 2.0 / 59.0_f64.to_radians().tan())).abs() < 1e-12));
+    assert!(
+        at(&tool("drill", 0.0, Some(118.0_f64.to_radians()))).is_some_and(|d| (d - (10.0 - 2.0 / 59.0_f64.to_radians().det_tan())).abs() < 1e-12)
+    );
     assert!(at(&tool("drill", 0.0, None)).is_some_and(|d| (d - 8.0).abs() < 1e-12));
     assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
     assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
@@ -915,6 +921,46 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     );
 }
 
+/// An angle probe that is not the first operation its setup runs carries a red finding naming
+/// the one before it, kept toolpath or not; moved first, it doesn't (Verify Vera on #330).
+#[test]
+fn an_angle_probe_after_another_operation_is_said_in_red_until_it_runs_first() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe_op = |s: &mut Session, probe: &str| -> String {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [east.clone()]},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let side = probe_op(&mut s, "surface_x");
+    let angle = probe_op(&mut s, "angle_x");
+    let side_name = s.doc.manufacture.find_operation(&side).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap();
+    let findings = |s: &mut Session| -> Vec<Finding> {
+        let g = run(s, "cam.operation.generate", json!({"operation": angle}));
+        serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap()
+    };
+    let not_first = |f: &[Finding]| f.iter().filter(|f| matches!(&f.kind, FindingKind::AngleProbeNotFirst { .. })).cloned().collect::<Vec<_>>();
+    let f = not_first(&findings(&mut s));
+    assert!(matches!(&f[..], [Finding { kind: FindingKind::AngleProbeNotFirst { before }, .. }] if *before == side_name), "{f:?}");
+    assert!(f[0].kind.holds_post());
+    // The kept toolpath says it too when handed out again.
+    assert_eq!(not_first(&findings(&mut s)).len(), 1);
+    // Dragged before the side probe: nothing to say, though the toolpath is kept.
+    run(&mut s, "cam.operation.move", json!({"operation": angle, "before": side}));
+    assert!(not_first(&findings(&mut s)).is_empty());
+    // The side probe after it is never named.
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": side}));
+    let f: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(not_first(&f).is_empty(), "{f:?}");
+}
+
 /// A toolpath made in one setup is not shown once its operation is dragged to a setup with
 /// another zero (Verify Vera, on #220): the setup is part of what the toolpath was made from.
 #[test]
@@ -1017,7 +1063,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
 fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     let (mut s, setup) = plate();
     let wall = hole_face(&s);
-    let rim = edge_where(&s, |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let rim =
+        edge_where(&s, |p: &Vec3| (((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
     for pick in [&wall, &rim] {
         let st = s.world_state().unwrap();
         let su = &s.doc.manufacture.setups[0];
@@ -1027,7 +1074,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         assert!(g.holes.is_empty() && used == ["Part"] && left.is_empty(), "{left:?}");
         let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
         assert!(
-            (t.at.x - 45.0).hypot(t.at.y - 20.0) < 1e-9
+            (t.at.x - 45.0).det_hypot(t.at.y - 20.0) < 1e-9
                 && (t.top - 20.0).abs() < 1e-9
                 && (t.depth - 10.0).abs() < 1e-9
                 && (t.diameter - 6.0).abs() < 1e-9,
@@ -1065,7 +1112,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
     assert!(findings.is_empty(), "{findings:?}");
-    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).det_hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
         .iter()
@@ -1087,7 +1134,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
 fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_countersinks_top() {
     let (mut s, _) = plate();
     let wall = hole_face(&s);
-    let ring = |r: f64, z: f64| move |p: &Vec3| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let ring =
+        |r: f64, z: f64| move |p: &Vec3| (((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
     let rim = edge_where(&s, ring(3.0, 20.0));
     // The Ø6 hole, 10 deep from the top at 20, whether its wall or its top edge is picked.
     assert_eq!(drilled(&s, std::slice::from_ref(&wall), false), Ok(vec![(20.0, 10.0)]));
@@ -1119,7 +1167,8 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
         json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
     run(&mut s, "solid.chamfer", json!({"edges": [[7, 35, 0]], "distance": 0.5, "body": "Part"}));
-    let through = |r: f64, z: f64| move |p: &Vec3| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let through =
+        |r: f64, z: f64| move |p: &Vec3| (((p.x - 5.0).det_powi(2) + (p.y - 35.0).det_powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
     let exit = edge_where(&s, through(2.0, 0.5));
     let exit_outer = edge_where(&s, through(2.5, 0.0));
     let entry = edge_where(&s, through(2.0, 20.0));
@@ -1145,7 +1194,8 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
         "solid.cylinder",
         json!({"radius": 2, "height": 8, "base": [52, 8, 13], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
-    let step = |r: f64, z: f64| move |p: &Vec3| (((p.x - 52.0).powi(2) + (p.y - 8.0).powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
+    let step =
+        |r: f64, z: f64| move |p: &Vec3| (((p.x - 52.0).det_powi(2) + (p.y - 8.0).det_powi(2)).sqrt() - r).abs() < 1e-6 && (p.z - z).abs() < 1e-6;
     let small_top = edge_where(&s, step(2.0, 13.0));
     let taper_top = edge_where(&s, step(4.0, 15.0));
     assert_eq!(drilled(&s, std::slice::from_ref(&small_top), false), Ok(vec![(13.0, 8.0)]));
@@ -1163,7 +1213,7 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    let rim = edge_where(&s, |p| (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let rim = edge_where(&s, |p| (((p.x - 45.0).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() - 3.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
     let op = run(
         &mut s,
         "cam.operation.create",
@@ -1198,7 +1248,7 @@ fn a_drill_op_leaves_out_only_a_hole_it_cannot_read_and_drills_the_rest() {
         "solid.cylinder",
         json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
-    let exit = edge_where(&s, |p| (((p.x - 5.0).powi(2) + (p.y - 35.0).powi(2)).sqrt() - 2.0).abs() < 1e-6 && p.z.abs() < 1e-6);
+    let exit = edge_where(&s, |p| (((p.x - 5.0).det_powi(2) + (p.y - 35.0).det_powi(2)).sqrt() - 2.0).abs() < 1e-6 && p.z.abs() < 1e-6);
     let op = add_op(
         &mut s,
         &setup,
