@@ -1,6 +1,7 @@
 //! Kinematics of the shop's UMCs: known angles worked out by hand from the axis directions,
 //! analytic round trips, limits, the B = 0 singularity, unwinding and hostile input.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use solidcraft_cam_kinematics::{
@@ -34,7 +35,7 @@ impl Lcg {
 
 /// A unit tool axis tilted `tilt` from +Z towards azimuth `azimuth` (from +X towards +Y).
 fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
-    [tilt.sin() * azimuth.cos(), tilt.sin() * azimuth.sin(), tilt.cos()]
+    [tilt.det_sin() * azimuth.det_cos(), tilt.det_sin() * azimuth.det_sin(), tilt.det_cos()]
 }
 
 #[test]
@@ -368,7 +369,7 @@ fn the_tool_axis_makes_the_b_angle_with_the_wcs_z() {
         let c = (r.next() - 0.5) * 4.0 * PI;
         let a = k.tool_axis_at(&[b, c]).unwrap();
         assert!(close(frame::norm(a), 1.0));
-        assert!((a[2].clamp(-1.0, 1.0).acos() - b.abs()).abs() < 1e-9, "B {b} C {c}: {a:?}");
+        assert!((a[2].clamp(-1.0, 1.0).det_acos() - b.abs()).abs() < 1e-9, "B {b} C {c}: {a:?}");
     }
 }
 

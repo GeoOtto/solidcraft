@@ -155,6 +155,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         setup_ids.insert(theirs.id, program.setups.len());
         made_setups.push(id.clone());
         program.setups.push(model::Setup {
+            fixture_avoid: None,
             id,
             name,
             op_number: theirs.op_number,
@@ -354,6 +355,8 @@ fn rebuilt_op(
     let made = super::manufacture_rebuild::rebuild(st, setup, locked, tool, moves, r)?;
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id,
         name: locked.name.clone(),
         tool: locked.tool.clone(),

@@ -4,6 +4,7 @@
 //! like any other design change. Toolpaths, simulation and posts read the program; they are
 //! separate commands once their crates land (cam-plan/WORKSTREAMS.md).
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -248,7 +249,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
             (Some(circle), _) => circle.center,
             // A straight edge gives the corner it was clicked nearer.
             (None, Some(near)) => {
-                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
+                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).det_powi(2)).sum::<f64>();
                 let end = b
                     .body
                     .topology()
@@ -643,6 +644,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         operations: Vec::new(),
         material: r.material,
         material_text: r.material_text,
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
@@ -748,12 +750,23 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
         setup.offset_place = place;
     }
+    if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
+        setup.fixture_avoid = avoid;
+    }
     setup.clear_settled_findings();
     Ok((i, setup))
 }
 
 /// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a
 /// typed place within its limits.
+/// Typed fixture avoid distances: `None` when not given, `Some(None)` when cleared.
+fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Option<model::FixtureAvoid>>> {
+    let Some(p) = p else { return Ok(None) };
+    let avoid = p.set.map(|d| model::FixtureAvoid { radial: d.radial, axial: d.axial });
+    mfg::check_fixture_avoid("fixture_avoid.set", avoid.as_ref()).map_err(|e| bad(cmd, e))?;
+    Ok(Some(avoid))
+}
+
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
     let Some(at) = p.at else { return Ok(Some(None)) };
@@ -985,6 +998,8 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         feeds_source: Default::default(),
         imported: None,
         formulas: Vec::new(),
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
+        fixtures_ignored: r.fixtures_ignored,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     if let Some(tool) = tool {
@@ -1046,8 +1061,15 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = r.suppressed {
         op.suppressed = v;
     }
+    if let Some(avoid) = fixture_avoid(CMD, r.fixture_avoid.as_ref())? {
+        op.fixture_avoid = avoid;
+    }
+    if let Some(v) = r.fixtures_ignored {
+        op.fixtures_ignored = v;
+    }
     if !r.clear_import_gaps.is_empty() {
-        let imported = op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+        let imported =
+            op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
         for gap in &r.clear_import_gaps {
             let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
             imported.gaps.remove(at);

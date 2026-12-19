@@ -1,6 +1,7 @@
 //! 2D contour: the tool runs round the boundary of a region, outside it, inside it or on it,
 //! at every depth level, entering by a tangent lead arc or a ramp along the contour.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Side, Tabs};
 use solidcraft_kernel_api::BoolOp;
@@ -47,9 +48,9 @@ pub fn contour<K: Regions>(
                 }
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     path.segs_at(&segs, z);
-                    path.segs_at(&[lead_out], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
@@ -439,7 +440,7 @@ const MIN_LEAD: f64 = 0.05;
 /// `d + room` gives the radius; on a straight side the lead then strays less than `room`.
 fn lead_in_room(room: f64, d: f64) -> f64 {
     let d = d.max(0.0);
-    let reach = (d + room).powi(2) - d * d;
+    let reach = (d + room).det_powi(2) - d * d;
     if !(room > 0.0 && reach > 0.0) {
         return 0.0;
     }
@@ -513,7 +514,7 @@ fn pass_round<K: Regions>(
         let lap = length(&segs);
         let over = tabs.as_mut().and_then(|(t, dropped)| {
             let centres = t.centres(&paths.loops, k, &segs, dropped);
-            let entry = ramp.map(|a| (z_above - z) / a.tan()).filter(|r| r.is_finite() && *r > TOL).unwrap_or(0.0);
+            let entry = ramp.map(|a| (z_above - z) / a.det_tan()).filter(|r| r.is_finite() && *r > TOL).unwrap_or(0.0);
             let len = entry + lap;
             let lifted = crate::tabs::profile(&centres, lap, len, t.half, z, t.top, t.ramp)?;
             let entered = crate::tabs::Profile::through(&[(0.0, z_above), (entry, z), (len, z)]);
@@ -523,9 +524,9 @@ fn pass_round<K: Regions>(
             match (ramp, lead) {
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     crate::tabs::follow(path, &segs, &prof);
-                    path.segs_at(&[lead_out], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
                 (Some(_), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
@@ -546,9 +547,9 @@ fn pass_round<K: Regions>(
             }
             (None, Some((lead_in, lead_out))) => {
                 path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                path.segs_at(&[lead_in], z);
+                path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                 path.segs_at(&segs, z);
-                path.segs_at(&[lead_out], z);
+                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
             }
             _ => {
                 path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
@@ -607,7 +608,7 @@ fn cut_runs<K: Regions>(
         let ramp = passes
             .ramp_angle
             .filter(|_| z_above > z + TOL)
-            .map(|a| (z_above - z) / a.tan())
+            .map(|a| (z_above - z) / a.det_tan())
             .filter(|run| run.is_finite() && *run > TOL && *run <= len - TOL);
         let lead = || lead_on_run(kernel, paths, lead_radius, &r.segs, len, &base, z, fence);
         let (d, how) = match (lead_first, ramp) {
@@ -750,7 +751,7 @@ fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
     for (i, seg) in lp.segs.iter().enumerate() {
         let prev = &lp.segs[(i + n - 1) % n];
         if let (Some(a), Some(b)) = (prev.end_tangent().normalized(), seg.start_tangent().normalized()) {
-            let turn = a.dot(b).clamp(-1.0, 1.0).acos();
+            let turn = a.dot(b).clamp(-1.0, 1.0).det_acos();
             if turn >= CORNER_TURN {
                 corners.push((turn, i, 0.0));
             }

@@ -833,6 +833,8 @@ fn operation(
         (false, None) => OperationKind::ThreeAxis(Strategy::Locked(locked)),
     };
     let operation = Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: op.id,
         name: op.name,
         tool: tool.id.clone(),

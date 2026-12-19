@@ -1,5 +1,6 @@
 //! Part solid tests: the kernel's distance against the analytic one for the same shapes.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Move, MoveKind, Tool, ToolKind, Toolpath};
 use solidcraft_cam_sim::{BoxSolid, CylinderSolid, Obstacle, PartCheckOptions, check_part};
 use solidcraft_kernel::build::{box_solid, cylinder};
@@ -107,7 +108,7 @@ fn flat(d: f64) -> Tool {
 }
 
 fn wall_pass(y: f64) -> Toolpath {
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     Toolpath {
         operation: "op".into(),
         tool: "t".into(),
@@ -190,7 +191,7 @@ fn points_asked_together_measure_as_each_alone() {
     let mut points = Vec::new();
     for i in 0..40 {
         let t = f64::from(i) / 40.0;
-        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).sin(), 25.0 * (t * 5.0).cos()));
+        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).det_sin(), 25.0 * (t * 5.0).det_cos()));
     }
     points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(25.0, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(108.0, 0.0, 5.0)]);
     let together = part.signed_distances(&points).unwrap();
@@ -269,7 +270,7 @@ fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
     // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
     // raster lines: the kind of pass George's plate sat on in Simulate.
     let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
     for k in 0..24 {
         let y = 5.0 + 0.8 * k as f64;
@@ -332,7 +333,7 @@ fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance()
         let a = std::f64::consts::TAU * f64::from(i) / 24.0 + 0.1;
         for r in [19.0, 19.99, 20.0, 20.004, 20.05, 20.5, 25.0] {
             for z in [17.0, 18.003, 24.0, 29.99, 30.02] {
-                let p = Vec3::new(57.0 + r * a.cos(), 56.0 + r * a.sin(), z);
+                let p = Vec3::new(57.0 + r * a.det_cos(), 56.0 + r * a.det_sin(), z);
                 let (got, want) = (facets.signed_distance(p).unwrap(), truth(p));
                 // Two chords and the body's tolerance taken off each side, and a little for
                 // the kernel's own surfaces.
@@ -353,7 +354,7 @@ fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance()
     assert!(asked > 0);
     // Points asked together measure as each alone.
     let pts: Vec<Vec3> = (0..50)
-        .map(|k| Vec3::new(57.0 + 20.0 * (f64::from(k) * 0.3).cos(), 56.0 + 20.0 * (f64::from(k) * 0.3).sin(), 18.0 + f64::from(k) * 0.25))
+        .map(|k| Vec3::new(57.0 + 20.0 * (f64::from(k) * 0.3).det_cos(), 56.0 + 20.0 * (f64::from(k) * 0.3).det_sin(), 18.0 + f64::from(k) * 0.25))
         .collect();
     let together = facets.signed_distances(&pts).unwrap();
     for (p, d) in pts.iter().zip(together) {
@@ -387,11 +388,11 @@ fn a_check_on_the_facets_finds_the_gouges_the_exact_part_finds() {
 /// `into` mm into the boss's wall, over `degrees`.
 fn round_the_boss(z: f64, into: f64, degrees: f64) -> Toolpath {
     let r = 20.0 + 6.35 / 2.0 - into;
-    let at = |deg: f64| [57.0 + r * deg.to_radians().cos(), 56.0 + r * deg.to_radians().sin(), z];
+    let at = |deg: f64| [57.0 + r * deg.to_radians().det_cos(), 56.0 + r * deg.to_radians().det_sin(), z];
     let arc = MoveKind::Arc { center: [57.0, 56.0, z], normal: [0.0, 0.0, 1.0], ccw: true };
     let moves = vec![
-        Move { kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
-        Move { kind: arc, to: at(degrees), axis: [0.0, 0.0, 1.0], feed: 1000.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: arc, to: at(degrees), axis: [0.0, 0.0, 1.0], feed: 1000.0 },
     ];
     Toolpath { moves, ..wall_pass(0.0) }
 }
@@ -433,10 +434,10 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
     // Down the dome's side at `into` mm into it, through 40° of its slope.
     let pass = |into: f64, degrees: u32| {
         let at = |deg: f64| {
-            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+            let (c, sn) = (deg.to_radians().det_cos(), deg.to_radians().det_sin());
             [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
         };
-        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
+        let m = |kind, deg: u32, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
         let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
         moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
         Toolpath { moves, ..wall_pass(0.0) }
@@ -454,16 +455,49 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
 }
 
 #[test]
+fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
+    // George's plate 102936: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
+    // more than the check's tolerance, so no pose of a finishing ball could be cleared whole on
+    // the facets and every one was searched (6,070 cells a move, 164 s for one Steep and
+    // Shallow). Where the facets cannot say, the exact part is asked at the ball's centre.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let dome = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::new(0.0, 0.0, 0.0), 30.0).unwrap()]).unwrap();
+    let slack = 2.25 * opts.tolerance;
+    let facets = crate::FacetSolid::from_part(dome(), opts.tolerance / 8.0, opts.tolerance).unwrap().with_slack(slack);
+    let pass = |into: f64, degrees: u32| {
+        let at = |deg: f64| {
+            let (c, sn) = (deg.to_radians().det_cos(), deg.to_radians().det_sin());
+            [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
+        };
+        let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed, role: Default::default() };
+        let mut moves = vec![m(MoveKind::Rapid, 10, 0.0)];
+        moves.extend((11..=10 + degrees).map(|d| m(MoveKind::Linear, d, 1000.0)));
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    let r = check_part(&pass(0.0, 40), &ball, Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 3_000, "{} cells", r.cells_searched);
+    // One into it is still found, as on the exact part.
+    let t = pass(0.1, 2);
+    let on = check_part(&t, &ball, Some(&facets), None, &opts).unwrap();
+    let want = check_part(&t, &ball, Some(&dome()), None, &opts).unwrap();
+    let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+    assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{:?} vs {:?}", on.events, want.events);
+}
+
+#[test]
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
-    let m = |kind, to: [f64; 3], feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let r = 9.525 / 2.0;
     let ring = |rad: f64, z: f64| {
         let mut v = vec![m(MoveKind::Rapid, [57.0 + rad, 56.0, z], 0.0)];
         for i in 1..=180 {
             let a = std::f64::consts::TAU * f64::from(i) / 180.0;
-            v.push(m(MoveKind::Linear, [57.0 + rad * a.cos(), 56.0 + rad * a.sin(), z], 1000.0));
+            v.push(m(MoveKind::Linear, [57.0 + rad * a.det_cos(), 56.0 + rad * a.det_sin(), z], 1000.0));
         }
         v
     };
@@ -509,7 +543,7 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     let exact = dome_part();
     let facets = crate::FacetSolid::from_part(dome_part(), finish.tolerance / 8.0, finish.tolerance).unwrap();
     let tip = |x: f64, y: f64| {
-        let rho = (x - 57.0).hypot(y - 56.0);
+        let rho = (x - 57.0).det_hypot(y - 56.0);
         let over_dome = if rho < 33.0 { (33.0f64 * 33.0 - rho * rho).sqrt() } else { 0.0 };
         [x, y, over_dome.max(21.0) - 3.0]
     };
@@ -609,7 +643,7 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     // 1.6 m across: the mesher keeps to a millionth of the body (about 0.0023 mm), not the
     // 0.00125 asked, and the slack must allow for it.
     let big = cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 800.0, 300.0).unwrap();
-    let diagonal = 1600.0_f64.hypot(1600.0).hypot(300.0);
+    let diagonal = 1600.0_f64.det_hypot(1600.0).det_hypot(300.0);
     let facets = crate::FacetSolid::from_part(PartSolid::new(vec![big.clone()]).unwrap(), 0.00125, 0.01).unwrap();
     let (_, slack) = facets.mesh_distance(Vec3::new(0.0, 0.0, 0.0));
     assert!(slack >= 2.0 * diagonal * 1e-6, "{slack}");
@@ -617,7 +651,7 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     for i in 0..48 {
         let a = std::f64::consts::TAU * f64::from(i) / 48.0 + 0.013;
         for (r, z) in [(799.999, 10.0), (800.001, 150.0), (800.0, 290.0), (799.9, 50.0)] {
-            let p = Vec3::new(r * a.cos(), r * a.sin(), z);
+            let p = Vec3::new(r * a.det_cos(), r * a.det_sin(), z);
             let (mesh, s) = facets.mesh_distance(p);
             let exact = exact_signed(&big, p);
             assert!((mesh - exact).abs() <= s / 2.0, "{p:?}: mesh {mesh}, exact {exact}, slack {s}");

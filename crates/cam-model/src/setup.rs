@@ -50,6 +50,11 @@ pub struct Setup {
     /// Fixtures from the fixture library and how they are set up, placed around the stock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding: Vec<crate::FixtureUse>,
+    /// How far every toolpath of this setup keeps off its fixtures, unless an operation sets its
+    /// own. `None`: the shop's default ([`crate::FixtureAvoid::DEFAULT`]). Readers read
+    /// [`crate::FixtureAvoid::of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_avoid: Option<crate::FixtureAvoid>,
     /// Bodies of the design that are the part to cut.
     pub part_bodies: Vec<String>,
     pub operations: Vec<crate::Operation>,
