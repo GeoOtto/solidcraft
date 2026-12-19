@@ -5,6 +5,7 @@
 //! most the tolerance above it; and along every move of a followed line, densely sampled, the tool
 //! is never below the true height.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Holder, HolderSegment, Tool, ToolKind};
 use solidcraft_cam_surface::bezier::Patch;
 use solidcraft_cam_surface::part::FacePatch;
@@ -148,7 +149,7 @@ fn on_sphere(s: f64, rr: f64, c: f64, rho: f64) -> f64 {
         return s;
     }
     let e = rho - flat;
-    ((s + c).powi(2) - e * e).sqrt() - c
+    ((s + c).det_powi(2) - e * e).sqrt() - c
 }
 
 #[test]
@@ -209,14 +210,14 @@ fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
     let mut worst_above = 0.0f64;
     for w in f.points.windows(2) {
         let (p, q) = (w[0], w[1]);
-        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.001).ceil().max(1.0) as usize;
+        let n = (((q[0] - p[0]).det_hypot(q[1] - p[1])) / 0.001).ceil().max(1.0) as usize;
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
             let want = truth(x, y);
             assert!(z >= want - 1e-9, "move {p:?} -> {q:?} dips below the sphere at x {x}: {z} < {want}");
             // A move shorter than the tolerance across is the step down a steep side.
-            if (q[0] - p[0]).hypot(q[1] - p[1]) > TOL {
+            if (q[0] - p[0]).det_hypot(q[1] - p[1]) > TOL {
                 worst_above = worst_above.max(z - want);
             }
         }
@@ -224,7 +225,7 @@ fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
     // Every point puts the ball within the tolerance of touching the sphere (its centre within
     // S + R + TOL of the sphere's centre), or sits on the floor clear of it.
     for p in &f.points {
-        let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).powi(2)).sqrt();
+        let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).det_powi(2)).sqrt();
         assert!(p[2] <= -25.0 + TOL || centre <= s + 5.0 + TOL + 1e-9, "point {p:?} is more than the tolerance off the sphere");
     }
     // Between points the chords stand off the dome by their sag only (the halving stops once a
@@ -336,7 +337,7 @@ fn a_dense_grid_of_drops_on_a_sphere_is_never_below_it() {
                 // Within the tolerance of touching: the corner circle's centre is within S + c + TOL
                 // of the sphere's centre.
                 let e = (rho - (rr - c)).max(0.0);
-                let gap = if rho <= rr - c { got - s } else { (e * e + (got + c).powi(2)).sqrt() - (s + c) };
+                let gap = if rho <= rr - c { got - s } else { (e * e + (got + c).det_powi(2)).sqrt() - (s + c) };
                 assert!(gap <= TOL + 1e-9, "R {rr} c {c} at ({x}, {y}): {gap} off the sphere");
             }
         }
@@ -351,7 +352,7 @@ fn a_followed_line_with_a_bull_over_a_sphere_never_dips_below_it() {
     let f = path::follow(&part, &bull(8.0, 1.5), [-25.0, -25.0], [25.0, 22.0], -30.0, TOL, Stop::NEVER).unwrap();
     for w in f.points.windows(2) {
         let (p, q) = (w[0], w[1]);
-        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.002).ceil().max(1.0) as usize;
+        let n = (((q[0] - p[0]).det_hypot(q[1] - p[1])) / 0.002).ceil().max(1.0) as usize;
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
