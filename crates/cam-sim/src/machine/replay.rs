@@ -222,6 +222,9 @@ struct State {
     /// The lines of the reader's findings, in order: a sample past one starts a run.
     findings: Vec<usize>,
     from: Vec<JointFrom>,
+    /// The program's length step, mm (`NcReadBack::resolution`): how far an arc's ends may sit
+    /// off one circle.
+    resolution: f64,
 }
 
 /// How the move arriving at a sample runs.
@@ -255,7 +258,8 @@ pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, 
     }
     let mut findings: Vec<usize> = program.findings.iter().map(NcFinding::line).collect();
     findings.sort_unstable();
-    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings, from: vec![JointFrom::Machine; ax.count] };
+    let resolution = if program.resolution.is_finite() { program.resolution.max(0.0) } else { 0.0 };
+    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings, from: vec![JointFrom::Machine; ax.count], resolution };
     let mut stopped = false;
     for m in &program.motions {
         if !stopped && cancel() {
@@ -453,7 +457,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         let (Some(a), Some(b)) = (start_words, m.target.xyz()) else {
             return Err("a move whose start or end is not known".into());
         };
-        let path = Path::new(&m.kind, a, b)?;
+        let path = Path::new(&m.kind, a, b, st.resolution)?;
         let (Some(a0), Some(a1)) =
             (start_angles.iter().copied().collect::<Option<Vec<f64>>>(), end_angles.iter().copied().collect::<Option<Vec<f64>>>())
         else {
@@ -515,7 +519,7 @@ enum Path {
 }
 
 impl Path {
-    fn new(kind: &NcMotionKind, a: Vec3, b: Vec3) -> Result<Path, String> {
+    fn new(kind: &NcMotionKind, a: Vec3, b: Vec3, resolution: f64) -> Result<Path, String> {
         let NcMotionKind::Arc { center, normal, ccw } = kind else { return Ok(Path::Line(a, b)) };
         let n = scale(*normal, 1.0 / norm(*normal).max(1e-300));
         let flat = |p: Vec3| {
@@ -524,7 +528,11 @@ impl Path {
         };
         let (u, v) = (flat(a), flat(b));
         let radius = norm(u);
-        if !(radius > 1e-9 && radius.is_finite()) || (norm(v) - radius).abs() > 1e-3 * radius.max(1.0) {
+        // The ends may sit off one circle by the program's own rounding: the start, the end and
+        // the centre are each written to the control's last place, so the two radii can differ
+        // by up to about two steps (half a step on each of six words); 1.44 steps was the worst
+        // on a posted UMC job (2026-12-19). Two steps are allowed on top of the size allowance.
+        if !(radius > 1e-9 && radius.is_finite()) || (norm(v) - radius).abs() > 1e-3 * radius.max(1.0) + 2.0 * resolution {
             return Err("an arc whose ends are not on one circle".into());
         }
         let mut sweep = dot(n, cross(u, v)).atan2(dot(u, v));
@@ -682,7 +690,7 @@ mod tests {
     }
 
     fn program(motions: Vec<NcMotion>) -> NcReadBack {
-        NcReadBack { motions, findings: Vec::new() }
+        NcReadBack { motions, findings: Vec::new(), resolution: 0.0 }
     }
 
     fn opts(offsets: Vec<(WorkOffset, Vec3)>, length: f64) -> ReplayOptions {
@@ -701,7 +709,14 @@ mod tests {
     /// back, the origin taken off.
     fn tip_in_part(j: &[f64], o: Vec3, l: f64) -> Vec3 {
         let ax = axes(&umc()).unwrap();
-        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0, broken: false, findings: Vec::new(), from: Vec::new() };
+        let st = State {
+            joints: j.iter().map(|v| Some(*v)).collect(),
+            turns: 0.0,
+            broken: false,
+            findings: Vec::new(),
+            from: Vec::new(),
+            resolution: 0.0,
+        };
         words_now(&ax, &st, NcMode::Tcpc { offset: G54 }, o, l).unwrap()
     }
 
@@ -878,6 +893,33 @@ mod tests {
         assert_eq!(r.not_checked[0].why, "an arc whose ends are not on one circle");
     }
 
+    /// A posted inch arc's ends sit on its circle only to the program's last place: this one, from
+    /// a posted UMC-750 job (2026-12-19, `G02 X2.5172 Y-1.6287 I-0.1023 J-0.0591` from X2.5605
+    /// Y-1.4674, radius 0.118 in), is 0.0035 mm off, past the 0.003 mm allowed on its size
+    /// alone. With the program's 4-place inch step it is followed; with no step known, and with
+    /// its end half a thousandth out along the radius, it is named, not guessed.
+    #[test]
+    fn a_posted_inch_arc_is_followed_within_the_programs_own_rounding() {
+        let inch = |v: f64| v * 25.4;
+        let (sx, sy) = (2.5605, -1.4674);
+        let center = [inch(sx - 0.1023), inch(sy - 0.0591), 0.0];
+        let posted = |end: [f64; 2], resolution: f64| {
+            let mut p = program(vec![
+                mv(1, NcMotionKind::Linear, work(G54), xyz(inch(sx), inch(sy), 0.0), None),
+                mv(2, NcMotionKind::Arc { center, normal: [0.0, 0.0, 1.0], ccw: false }, work(G54), xyz(inch(end[0]), inch(end[1]), 0.0), None),
+            ]);
+            p.resolution = resolution;
+            run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0))
+        };
+        let step = inch(0.0001);
+        let r = posted([2.5172, -1.6287], step);
+        assert!(r.not_checked.is_empty() && r.samples.len() > 2, "{:?}", r.not_checked);
+        let r = posted([2.5172, -1.6287], 0.0);
+        assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
+        let r = posted([2.5172 + 0.00025, -1.6287 - 0.00043], step);
+        assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
+    }
+
     #[test]
     fn a_missing_offset_or_tool_length_is_named_and_the_rest_runs_on() {
         let p = program(vec![
@@ -918,6 +960,7 @@ mod tests {
                 mv(4, NcMotionKind::Rapid, work(G54), xyz(5.0, 5.0, 10.0), Some(1)),
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
+            resolution: 0.0,
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 100.0));
         assert_eq!(r.samples.iter().map(|s| s.line).collect::<Vec<_>>(), vec![1, 4]);
@@ -1079,6 +1122,7 @@ mod tests {
                 mv(3, NcMotionKind::Linear, work(G54), xyz(300.0, 200.0, 2.0), Some(1)),
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
+            resolution: 0.0,
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0));
         assert_eq!(lines_and_runs(&r), vec![(1, true), (3, true)]);
@@ -1091,6 +1135,7 @@ mod tests {
                 mv(3, NcMotionKind::Linear, work(G54), xyz(5.0, 0.0, 2.0), Some(1)),
             ],
             findings: vec![NcFinding::Unread { line: 2, text: "G12 I0.5 D1".into(), why: "not known".into() }],
+            resolution: 0.0,
         };
         assert_eq!(lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))), vec![(1, true), (3, true)]);
         let p = program(vec![

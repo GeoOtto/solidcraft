@@ -648,3 +648,14 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
 }
+
+/// The program's length step is the control's for its units: 0.0001 in for the post's inch
+/// program, 0.001 mm once G21 is read, whatever places the words happen to have.
+#[test]
+fn the_length_step_follows_the_programs_units() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let posted = read(&vf2(), &run(&vf2(), std::slice::from_ref(&tp)), std::slice::from_ref(&tp));
+    assert!((posted.resolution - 0.00254).abs() < 1e-12, "{}", posted.resolution);
+    let metric = read(&vf2(), "G21\nG00 G90 G54 X1.5 Y2.125\nG01 Z-1. F100.", &[]);
+    assert!((metric.resolution - 0.001).abs() < 1e-12, "{}", metric.resolution);
+}
