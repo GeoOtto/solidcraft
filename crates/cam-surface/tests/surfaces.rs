@@ -5,6 +5,7 @@
 //! most the tolerance above it; and along every move of a followed line, densely sampled, the tool
 //! is never below the true height.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Holder, HolderSegment, Tool, ToolKind};
 use solidcraft_cam_surface::bezier::Patch;
 use solidcraft_cam_surface::part::FacePatch;
@@ -152,7 +153,7 @@ fn on_sphere(s: f64, rr: f64, c: f64, rho: f64) -> f64 {
         return s;
     }
     let e = rho - flat;
-    ((s + c).powi(2) - e * e).sqrt() - c
+    ((s + c).det_powi(2) - e * e).sqrt() - c
 }
 
 #[test]
@@ -213,14 +214,14 @@ fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
     let mut worst_above = 0.0f64;
     for w in f.points.windows(2) {
         let (p, q) = (w[0], w[1]);
-        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.001).ceil().max(1.0) as usize;
+        let n = (((q[0] - p[0]).det_hypot(q[1] - p[1])) / 0.001).ceil().max(1.0) as usize;
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
             let want = truth(x, y);
             assert!(z >= want - 1e-9, "move {p:?} -> {q:?} dips below the sphere at x {x}: {z} < {want}");
             // A move shorter than the tolerance across is the step down a steep side.
-            if (q[0] - p[0]).hypot(q[1] - p[1]) > TOL {
+            if (q[0] - p[0]).det_hypot(q[1] - p[1]) > TOL {
                 worst_above = worst_above.max(z - want);
             }
         }
@@ -236,7 +237,7 @@ fn a_followed_line_over_a_sphere_is_never_below_it_anywhere_along_its_moves() {
         if corner(i) {
             continue;
         }
-        let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).powi(2)).sqrt();
+        let centre = (p[0] * p[0] + p[1] * p[1] + (p[2] + 5.0).det_powi(2)).sqrt();
         assert!(p[2] <= -25.0 + TOL || centre <= s + 5.0 + TOL + 1e-9, "point {p:?} is more than the tolerance off the sphere");
     }
     // Between points the chords stand off the dome by their sag only (the halving stops once a
@@ -348,7 +349,7 @@ fn a_dense_grid_of_drops_on_a_sphere_is_never_below_it() {
                 // Within the tolerance of touching: the corner circle's centre is within S + c + TOL
                 // of the sphere's centre.
                 let e = (rho - (rr - c)).max(0.0);
-                let gap = if rho <= rr - c { got - s } else { (e * e + (got + c).powi(2)).sqrt() - (s + c) };
+                let gap = if rho <= rr - c { got - s } else { (e * e + (got + c).det_powi(2)).sqrt() - (s + c) };
                 assert!(gap <= TOL + 1e-9, "R {rr} c {c} at ({x}, {y}): {gap} off the sphere");
             }
         }
@@ -363,7 +364,7 @@ fn a_followed_line_with_a_bull_over_a_sphere_never_dips_below_it() {
     let f = path::follow(&part, &bull(8.0, 1.5), [-25.0, -25.0], [25.0, 22.0], -30.0, TOL, Stop::NEVER).unwrap();
     for w in f.points.windows(2) {
         let (p, q) = (w[0], w[1]);
-        let n = (((q[0] - p[0]).hypot(q[1] - p[1])) / 0.002).ceil().max(1.0) as usize;
+        let n = (((q[0] - p[0]).det_hypot(q[1] - p[1])) / 0.002).ceil().max(1.0) as usize;
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
@@ -390,7 +391,7 @@ fn along_loops(loops: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
     for lp in loops {
         for k in 0..lp.len() {
             let (a, b) = (lp[k], lp[(k + 1) % lp.len()]);
-            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
             assert!(len >= waterline::MIN_SEGMENT - 1e-9, "a line {len} mm long, shorter than the kernel takes");
             let steps = (len / 0.01).ceil() as usize;
             for s in 0..=steps {
@@ -414,11 +415,11 @@ fn a_level_round_a_sphere_is_a_hole_that_never_reaches_inside_the_true_one() {
     let (outer, hole): (Vec<_>, Vec<_>) = lvl.loops.iter().cloned().partition(|lp| signed_area2(lp) > 0.0);
     assert_eq!((outer.len(), hole.len()), (1, 1), "outer counter-clockwise, the hole clockwise");
     for p in along_loops(&lvl.loops) {
-        let rho = p[0].hypot(p[1]);
+        let rho = p[0].det_hypot(p[1]);
         assert!(rho >= 20.0 - 1e-9, "({}, {}) is {rho} from the axis, inside the true hole", p[0], p[1]);
     }
     // Fitted within a few cells of the true boundary.
-    let widest = hole[0].iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
+    let widest = hole[0].iter().map(|p| p[0].det_hypot(p[1])).fold(0.0, f64::max);
     assert!(widest <= 20.0 + 3.0 * cell, "the hole reaches {widest}, more than three cells past 20");
 }
 
@@ -435,10 +436,10 @@ fn a_level_in_a_spherical_cavity_stays_inside_where_the_ball_reaches_that_low() 
     assert_eq!(lvl.loops.len(), 1, "one loop in the cavity");
     assert!(signed_area2(&lvl.loops[0]) > 0.0, "counter-clockwise");
     for p in along_loops(&lvl.loops) {
-        let rho = p[0].hypot(p[1]);
+        let rho = p[0].det_hypot(p[1]);
         assert!(rho <= reach + 1e-9, "({}, {}) is {rho} from the axis, past {reach}", p[0], p[1]);
     }
-    let nearest = lvl.loops[0].iter().map(|p| p[0].hypot(p[1])).fold(f64::INFINITY, f64::min);
+    let nearest = lvl.loops[0].iter().map(|p| p[0].det_hypot(p[1])).fold(f64::INFINITY, f64::min);
     assert!(nearest >= reach - 3.0 * cell, "the loop comes in to {nearest}, more than three cells inside {reach}");
 }
 
@@ -484,7 +485,7 @@ fn fits_agrees_with_the_true_height_on_a_sphere() {
     let part = sphere_part(20.0);
     let s = ball(10.0);
     for &(x, y) in &[(0.0f64, 0.0f64), (12.0, 5.0), (19.0, 0.0), (21.0, 3.0), (30.0, 0.0)] {
-        let truth = if x.hypot(y) < 25.0 { on_sphere(20.0, 5.0, 5.0, x.hypot(y)) } else { f64::NEG_INFINITY };
+        let truth = if x.det_hypot(y) < 25.0 { on_sphere(20.0, 5.0, 5.0, x.det_hypot(y)) } else { f64::NEG_INFINITY };
         for z in [-30.0, 0.0, 10.0, 20.0, 25.0] {
             match search::fits(&part, &s, x, y, z, TOL, Stop::NEVER).unwrap() {
                 search::Fit::Proved => assert!(truth <= z + 1e-9, "proved at ({x}, {y}, {z}) but the true height is {truth}"),
@@ -509,7 +510,7 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
     let stack = ball(10.0);
     let square = vec![vec![[-28.0, -28.0], [28.0, -28.0], [28.0, 28.0], [-28.0, 28.0]]];
     let truth = |x: f64, y: f64| {
-        let rho = x.hypot(y);
+        let rho = x.det_hypot(y);
         if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(0.0) } else { 0.0 }
     };
     for direction in [CutDirection::Climb, CutDirection::Both] {
@@ -534,18 +535,18 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
             if let Some(p) = at {
                 if m.kind == MoveKind::Rapid {
                     // Rapids are straight lifts, straight drops, or cross above the whole sphere.
-                    let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    let flat = (q[0] - p[0]).det_hypot(q[1] - p[1]);
                     assert!(flat < 1e-9 || (p[2] >= s - 1e-9 && q[2] >= s - 1e-9), "rapid {p:?} -> {q:?} crosses low");
                 } else {
                     cuts += 1;
-                    let n = ((q[0] - p[0]).hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
+                    let n = ((q[0] - p[0]).det_hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
                     for i in 0..=n {
                         let t = i as f64 / n as f64;
                         let (x, y, z) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
                         assert!(z >= truth(x, y) - 1e-9, "{direction:?}: move {p:?} -> {q:?} dips below at ({x}, {y}): {z}");
                     }
                     // A feed move across from one pass to the next stays down.
-                    let across = (q[0] - p[0]) * (-0.3f64.sin()) + (q[1] - p[1]) * 0.3f64.cos();
+                    let across = (q[0] - p[0]) * (-0.3f64.det_sin()) + (q[1] - p[1]) * 0.3f64.det_cos();
                     if across > 1.0 {
                         stayed_down += 1;
                     }
@@ -581,7 +582,7 @@ fn a_helper_cap_over_a_hole_keeps_the_tool_up_and_without_it_the_tool_goes_in() 
     let ridden = Part3d::read_grouped(&[(body.record(), &[][..]), (cap.record(), &caps[..])], &Frame::IDENTITY).unwrap();
     assert_drop(drop_z(&ridden, &stack, 0.0, 0.0), 0.0, "on the cap");
     // 3+2: the same seen from a work plane tilted 30 degrees about X, over the hole's axis.
-    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let (c, s) = (30f64.to_radians().det_cos(), 30f64.to_radians().det_sin());
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
     let tilted = Part3d::read_grouped(&[(body.record(), &[][..]), (cap.record(), &caps[..])], &frame).unwrap();
     let plain_tilted = Part3d::read(&[body.record()], &frame).unwrap();
@@ -808,14 +809,16 @@ fn densely(moves: &[solidcraft_cam_model::Move]) -> Vec<[f64; 3]> {
                     // Chords sagging 1e-9: their points are on the arc to within that.
                     let mut a = p;
                     for q in arc.points(p, 1e-9) {
-                        let n = (((q[0] - a[0]).powi(2) + (q[1] - a[1]).powi(2) + (q[2] - a[2]).powi(2)).sqrt() / 0.002).ceil().max(1.0) as usize;
+                        let n = (((q[0] - a[0]).det_powi(2) + (q[1] - a[1]).det_powi(2) + (q[2] - a[2]).det_powi(2)).sqrt() / 0.002).ceil().max(1.0)
+                            as usize;
                         out.extend((0..=n).map(|i| lerp3(a, q, i as f64 / n as f64)));
                         a = q;
                     }
                 }
                 MoveKind::Linear => {
-                    let n =
-                        (((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2) + (m.to[2] - p[2]).powi(2)).sqrt() / 0.002).ceil().max(1.0) as usize;
+                    let n = (((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2) + (m.to[2] - p[2]).det_powi(2)).sqrt() / 0.002)
+                        .ceil()
+                        .max(1.0) as usize;
                     out.extend((0..=n).map(|i| lerp3(p, m.to, i as f64 / n as f64)));
                 }
                 _ => {}
@@ -850,7 +853,7 @@ fn smoothed_parallel_passes_on_a_sphere_and_in_a_cavity_are_fewer_moves_and_neve
     let s = 20.0;
     let sphere = sphere_part(s);
     let on_top = |x: f64, y: f64| {
-        let rho = x.hypot(y);
+        let rho = x.det_hypot(y);
         if rho < s + 5.0 { on_sphere(s, 5.0, 5.0, rho).max(0.0) } else { 0.0 }
     };
     let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -30.0), Vec3::new(30.0, 30.0, 0.0)));
@@ -894,11 +897,16 @@ fn the_last_check_takes_a_proved_arc_and_stops_one_that_cuts_in() {
     let stack = ball(10.0);
     let arc_move = |r: f64| {
         let (a, b) = (0.4f64, -0.4f64);
-        let start = [r * a.sin(), 0.0, r * a.cos() - 5.0];
-        let to = [r * b.sin(), 0.0, r * b.cos() - 5.0];
+        let start = [r * a.det_sin(), 0.0, r * a.det_cos() - 5.0];
+        let to = [r * b.det_sin(), 0.0, r * b.det_cos() - 5.0];
         // In XZ about +Y, (u, v) = (Z, X): from angle 0.4 to -0.4 is clockwise.
-        let m =
-            Move { kind: MoveKind::Arc { center: [0.0, 0.0, -5.0], normal: [0.0, 1.0, 0.0], ccw: false }, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+        let m = Move {
+            kind: MoveKind::Arc { center: [0.0, 0.0, -5.0], normal: [0.0, 1.0, 0.0], ccw: false },
+            to,
+            axis: [0.0, 0.0, 1.0],
+            feed: 1000.0,
+            role: Default::default(),
+        };
         (start, m)
     };
     let (start, ok_arc) = arc_move(25.5);
@@ -924,7 +932,7 @@ fn parallel_passes_beside_vertical_walls_down_to_the_floor_are_made_and_never_be
     let stack = ball(6.0);
     let truth = |x: f64, y: f64| {
         let (dx, dy) = ((x.abs() - 10.0).max(0.0), (y.abs() - 10.0).max(0.0));
-        let d = dx.hypot(dy);
+        let d = dx.det_hypot(dy);
         if d < 3.0 { 10.0 + (9.0 - d * d).sqrt() - 3.0 } else { 0.0 }
     };
     let square = vec![vec![[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]]];
@@ -1001,7 +1009,7 @@ fn the_plane_bound_of_a_piece_is_never_below_the_tool_resting_on_it() {
                             let y = bounds.min[1] - span + rnd() * (bounds.max[1] - bounds.min[1] + 2.0 * span);
                             let truth = samples
                                 .iter()
-                                .filter_map(|q| tool_piece.height((q[0] - x).hypot(q[1] - y)).map(|h| q[2] - h))
+                                .filter_map(|q| tool_piece.height((q[0] - x).det_hypot(q[1] - y)).map(|h| q[2] - h))
                                 .fold(f64::NEG_INFINITY, f64::max);
                             let bound = slab.drop(tool_piece, x, y, 1e-4);
                             if truth.is_finite() {
@@ -1020,7 +1028,7 @@ fn the_plane_bound_of_a_piece_is_never_below_the_tool_resting_on_it() {
                                 let t = k as f64 / 40.0;
                                 let p = [a[0] + (e[0] - a[0]) * t, a[1] + (e[1] - a[1]) * t, a[2] + (e[2] - a[2]) * t];
                                 for q in &samples {
-                                    if let Some(h) = tool_piece.height((q[0] - p[0]).hypot(q[1] - p[1])) {
+                                    if let Some(h) = tool_piece.height((q[0] - p[0]).det_hypot(q[1] - p[1])) {
                                         worst = worst.max(q[2] - h - p[2]);
                                     }
                                 }
@@ -1054,7 +1062,7 @@ fn a_drop_grazing_an_upright_wall_is_the_true_height_or_unsettled_never_a_silent
         let a = k as f64 * std::f64::consts::PI / 8.0 + 0.01;
         for gap in [1e-6, 0.05 * TOL, 0.125 * TOL, 0.24 * TOL] {
             let rho = 13.0 + gap;
-            let d = search::drop(&part, &stack, rho * a.cos(), rho * a.sin(), TOL, Stop::NEVER).unwrap();
+            let d = search::drop(&part, &stack, rho * a.det_cos(), rho * a.det_sin(), TOL, Stop::NEVER).unwrap();
             let z = d.z.expect("over the plate");
             assert!(z >= -1e-9, "below the plate at {a} {gap}: {z}");
             assert!(z <= TOL || !d.settled, "at angle {a}, {gap} off the wall the drop is {z}, called settled");

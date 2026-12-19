@@ -1,6 +1,7 @@
 //! Axis-aligned boxes in the toolpath frame, and the exact contact of a tool piece with one.
 
 use crate::stack::Piece;
+use cad_geom::det::DetMath;
 
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +55,7 @@ impl Box3 {
     pub fn xy_distance(&self, x: f64, y: f64) -> f64 {
         let dx = (self.min[0] - x).max(0.0).max(x - self.max[0]);
         let dy = (self.min[1] - y).max(0.0).max(y - self.max[1]);
-        dx.hypot(dy)
+        dx.det_hypot(dy)
     }
 
     /// The highest tip height at `(x, y)` at which `piece` touches the box (lowered along Z), or
@@ -128,7 +129,7 @@ pub fn sweep_reach(target: &Box3, piece: &Piece, a: [f64; 3], b: [f64; 3], resol
     // bracket's length: at a rim that is the rim's height, not the tip's.
     let zmin = (a[2] + (b[2] - a[2]) * lo).min(a[2] + (b[2] - a[2]) * hi);
     let at = |t: f64| target.xy_distance(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
     let dmin = (0.5 * (at(lo) + at(hi) - (hi - lo) * len)).clamp(0.0, piece.radius);
     let h = piece.height(dmin).unwrap_or(piece.lift).max(piece.lift);
     Some(target.max[2] - h - zmin)

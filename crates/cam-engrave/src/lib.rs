@@ -27,6 +27,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+use cad_geom::det::DetMath;
 pub mod font;
 
 use solidcraft_cam_model::{
@@ -167,7 +168,7 @@ pub fn text_box(content: &EngraveContent, start: [f64; 2], height: f64, angle: f
 
 /// A point of the text's own frame placed at `start`, turned by `angle`.
 pub fn place(p: [f64; 2], start: [f64; 2], angle: f64) -> [f64; 2] {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     [start[0] + p[0] * c - p[1] * s, start[1] + p[0] * s + p[1] * c]
 }
 
