@@ -401,3 +401,34 @@ fn a_zero_on_a_centering_vises_jaws_follows_each_jaw() {
         assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - y).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{jaw}: {o:?}");
     }
 }
+
+/// George (2026-12-09): square stock with the vise set to gripper takes the gripper jaws by
+/// itself. The placement answer names the jaws fitted; a pick that worked is not red on Post,
+/// but gripper wanted on a vise without such jaws is. The plain jaws carry no jaw set.
+#[test]
+fn the_jaws_picked_for_the_stock_are_named_in_the_placement_and_the_setup_warnings() {
+    let mut s = Session::default();
+    let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
+    let mut def = vise_json();
+    def["model"]["sha256"] = json!(hash_of(b"vise model"));
+    def["jaw_sets"] = json!([{"name": "gripper", "fixed_bodies": ["GripA"], "moving_bodies": ["GripB"], "grips": {"kind": "gripper"},
+        "seat": {"frame": {"origin": [0, 0, 45], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 6.0}}]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": def, "config": {"gripper": true}}]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    assert_eq!(placed["fixtures"][0]["jaw_set"], "gripper", "{placed}");
+    assert!(placed["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "jaw_set_picked"), "{placed}");
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
+    // The same vise with no gripper jaws: red, and it keeps its plain jaws.
+    let mut bare = def.clone();
+    bare["jaw_sets"] = json!([]);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": bare, "config": {"gripper": true}}]}));
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().any(|l| l.contains("no gripper jaws")), "{lines:?}");
+    // Back to the plain jaws: no jaw set, no line.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": def, "config": {}}]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    assert_eq!(placed["fixtures"][0]["jaw_set"], Value::Null, "{placed}");
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
+}

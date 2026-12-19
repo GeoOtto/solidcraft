@@ -272,7 +272,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let fixtures =
-        placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
+        placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip, "jaw_set": f.jaw_set})).collect::<Vec<_>>();
     let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
     let mut unchecked = Vec::new();
     if r.check_models {
