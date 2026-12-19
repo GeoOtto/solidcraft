@@ -222,7 +222,8 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8) {
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
 /// own edges, and the parallels as boxes; all depth-tested, so the part hides what is behind it.
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
-    if HIDDEN.load(Ordering::Acquire) {
+    // A library fixture being edited is shown alone.
+    if HIDDEN.load(Ordering::Acquire) || crate::manufacture_fixture_library::model_alone(app) {
         return;
     }
     let Some(answer) = current(app) else { return };
@@ -290,6 +291,9 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
 /// "no vise".
 pub(crate) fn show(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
+    if crate::manufacture_fixture_library::model_alone(app) {
+        return;
+    }
     let Some(setup) = shown_setup(app) else { return };
     if setup.workholding.is_empty() {
         return;

@@ -24,6 +24,7 @@ pub const DOCUMENTED: &[&str] = &[
     "assemble.finish",
     "assembly.bom",
     "assembly.constraint.create",
+    "cam.fixtures.library",
     "cam.inspect.accessibility",
     "cam.inspect.min_radius",
     "cam.operation.chamfer",
