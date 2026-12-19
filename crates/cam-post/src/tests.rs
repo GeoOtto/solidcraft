@@ -2756,3 +2756,37 @@ fn two_operations_with_one_name_are_said() {
     assert_eq!(said.len(), 1, "{warnings:?}");
     assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }
+
+/// Finn's UMC-750 3+2 run: two operations with the same tool on the same tilt re-did `G53 Z0.`,
+/// the unclamp, `B C`, the clamp and `G43` between them. With the tool, the work offset and the
+/// tilt unchanged the next one moves on at clearance; a new tilt or a new tool starts afresh.
+#[test]
+fn the_same_tool_on_the_same_tilt_moves_on_without_going_home() {
+    let side = || {
+        let mut tp = path("Side", "em", 3000.0, vec![rapid(p(0.0, 0.0, 0.5)), line(p(1.0, 0.0, -0.1), 10.0), rapid(p(1.0, 0.0, 0.5))]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let mut second = side();
+    second.operation = "Side 2".into();
+    second.spindle_rpm = 4000.0;
+    second.moves = vec![rapid(p(2.0, 0.0, 0.3)), line(p(2.0, 0.0, -0.2), 10.0), rapid(p(2.0, 0.0, 0.5))];
+    let top = path("Top", "em", 4000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, -0.1), 10.0)]);
+    let text = run(&umc(), &[side(), second, top]);
+    let after = text.split("(SIDE 2)").nth(1).unwrap_or_default();
+    let before_top = after.split("(TOP)").next().unwrap_or_default();
+    // Across at clearance, then down: no Z home, no brakes, no turn, no G43.
+    for word in ["G53", "M11", "M13", "B-90.", "G43", "G254"] {
+        assert!(!before_top.contains(word), "{word} between Side and Side 2:\n{text}");
+    }
+    assert_block(&text, &["(SIDE 2)", "S4000 M03"]);
+    // A new tilt (the top, B0) starts afresh.
+    let top_part = text.split("(TOP)").nth(1).unwrap_or_default();
+    assert!(top_part.contains("G255") && top_part.contains("G53 Z0.") && top_part.contains("G43"), "{text}");
+    // On a vertical the same: one tool, two operations, Z home only once before the first.
+    let a = path("A", "em", 3000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, -0.1), 10.0), rapid(p(1.0, 0.0, 1.0))]);
+    let b = path("B", "em", 3000.0, vec![rapid(p(2.0, 0.0, 0.2)), line(p(3.0, 0.0, -0.1), 10.0)]);
+    let text = run(&vf2(), &[a, b]);
+    assert_block(&text, &["(B)", "X2.", "Z0.2", "G01 X3. Z-0.1"]);
+    assert_eq!(text.matches("G43").count(), 1, "{text}");
+}

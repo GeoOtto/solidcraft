@@ -367,6 +367,10 @@ struct Haas<'a> {
     /// finishing, `Some(false)` roughing, held for every section of the toolpath. `None`: each
     /// section's own mark decides.
     op_finishing: Option<bool>,
+    /// The frame and work offset the last toolpath was approached in ([`frame_key`]); `None`
+    /// after simultaneous moves. The next toolpath with the same tool in the same frame, with Z
+    /// not sent home since, moves on at clearance (Finn's UMC-750 3+2 run, 2026-12-19).
+    stay_key: Option<String>,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -441,6 +445,7 @@ impl<'a> Haas<'a> {
             finishing: false,
             facing: false,
             op_finishing: None,
+            stay_key: None,
             angles: None,
             pos: None,
             axis: None,
@@ -1065,10 +1070,13 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
+        let rpm_changed = (self.rpm - rpm).abs() > 1.0e-9;
         self.rpm = rpm;
         self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
+        let key = frame_key(&frame, offset);
+        let stay = !changed_tool && !self.retracted && key.is_some() && self.stay_key == key && self.coolant == tp.coolant;
         if changed_tool {
             self.tool_change(tool, next, self.name(tp));
         } else {
@@ -1082,7 +1090,12 @@ impl<'a> Haas<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.rotation_on(offset);
         let finishing = self.op_finishing.or(lead_finishing).unwrap_or(false);
-        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
+        if stay {
+            self.move_on(tp, &frame, first_move, rpm_changed, finishing)?;
+        } else {
+            self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
+        }
+        self.stay_key = key;
 
         for m in tp.moves.iter().skip(first) {
             match &frame {
@@ -1484,6 +1497,30 @@ impl<'a> Haas<'a> {
                 self.pos = Some(start);
             }
         }
+        Ok(())
+    }
+
+    /// The start of a toolpath with the tool and the frame (offset, rotaries, G254) of the one
+    /// before, Z not sent home since: no `G53 Z0.`, no unclamp, turn, clamp or `G43` again, only
+    /// a new `S` if the speed changed, the operation's smoothing, and a rapid from where the last
+    /// one ended (up first if the start is higher, else across first), as a programmer at the
+    /// control would write it. Each turn costs the UMC-750 its Z trip home and the table's
+    /// unclamp-index-clamp: 10-20 s an operation change (Finn's 3+2 run).
+    fn move_on(&mut self, tp: &Toolpath, frame: &Frame, first: &Move, rpm_changed: bool, finishing: bool) -> Result<(), PostError> {
+        let start = match &first.kind {
+            MoveKind::Rapid => Vec3::from(first.to),
+            MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
+            _ => return Err(PostError::Toolpath(tp.operation.clone(), "a toolpath must start with a rapid move (or a drilling cycle)".into())),
+        };
+        self.cancel_cycle();
+        if rpm_changed || self.spindle_off {
+            self.w.block(&[format!("S{}", int(tp.spindle_rpm)), "M03".to_string()]);
+            self.spindle_off = false;
+        }
+        self.op_smoothing(tp, finishing);
+        let p = self.map_point(frame, start);
+        self.rapid(p);
+        self.pos = Some(start);
         Ok(())
     }
 
@@ -2322,6 +2359,22 @@ pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
     "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
+
+/// What a toolpath is approached in, for [`Haas::move_on`]: the work offset's words and the
+/// frame (a 3+2 plane's origin, axes and table angles, to the post's own rounding). `None` under
+/// TCPC, which always starts afresh.
+fn frame_key(frame: &Frame, offset: &[String]) -> Option<String> {
+    let v = |a: Vec3| format!("{},{},{}", num(a.x, 6), num(a.y, 6), num(a.z, 6));
+    let f = match frame {
+        Frame::Wcs => "wcs".to_string(),
+        Frame::Plane { origin, x, y, z, dwo } => {
+            let angles = dwo.as_ref().map(|a| a.iter().map(|r| num(r.to_degrees(), 3)).collect::<Vec<_>>().join(","));
+            format!("plane {} {} {} {} {angles:?}", v(*origin), v(*x), v(*y), v(*z))
+        }
+        Frame::Tcpc { .. } => return None,
+    };
+    Some(format!("{} {f}", offset.join(" ")))
+}
 
 /// Whether a strategy's whole toolpath is smoothed as finishing (`Some(true)`) or roughing
 /// (`Some(false)`), the way the shop's programs set G187 once per operation (trial part
