@@ -1990,19 +1990,66 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
     Arc::new(held)
 }
 
+/// The operations whose toolpath a thread is making now, by session: [`Making::start`] holds one
+/// while it is made, and a thread asking for the same one waits for it ([`made_toolpath`]).
+static MAKING: (Mutex<Vec<(u64, String)>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+/// How long a thread waiting for another's toolpath sleeps before it looks again (at the kept
+/// toolpaths, and at its own stop).
+const MAKING_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// An operation's toolpath being made by this thread: no other starts it meanwhile, and those
+/// waiting are woken when it is dropped (made, failed or stopped alike).
+struct Making {
+    session: u64,
+    operation: String,
+}
+
+impl Making {
+    /// Marks `operation` of `session` as being made here, or (another thread making it) waits a
+    /// little and gives `None`: the caller looks at the kept toolpaths and its stop again.
+    fn start(session: u64, operation: &str) -> Option<Making> {
+        let (list, woken) = &MAKING;
+        let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
+        if making.iter().any(|(s, o)| *s == session && o == operation) {
+            let _ = woken.wait_timeout(making, MAKING_LOOK);
+            return None;
+        }
+        making.push((session, operation.to_string()));
+        Some(Making { session, operation: operation.to_string() })
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let (list, woken) = &MAKING;
+        let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
+        making.retain(|(s, o)| !(*s == self.session && *o == self.operation));
+        woken.notify_all();
+    }
+}
+
 /// [`toolpath_with`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
 /// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
 /// other until what it depends on changes. Only an operation that isn't in the program, or a
 /// stop ([`STOPPED`], never kept), is an error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
-    if let Some((t, stats)) = cached(s, st, op_id) {
-        stop.report(1.0);
-        return Ok((t, stats, true));
-    }
-    if stopped(stop) {
-        return Err(STOPPED.into());
-    }
+    // One thread makes an operation's toolpath at a time: another asking for it meanwhile (the
+    // in-process stock view and Generate both start on opening a file, Bill 2026-12-19: every
+    // toolpath of 102936 was made twice at once) waits and takes the toolpath it keeps.
+    let _making = loop {
+        if let Some((t, stats)) = cached(s, st, op_id) {
+            stop.report(1.0);
+            return Ok((t, stats, true));
+        }
+        if stopped(stop) {
+            return Err(STOPPED.into());
+        }
+        if let Some(making) = Making::start(s.uid, op_id) {
+            break making;
+        }
+    };
     let started = web_time::Instant::now();
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
