@@ -168,7 +168,7 @@ fn vise_def() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -288,7 +288,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
     let mut setup = s.doc.manufacture.setups[0].clone();
     setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
     let config =
-        FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
+        FixtureConfig { name: String::new(), jaw_set: None, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None };
     setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None }];
     setup
 }

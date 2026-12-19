@@ -277,15 +277,23 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
     su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
+    // A jaw set picked for the stock is a plain sheet line, never red.
+    su.findings.push(SetupFinding::JawSetPicked { fixture: "vise-1".into(), set: "gripper".into() });
+    let lines = super::setup_lines(su, solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let picked = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("gripper jaws"));
     let said =
         |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Fixture vise-1 is not in the fixture library"));
     let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    assert!(said(&sim), "{sim}");
+    assert!(said(&sim) && !picked(&sim), "{sim}");
     let dir = scratch("setup-finding");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
-    assert!(said(&r), "{r}");
+    assert!(said(&r) && !picked(&r), "{r}");
     assert!(path.is_file());
+    // The sheet still says to fit them.
+    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    assert!(sheet.contains("gripper jaws, picked for this stock"), "{sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -674,6 +682,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        gripper: false,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });

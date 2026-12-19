@@ -140,7 +140,7 @@ fn a_turned_vise_has_its_fixed_jaw_at_the_back() {
     let found = seat_from_faces(&jaw(), &floor()).expect("seat");
     let vise = |f: SeatFound| solidcraft_cam_model::FixtureDef {
         seat: Some(f.seat),
-        slide: Some(solidcraft_cam_model::Slide { axis: f.slide_axis, model_opening: 0.0, open_max: 100.0 }),
+        slide: Some(solidcraft_cam_model::Slide { axis: f.slide_axis, model_opening: 0.0, open_max: 100.0, centering: false }),
         ..crate::tests::plate()
     };
     assert_eq!(fixed_jaw_at_back(&vise(found)), Some(false), "as measured: the jaw opens along the seat's +Y");

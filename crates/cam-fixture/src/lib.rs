@@ -282,6 +282,12 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if d.moves_with_jaw && def.slide.is_none() {
             return Err(format!("datum `{}` moves with the jaw, but the fixture has no slide", d.id));
         }
+        if d.moves_with_jaw && d.on_fixed_jaw {
+            return Err(format!("datum `{}` is on both jaws: say which one it rides", d.id));
+        }
+        if d.on_fixed_jaw && def.slide.is_none() {
+            return Err(format!("datum `{}` rides the fixed jaw, but the fixture has no slide", d.id));
+        }
     }
     if let Some(seat) = &def.seat {
         frame("seat", &seat.frame)?;
