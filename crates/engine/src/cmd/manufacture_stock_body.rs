@@ -257,6 +257,7 @@ fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<(Frozen, usize, f64)>
         positions: mesh.positions.iter().flatten().copied().collect(),
         triangles: mesh.triangles.iter().flatten().copied().collect(),
         corner_normals: Default::default(),
+        fan_diagonals: Default::default(),
         color: None,
     };
     doc.add_feature(FeatureKind::MeshImport { file: "stock".into(), meshes: vec![data] }, Some("Stock mesh"))?;
