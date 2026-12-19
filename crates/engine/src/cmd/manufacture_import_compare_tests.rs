@@ -17,7 +17,7 @@ fn tool_of(diameter: f64) -> Tool {
 }
 
 fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+    Move { role: solidcraft_doc::manufacture::model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
 
 fn path(moves: Vec<Move>) -> Toolpath {
@@ -35,14 +35,25 @@ fn stock() -> Stock {
 
 /// A 10 mm slot along X at `y`, `z` deep, from X 5 to 35.
 fn slot(y: f64, z: f64) -> Toolpath {
-    let mv = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 };
+    let mv = |kind: MoveKind, to: [f64; 3]| Move {
+        role: solidcraft_doc::manufacture::model::MoveRole::Auto,
+        kind,
+        to,
+        axis: [0.0, 0.0, 1.0],
+        feed: 600.0,
+    };
     Toolpath {
         operation: "op".into(),
         tool: "T1".into(),
         spindle_rpm: 8000.0,
         coolant: Coolant::Flood,
         work_plane: None,
-        moves: vec![mv(MoveKind::Rapid, [5.0, y, 15.0]), mv(MoveKind::Linear, [5.0, y, z]), mv(MoveKind::Linear, [35.0, y, z]), mv(MoveKind::Rapid, [35.0, y, 15.0])],
+        moves: vec![
+            mv(MoveKind::Rapid, [5.0, y, 15.0]),
+            mv(MoveKind::Linear, [5.0, y, z]),
+            mv(MoveKind::Linear, [35.0, y, z]),
+            mv(MoveKind::Rapid, [35.0, y, 15.0]),
+        ],
         findings: Vec::new(),
     }
 }
@@ -83,7 +94,16 @@ fn a_floor_a_millimetre_lower_is_a_millimetre_deeper_and_leaves_nothing_more() {
 
 #[test]
 fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
-    let c = ImportCompare { key: String::new(), cell: 0.2, deeper: 0.0, deeper_at: None, deeper_at_least: false, leaves: 0.0, leaves_at: None, leaves_at_least: false };
+    let c = ImportCompare {
+        key: String::new(),
+        cell: 0.2,
+        deeper: 0.0,
+        deeper_at: None,
+        deeper_at_least: false,
+        leaves: 0.0,
+        leaves_at: None,
+        leaves_at_least: false,
+    };
     let f = findings(&c);
     assert!(matches!(f[..], [ref only] if matches!(only.kind, FindingKind::ImportCompareCoarse { cell } if cell == 0.2)), "{f:?}");
     assert!(f[0].kind.holds_post());

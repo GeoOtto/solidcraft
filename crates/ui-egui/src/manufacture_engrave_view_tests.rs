@@ -47,26 +47,29 @@ fn a_drag_keeps_the_box_where_it_was_grabbed() {
 }
 
 #[test]
-fn only_an_open_three_axis_engrave_form_has_a_box() {
+fn an_open_engrave_form_has_a_box_in_the_wcs_or_its_picked_plane() {
     let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
     assert!(form(&app).is_none());
     let program = serde_json::json!({"setups": [], "tools": []});
     let mut f = OperationForm::new(&app.session.doc, &program, "setup-1", StrategyChoice::Engrave);
     f.text = "A1".into();
     crate::manufacture_window::open(&mut app);
-    if let Some(w) = app.manufacture.as_mut() {
-        w.form = Some(Form::Operation(Box::new(f.clone())));
-    }
+    let put = |app: &mut crate::SolveApp, f: &OperationForm| {
+        if let Some(w) = app.manufacture.as_mut() {
+            w.form = Some(Form::Operation(Box::new(f.clone())));
+        }
+    };
+    put(&mut app, &f);
     assert!(form(&app).is_some_and(|f| engraving(&app, f).is_some()));
-    f.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
-    if let Some(w) = app.manufacture.as_mut() {
-        w.form = Some(Form::Operation(Box::new(f.clone())));
-    }
-    assert!(form(&app).is_none(), "a 3+2 engraving is not drawn yet");
-    f.work_plane = None;
+    // Tool orientation from a face, none picked yet: nothing to draw on.
+    f.orientation = 1;
+    put(&mut app, &f);
+    assert!(form(&app).is_none(), "no plane picked yet");
+    f.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]));
+    put(&mut app, &f);
+    assert!(form(&app).is_some_and(|f| f.plane().is_some()), "drawn in the picked plane");
     f.strategy = StrategyChoice::Pocket;
-    if let Some(w) = app.manufacture.as_mut() {
-        w.form = Some(Form::Operation(Box::new(f)));
-    }
+    put(&mut app, &f);
     assert!(form(&app).is_none());
+    assert!(open_form(&app).is_some_and(|f| f.plane().is_some()), "a pocket's plane still gets its axes");
 }

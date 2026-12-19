@@ -1,3 +1,4 @@
+use solidcraft_kernel::ImportedCurvePoints as _;
 use std::sync::Arc;
 
 use super::*;
