@@ -183,29 +183,27 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         };
         let edge = margin(record.after.dexels.cell());
         let units = display_units(s);
-        // "May touch" lines (only the stock check's own extra material) are folded into one line
-        // per operation, each move still marked: a thousand of them hid the real ones (Verify
-        // Vera, 2026-12-10, on Bill's 102936 run).
+        // The tool reaching only the thin layer the stock check keeps along cuts already made
+        // (the eroded tool cleared everything): that layer is the check's own extra material,
+        // not stock left by the cuts, so it is said in one plain note per operation, not a
+        // warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed 1000 moves at about
+        // 0.333 mm). Within the margin of the check's cells, "may touch" lines are folded into
+        // one line per operation, each move still marked (Verify Vera, 2026-12-10).
+        let mut thin: Vec<(usize, f64)> = Vec::new();
         let mut may_touch: Vec<SimulationIssue> = Vec::new();
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion {
-                // The depth is how much of the kept skin the tool runs through (up a wall it cut,
-                // the wall's height), not how far into real material: Bill read "3.000 mm deep
-                // (... 0.407 mm margin)" as a contradiction. Say what it is instead.
-                let deep = format!(", {} deep", length_words(e.depth, units));
-                let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
-                issue.message = format!(
-                    "{head} (may touch: it only reaches the thin layer (about {}) that the stock check keeps along cuts already made)",
-                    length_words(edge, units)
-                );
-                may_touch.push(issue);
+                thin.push((e.move_index, e.depth));
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
                 may_touch.push(issue);
             } else {
                 out.issues.push(issue);
             }
+        }
+        if let Some(note) = thin_layer_note(&name, &thin, edge, units) {
+            out.notes.push(note);
         }
         if let Some(folded) = fold_may_touch(&name, may_touch, edge, units) {
             out.issues.push(folded);
@@ -232,6 +230,23 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
     out
+}
+
+/// One operation's moves that reach only the stock check's thin layer, as `(move index, depth)`
+/// in move order, in one plain note: how many, the first move, the deepest. `None` for none.
+/// The depth is how much of the kept layer the tool runs through (up a wall it cut, the wall's
+/// height), not how far into real material.
+pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, units: solidcraft_cam_sheet::DisplayUnits) -> Option<String> {
+    let (first, _) = moves.first()?;
+    let n = moves.len();
+    let deepest = moves.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(0.0, f64::max);
+    Some(format!(
+        "{name}: the tool runs through the stock check's thin layer (about {}) on {n} move{}, from move {}, at most {} deep: only the stock check's own extra material, not counted",
+        length_words(edge, units),
+        if n == 1 { "" } else { "s" },
+        first + 1,
+        length_words(deepest, units)
+    ))
 }
 
 /// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
