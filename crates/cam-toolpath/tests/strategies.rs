@@ -4632,6 +4632,29 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
 }
 
 #[test]
+fn adaptive_from_outside_keeps_off_the_part_below_its_picked_faces() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part's top splits the picked top
+    // in two (x 30..45 and 55..70); below the slot floor the part is whole (x 30..70). The part's
+    // own prisms (the engine reads them) are kept as well as the picks: no cut at the bottom
+    // level comes within the tool's radius of the whole part, and with the prisms left out
+    // the slot's floor is cut (so the test tells the two apart).
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let picks = vec![region(rect(30.0, 10.0, 45.0, 40.0), vec![]), region(rect(55.0, 10.0, 70.0, 40.0), vec![])];
+    let whole = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], bottom: -20.0, top: -3.0 };
+    let top = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: picks.clone(), bottom: -3.0, top: 0.0 };
+    let geo = Geometry { regions: picks.clone(), obstacles: vec![whole, top], ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo).unwrap();
+    let bottom = cuts_at(&tp, -6.0);
+    assert!(!bottom.is_empty());
+    for p in &bottom {
+        assert!(outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) >= 5.0 - 1e-6, "into the part below the slot at {p:?}");
+    }
+    let picks_only = Geometry { regions: picks, ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &picks_only).unwrap();
+    assert!(cuts_at(&tp, -6.0).iter().any(|p| outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) < 5.0 - 1e-6), "the picks alone open the slot");
+}
+
+#[test]
 fn adaptive_from_outside_in_a_vise_comes_in_from_the_open_ends() {
     // Jaws flush along the box's -Y and +Y sides (top -2): the entries come from -X or +X, every
     // cut below the jaws' top keeps the tool off them, and nothing is unchecked.

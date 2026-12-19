@@ -154,6 +154,55 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
+fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the top splits the top face in two;
+    // From outside on those two faces cleared the floor under the slot, 0.95 mm into the part,
+    // with no warning. The whole part is kept: no cut below the slot floor comes within the
+    // tool's radius of the plate's outline.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tops: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len())
+            .filter(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9))
+            .map(|i| format_geometry_ref("Part", &names[i]))
+            .collect()
+    };
+    assert_eq!(tops.len(), 2, "the slot splits the top in two");
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": tops, "passes": passes(20.0, 2.0), "optimal_load": 1.0, "from_outside": true}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let r = 5.0 - 1e-3;
+    let mut low = 0;
+    let mut at = [f64::NAN; 3];
+    for m in moves_of(&mut s, &op) {
+        if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 15.0 - 1e-6 {
+            low += 1;
+            for p in [at, m.to].into_iter().filter(|p| p[0].is_finite()) {
+                let inside = p[0] > -r && p[0] < 60.0 + r && p[1] > -r && p[1] < 40.0 + r;
+                assert!(!inside, "a cut below the slot floor at {p:?} comes into the part");
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(low > 0, "the levels below the slot floor are cut round the part");
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
