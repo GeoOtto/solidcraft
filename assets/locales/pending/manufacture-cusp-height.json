@@ -1,0 +1,9 @@
+{
+  "en": {
+    "ui.cam_op_cusp": "Cusp height",
+    "ui.cam_op_cusp_none": "None: flat end",
+    "ui.cam_op_cusp_walls": "Cusp height on walls",
+    "ui.cam_op_tip_cusp": "The height of the ridge the tool's round end leaves between passes on flat and shallow faces. Type a height to set the stepover that leaves it, or type a stepover to see the height it leaves. Counts the radial stock to leave.",
+    "ui.cam_op_tip_cusp_walls": "The height of the ridge the tool's round end leaves between the steep passes on a wall. Type a height to set the stepdown that leaves it, or type a stepdown to see the height it leaves."
+  }
+}

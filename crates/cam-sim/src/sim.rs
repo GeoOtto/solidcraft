@@ -226,6 +226,12 @@ pub(crate) fn simulate_eroded(
     let samples: Vec<usize> = spans.iter().map(|(_, n)| *n).collect();
     let spans: Vec<Span> = spans.into_iter().map(|(s, _)| s).collect();
     let spans = &spans[..];
+    // A retract straight up right after a cut climbs out of the column the tool stood in: what it
+    // passes through below its own top at the start is that pose's envelope, which the cut before
+    // it checked. Only the new part is checked, the column its top sweeps (Verify Vera,
+    // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
+    // retracts out of their own cut, against the thin layer Conservative stock keeps there).
+    let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, k, &cutter)).collect();
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -253,6 +259,18 @@ pub(crate) fn simulate_eroded(
                 && let Some(c) = &shrunk
             {
                 removed += strip.cut_span(c, span);
+            }
+            if let Some(Some(column)) = columns.get(k) {
+                let top = span.from + Vec3::Z * cutter.length();
+                if let Some((depth, _)) = strip.overlap(column, top, Vec3::Z, |_| true, None) {
+                    let p = PARTS.iter().position(|&q| q == ToolPart::Holder).unwrap_or(PARTS.len() - 1);
+                    found.entry((span.move_index, true, p)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(Hit {
+                        first: (k, 0),
+                        depth,
+                        within: false,
+                    });
+                }
+                continue;
             }
             for i in 0..=n {
                 if i == 0 && !span.rapid {
@@ -308,6 +326,32 @@ pub(crate) fn simulate_eroded(
     }
     let truncated = events.full();
     Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated, left_out })
+}
+
+/// How far a retract may move across, mm, and still be straight up.
+const RETRACT_ACROSS: f64 = 1e-6;
+/// How far the tool axis may turn over a retract, radians, and still be unchanged.
+const RETRACT_TURN: f64 = 1e-9;
+
+/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up (same XY, a
+/// vertical axis that does not turn, Z rising) that starts where the feed move just before it
+/// ended (not a rapid, not after a marker): a cylinder as wide as the tool's widest piece, as
+/// long as the climb, to stand on the tool's top at the start. `None` for any other span, which
+/// is checked whole.
+fn retract_column(spans: &[Span], k: usize, cutter: &Cutter) -> Option<Cutter> {
+    let span = spans.get(k)?;
+    let before = spans.get(k.checked_sub(1)?)?;
+    let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
+    let straight_up = span.rapid
+        && !before.rapid
+        && before.move_index + 1 == span.move_index
+        && span.fixed_axis()
+        && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
+        && (before.axis_to - span.axis_from).len() <= RETRACT_TURN
+        && (before.to - span.from).len() <= RETRACT_ACROSS
+        && across(span.from, span.to) <= RETRACT_ACROSS
+        && span.to.z > span.from.z;
+    straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), span.to.z - span.from.z))
 }
 
 /// Each span with its number of samples; a move with any span that cannot be sampled is dropped
