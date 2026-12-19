@@ -1637,7 +1637,7 @@ impl KeptStock {
 
 /// How many stocks are kept for each open design (each is one in-process stock for every setup
 /// of its chain).
-const MAX_KEPT_STOCKS: usize = 2;
+const MAX_KEPT_STOCKS: usize = 3;
 
 /// The in-process stocks rest roughing last read, newest last: an operation generated again with
 /// nothing before it changed (every value of its own form that is tried) reads the same stock
@@ -1712,13 +1712,42 @@ fn stock_before(
             shapes.push((body.clone(), b.body.clone()));
         }
     }
+    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
+        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    if stock.after_setup(&asked).is_none() {
+        return Err("the simulation did not reach this setup".into());
+    }
+    Ok((stock, skipped))
+}
+
+/// The conservative in-process stock (each setup's end and every operation's report) of the
+/// setups `made` (each setup's index and the operations simulated in it: toolpath, tool, id, in
+/// order; `skipped` those left out), whose stock bodies are `shapes` (read as `bodies`), run to
+/// the end of the last one, `asked`. Kept ([`STOCKS`]) and handed out again while everything it
+/// was made from is the same; else gone on from the longest kept exact start of it
+/// ([`KeptStock::starts`]); else simulated from the start. Shared by rest roughing (the stock
+/// before an operation) and the stock check of Simulate and Post (the whole setup), so each
+/// reads what the other simulated (Sam, 2026-12-19: the check simulated the whole job again,
+/// ~6 of Simulate's 10 s on the sample plate, after Generate had simulated all but its last
+/// operation).
+pub(crate) fn kept_process(
+    s: &Session,
+    asked: &str,
+    made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
+    skipped: &[(String, String)],
+    shapes: &[(String, Body)],
+    bodies: &[(&str, &dyn solidcraft_cam_sim::Obstacle)],
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<Arc<ProcessEnds>, String> {
+    let mfg = &s.doc.manufacture;
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = (|| {
         let mut setups = Vec::new();
         let mut runs = Vec::new();
-        for (k, ops) in &made {
+        for (k, ops) in made {
             let mut bare = mfg.setups.get(*k)?.clone();
             bare.operations.clear();
             setups.push(serde_json::to_string(&bare).ok()?);
@@ -1739,7 +1768,7 @@ fn stock_before(
                 && e.skipped == skipped
                 && &e.setups == setups
                 && e.bodies.len() == shapes.len()
-                && e.bodies.iter().zip(&shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+                && e.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
                 && e.runs.len() == runs.len()
                 && e.runs.iter().zip(runs).all(|(was, is)| {
                     was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
@@ -1750,19 +1779,17 @@ fn stock_before(
             let e = kept.remove(i);
             let ends = e.ends.clone();
             kept.push(e);
-            return Ok((ends, skipped));
+            return Ok(ends);
         }
     }
     // The kept stock that is the longest exact start of this job, to go on from.
     let prior = from.as_ref().and_then(|(setups, runs)| {
         stocks()
             .iter()
-            .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, &shapes, runs))
+            .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
             .max_by_key(|e| e.ran())
             .map(|e| e.ends.clone())
     });
-    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
-        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
     let setups: Vec<SetupRun<'_>> = made
         .iter()
         .filter_map(|(k, runs)| {
@@ -1770,23 +1797,17 @@ fn stock_before(
             Some(SetupRun { setup, operations: runs.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() })
         })
         .collect();
-    let cancel = || stopped(stop);
-    let stock = match prior.map(|p| solidcraft_cam_sim::run_from(&p, &setups, &bodies, &options, &cancel)) {
+    let stock = match prior.map(|p| solidcraft_cam_sim::run_from(&p, &setups, bodies, &options, cancel)) {
         Some(Ok(ends)) => Ok(ends),
         // Not a start of this job after all (the simulation checks ids and order itself), or it
         // could not go on: from the start.
-        _ if stopped(stop) => return Err(STOPPED.into()),
-        _ => solidcraft_cam_sim::run_ends(&setups, &bodies, &options, &cancel),
+        _ if cancel() => return Err(STOPPED.into()),
+        _ => solidcraft_cam_sim::run_ends(&setups, bodies, &options, cancel),
     };
-    if stopped(stop) {
+    if cancel() {
         return Err(STOPPED.into());
     }
-    let stock = stock.map_err(|e| e.to_string())?;
-    // A run that did not finish, or did not reach the setup, is never kept.
-    if stock.after_setup(&asked).is_none() {
-        return Err("the simulation did not reach this setup".into());
-    }
-    let stock = Arc::new(stock);
+    let stock = Arc::new(stock.map_err(|e| e.to_string())?);
     if stock.complete
         && let Some((setups, runs)) = from
     {
@@ -1797,9 +1818,18 @@ fn stock_before(
         {
             kept.remove(oldest);
         }
-        kept.push(KeptStock { session: s.uid, setup: asked, setups, bodies: shapes, runs, skipped: skipped.clone(), options, ends: stock.clone() });
+        kept.push(KeptStock {
+            session: s.uid,
+            setup: asked.to_string(),
+            setups,
+            bodies: shapes.to_vec(),
+            runs,
+            skipped: skipped.to_vec(),
+            options,
+            ends: stock.clone(),
+        });
     }
-    Ok((stock, skipped))
+    Ok(stock)
 }
 
 /// Hash of operation `op_id`'s hand edits.

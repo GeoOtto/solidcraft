@@ -82,6 +82,39 @@ fn a_cut_through_the_part_is_a_gouge_placed_in_the_design() {
 }
 
 #[test]
+fn a_check_asked_again_answers_as_before_and_what_changed_is_checked_again() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let through = through_the_plate(&op, 0.0);
+    let first = coarse(&s, &setup, &[(op.clone(), through.clone())], &never);
+    assert!(first.hits.iter().any(|h| h.kind == EventKind::Gouge), "{first:?}");
+    // The same operation, toolpath and part: the kept answer, the same in every line.
+    assert_eq!(coarse(&s, &setup, &[(op.clone(), through.clone())], &never), first);
+    // An equal toolpath made again (not the same one) is the same question.
+    assert_eq!(coarse(&s, &setup, &[(op.clone(), Arc::new((*through).clone()))], &never), first);
+    // A toolpath that changed is checked again: the cut lifted clear of the plate gouges nothing.
+    let lifted = Arc::new(Toolpath {
+        moves: through
+            .moves
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.to[2] += 40.0;
+                m
+            })
+            .collect(),
+        ..(*through).clone()
+    });
+    let clear = coarse(&s, &setup, &[(op.clone(), lifted)], &never);
+    assert!(!clear.hits.iter().any(|h| h.kind == EventKind::Gouge), "{clear:?}");
+    // The part made thinner (the plate's top taken down below the cut): checked again, clear.
+    run(&mut s, "solid.box", json!({"length": 200, "width": 200, "height": 100, "corner": [-50, -50, 9], "operation": "cut", "targets": ["Part"]}));
+    let thinner = coarse(&s, &setup, &[(op.clone(), through.clone())], &never);
+    assert!(!thinner.hits.iter().any(|h| h.kind == EventKind::Gouge), "{thinner:?}");
+}
+
+#[test]
 fn a_fixture_in_the_way_is_a_collision_and_cancel_stops_the_check() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{FindingKind, Setup, Stock, Toolpath};
 
 use cam_sim::Obstacle;
-use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
+use cam_sim::process::conservative_erosion;
 
 use super::manufacture_output::{display_units, length_words};
 use crate::Session;
@@ -118,6 +118,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     };
     // Body stocks are read as exact solids.
     let mut solids = Vec::new();
+    let mut shapes = Vec::new();
     for (id, _) in chain {
         if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
             let Some(b) = st.body(body) else {
@@ -127,31 +128,46 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 Ok(p) => solids.push((body.clone(), p)),
                 Err(e) => return StockCheck::unchecked(format!("the stock body {body:?} could not be measured: {e}")),
             }
+            shapes.push((body.clone(), b.body.clone()));
         }
     }
     let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
     let mut missing_tools = Vec::new();
     let mut ran: Vec<&str> = Vec::new();
-    let mut runs = Vec::new();
+    let mut made = Vec::new();
+    let mut skipped = Vec::new();
     for (id, paths) in chain {
         let Some(su) = m.setup(id) else { continue };
+        let Some(k) = m.setups.iter().position(|x| x.id == *id) else { continue };
         let mut ops = Vec::new();
-        for (_, t) in paths {
+        for (op, t) in paths {
+            // One Generate could not make is an empty toolpath that cuts nothing: left out, as
+            // rest roughing leaves it out of the stock it reads, so both read one kept stock.
+            if let Some(why) = t.findings.iter().find_map(|f| match &f.kind {
+                FindingKind::NotMade { why, .. } => Some(why.clone()),
+                _ => None,
+            }) {
+                skipped.push((name_of(su, op), why));
+                continue;
+            }
             match m.tool(&t.tool) {
                 Some(tool) => {
                     if id == last {
                         ran.push(t.operation.as_str());
                     }
-                    ops.push(OperationRun { toolpath: t, tool });
+                    ops.push((t.clone(), tool, op.as_str()));
                 }
-                None => missing_tools.push(format!("{} uses tool {:?}, which is not in the program", name_of(su, &t.operation), t.tool)),
+                None => {
+                    missing_tools.push(format!("{} uses tool {:?}, which is not in the program", name_of(su, &t.operation), t.tool));
+                    skipped.push((name_of(su, op), format!("its tool {:?} is not in the program", t.tool)));
+                }
             }
         }
-        runs.push(SetupRun { setup: su, operations: ops });
+        made.push((k, ops));
     }
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = match cam_sim::process::run(&runs, &bodies, &options, cancel) {
+    let stock = match super::manufacture_toolpath::kept_process(s, last, &made, &skipped, &shapes, &bodies, cancel) {
         Ok(stock) => stock,
+        Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every operation was checked".into()),
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
     let mut out = StockCheck { unchecked: missing_tools, ..StockCheck::default() };
@@ -181,7 +197,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 continue;
             }
         };
-        let edge = margin(record.after.dexels.cell());
+        let edge = margin(done.map_or(0.0, |d| d.end.dexels.cell()));
         let units = display_units(s);
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
