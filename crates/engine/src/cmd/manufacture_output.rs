@@ -506,6 +506,23 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
+                // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
+                // does not know").
+                FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
+                    let why = match why {
+                        model::ProbeLeftOut::NoClearApproach => "no clear way to it",
+                        model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::Collision => "the probe would hit something on the way",
+                        model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
+                        model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
+                    };
+                    format!("{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there", sheet::probe_name(*cycle))
+                }
+                FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
+                FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
+                FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.contains(&line) {

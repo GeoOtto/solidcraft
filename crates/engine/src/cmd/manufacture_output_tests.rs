@@ -952,8 +952,24 @@ fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     // An imported toolpath that was not checked holds, named by its operation.
     let mut locked = hand_path(&op);
     locked.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::LockedHolderUnproved { reason: "no holder given".into() } }];
-    let found = finding_holds(&su, &[(op, Arc::new(locked))], DisplayUnits::Millimetres);
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(locked))], DisplayUnits::Millimetres);
     assert!(found.len() == 1 && found[0].contains("no holder given") && found[0].contains("imported"), "{found:?}");
+    // A probe cycle left out is said in the setup sheet's words, never as a finding this
+    // version does not know (Paul's 2-10865 look-alike, 2026-12-19).
+    use solidcraft_doc::manufacture::model::{ProbeKind, ProbeLeftOut};
+    let mut probe = hand_path(&op);
+    probe.findings = vec![Finding {
+        at: [0.0; 3],
+        kind: FindingKind::ProbeCycleLeftOut { cycle: ProbeKind::WebX, feature: "part::slot".into(), why: ProbeLeftOut::TooNarrow },
+    }];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(probe))], DisplayUnits::Millimetres);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("probe cycle not posted") && found[0].contains("part::slot") && found[0].contains("too narrow for the stylus"), "{found:?}");
+    assert!(!found[0].contains("does not know"), "{found:?}");
+    // Only a kind read from a newer file is "not known".
+    let mut newer = hand_path(&op);
+    newer.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::Other }];
+    assert!(finding_holds(&su, &[(op, Arc::new(newer))], DisplayUnits::Millimetres)[0].contains("does not know"));
 }
 
 #[test]

@@ -370,7 +370,8 @@ const RETRACT_TURN: f64 = 1e-9;
 
 /// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up (same XY, a
 /// vertical axis that does not turn, Z rising) that starts where the feed move just before it
-/// ended (not a rapid, not after a marker): a cylinder as wide as the tool's widest piece, as
+/// ended (not a rapid; only section names between, or the same move's own feed span, as an
+/// engraving's strokes are): a cylinder as wide as the tool's widest piece, as
 /// long as the climb, to stand on the tool's top at the start. `None` for any other span, which
 /// is checked whole.
 fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> Option<Cutter> {
@@ -380,7 +381,10 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
     // Only section names may stand between the cut and the climb: they name a part of the
     // program and the tool does not move (2D Contour names its next depth before it lifts:
     // Theo, 2026-12-19, its straight-up retracts flagged against the thin layer).
-    let next = before.move_index + 1 == span.move_index
+    // A move's own spans count too: an engraving's stroke rapids up out of the line it cut
+    // (Paul's 2-10865 look-alike, 2026-12-19: Trace1's G47 "takes the flutes through material").
+    let next = before.move_index == span.move_index
+        || before.move_index + 1 == span.move_index
         || (before.move_index < span.move_index
             && moves
                 .get(before.move_index + 1..span.move_index)
