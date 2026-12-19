@@ -243,15 +243,35 @@ pub(crate) fn generate_3d_with(
         _ => return Ok(None),
     };
     // Finishing passes are made over the part alone: every stretch that comes within the avoid
-    // distances of a fixture is then dropped and the gaps linked over the fixtures (3D Adaptive
-    // keeps its levels clear as it goes).
+    // distances of a fixture is then dropped and the gaps linked over the fixtures. 3D Adaptive
+    // keeps its levels clear as it goes; its moves go through the same guard (Verify Vera on
+    // #549: entries, leads and links too), coming down to a stepdown over a gap's far end so
+    // the feed down is never deeper than a level.
     let moves = match fixtures {
-        Some(f) if !matches!(strategy, Strategy::Adaptive3d { .. }) => {
-            let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge).map_err(|e| e.to_string())?;
-            findings.extend(taken);
+        Some(f) => {
+            let plunge_from = match strategy {
+                Strategy::Adaptive3d { .. } => passes.stepdown + tolerance,
+                _ => PLUNGE_FROM,
+            };
+            let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, plunge_from, feeds.plunge).map_err(|e| e.to_string())?;
+            // One FixtureBlocked per fixture: the first, with every length taken added in.
+            for t in taken {
+                let FindingKind::FixtureBlocked { fixture, length } = &t.kind else {
+                    findings.push(t);
+                    continue;
+                };
+                let same = findings.iter_mut().find_map(|g| match &mut g.kind {
+                    FindingKind::FixtureBlocked { fixture: n, length: l } if n == fixture => Some(l),
+                    _ => None,
+                });
+                match same {
+                    Some(l) => *l += *length,
+                    None => findings.push(t),
+                }
+            }
             kept
         }
-        _ => moves,
+        None => moves,
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));

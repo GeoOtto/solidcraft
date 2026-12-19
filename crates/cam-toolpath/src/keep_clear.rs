@@ -31,8 +31,12 @@ use solidcraft_math::prelude::*;
 /// How far apart the heights the keep-out is read at are (mm).
 pub const LEVEL_STEP: f64 = 0.5;
 
-/// How many points an arc is checked at, besides its ends.
-const ARC_SAMPLES: usize = 24;
+/// How far a tilted arc's chords may stand off the arc (mm): the chords are checked against
+/// the keep-out grown by this much, so the arc between them is held too (Verify Vera on #549).
+const TILTED_SAG: f64 = 0.01;
+
+/// The most chords a tilted arc is checked by; past this it is dropped whole (always safe).
+const MAX_CHORDS: usize = 4096;
 
 /// One fixture's keep-out at one level, with its extent seen from above.
 struct Fence {
@@ -47,6 +51,8 @@ struct Levels<'a> {
     keep: KeepOut<'a>,
     top: f64,
     read: BTreeMap<i64, Vec<Fence>>,
+    /// The same keep-outs grown by [`TILTED_SAG`], for tilted arcs' chords.
+    grown: BTreeMap<i64, Vec<Fence>>,
 }
 
 impl Levels<'_> {
@@ -80,6 +86,97 @@ impl Levels<'_> {
         }
         Ok(self.read.get(&k).map(|f| f.as_slice()).filter(|f| !f.is_empty()))
     }
+
+    /// As [`Levels::at`], each keep-out grown by [`TILTED_SAG`].
+    fn grown_at<K: Regions>(&mut self, kernel: &K, z: f64) -> Result<Option<&[Fence]>, ToolpathError> {
+        if self.at(kernel, z)?.is_none() {
+            return Ok(None);
+        }
+        let k = ((self.top - z) / LEVEL_STEP).ceil().max(1.0) as i64;
+        if !self.grown.contains_key(&k) {
+            let mut grown = Vec::new();
+            for f in self.read.get(&k).into_iter().flatten() {
+                let regions = crate::offset::offset_regions(kernel, &f.regions, TILTED_SAG)?;
+                grown.push(Fence {
+                    name: f.name.clone(),
+                    regions,
+                    lo: [f.lo[0] - TILTED_SAG, f.lo[1] - TILTED_SAG],
+                    hi: [f.hi[0] + TILTED_SAG, f.hi[1] + TILTED_SAG],
+                });
+            }
+            self.grown.insert(k, grown);
+        }
+        Ok(self.grown.get(&k).map(|f| f.as_slice()).filter(|f| !f.is_empty()))
+    }
+}
+
+/// Where the segment `seg` (seen from above, its parameter `t` from 0 to 1 by `param`) crosses
+/// a keep-out boundary, and for each stretch between crossings the fixture whose keep-out holds
+/// it (`None`: clear), as `(t0, t1, holder)`.
+fn split<K: Regions>(
+    kernel: &K,
+    fences: &[Fence],
+    seg: &Seg2,
+    param: &dyn Fn(Vec2) -> f64,
+    at: &dyn Fn(f64) -> Vec2,
+) -> Result<Vec<(f64, f64, Option<String>)>, ToolpathError> {
+    let b = seg.bounds();
+    if fences.iter().all(|f| b.max.x < f.lo[0] || b.min.x > f.hi[0] || b.max.y < f.lo[1] || b.min.y > f.hi[1]) {
+        return Ok(vec![(0.0, 1.0, None)]);
+    }
+    let mut ts = vec![0.0, 1.0];
+    for f in fences {
+        for r in &f.regions {
+            for lp in r.loops() {
+                for e in &lp.segs {
+                    ts.extend(seg_meets_seg(seg, e).into_iter().map(|p| param(p).clamp(0.0, 1.0)));
+                }
+            }
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+    // Neighbouring stretches with the same holder are one (a segment that only touches a
+    // keep-out, or crosses a corner of one fence inside another, is not cut there).
+    let mut out: Vec<(f64, f64, Option<String>)> = Vec::new();
+    for w in ts.windows(2) {
+        let h = holder(kernel, fences, at(0.5 * (w[0] + w[1])))?;
+        match out.last_mut() {
+            Some(last) if last.2 == h => last.1 = w[1],
+            _ => out.push((w[0], w[1], h)),
+        }
+    }
+    Ok(out)
+}
+
+/// An arc move seen from above: a level arc (its axis along Z, a helix included) is a circular
+/// arc in XY; `None` for a tilted one.
+struct LevelArc {
+    seg: Seg2,
+    /// The angle swept in XY, signed (counter-clockwise positive).
+    sweep: f64,
+}
+
+fn level_arc(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool) -> Option<LevelArc> {
+    let n_len = (normal[0].det_powi(2) + normal[1].det_powi(2) + normal[2].det_powi(2)).sqrt();
+    if !(n_len > 0.0) || normal[0].det_hypot(normal[1]) > 1e-9 * n_len {
+        return None;
+    }
+    let c = Vec2::new(center[0], center[1]);
+    let (a, b) = (Vec2::new(from[0], from[1]) - c, Vec2::new(to[0], to[1]) - c);
+    let radius = a.len();
+    if !(radius > 1e-9) {
+        return None;
+    }
+    // Counter-clockwise about the normal: seen from above, about +Z when the normal is up.
+    let up = (normal[2] > 0.0) == ccw;
+    let mut sweep = a.cross(b).det_atan2(a.dot(b));
+    if up && sweep <= 1e-12 {
+        sweep += std::f64::consts::TAU;
+    } else if !up && sweep >= -1e-12 {
+        sweep -= std::f64::consts::TAU;
+    }
+    Some(LevelArc { seg: Seg2::Arc { center: c, radius, start: a.y.det_atan2(a.x), sweep }, sweep })
 }
 
 /// The fixture whose keep-out holds `p` (on its boundary counts as clear: that is exactly the
@@ -129,9 +226,18 @@ fn arc_points(from: Vec3, m: &Move, center: Vec3, normal: Vec3, ccw: bool) -> Ve
     } else if !ccw && sweep >= -1e-12 {
         sweep -= std::f64::consts::TAU;
     }
+    // Enough chords that each stands within TILTED_SAG of the arc (one more than the cap means
+    // "too many": the caller drops the arc).
+    let r = (u0[0].det_powi(2) + u0[1].det_powi(2) + u0[2].det_powi(2)).sqrt();
+    let chords = if r > TILTED_SAG {
+        let step = 2.0 * (1.0 - TILTED_SAG / r).det_acos();
+        ((sweep.abs() / step).ceil() as usize).clamp(1, MAX_CHORDS + 1)
+    } else {
+        1
+    };
     let mut out = vec![from];
-    for i in 1..ARC_SAMPLES {
-        let t = i as f64 / ARC_SAMPLES as f64;
+    for i in 1..chords {
+        let t = i as f64 / chords as f64;
         let (s, c) = (sweep * t).det_sin_cos();
         // Rodrigues about n (u0 is normal to n).
         let w = cross(n, u0);
@@ -183,7 +289,7 @@ pub fn keep_moves_clear<K: Regions>(
     };
     let link_z = KeepOut::clearance_over(fixtures, link_z);
     let keep = KeepOut::for_holes(fixtures, tool, link_z);
-    let mut levels = Levels { keep, top: top + crate::fixtures::avoid_of(fixtures).axial, read: BTreeMap::new() };
+    let mut levels = Levels { keep, top: top + crate::fixtures::avoid_of(fixtures).axial, read: BTreeMap::new(), grown: BTreeMap::new() };
 
     // (fixture, first point taken, cutting length taken)
     let mut taken: Vec<(String, Vec3, f64)> = Vec::new();
@@ -207,34 +313,19 @@ pub fn keep_moves_clear<K: Regions>(
                         continue;
                     }
                 };
-                let (lo, hi) = ([from[0].min(m.to[0]), from[1].min(m.to[1])], [from[0].max(m.to[0]), from[1].max(m.to[1])]);
-                if fences.iter().all(|f| hi[0] < f.lo[0] || lo[0] > f.hi[0] || hi[1] < f.lo[1] || lo[1] > f.hi[1]) {
-                    pieces.push(Some(Piece { from, mv: m }));
-                    continue;
-                }
-                // Where the move crosses a keep-out boundary, seen from above.
                 let a = Vec2::new(from[0], from[1]);
                 let b = Vec2::new(m.to[0], m.to[1]);
                 let span = (b.x - a.x).det_hypot(b.y - a.y);
-                let mut ts = vec![0.0, 1.0];
-                if span > 1e-9 {
-                    let line = Seg2::Line { a, b };
-                    for f in fences {
-                        for r in &f.regions {
-                            for lp in r.loops() {
-                                for s in &lp.segs {
-                                    ts.extend(seg_meets_seg(&line, s).into_iter().map(|p| ((p.x - a.x).det_hypot(p.y - a.y) / span).clamp(0.0, 1.0)));
-                                }
-                            }
-                        }
-                    }
-                }
-                ts.sort_by(f64::total_cmp);
-                ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
-                for w in ts.windows(2) {
-                    let (p, q) = (lerp(from, m.to, w[0]), lerp(from, m.to, w[1]));
-                    let mid = lerp(from, m.to, 0.5 * (w[0] + w[1]));
-                    match holder(kernel, fences, Vec2::new(mid[0], mid[1]))? {
+                let parts = if span > 1e-9 {
+                    let param = |p: Vec2| (p.x - a.x).det_hypot(p.y - a.y) / span;
+                    let at = |t: f64| Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                    split(kernel, fences, &Seg2::Line { a, b }, &param, &at)?
+                } else {
+                    vec![(0.0, 1.0, holder(kernel, fences, a)?)]
+                };
+                for (t0, t1, inside) in parts {
+                    let (p, q) = (lerp(from, m.to, t0), lerp(from, m.to, t1));
+                    match inside {
                         Some(name) => {
                             add_taken(&mut taken, name, p, if cutting { dist(p, q) } else { 0.0 });
                             pieces.push(None);
@@ -244,21 +335,77 @@ pub fn keep_moves_clear<K: Regions>(
                 }
             }
             MoveKind::Arc { center, normal, ccw } => {
+                let low = from[2].min(m.to[2]);
+                if let Some(arc) = level_arc(from, m.to, center, normal, ccw) {
+                    // Level (or a helix about Z): split exactly where it crosses a keep-out, as a
+                    // line is.
+                    let fences = match levels.at(kernel, low)? {
+                        Some(f) => f,
+                        None => {
+                            pieces.push(Some(Piece { from, mv: m }));
+                            continue;
+                        }
+                    };
+                    let Seg2::Arc { center: c, radius, start, .. } = arc.seg else { continue };
+                    let sweep = arc.sweep;
+                    let param = |p: Vec2| {
+                        // The angle from the start, the way the arc turns, in [0, |sweep|].
+                        let d = (p - c).angle() - start;
+                        let d = if sweep >= 0.0 { d.rem_euclid(std::f64::consts::TAU) } else { (-d).rem_euclid(std::f64::consts::TAU) };
+                        d / sweep.abs()
+                    };
+                    let at = |t: f64| {
+                        let (sn, cs) = (start + sweep * t).det_sin_cos();
+                        Vec2::new(c.x + radius * cs, c.y + radius * sn)
+                    };
+                    let point = |t: f64| -> Vec3 {
+                        if t >= 1.0 {
+                            return m.to;
+                        }
+                        let q = at(t);
+                        [q.x, q.y, from[2] + (m.to[2] - from[2]) * t]
+                    };
+                    for (t0, t1, inside) in split(kernel, fences, &arc.seg, &param, &at)? {
+                        let (p, q) = (if t0 <= 0.0 { from } else { point(t0) }, point(t1));
+                        match inside {
+                            Some(name) => {
+                                let len = (radius * sweep.abs() * (t1 - t0)).det_hypot(q[2] - p[2]);
+                                add_taken(&mut taken, name, p, if cutting { len } else { 0.0 });
+                                pieces.push(None);
+                            }
+                            None => pieces.push(Some(Piece { from: p, mv: Move { to: q, ..m.clone() } })),
+                        }
+                    }
+                    continue;
+                }
+                // Tilted: its chords against the keep-out grown by their sag; any touch drops
+                // the whole arc (it stands within the sag of a chord).
                 let points = arc_points(from, &m, center, normal, ccw);
-                let low = points.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+                let low = points.iter().map(|p| p[2]).fold(low, f64::min);
                 let mut hit = None;
-                if let Some(fences) = levels.at(kernel, low)? {
-                    for p in &points {
-                        if let Some(name) = holder(kernel, fences, Vec2::new(p[0], p[1]))? {
-                            hit = Some((name, *p));
-                            break;
+                if points.len() > MAX_CHORDS {
+                    hit = levels.at(kernel, low)?.and_then(|f| f.first()).map(|f| (f.name.clone(), from));
+                } else if let Some(fences) = levels.grown_at(kernel, low)? {
+                    'chords: for w in points.windows(2) {
+                        let (a, b) = (Vec2::new(w[0][0], w[0][1]), Vec2::new(w[1][0], w[1][1]));
+                        let span = (b.x - a.x).det_hypot(b.y - a.y);
+                        let parts = if span > 1e-9 {
+                            let param = |p: Vec2| (p.x - a.x).det_hypot(p.y - a.y) / span;
+                            let at = |t: f64| Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                            split(kernel, fences, &Seg2::Line { a, b }, &param, &at)?
+                        } else {
+                            vec![(0.0, 1.0, holder(kernel, fences, a)?)]
+                        };
+                        if let Some(name) = parts.into_iter().find_map(|(_, _, h)| h) {
+                            hit = Some((name, w[0]));
+                            break 'chords;
                         }
                     }
                 }
                 match hit {
                     Some((name, p)) => {
                         let len = points.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
-                        add_taken(&mut taken, name, p, len);
+                        add_taken(&mut taken, name, p, if cutting { len } else { 0.0 });
                         pieces.push(None);
                     }
                     None => pieces.push(Some(Piece { from, mv: m })),

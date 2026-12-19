@@ -692,3 +692,149 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
     assert_eq!(blocked.len(), 1, "{findings:?}");
     assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
 }
+
+/// Verify Vera on #549: a level arc is split exactly where it crosses a keep-out, as a line is,
+/// never judged by points along it. A half circle of radius 10 about the origin at z 5 dips 0.02
+/// into the rounded corner of a jaw's keep-out at 11.25° (between any two of 24 even samples,
+/// which sit 7.5° apart, and the dip is under 2.5° wide). Only the dip is taken out; the two
+/// stretches either side stay arcs, and every point kept stands the tool radius plus the radial
+/// avoid off the jaw.
+#[test]
+fn a_level_arc_that_clips_a_keep_out_corner_between_samples_is_split_there() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let tol = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL;
+    let grow = 5.0 + avoid.radial + tol;
+    let (r, dip) = (10.0, 0.02);
+    let (s, c) = (11.25_f64.to_radians()).det_sin_cos();
+    let corner = [(r + grow - dip) * c, (r + grow - dip) * s];
+    let jaw = ([corner[0], corner[1], -20.0], [corner[0] + 20.0, corner[1] + 20.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let tool = flat_tool(10.0);
+    let moves = vec![
+        Move::rapid([r, 0.0, 20.0]),
+        Move::linear([r, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::arc([-r, 0.0, 5.0], [0.0, 0.0, 5.0], [0.0, 0.0, 1.0], true, 1000.0, MoveRole::Cut),
+    ];
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    // Every kept point, arcs followed along their circle.
+    let mut from = kept[0].to;
+    for m in &kept[1..] {
+        for k in 0..=400 {
+            let t = f64::from(k) / 400.0;
+            let p = match m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let a0 = (from[1] - center[1]).det_atan2(from[0] - center[0]);
+                    let mut a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
+                    if a1 <= a0 {
+                        a1 += std::f64::consts::TAU;
+                    }
+                    let (sn, cs) = (a0 + (a1 - a0) * t).det_sin_cos();
+                    let rr = (from[0] - center[0]).det_hypot(from[1] - center[1]);
+                    [center[0] + rr * cs, center[1] + rr * sn, from[2] + (m.to[2] - from[2]) * t]
+                }
+                _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, from[2] + (m.to[2] - from[2]) * t],
+            };
+            if p[2] < 10.0 + avoid.axial {
+                assert!(off_box(p, &jaw) >= 5.0 + avoid.radial - 1e-6, "{p:?} is {:.4} off the jaw: {kept:#?}", off_box(p, &jaw));
+            }
+        }
+        from = m.to;
+    }
+    // The two stretches either side of the dip are kept as arcs on the same circle.
+    let arcs: Vec<_> = kept.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).collect();
+    assert_eq!(arcs.len(), 2, "{kept:#?}");
+    assert!((arcs[1].to[0] + r).abs() < 1e-9 && arcs[1].to[1].abs() < 1e-9, "{kept:#?}");
+    let blocked: Vec<_> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } => Some((fixture.clone(), *length)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocked.len(), 1, "{findings:?}");
+    assert!(blocked[0].0 == "vise" && blocked[0].1 > 0.0 && blocked[0].1 < 2.0, "{blocked:?}");
+}
+
+/// Points along `m` from `from`, arcs (level or a helix about Z) followed along their circle.
+fn along_move(from: [f64; 3], m: &solidcraft_cam_model::Move, n: u32) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    for k in 0..=n {
+        let t = f64::from(k) / f64::from(n);
+        let z = from[2] + (m.to[2] - from[2]) * t;
+        out.push(match m.kind {
+            MoveKind::Arc { center, normal, ccw } => {
+                let a0 = (from[1] - center[1]).det_atan2(from[0] - center[0]);
+                let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
+                let mut sweep = a1 - a0;
+                if (normal[2] > 0.0) == ccw {
+                    while sweep <= 1e-12 {
+                        sweep += std::f64::consts::TAU;
+                    }
+                } else {
+                    while sweep >= -1e-12 {
+                        sweep -= std::f64::consts::TAU;
+                    }
+                }
+                let rr = (from[0] - center[0]).det_hypot(from[1] - center[1]);
+                let (sn, cs) = (a0 + sweep * t).det_sin_cos();
+                [center[0] + rr * cs, center[1] + rr * sn, z]
+            }
+            _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, z],
+        });
+    }
+    out
+}
+
+/// Verify Vera on #549: 3D Adaptive's own moves, not just its cuts, keep off a jaw beside the
+/// stock: every entry (helix or ramp), lead, stay-down link and rapid, followed along its whole
+/// length, stands the tool radius plus the radial avoid off the jaw wherever it is lower than the
+/// jaw's top plus the axial avoid. The finishing keep-out run over the same moves (which the
+/// engine also does, as a second guard) finds nothing to take.
+#[test]
+fn every_move_of_a_3d_adaptive_beside_a_vise_jaw_keeps_off_it_links_and_entries_too() {
+    let jaw = ([-45.0, 22.0, -20.0], [45.0, 40.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let keep = 5.0 + avoid.radial - 0.01;
+    let mut s = settings();
+    s.retract_height = solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(&jaws, s.retract_height);
+    let got = match rough_among(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Some(&jaws), Stop::NEVER, None) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let mut from: Option<[f64; 3]> = None;
+    let mut near = 0;
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(f) = from {
+            for p in along_move(f, m, 200) {
+                if p[2] < 10.0 + avoid.axial {
+                    let off = off_box(p, &jaw);
+                    assert!(off >= keep, "{p:?} on the move to {:?} ({:?}) is {off:.3} off the jaw", m.to, m.kind);
+                    if off < keep + 2.0 {
+                        near += 1;
+                    }
+                }
+            }
+        }
+        from = Some(m.to);
+    }
+    assert!(near > 0, "the test needs moves close by the jaw");
+    let (kept, taken) =
+        match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, got.moves.clone(), s.retract_height, s.stepdown, 300.0) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        };
+    assert!(taken.is_empty(), "{taken:?}");
+    assert_eq!(kept.len(), got.moves.len());
+}
