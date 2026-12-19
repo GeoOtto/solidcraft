@@ -5,6 +5,7 @@
 //! directions the linear axes move in. Acceleration, tool changes and rotary-axis
 //! rapids are not counted.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{DrillCycle, MoveKind, Toolpath};
 use solidcraft_math::Vec3;
@@ -42,7 +43,8 @@ fn add_scaled(a: [f64; 3], b: [f64; 3], k: f64) -> [f64; 3] {
 }
 
 /// The time of `toolpath` with rapids at `rapid_rate` mm/min per axis. `start` is where the tool
-/// is before the first move (none: the first move only positions it and takes no time).
+/// is before the first move (none: the first move only positions it and takes no time, except a first cycle,
+/// drilled from its R plane).
 ///
 /// # Errors
 /// [`SimError::Option`] for a rapid rate that is not above zero; [`SimError::Move`] for a feed
@@ -56,6 +58,7 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         t.rapid_length += len(d);
         t.rapid_s += d.iter().fold(0.0_f64, |m, v| m.max(v.abs())) / rapid_rate * 60.0;
     };
+    let first_move = toolpath.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. }));
     for (index, m) in toolpath.moves.iter().enumerate() {
         if matches!(m.kind, MoveKind::Section { .. }) {
             continue;
@@ -125,7 +128,19 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
             continue;
         }
-        let Some(from) = at else {
+        // A toolpath that begins with a cycle starts at its R plane (`G43 Z<R>` in the posts):
+        // drilled from there even with no start, and G98 returns there (see `motion::spans`).
+        let first_cycle = first_move == Some(index) && matches!(m.kind, MoveKind::Cycle { .. });
+        let at_now = match (at, &m.kind) {
+            (None, MoveKind::Cycle { retract, .. }) if retract.is_finite() && len(m.axis) > 0.0 => {
+                let l = len(m.axis);
+                let a = Vec3::new(m.axis[0] / l, m.axis[1] / l, m.axis[2] / l);
+                let r = crate::motion::r_point(index, Vec3::new(m.to[0], m.to[1], m.to[2]), a, *retract)?;
+                Some([r.x, r.y, r.z])
+            }
+            _ => at,
+        };
+        let Some(from) = at_now else {
             at = Some(m.to);
             continue;
         };
@@ -159,12 +174,12 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                 }
                 let x = [ps[0] / r, ps[1] / r, ps[2] / r];
                 let y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
-                let end = dot(pe, y).atan2(dot(pe, x));
+                let end = dot(pe, y).det_atan2(dot(pe, x));
                 let mut sweep = if *ccw { end.rem_euclid(std::f64::consts::TAU) } else { (-end).rem_euclid(std::f64::consts::TAU) };
                 if sweep < 1e-12 {
                     sweep = std::f64::consts::TAU;
                 }
-                let l = (r * sweep).hypot(he - hs);
+                let l = (r * sweep).det_hypot(he - hs);
                 t.feed_length += l;
                 t.feed_s += l / feed()? * 60.0;
             }
@@ -224,7 +239,14 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                         t.dwell_s += dwell_s.max(0.0);
                     }
                 }
-                at = Some(r_plane);
+                // G98, as the posts write cycles: back up along the axis to where it came in.
+                let rise = if first_cycle { 0.0 } else { dot(sub(from, r_plane), a) };
+                if rise > 0.0 {
+                    rapid_axis(&mut t, rise);
+                    at = Some(add_scaled(r_plane, a, rise));
+                } else {
+                    at = Some(r_plane);
+                }
                 continue;
             }
         }

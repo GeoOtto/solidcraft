@@ -104,3 +104,7 @@ Hand-written bundles: a plate with a contour, a drilled pattern (`Cycle`), a 3+2
 ## Not in this plan
 
 Rebuilding strategies (step 3), batch import of many jobs, the exporters (proshop-project), and any change to how generated operations work.
+
+## Change, 2026-12-08: imported toolpaths post with warnings
+
+George (2026-12-08): "Like I said I want things to go through by default, the programmer takes all responsibility for what gets sent out. Same goes for generating toolpaths." So the four locked kinds (`LockedNotChecked`, `LockedModelChanged`, `LockedMovesMissing`, `LockedHolderUnproved`) no longer stop Post: they stay in `holds_post`'s true arm, which under the go-through rule means shown red at the top, and the program posts with each one named. Everything above that says an imported operation "holds" Post now means it carries that warning. The checks themselves are unchanged: the part check still runs on every locked operation at every Post (a stored `checked` key still never skips it), and its result is shown.

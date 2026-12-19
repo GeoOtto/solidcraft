@@ -93,6 +93,11 @@ impl Obstacle for Stoppable<'_> {
         self.inner.signed_distance(p)
     }
 
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> std::result::Result<f64, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distance_over(p, want)
+    }
+
     fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
         self.go()?;
         self.inner.signed_distances(points)
@@ -114,6 +119,13 @@ impl Obstacle for Stoppable<'_> {
             return Some(Err(e));
         }
         self.inner.box_bounds(min, max)
+    }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        if let Err(e) = self.go() {
+            return Some(Err(e));
+        }
+        self.inner.misses_cylinder(base, axis, h0, h1, radius)
     }
 }
 

@@ -1,6 +1,7 @@
 //! Fixture solids from a STEP model, the obstacles made of them, the part check against what the
 //! jaws hold, and the dovetail blank's volume against the hand formula.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
@@ -16,14 +17,14 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn folder() -> tempfile::TempDir {
+pub(crate) fn folder() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("solidcraft-fixture-solids-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// A vise of three boxes, written as `vise.step` in `dir`: the base below the jaw floor (z 50), the
 /// fixed jaw behind y = 0, the moving jaw from y 50 (the drawn opening), jaws 40 high, 120 long.
 /// Returns the file's hash.
-fn write_vise(dir: &std::path::Path) -> String {
+pub(crate) fn write_vise(dir: &std::path::Path) -> String {
     let mut s = Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
@@ -39,7 +40,7 @@ fn write_vise(dir: &std::path::Path) -> String {
     sha256_hex(&std::fs::read(&path).unwrap())
 }
 
-fn vise(sha256: &str) -> FixtureDef {
+pub(crate) fn vise(sha256: &str) -> FixtureDef {
     FixtureDef {
         id: "vise".into(),
         name: "Vise".into(),
@@ -67,12 +68,12 @@ fn vise(sha256: &str) -> FixtureDef {
     }
 }
 
-fn plain() -> FixtureConfig {
+pub(crate) fn plain() -> FixtureConfig {
     FixtureConfig { name: String::new(), jaw_set: None, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
-fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
+pub(crate) fn setup(stock: Stock, def: FixtureDef, config: FixtureConfig) -> Setup {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
     run(&mut s, "cam.setup.create", json!({}));
@@ -188,20 +189,20 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     // a trapezoid w wide at its top and w + 2 h tan a at its foot, so the slab beside it goes:
     // L · h · (across − w − h tan a).
     let (h, a) = (0.080 * 25.4, 45f64.to_radians());
-    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.tan());
+    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.det_tan());
     for (along, length, across, w) in [
         (StockAxis::X, 80.0, 60.0, 20.0),
         (StockAxis::Y, 60.0, 80.0, 20.0),
         // A foot as wide as the box: only the two flank wedges go, 2 · ½ · h · (h tan a) · L.
-        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.tan()),
+        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.det_tan()),
     ] {
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(Tenon { width: w, height: h, angle: a, along }) };
         let blank = box_stock_solid(&stock).unwrap().unwrap();
         let want = 80.0 * 60.0 * 30.0 - removed(length, across, w);
         let got = blank.volume_at(0.0).unwrap();
         assert!((got - want).abs() < 1e-6 * want, "{along:?} {w}: {got} vs {want}");
-        if (across - w - 2.0 * h * a.tan()).abs() < 1e-9 {
-            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.tan()) * length).abs() < 1e-9);
+        if (across - w - 2.0 * h * a.det_tan()).abs() < 1e-9 {
+            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.det_tan()) * length).abs() < 1e-9);
         }
         let b = blank.exact_bounds().unwrap();
         assert!(near(b.max, [80.0, 60.0, 0.0]) && (b.min.z + 30.0).abs() < 1e-6, "{b:?}");

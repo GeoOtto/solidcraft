@@ -50,8 +50,8 @@ pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, HalfSpace, Obstacle, ObstacleError, Prism, Union};
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
-    InProcessStock, OperationRun, OperationStock, ProcessOptions, ProcessStock, SetupNotRun, SetupRun, SetupStock, StockModel, StockView,
-    conservative_erosion, snapshot_growth,
+    ConservativeSkin, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd, SetupNotRun,
+    SetupRun, SetupStock, StockModel, StockView, conservative_erosion, conservative_skin, run_ends, run_from, snapshot_growth,
 };
 pub use sim::{
     EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores, simulate,

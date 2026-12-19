@@ -2,6 +2,7 @@
 //! keep the arc limits, never cross a run's boundary, and leave a refused stretch exactly as it
 //! was. Every expected shape is worked out by hand (circles, lines, zigzags).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind};
 use solidcraft_cam_smooth::{Arc, Guard, MAX_ARC_RADIUS, MIN_ARC_RADIUS, P, SmoothError, smooth};
 
@@ -34,7 +35,7 @@ struct Keep {
 }
 impl Keep {
     fn near(&self, pts: &[P]) -> bool {
-        pts.iter().any(|p| ((p[0] - self.at[0]).powi(2) + (p[1] - self.at[1]).powi(2)).sqrt() < self.r)
+        pts.iter().any(|p| ((p[0] - self.at[0]).det_powi(2) + (p[1] - self.at[1]).det_powi(2)).sqrt() < self.r)
     }
 }
 impl Guard for Keep {
@@ -51,7 +52,7 @@ fn lerp(a: P, b: P, t: f64) -> P {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 fn dist(a: P, b: P) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (a[2] - b[2]).det_powi(2)).sqrt()
 }
 fn to_segment(p: P, a: P, b: P) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -64,7 +65,7 @@ fn to_polyline(p: P, pts: &[P]) -> f64 {
 }
 
 fn feed(to: P) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: Z, feed: 1000.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: Z, feed: 1000.0 }
 }
 fn lines(pts: &[P]) -> Vec<Move> {
     pts[1..].iter().map(|p| feed(*p)).collect()
@@ -124,7 +125,7 @@ fn circle(r: f64, z: f64, from: f64, to: f64, n: usize) -> Vec<P> {
     (0..=n)
         .map(|k| {
             let t = from + (to - from) * k as f64 / n as f64;
-            [r * t.cos(), r * t.sin(), z]
+            [r * t.det_cos(), r * t.det_sin(), z]
         })
         .collect()
 }
@@ -181,7 +182,7 @@ fn a_noisy_curve_is_fitted_within_the_tolerance_both_ways() {
     let pts: Vec<P> = (0..=400)
         .map(|k| {
             let x = k as f64 * 0.1;
-            [x, 3.0 * (x / 6.0).sin() + noise(), -0.5]
+            [x, 3.0 * (x / 6.0).det_sin() + noise(), -0.5]
         })
         .collect();
     let tol = 0.01;
@@ -196,7 +197,7 @@ fn a_pass_over_a_cylinder_gives_an_xz_arc() {
     let pts: Vec<P> = (0..=300)
         .map(|k| {
             let t = -1.0 + 2.0 * k as f64 / 300.0;
-            [20.0 * t.sin(), 5.0, 20.0 * t.cos() - 20.0]
+            [20.0 * t.det_sin(), 5.0, 20.0 * t.det_cos() - 20.0]
         })
         .collect();
     let s = smooth(&lines(&pts), Some(pts[0]), 0.005, &Yes, &apart_never, &never).unwrap();
@@ -242,7 +243,7 @@ fn a_refused_stretch_is_kept_exactly_and_the_rest_still_fits() {
 fn runs_end_at_feed_changes_plunges_rapids_sections_and_the_strategys_marks() {
     let mut moves = Vec::new();
     let line = |x: f64, z: f64| feed([x, 0.0, z]);
-    moves.push(Move { kind: MoveKind::Rapid, to: [0.0, 0.0, 5.0], axis: Z, feed: 0.0 });
+    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [0.0, 0.0, 5.0], axis: Z, feed: 0.0 });
     moves.push(line(0.0, 0.0)); // along the axis: kept
     for k in 1..=10 {
         moves.push(line(k as f64, 0.0));
@@ -250,7 +251,13 @@ fn runs_end_at_feed_changes_plunges_rapids_sections_and_the_strategys_marks() {
     for k in 11..=20 {
         moves.push(Move { feed: 500.0, ..line(k as f64, 0.0) });
     }
-    moves.push(Move { kind: MoveKind::Section { name: "finish".into(), finishing: true }, to: [0.0; 3], axis: Z, feed: 0.0 });
+    moves.push(Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Section { name: "finish".into(), finishing: true },
+        to: [0.0; 3],
+        axis: Z,
+        feed: 0.0,
+    });
     for k in 21..=30 {
         moves.push(Move { feed: 500.0, ..line(k as f64, 0.0) });
     }

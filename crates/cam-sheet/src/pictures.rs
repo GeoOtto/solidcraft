@@ -7,6 +7,7 @@
 //! transparent background and see-through stock. Plan: `cam-plan/Plan - Setup sheet pictures
 //! (2026-12-06).md`.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Holder, Stock, Tool, ToolKind, Vec3, Wcs};
 
 use crate::is_plain_file_name;
@@ -220,7 +221,7 @@ pub fn tool_outline(tool: &Tool) -> Result<ToolOutline, String> {
     let tapered = tool.taper_angle.is_some_and(|a| a != 0.0);
     let point = |name: &str| -> Result<f64, String> {
         match tool.tip_angle {
-            Some(a) if a.is_finite() && a > 0.0 && a < std::f64::consts::PI => Ok(r / (a / 2.0).tan()),
+            Some(a) if a.is_finite() && a > 0.0 && a < std::f64::consts::PI => Ok(r / (a / 2.0).det_tan()),
             _ => Err(format!("No picture of {t}: the {name}'s tip angle is not set")),
         }
     };
@@ -234,7 +235,7 @@ pub fn tool_outline(tool: &Tool) -> Result<ToolOutline, String> {
                 if !(a.is_finite() && a < std::f64::consts::FRAC_PI_2) {
                     return Err(format!("No picture of {t}: its taper angle is not usable"));
                 }
-                flute_top_r = r + flutes * a.tan();
+                flute_top_r = r + flutes * a.det_tan();
             }
         }
         ToolKind::BallEndMill if !tapered => {
@@ -297,7 +298,7 @@ pub fn tool_outline(tool: &Tool) -> Result<ToolOutline, String> {
 fn arc(out: &mut Vec<[f64; 2]>, centre: [f64; 2], r: f64) {
     for i in 1..=ARC_STEPS {
         let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * i as f64 / ARC_STEPS as f64;
-        out.push([centre[0] + r * a.cos(), centre[1] + r * a.sin()]);
+        out.push([centre[0] + r * a.det_cos(), centre[1] + r * a.det_sin()]);
     }
 }
 

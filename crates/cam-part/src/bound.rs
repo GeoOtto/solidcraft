@@ -12,6 +12,7 @@
 //!   tolerance;
 //! - any other surface by the box alone.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::api::record::brep::Surface;
 use solidcraft_math::{Vec3, Vec3Geom};
 
@@ -121,8 +122,8 @@ impl Profile {
                 a.min(b)
             }
             Profile::Circle { centre, radius } => {
-                let a = ((rho - centre).hypot(h) - radius).abs();
-                let b = ((rho + centre).hypot(h) - radius).abs();
+                let a = ((rho - centre).det_hypot(h) - radius).abs();
+                let b = ((rho + centre).det_hypot(h) - radius).abs();
                 a.min(b)
             }
         }
@@ -152,7 +153,7 @@ fn analytic(s: &Surface) -> Option<SurfaceBound> {
         }
         Surface::Cone { frame, radius_at_origin, half_angle } if finite(*radius_at_origin) && finite(*half_angle) => {
             let (origin, axis) = frame_axes(frame)?;
-            let slope = half_angle.tan();
+            let slope = half_angle.det_tan();
             if !slope.is_finite() {
                 return None;
             }
@@ -425,7 +426,7 @@ mod tests {
     /// y(x) = (x² − 1)² + 0.3 x on x ∈ [−2, 2] as a quartic Bézier in u (x = 4u − 2), swept
     /// along z from 0 to 10 (linear in v): two valleys, the right one lower.
     fn w_curve(x: f64) -> f64 {
-        (x * x - 1.0).powi(2) + 0.3 * x
+        (x * x - 1.0).det_powi(2) + 0.3 * x
     }
 
     fn w_surface() -> Surface {
@@ -448,7 +449,7 @@ mod tests {
     /// The distance from (px, py) to the curve, by dense sampling and a golden-section polish:
     /// the reference.
     fn true_distance(px: f64, py: f64) -> f64 {
-        let d = |x: f64| (x - px).hypot(w_curve(x) - py);
+        let d = |x: f64| (x - px).det_hypot(w_curve(x) - py);
         let n = 200_000;
         let mut best = (f64::INFINITY, 0.0);
         for i in 0..=n {
@@ -498,7 +499,7 @@ mod tests {
             assert!(lower >= truth - 2.0 * tol, "({px}, {py}): {lower} far under the true {truth}");
         }
         // Off the sweep's end the distance grows: still bounded from below.
-        let truth = true_distance(0.0, -0.4).hypot(3.0);
+        let truth = true_distance(0.0, -0.4).det_hypot(3.0);
         let lower = s.lower(Vec3::new(0.0, -0.4, 13.0), lo, hi, tol, 100_000);
         assert!(lower <= truth + 1e-9 && lower >= truth - 2.0 * tol, "{lower} vs {truth}");
     }
@@ -516,7 +517,7 @@ mod tests {
         // A face box holding only the left valley: the bound is the distance to that part.
         let (lo, hi) = (Vec3::new(-2.0, -BIG, -BIG), Vec3::new(0.0, BIG, BIG));
         let left = {
-            let d = |x: f64| x.hypot(w_curve(x) + 0.4);
+            let d = |x: f64| x.det_hypot(w_curve(x) + 0.4);
             (0..=200_000).map(|i| d(-2.0 + 2.0 * i as f64 / 200_000.0)).fold(f64::INFINITY, f64::min)
         };
         let lower = s.lower(p, lo, hi, 0.005, 100_000);

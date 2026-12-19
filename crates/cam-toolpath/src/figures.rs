@@ -9,6 +9,7 @@
 //! text counts and draws as its `strokes` (rapids and moves at feed in the same frame), which is
 //! the path a control without an engraving cycle runs and close to one with it.
 
+use cad_geom::det::DetMath;
 use std::borrow::Cow;
 use std::f64::consts::TAU;
 
@@ -85,7 +86,7 @@ fn sweep(from: P, to: P, center: P, normal: P, ccw: bool) -> Option<Sweep> {
     if !(r.is_finite() && r > 1e-12) {
         return None;
     }
-    let mut a = dot(n, cross(up, vp)).atan2(dot(up, vp));
+    let mut a = dot(n, cross(up, vp)).det_atan2(dot(up, vp));
     if !ccw {
         a = -a;
     }
@@ -149,7 +150,7 @@ pub fn figures(t: &Toolpath) -> Figures {
             MoveKind::Arc { center, normal, ccw } => {
                 if let Some(p) = at {
                     let l = match sweep(p, m.to, *center, *normal, *ccw) {
-                        Some(s) => ((s.radius * s.angle).powi(2) + s.rise * s.rise).sqrt(),
+                        Some(s) => ((s.radius * s.angle).det_powi(2) + s.rise * s.rise).sqrt(),
                         None => len(sub(m.to, p)),
                     };
                     f.cutting_length += l;
@@ -170,7 +171,13 @@ pub fn figures(t: &Toolpath) -> Figures {
                 f.holes += 1;
                 reach(&mut f, bottom[2]);
                 reach(&mut f, *retract);
-                at = Some(r_plane);
+                // G98: back up to the height the tool came in at.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                f.rapid_length += back[2] - r_plane[2];
+                at = Some(back);
                 continue;
             }
         }
@@ -249,7 +256,7 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                                 .map(|i| {
                                     let k = i as f64 / pieces as f64;
                                     let phi = sign * s.angle * k;
-                                    add(add(base, add(scale(s.start, phi.cos()), scale(side, phi.sin()))), scale(s.normal, s.rise * k))
+                                    add(add(base, add(scale(s.start, phi.det_cos()), scale(side, phi.det_sin()))), scale(s.normal, s.rise * k))
                                 })
                                 .collect();
                             if let Some(last) = pts.last_mut() {
@@ -268,7 +275,15 @@ pub fn polylines(t: &Toolpath, max_points: usize) -> Vec<Polyline> {
                     push(&mut out, i, true, 0.0, vec![p, r_plane]);
                 }
                 push(&mut out, i, false, m.feed, vec![r_plane, sub(m.to, scale(axis, *depth))]);
-                at = Some(r_plane);
+                // G98: the tool goes back up to the height it came in at, then across.
+                let back = match at {
+                    Some(p) if p[2] > *retract => [r_plane[0], r_plane[1], p[2]],
+                    _ => r_plane,
+                };
+                if back != r_plane {
+                    push(&mut out, i, true, 0.0, vec![r_plane, back]);
+                }
+                at = Some(back);
                 continue;
             }
         }
