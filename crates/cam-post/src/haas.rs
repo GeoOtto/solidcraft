@@ -46,7 +46,7 @@ use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, Passes, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    ProbeCycle, ProbeUpdate, Setup, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -367,6 +367,15 @@ struct Haas<'a> {
     /// finishing, `Some(false)` roughing, held for every section of the toolpath. `None`: each
     /// section's own mark decides.
     op_finishing: Option<bool>,
+    /// The frame and work offset the last toolpath was approached in ([`frame_key`]); `None`
+    /// after simultaneous moves. The next toolpath with the same tool in the same frame, with Z
+    /// not sent home since, moves on at clearance (Finn's UMC-750 3+2 run, 2026-12-19).
+    stay_key: Option<String>,
+    /// The setup being written, and the last toolpath written in it with its setup, for the
+    /// move-on link ([`solidcraft_cam_model::move_on_height`]); `None` after anything else
+    /// (a probe, typed NC, a left-out operation).
+    setup: Option<&'a Setup>,
+    last: Option<(&'a Setup, &'a Toolpath)>,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -441,6 +450,9 @@ impl<'a> Haas<'a> {
             finishing: false,
             facing: false,
             op_finishing: None,
+            stay_key: None,
+            setup: None,
+            last: None,
             angles: None,
             pos: None,
             axis: None,
@@ -834,6 +846,8 @@ impl<'a> Haas<'a> {
             self.check_vacant = carried.is_some();
             self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
             self.offset_probed = false;
+            self.setup = Some(s.setup);
+            self.last = None;
             self.w.comment(&op);
             // Empty only for a setup whose operations are all left out (see above).
             let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
@@ -1027,12 +1041,13 @@ impl<'a> Haas<'a> {
 
     // ----- one toolpath ------------------------------------------------------------------------
 
-    fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
+    fn toolpath(&mut self, tp: &'a Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
         self.facing = self.is_facing(tp);
         self.op_finishing = self.op_strategy(tp).and_then(smoothing_class);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
+        let last = self.last.take();
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
         }
@@ -1065,10 +1080,18 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
+        let rpm_changed = (self.rpm - rpm).abs() > 1.0e-9;
         self.rpm = rpm;
         self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
+        let key = self.setup.and_then(|s| frame_key(&frame, &s.id, offset));
+        // The link's height, read the way the simulation reads it, so it checks what is written.
+        let link = match (last, self.setup) {
+            (Some((ls, lt)), Some(s)) => solidcraft_cam_model::move_on_height(ls, lt, s, tp).map(|h| (h, lt)),
+            _ => None,
+        };
+        let link = link.filter(|_| !changed_tool && !self.retracted && key.is_some() && self.stay_key == key && self.coolant == tp.coolant);
         if changed_tool {
             self.tool_change(tool, next, self.name(tp));
         } else {
@@ -1082,7 +1105,13 @@ impl<'a> Haas<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.rotation_on(offset);
         let finishing = self.op_finishing.or(lead_finishing).unwrap_or(false);
-        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
+        if let Some((h, lt)) = link {
+            self.move_on(tp, lt, h, &frame, rpm_changed, finishing)?;
+        } else {
+            self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
+        }
+        self.stay_key = key;
+        self.last = self.setup.map(|s| (s, tp));
 
         for m in tp.moves.iter().skip(first) {
             match &frame {
@@ -1484,6 +1513,32 @@ impl<'a> Haas<'a> {
                 self.pos = Some(start);
             }
         }
+        Ok(())
+    }
+
+    /// The start of a toolpath with the tool and the frame (offset, rotaries, G254) of the one
+    /// before, Z not sent home since: no `G53 Z0.`, no unclamp, turn, clamp or `G43` again, only
+    /// a new `S` if the speed changed, the operation's smoothing, and the link from where `last`
+    /// ended: straight up to `h` (the higher clearance of the two operations, never below either
+    /// toolpath's highest rapid), across, then down to the start, the points
+    /// [`solidcraft_cam_model::move_on_points`] gives the simulation too (Verify Vera, #538).
+    /// Each turn saved costs the UMC-750 its Z trip home and the table's unclamp-index-clamp:
+    /// 10-20 s an operation change (Finn's 3+2 run).
+    fn move_on(&mut self, tp: &Toolpath, last: &Toolpath, h: f64, frame: &Frame, rpm_changed: bool, finishing: bool) -> Result<(), PostError> {
+        let err = |why: &str| PostError::Toolpath(tp.operation.clone(), why.into());
+        let start = solidcraft_cam_model::toolpath_start(tp).ok_or_else(|| err("a toolpath must start with a rapid move (or a drilling cycle)"))?;
+        let from = solidcraft_cam_model::toolpath_end(last).ok_or_else(|| err("the operation before has no moves to go on from"))?;
+        self.cancel_cycle();
+        if rpm_changed || self.spindle_off {
+            self.w.block(&[format!("S{}", int(tp.spindle_rpm)), "M03".to_string()]);
+            self.spindle_off = false;
+        }
+        self.op_smoothing(tp, finishing);
+        for p in solidcraft_cam_model::move_on_points(from, start, h) {
+            let q = self.map_point(frame, Vec3::from(p));
+            self.rapid(q);
+        }
+        self.pos = Some(Vec3::from(start));
         Ok(())
     }
 
@@ -2322,6 +2377,23 @@ pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
     "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
+
+/// What a toolpath is approached in, for [`Haas::move_on`]: the setup (a new setup always starts
+/// afresh, Verify Vera #538), the work offset's words and the frame (a 3+2 plane's origin, axes
+/// and table angles, to the post's own rounding). `None` under
+/// TCPC, which always starts afresh.
+fn frame_key(frame: &Frame, setup: &str, offset: &[String]) -> Option<String> {
+    let v = |a: Vec3| format!("{},{},{}", num(a.x, 6), num(a.y, 6), num(a.z, 6));
+    let f = match frame {
+        Frame::Wcs => "wcs".to_string(),
+        Frame::Plane { origin, x, y, z, dwo } => {
+            let angles = dwo.as_ref().map(|a| a.iter().map(|r| num(r.to_degrees(), 3)).collect::<Vec<_>>().join(","));
+            format!("plane {} {} {} {} {angles:?}", v(*origin), v(*x), v(*y), v(*z))
+        }
+        Frame::Tcpc { .. } => return None,
+    };
+    Some(format!("{setup:?} {} {f}", offset.join(" ")))
+}
 
 /// Whether a strategy's whole toolpath is smoothed as finishing (`Some(true)`) or roughing
 /// (`Some(false)`), the way the shop's programs set G187 once per operation (trial part

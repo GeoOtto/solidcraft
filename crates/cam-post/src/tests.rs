@@ -2756,3 +2756,84 @@ fn two_operations_with_one_name_are_said() {
     assert_eq!(said.len(), 1, "{warnings:?}");
     assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }
+
+/// Finn's UMC-750 3+2 run: two operations with the same tool on the same tilt re-did `G53 Z0.`,
+/// the unclamp, `B C`, the clamp and `G43` between them. With the tool, the work offset and the
+/// tilt unchanged the next one moves on at clearance; a new tilt or a new tool starts afresh.
+#[test]
+fn the_same_tool_on_the_same_tilt_moves_on_without_going_home() {
+    // Each toolpath's operation in the setup, with its clearance height (inches).
+    let with_ops = |m: &Machine, s: Setup, paths: &[Toolpath], clear: &[(&str, f64)]| {
+        let mut s = s;
+        for (id, c) in clear {
+            let mut op = operation(id, Compensation::Computer);
+            op.name = (*id).into();
+            if let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind {
+                passes.clearance_height = c * IN;
+            }
+            s.operations.push(op);
+        }
+        run_setup(m, &s, &tools(), paths, PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let side = || {
+        let mut tp = path("Side", "em", 3000.0, vec![rapid(p(0.0, 0.0, 0.5)), line(p(1.0, 0.0, -0.1), 10.0), rapid(p(1.0, 0.0, 0.5))]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let mut second = side();
+    second.operation = "Side 2".into();
+    second.spindle_rpm = 4000.0;
+    second.moves = vec![rapid(p(2.0, 0.0, 0.3)), line(p(2.0, 0.0, -0.2), 10.0), rapid(p(2.0, 0.0, 0.5))];
+    let top = path("Top", "em", 4000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, -0.1), 10.0)]);
+    let text = with_ops(&umc(), setup(54), &[side(), second, top], &[("Side", 0.5), ("Side 2", 0.5), ("Top", 1.0)]);
+    let after = text.split("(SIDE 2)").nth(1).unwrap_or_default();
+    let before_top = after.split("(TOP)").next().unwrap_or_default();
+    // Up, across at clearance, then down: no Z home, no brakes, no turn, no G43.
+    for word in ["G53", "M11", "M13", "B-90.", "G43", "G254"] {
+        assert!(!before_top.contains(word), "{word} between Side and Side 2:\n{text}");
+    }
+    assert_block(&text, &["(SIDE 2)", "S4000 M03"]);
+    // A new tilt (the top, B0) starts afresh.
+    let top_part = text.split("(TOP)").nth(1).unwrap_or_default();
+    assert!(top_part.contains("G255") && top_part.contains("G53 Z0.") && top_part.contains("G43"), "{text}");
+
+    // On a vertical the same: one tool, two operations, Z home only once before the first.
+    let a = || path("A", "em", 3000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, -0.1), 10.0), rapid(p(1.0, 0.0, 0.3))]);
+    let b = || path("B", "em", 3000.0, vec![rapid(p(2.0, 0.0, 0.2)), line(p(3.0, 0.0, -0.1), 10.0)]);
+    // Clearances that differ: up to the higher (B's 2 in) first, then across, then down.
+    let text = with_ops(&vf2(), setup(54), &[a(), b()], &[("A", 0.5), ("B", 2.0)]);
+    assert_block(&text, &["(B)", "Z2.", "X2.", "Z0.2", "G01 X3. Z-0.1"]);
+    assert_eq!(text.matches("G43").count(), 1, "{text}");
+    // Never below either toolpath's highest rapid: A rapids at 1 in over a 0.5 in clearance.
+    let text = with_ops(&vf2(), setup(54), &[a(), b()], &[("A", 0.5), ("B", 0.5)]);
+    assert_block(&text, &["(B)", "Z1.", "X2.", "Z0.2"]);
+    // A clearance that can't be read (no operation behind B): B starts afresh.
+    let text = with_ops(&vf2(), setup(54), &[a(), b()], &[("A", 0.5)]);
+    assert_eq!(text.matches("G43").count(), 2, "{text}");
+
+    // A new setup starts afresh, even on the same offset with the same tool.
+    let mut s1 = setup(54);
+    let mut s2 = setup(54);
+    s2.id = "s2".into();
+    s2.name = "Second".into();
+    for (s, id) in [(&mut s1, "A"), (&mut s2, "B")] {
+        let mut op = operation(id, Compensation::Computer);
+        op.name = id.into();
+        s.operations.push(op);
+    }
+    let (pa, pb) = ([a()], [b()]);
+    let t = tools();
+    let text = crate::post_with_warnings(&PostJob {
+        program_number: 1001,
+        comment: "Test (part)".into(),
+        machine: &vf2(),
+        tools: &t,
+        setups: vec![PostSetup { setup: &s1, toolpaths: &pa }, PostSetup { setup: &s2, toolpaths: &pb }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .map(|(text, _)| text)
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G43").count(), 2, "{text}");
+}

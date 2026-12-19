@@ -298,7 +298,13 @@ fn check_inner(
             return Ok(out);
         }
     };
+    // The toolpath before in this setup, for the move-on link the post writes between two
+    // operations with one tool on one tilt (#538): checked here as the simulation checks it, and
+    // a hit is said on the later operation's first move.
+    let mut prev: Option<&Toolpath> = None;
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
+        let link = prev.and_then(|p| solidcraft_doc::manufacture::model::move_on_toolpath(su, p, su, t));
+        prev = Some(t.as_ref());
         started(k);
         if cancel() {
             out.cancelled = true;
@@ -331,6 +337,34 @@ fn check_inner(
             flutes_on_feeds: !trusted,
             ..base.clone()
         };
+        if let Some(l) = &link {
+            match check_part_on_cores(
+                l,
+                tool,
+                Some(&placed as &(dyn Obstacle + Sync)),
+                fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
+                &options,
+                cancel,
+            ) {
+                Ok(report) => {
+                    for e in report.events {
+                        if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
+                            out.hits.push(PartHit {
+                                operation: op_id.clone(),
+                                move_index: 0,
+                                kind: e.kind,
+                                depth: e.depth,
+                                at: v(frame.point_out(e.at)),
+                            });
+                        }
+                    }
+                    if !report.left_out.is_empty() {
+                        out.partly.push((op_id.clone(), "the move from the operation before was not all checked".into()));
+                    }
+                }
+                Err(e) => out.partly.push((op_id.clone(), format!("the move from the operation before was not checked: {e}"))),
+            }
+        }
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         match check_part_on_cores(
             t,
