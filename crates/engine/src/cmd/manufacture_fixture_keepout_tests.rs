@@ -146,7 +146,15 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     assert_ne!(first, with_library);
     // The model file is swapped for one of another size.
     std::fs::write(dir.path().join("vise.step"), b"changed").unwrap();
-    assert_ne!(with_library, key(&st, Some(dir.path())));
+    let changed = key(&st, Some(dir.path()));
+    assert_ne!(with_library, changed);
+    // Swapped for one of the same size with its time put back (a copy tool keeping the time):
+    // the key reads what the file holds (Verify Vera, 2026-12-19).
+    let file = std::fs::File::options().write(true).open(dir.path().join("vise.step")).unwrap();
+    let time = file.metadata().unwrap().modified().unwrap();
+    std::fs::write(dir.path().join("vise.step"), b"CHANGED").unwrap();
+    file.set_modified(time).unwrap();
+    assert_ne!(changed, key(&st, Some(dir.path())));
     // A moved zero, another stock box or another operation frame (a work plane) moves every
     // box, so a fixture-aware toolpath made before is out of date.
     let mut moved = st.clone();
