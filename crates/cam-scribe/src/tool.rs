@@ -2,6 +2,7 @@
 //! scribe depth, so that where the raised cutter rests on the part the real one is that deep in
 //! it, while the shank and holder stay where they are and never touch.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Tool, ToolKind};
 use solidcraft_cam_surface::{Part, Piece, Stack};
 
@@ -46,7 +47,7 @@ pub fn scribe_stack(tool: &Tool, depth: f64) -> Result<Stack, ScribeError> {
         if !(r.is_finite() && r > 0.0) {
             return Err(ScribeError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        let height = r / (angle / 2.0).tan();
+        let height = r / (angle / 2.0).det_tan();
         if !(height.is_finite() && height > 0.0) {
             return Err(refuse("its tip angle gives a point of no height"));
         }
