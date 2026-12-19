@@ -531,8 +531,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
         _ if t.relative() => {
             ui_kit::text(ui, tr!("ui.cam.stock_note"), ui_kit::Text::Note("cam_stock_note"));
             ui_kit::expr_row(ui, tr!("ui.cam.stock_side"), &mut f.side);
-            ui_kit::expr_row(ui, tr!("ui.cam.stock_top"), &mut f.top);
-            ui_kit::expr_row(ui, tr!("ui.cam.stock_bottom"), &mut f.bottom);
+            // Along the setup's Z, so on a flipped setup "top" is the part's other face: said in
+            // the label and the hover (Iggy, from a flipped setup read backwards).
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_top_help"), |ui| ui_kit::expr_row(ui, tr!("ui.cam.stock_top"), &mut f.top));
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_bottom_help"), |ui| ui_kit::expr_row(ui, tr!("ui.cam.stock_bottom"), &mut f.bottom));
             if t == StockType::RelativeTube {
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
             }
