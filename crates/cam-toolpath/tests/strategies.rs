@@ -1648,6 +1648,28 @@ fn facing_steps_down_where_each_level_ends_and_runs_back() {
     }
 }
 
+#[test]
+fn facing_in_steps_with_no_workholding_names_the_step_downs_red_once() {
+    // Verify Vera on #542: the step-downs past the stock's end are not checked against a vise
+    // when none is modelled: one red warning, at the first one. One level has none.
+    let face_op = |bottom: f64| {
+        let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0) };
+        generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
+    };
+    let unchecked = |tp: &Toolpath| {
+        tp.findings
+            .iter()
+            .filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"))
+            .map(|f| f.at)
+            .collect::<Vec<_>>()
+    };
+    let tp = face_op(-1.0);
+    let at = unchecked(&tp);
+    assert_eq!(at.len(), 1, "{:?}", tp.findings);
+    assert!((at[0][2] + 0.5).abs() < 1e-9 && (at[0][0] < 0.0 || at[0][0] > 100.0), "at the first step down past the stock: {:?}", at[0]);
+    assert!(unchecked(&face_op(-0.25)).is_empty());
+}
+
 // ---- slot ----------------------------------------------------------------------------------
 
 #[test]

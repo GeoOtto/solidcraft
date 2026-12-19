@@ -428,7 +428,23 @@ fn made<K: Regions>(
                     findings = found;
                     moves
                 }
-                None => face::face(area, cutter, passes, &feeds)?,
+                None => {
+                    let moves = face::face(area, cutter, passes, &feeds)?;
+                    // Each level after the first steps down past the area's end, beside the
+                    // stock: with no vise or fixture modelled that is not checked, so one red
+                    // warning at the first step down (Verify Vera on #542).
+                    let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1);
+                    if let Some(m) = step.and_then(|i| moves.get(i)) {
+                        findings.push(Finding {
+                            at: m.to,
+                            kind: FindingKind::FixtureUnchecked {
+                                fixture: fixtures::NO_WORKHOLDING.to_string(),
+                                reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
+                            },
+                        });
+                    }
+                    moves
+                }
             }
         }
         Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
