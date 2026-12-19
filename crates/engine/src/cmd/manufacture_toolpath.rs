@@ -470,10 +470,13 @@ const OPEN_PROBE: f64 = 1e-3;
 /// The straight sides of `regions`' outer loops (a contour's floors at height `z`) where no wall
 /// of `bodies` rises from the floor: the part's open edge (Paul's 2-10865 look-alike, 2026-12-19:
 /// a slot across the part, contoured by its walls' floor edges, ran round the floor's open ends
-/// and cut only ±.125 of the slot). A side is open when the bodies' section just above the floor
-/// holds no material just outside it, at a quarter, half and three quarters along.
+/// and cut only ±.125 of the slot). A side is open when the bodies' exact section just above the
+/// floor meets nothing in a thin strip just outside the whole side (Verify Vera on #541: no
+/// sampling). The strategy then checks the whole run-out past the stock, at every height.
 fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Region2], z: f64) -> std::result::Result<Vec<Seg2>, String> {
     use solidcraft_math::prelude::*;
+    // Keeps the strip off the side's own ends, where the walls meet it.
+    const HAIR: f64 = 1e-5;
     let plane = frame.plane_at(z + OPEN_PROBE)?;
     let mut above: Vec<Region2> = Vec::new();
     let mut seen: Vec<&String> = Vec::new();
@@ -494,24 +497,27 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
         let turn = if r.outer.signed_area() >= 0.0 { 1.0 } else { -1.0 };
         for s in &r.outer.segs {
             let Seg2::Line { a, b } = *s else { continue };
-            let d = b - a;
-            let Some(t) = d.normalized() else { continue };
+            let Some(t) = (b - a).normalized() else { continue };
             if a.dist(b) < 10.0 * OPEN_PROBE {
                 continue;
             }
             let n = Vec2::new(t.y, -t.x) * turn;
-            let mut air = true;
-            for f in [0.25, 0.5, 0.75] {
-                let p = a + d * f + n * OPEN_PROBE;
-                for region in &above {
-                    match Solidcore.region_place(region, p) {
-                        Ok(RegionPlace::Outside) => {}
-                        Ok(_) => air = false,
-                        Err(e) => return Err(format!("the floor's side at height {z}: {e}")),
-                    }
-                }
+            let (ia, ib) = (a + t * HAIR, b - t * HAIR);
+            let mut pts = vec![ia, ib, ib + n * OPEN_PROBE, ia + n * OPEN_PROBE];
+            let mut strip = Loop2::polygon(&pts);
+            if strip.signed_area() < 0.0 {
+                pts.reverse();
+                strip = Loop2::polygon(&pts);
             }
-            if air {
+            let strip = Region2 { outer: strip, holes: Vec::new() };
+            let met = if above.is_empty() {
+                Vec::new()
+            } else {
+                Solidcore
+                    .region_boolean(std::slice::from_ref(&strip), &above, solidcraft_kernel_api::BoolOp::Intersect, 1e-6)
+                    .map_err(|e| format!("the floor's side at height {z}: {e}"))?
+            };
+            if met.is_empty() {
                 out.push(*s);
             }
         }
@@ -868,6 +874,19 @@ fn geometry(
             let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
             if let Some(z) = z {
                 g.open_sides = open_sides(st, &from, frame, &regions, z)?;
+                // The strategy checks each run-out against the whole part, at every height.
+                if !g.open_sides.is_empty() {
+                    let mut seen: Vec<&String> = Vec::new();
+                    for name in &from {
+                        if seen.contains(&name) {
+                            continue;
+                        }
+                        seen.push(name);
+                        if let Some(b) = st.body(name) {
+                            g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                        }
+                    }
+                }
             }
             g.regions = regions;
             g.top = z;

@@ -524,6 +524,8 @@ fn made<K: Regions>(
             // A floor running out to the part's open edge (a slot across the part): carried out
             // past the stock, so the passes run the walls off both ends (Paul's 2-10865
             // look-alike, 2026-12-19: the shop's slot contour runs the whole slot).
+            let mut opened_notes = Vec::new();
+            let mut entry = entry;
             let opened;
             let regions = if *side == Side::Inside && !geometry.open_sides.is_empty() {
                 // The passes are offset in by the radius (and stock): the tool's centre still ends
@@ -534,7 +536,29 @@ fn made<K: Regions>(
                     + f64::from(*finish_passes) * finish_stepover.max(0.0)
                     + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0);
                 let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
-                opened = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach)?;
+                let part: Vec<&probe::Obstacle> = geometry
+                    .obstacles
+                    .iter()
+                    .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL && o.bottom < passes.top - geom2::TOL)
+                    .collect();
+                let o = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach, &part, passes.bottom)?;
+                opened_notes = o.notes;
+                // Come in on a run-out, in the air past the stock, unless a start was picked
+                // (Verify Vera on #541).
+                if entry.is_none() {
+                    entry = o.entry;
+                }
+                if o.entry.is_some() && fixtures.is_none() {
+                    let at = o.entry.unwrap_or_default();
+                    opened_notes.push(Finding {
+                        at: [at.x, at.y, passes.bottom],
+                        kind: FindingKind::FixtureUnchecked {
+                            fixture: fixtures::NO_WORKHOLDING.to_string(),
+                            reason: "the contour runs out past the stock's end at full depth, and those run-outs were not checked against a vise or fixture: make sure that side is clear".to_string(),
+                        },
+                    });
+                }
+                opened = o.regions;
                 &opened
             } else {
                 &geometry.regions
@@ -555,6 +579,7 @@ fn made<K: Regions>(
                 stop,
             )?;
             findings = found;
+            findings.extend(opened_notes);
             // Roughing passes asked for: say so when they leave stock standing past the outermost.
             if *stepovers > 1
                 && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())
@@ -562,17 +587,7 @@ fn made<K: Regions>(
                 let outermost =
                     passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
                 let z = passes.bottom + passes.axial_stock_to_leave;
-                findings.extend(contour::stock_past_outermost(
-                    kernel,
-                    &geometry.regions,
-                    cutter,
-                    *side,
-                    outline,
-                    outermost,
-                    passes.stepover,
-                    z,
-                    stop,
-                )?);
+                findings.extend(contour::stock_past_outermost(kernel, regions, cutter, *side, outline, outermost, passes.stepover, z, stop)?);
             }
             moves
         }
@@ -1168,20 +1183,55 @@ fn face_around<K: Regions>(
     Ok((moves, findings))
 }
 
+/// What [`opened_ends`] gives a 2D contour inside: the area it may sweep, a point out on a
+/// run-out to come in at (when any side was carried out), and notes on sides left closed.
+struct OpenedEnds {
+    regions: Vec<Region2>,
+    entry: Option<Vec2>,
+    notes: Vec<Finding>,
+}
+
 /// `regions` with each of their outer loops' `open` sides carried straight out, square to the
 /// side, past the `stock` rectangle (when known) by `reach`: the area a 2D contour inside may
 /// sweep where the floor runs out to the part's open edge. Only straight sides are carried out.
+///
+/// A side is carried out only when its whole strip is clear of the part (Verify Vera on #541):
+/// the strip, kept a hair inside its own long edges (they carry on the walls' lines), meets
+/// none of `part`'s regions (the part's sections, as stacked prisms, at every height from the
+/// floor `floor` to the top). Else the side stays closed, with a note.
 fn opened_ends<K: Regions>(
     kernel: &K,
     regions: &[Region2],
     open: &[Seg2],
     stock: Option<face::Rect>,
     reach: f64,
-) -> Result<Vec<Region2>, ToolpathError> {
+    part: &[&probe::Obstacle],
+    floor: f64,
+) -> Result<OpenedEnds, ToolpathError> {
     use solidcraft_math::prelude::*;
     // Each strip starts this far inside the side, so the union never meets edge to edge.
     const OVERLAP: f64 = 0.01;
-    let mut out = Vec::new();
+    // The part check keeps this far inside the strip's long edges and off the side itself.
+    const HAIR: f64 = 1e-5;
+    let polygon = |mut pts: Vec<Vec2>| {
+        let mut lp = Loop2::polygon(&pts);
+        if lp.signed_area() < 0.0 {
+            pts.reverse();
+            lp = Loop2::polygon(&pts);
+        }
+        Region2 { outer: lp, holes: Vec::new() }
+    };
+    let mut out = OpenedEnds { regions: Vec::new(), entry: None, notes: Vec::new() };
+    if stock.is_none() {
+        let at = open.first().map(|s| s.start()).unwrap_or_default();
+        out.notes.push(Finding {
+            at: [at.x, at.y, floor],
+            kind: FindingKind::note(
+                "The stock's size is not known here, so the contour's open ends run out only {} past the part: check they clear the stock",
+                &[reach],
+            ),
+        });
+    }
     for r in regions {
         let turn = if r.outer.signed_area() >= 0.0 { 1.0 } else { -1.0 };
         let mut strips = Vec::new();
@@ -1196,23 +1246,41 @@ fn opened_ends<K: Regions>(
                 })
                 .unwrap_or(0.0);
             let far = n * (beyond + reach);
-            let back = n * OVERLAP;
-            let mut pts = vec![a - back, a + far, b + far, b - back];
-            let mut strip = Loop2::polygon(&pts);
-            if strip.signed_area() < 0.0 {
-                pts.reverse();
-                strip = Loop2::polygon(&pts);
+            let (ia, ib) = (a + t * HAIR, b - t * HAIR);
+            let probe = polygon(vec![ia + n * HAIR, ia + far, ib + far, ib + n * HAIR]);
+            let mut blocked = false;
+            for o in part {
+                let met = kernel
+                    .region_boolean(std::slice::from_ref(&probe), &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
+                    .map_err(ToolpathError::kernel)?;
+                if !met.is_empty() {
+                    blocked = true;
+                    break;
+                }
             }
-            strips.push(Region2 { outer: strip, holes: Vec::new() });
+            let mid = a + (b - a) * 0.5;
+            if blocked {
+                out.notes.push(Finding {
+                    at: [mid.x, mid.y, floor],
+                    kind: FindingKind::note(
+                        "The part stands past this open end of the contour, so it is cut as a wall instead of run out past the stock",
+                        &[],
+                    ),
+                });
+                continue;
+            }
+            out.entry.get_or_insert(mid + far);
+            let back = n * OVERLAP;
+            strips.push(polygon(vec![a - back, a + far, b + far, b - back]));
         }
         if strips.is_empty() {
-            out.push(r.clone());
+            out.regions.push(r.clone());
             continue;
         }
         let joined = kernel
             .region_boolean(std::slice::from_ref(r), &strips, solidcraft_kernel_api::BoolOp::Union, offset::BOOLEAN_TOLERANCE)
             .map_err(ToolpathError::kernel)?;
-        out.extend(joined);
+        out.regions.extend(joined);
     }
     Ok(out)
 }
