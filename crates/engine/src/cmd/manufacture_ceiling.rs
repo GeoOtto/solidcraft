@@ -8,8 +8,6 @@
 //! chain's first stock, which bounds whatever the setups between have left. Library fixtures (the
 //! setup's workholding) are not counted yet: the part and fixture check before posting names any
 //! move that touches them.
-#![cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies, which call this, in its own PR"))]
-
 use std::hash::{Hash, Hasher};
 
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Part3d};

@@ -43,7 +43,6 @@ const PLUNGE_FROM: f64 = 2.54;
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
 /// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
 /// words.
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setups: &[Setup],
@@ -78,14 +77,20 @@ pub(crate) fn generate_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, used) = read_part(st, setup, surfaces, &frame)?;
+    let (part, mut used) = read_part(st, setup, surfaces, &frame)?;
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = boundary_loops(setup, boundary, work_plane.as_ref())?;
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
     // 2026-12-06): the tip crosses at the operation's retract height or above all of them, the
     // tool's reach below its tip and the tolerance added.
-    let link_z = match setup_ceiling(st, setups, setup, &frame)?.top {
+    // The bodies the ceiling read (fixture bodies, a body stock) are what the toolpath was made
+    // from too: a raised fixture makes it again (Verify Vera on #365).
+    let ceiling = setup_ceiling(st, setups, setup, &frame)?;
+    used.extend(ceiling.read.iter().cloned());
+    used.sort();
+    used.dedup();
+    let link_z = match ceiling.top {
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
@@ -102,8 +107,10 @@ pub(crate) fn generate_3d(
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
-                retract_height: passes.retract_height,
-                clearance_height: passes.clearance_height,
+                // Links between pieces and levels cross at the retract height, raised over a
+                // fixture or stock that stands above it (Verify Vera on #365), as finishing does.
+                retract_height: link_z,
+                clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
             let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
@@ -280,7 +287,7 @@ fn lines(lp: &[[f64; 2]]) -> Loop2 {
     Loop2 { segs: (0..lp.len()).map(|k| Seg2::Line { a: v(lp[k]), b: v(lp[(k + 1) % lp.len()]) }).collect() }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
 fn signed_area(lp: &[[f64; 2]]) -> f64 {
     (0..lp.len())
         .map(|k| {
@@ -295,7 +302,7 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
 /// toolpath's frame, as `cam-toolpath`'s [`Remaining`]. Give it the stock of a run with
 /// `StockModel::Conservative` (the copy for decisions: each tool shrunk before it removes
 /// anything), never the centre copy: a strategy trusts it to say where material may be.
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
     /// The stock's grid, mm.
@@ -305,7 +312,7 @@ pub(crate) struct StockLeft<'a> {
 impl<'a> StockLeft<'a> {
     /// `stock` (a conservative run's stock before the operation) read in the frame of an
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
         Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })

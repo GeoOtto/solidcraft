@@ -453,3 +453,52 @@ fn tilted_roughing_and_finishing_work_and_rest_reads_stock_across_tilts() {
     assert!(after < 0.6 * full, "rest in the other tilt cut {after} mm of the {full} mm it cuts from fresh stock");
     assert!(!rest.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", rest.findings);
 }
+
+/// 3D adaptive's links cross over a fixture body standing above the operation's retract height
+/// (Verify Vera on #365): the retract is raised to the setup's ceiling, as finishing's is.
+#[test]
+fn adaptive_links_cross_over_a_fixture_above_the_retract() {
+    let (mut s, setup) = boss();
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 40, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let op = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, used) = made(&s, &op).unwrap().expect("a 3D strategy");
+    assert!(used.contains(&"Clamp".to_string()), "{used:?}");
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low >= 40.0, "a link crosses at {low}, below the clamp's top (40), over the retract (26)");
+}
+
+/// A 3D toolpath is made again when a fixture body it links over is raised, and when the stock
+/// an earlier setup's chain starts from changes (Verify Vera on #365: the link height is part of
+/// what the toolpath was made from).
+#[test]
+fn a_raised_fixture_or_an_earlier_setups_stock_makes_the_3d_toolpath_again() {
+    let (mut s, setup) = boss();
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 30, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp", "name": "ClampBox"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let generated = |s: &mut Session, op: &str| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
+    assert_eq!(generated(&mut s, &op)["reused"], json!(false));
+    assert_eq!(generated(&mut s, &op)["reused"], json!(true));
+    // The clamp raised to 45: made again, and its links clear it.
+    run(&mut s, "timeline.edit", json!({"feature": "ClampBox", "set": {"height": "45"}}));
+    assert_eq!(generated(&mut s, &op)["reused"], json!(false));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let low = lowest_crossing(&t).expect("links");
+    assert!(low >= 45.0, "a link crosses at {low}, below the raised clamp (45)");
+
+    // A second setup on what the first left: changing the first setup's stock makes it again.
+    let second = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let later = add_op(&mut s, &second, steep_shallow());
+    assert_eq!(generated(&mut s, &later)["reused"], json!(false));
+    assert_eq!(generated(&mut s, &later)["reused"], json!(true));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 6.0, "bottom": 0.0}}));
+    assert_eq!(generated(&mut s, &later)["reused"], json!(false), "the first setup's stock changed");
+}
