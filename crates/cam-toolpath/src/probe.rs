@@ -58,6 +58,15 @@ use crate::offset::{offset_regions, segment_band};
 /// top stays, mm (plan).
 pub const WALL_MARGIN: f64 = 1.0;
 
+/// Room round the ball, mm, under which a bore or pocket is probed but called tight: the cycle
+/// backs off from each touch before it measures again, and that distance is not cited yet
+/// (Renishaw Inspection Plus manual H-2000-6222). Verify Vera on #531.
+pub const TIGHT_ROOM: f64 = 2.0;
+
+/// The note on a bore or pocket with under [`TIGHT_ROOM`] to spare round the ball; `{}` is the
+/// room left.
+pub const TIGHT_NOTE: &str = "Tight for the probe: only {} to spare round the stylus; check the first run";
+
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
 
@@ -634,6 +643,14 @@ pub fn probe<K: Regions>(
                 continue;
             }
         };
+        let across = match p.cycle {
+            ProbeCycle::Bore { diameter } => Some(diameter),
+            ProbeCycle::Pocket { width, .. } => Some(width),
+            _ => None,
+        };
+        if let Some(w) = across.filter(|w| *w < 2.0 * r + TIGHT_ROOM) {
+            findings.push(Finding { at: p.at, kind: FindingKind::note(TIGHT_NOTE, &[w - 2.0 * r]) });
+        }
         let over = [p.start[0], p.start[1], safe];
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
