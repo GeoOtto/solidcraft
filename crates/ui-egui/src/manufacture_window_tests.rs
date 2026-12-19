@@ -660,6 +660,17 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "locked",
         "manual_nc",
     ];
+    // Every strategy the contract has, as serde names it (its "expected one of" list), is in the
+    // table: a new strategy fails here instead of quietly showing the Generate picture (Vera).
+    let unknown = serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Strategy>(json!({"strategy": "not a strategy"}))
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    let listed: Vec<&str> = unknown.split('`').skip(3).step_by(2).collect();
+    assert!(listed.len() >= tags.len(), "serde's list of strategies: {unknown}");
+    for tag in &listed {
+        assert!(tags.contains(tag), "strategy `{tag}` has no picture in strategy_icon");
+    }
     let mut seen = std::collections::HashSet::new();
     for tag in tags {
         let icon = strategy_icon(tag);
