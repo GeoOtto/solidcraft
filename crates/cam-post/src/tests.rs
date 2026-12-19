@@ -2724,3 +2724,34 @@ fn a_protected_move_to_where_the_probe_is_is_not_written() {
         ],
     );
 }
+
+/// Vera on #498: an operation whose name is blank is called by its id, so it still gets a
+/// comment of its own.
+#[test]
+fn an_operation_with_a_blank_name_is_called_by_its_id() {
+    let mut s = setup(54);
+    let mut op = operation("op-8", Compensation::Computer);
+    op.name = "  ".into();
+    s.operations = vec![op];
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let text = run_setup(&vf2(), &s, &tools(), &[path("op-8", "em", 5000.0, moves)], PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(OP-8)"), "{text}");
+}
+
+/// Vera on #498: two posted operations with the same name get the same comment, so the program
+/// can't tell them apart: the later one is named in a warning.
+#[test]
+fn two_operations_with_one_name_are_said() {
+    let mut s = setup(54);
+    let mut a = operation("op-1", Compensation::Computer);
+    a.name = "Face1".into();
+    let mut b = operation("op-2", Compensation::Computer);
+    b.name = "face1 ".into();
+    s.operations = vec![a, b];
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let paths = [path("op-1", "em", 5000.0, moves()), path("op-2", "em", 5000.0, moves())];
+    let (_, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let said: Vec<_> = warnings.iter().filter(|w| w.text.contains("also called")).collect();
+    assert_eq!(said.len(), 1, "{warnings:?}");
+    assert_eq!(said[0].operation.as_deref(), Some("op-2"));
+}
