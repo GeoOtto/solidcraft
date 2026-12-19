@@ -1264,3 +1264,47 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert_eq!(before.2, after.2, "G-code");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stretches_not_checked_on_the_machine_fold_into_one_line_for_each_operation() {
+    // Finn's UMC-750 3+2 run (2026-12-19): about 100 red "Lines a-b not checked on the machine:
+    // head positions under G254 ..." lines, one for each stretch. One line per operation and
+    // reason now, naming the first stretch and how many more.
+    use crate::cmd::manufacture_machine_check::not_checked_lines;
+    use solidcraft_cam_sim::machine::NotChecked;
+    use solidcraft_doc::manufacture::model::{NcAxes, NcMode, NcMotion, NcMotionKind, WorkOffset};
+    let at = |line: usize, section: &str| NcMotion {
+        line,
+        section: Some(section.to_string()),
+        kind: NcMotionKind::Rapid,
+        target: NcAxes::default(),
+        mode: NcMode::Work { offset: WorkOffset::Standard { number: 54 } },
+        h: None,
+        feed: 0.0,
+        spindle: 0.0,
+        spindle_on: false,
+        tool: None,
+        unknown: Vec::new(),
+    };
+    let motions: Vec<NcMotion> = (10..=40).map(|l| at(l, if l < 30 { "Drill 4" } else { "Chamfer 5" })).collect();
+    let why = "head positions under G254 or G234 (they need where the work offset sits on the machine)";
+    let gap = |from: usize, to: usize, why: &str| NotChecked { from, to, why: why.to_string() };
+    let stretches = vec![gap(12, 14, why), gap(16, 16, why), gap(20, 25, why), gap(31, 33, why), gap(18, 18, "an arc")];
+    let mut out = Vec::new();
+    not_checked_lines("", &stretches, &motions, &mut out);
+    assert_eq!(
+        out,
+        vec![
+            format!("Drill 4: lines 12-14 and 2 more stretches to line 25 (10 lines in all) not checked on the machine: {why}"),
+            format!("Lines 31-33 not checked on the machine: {why}"),
+            "Line 18 not checked on the machine: an arc".to_string(),
+        ]
+    );
+    // Nothing to say, nothing said; a line past every motion still lands somewhere.
+    let mut out = Vec::new();
+    not_checked_lines("O1: ", &[], &motions, &mut out);
+    assert!(out.is_empty());
+    not_checked_lines("O1: ", &[gap(900, 901, why), gap(950, 950, why)], &[], &mut out);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].starts_with("O1: Before the first operation: lines 900-901 and 1 more"), "{out:?}");
+}

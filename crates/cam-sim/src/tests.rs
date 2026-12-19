@@ -3388,3 +3388,33 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
 }
+
+#[test]
+fn a_drill_cycles_way_back_out_of_its_own_hole_is_not_a_rapid_into_stock() {
+    // Finn's UMC-750 3+2 run (2026-12-19): on Conservative stock each drill's retract from the
+    // hole bottom read "a rapid move takes the flutes through material, 17.597 mm deep", upright
+    // and in the side work planes alike. The way back out runs up the drill's own axis.
+    let drill = || tool(ToolKind::Drill, 6.0, 0.0, 30.0, 40.0, 6.0);
+    let run = |p: &Toolpath| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [50.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+        crate::sim::simulate_eroded(p, &drill(), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+    };
+    // `retract` is the R plane's Z in the toolpath's frame, 2 above the hole's top.
+    let cycle = |retract: f64| MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 12.0, retract };
+    // Upright, into the top.
+    let upright = path(vec![rapid([20.0, 20.0, 40.0]), mv(cycle(22.0), [20.0, 20.0, 20.0], 100.0)]);
+    let r = run(&upright);
+    assert!(r.removed_volume > 0.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // Into the +X face, in the side plane (its Z is WCS +X).
+    let mut side = path(vec![rapid([0.0, 0.0, 20.0]), mv(cycle(2.0), [0.0, 0.0, 0.0], 100.0)]);
+    side.work_plane = side_plane();
+    let r = run(&side);
+    assert!(r.removed_volume > 0.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A rapid across at the hole's depth afterwards is still red.
+    side.moves.push(rapid([0.0, 0.0, -8.0]));
+    side.moves.push(rapid([8.0, 0.0, -8.0]));
+    let r = run(&side);
+    assert!(rapids_into_stock(&r).contains(&3), "{:?}", r.events);
+}
