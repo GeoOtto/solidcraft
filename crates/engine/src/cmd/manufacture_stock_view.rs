@@ -9,20 +9,24 @@
 //! thread of its own, from a copy of the session that shares its toolpaths.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
+use solidcraft_kernel::Body;
 
 use super::manufacture_toolpath::toolpath_of;
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
 pub const MAX_SHOWN_TRIANGLES: usize = 300_000;
+/// The most triangles kept across every stock already worked out ([`KeptStocks`]), about
+/// 70 MB: a dozen or so stocks of a real part.
+const KEPT_TRIANGLES: usize = 3_000_000;
 /// Two faces meeting at more than this (radians, about 20°) draw their edge as a line.
 const CREASE: f64 = 0.35;
 
@@ -77,20 +81,45 @@ impl StockViewJob {
     /// # Errors
     /// Stopped ([`STOPPED`]), a stock that cannot be made, or one with no material left.
     pub fn run(self, stop: &AtomicBool) -> Result<ShownStock, String> {
+        self.run_kept(stop, &KeptStocks::default()).map(|s| (*s).clone())
+    }
+
+    /// [`Self::run`], answering at once with a stock in `kept` that was cut from the same
+    /// setups, toolpaths, tools and stock bodies, and keeping what it works out there. So picking
+    /// another operation, or editing a later one, never cuts the stock again (George,
+    /// 2026-12-09: "why does the in process stock need to regenerate everytime i select the
+    /// toolpath").
+    ///
+    /// # Errors
+    /// As [`Self::run`].
+    pub fn run_kept(self, stop: &AtomicBool, kept: &KeptStocks) -> Result<Arc<ShownStock>, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let (si, oi) = mfg.find_operation(&self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
         let gathered = gather(s, &st, si, Some(oi), &cancel)?;
+        let inputs = gathered.inputs(&self.operation, &mfg.setups[si].id, oi);
+        if let Some(found) = kept.find(&inputs) {
+            return Ok(found);
+        }
+        let shown = self.cut(&gathered, si, &cancel)?;
+        let shown = Arc::new(shown);
+        kept.keep(inputs, shown.clone());
+        Ok(shown)
+    }
+
+    fn cut(&self, gathered: &Gathered<'_>, si: usize, cancel: &dyn Fn() -> bool) -> Result<ShownStock, String> {
+        let mfg = &self.session.doc.manufacture;
         let notes = gathered.notes.clone();
-        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let solids = gathered.solids()?;
+        let (runs, bodies) = (gathered.runs(), Gathered::bodies(&solids));
         let setup = &mfg.setups[si];
         let mut cell = None;
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
         for _ in 0..3 {
             let options = ProcessOptions { cell, ..ProcessOptions::default() };
-            let done = process::run(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
+            let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| e.to_string())?;
             if !done.complete || cancel() {
                 return Err(STOPPED.into());
             }
@@ -131,7 +160,10 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
-                Err(_) => out.push(format!("'{}' could not be followed to its end, so the in-process stock shows only part of its cut", op_name(&op.operation))),
+                Err(_) => out.push(format!(
+                    "'{}' could not be followed to its end, so the in-process stock shows only part of its cut",
+                    op_name(&op.operation)
+                )),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
                         let n = first.move_index + 1;
@@ -152,7 +184,8 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
 /// the bodies their stocks name: what cam-sim needs to cut them in order.
 pub(crate) struct Gathered<'a> {
     made: Vec<(&'a Setup, Vec<(Arc<Toolpath>, &'a Tool)>)>,
-    solids: Vec<(String, PartSolid)>,
+    /// The stock bodies' shapes, by body.
+    shapes: Vec<(String, Body)>,
     /// The operations left out, each named in shop words.
     pub(crate) notes: Vec<String>,
 }
@@ -166,9 +199,102 @@ impl Gathered<'_> {
             .collect()
     }
 
-    /// The solids of the stock bodies, by body.
-    pub(crate) fn bodies(&self) -> Vec<(&str, &dyn Obstacle)> {
-        self.solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect()
+    /// The solids of the stock bodies, by body, for [`Self::bodies`].
+    ///
+    /// # Errors
+    /// A stock body the simulation cannot read.
+    pub(crate) fn solids(&self) -> Result<Vec<(String, PartSolid)>, String> {
+        self.shapes.iter().map(|(n, b)| Ok((n.clone(), PartSolid::new(vec![b.clone()]).map_err(|e| e.to_string())?))).collect()
+    }
+
+    /// The stock bodies as the simulation reads them.
+    pub(crate) fn bodies(solids: &[(String, PartSolid)]) -> Vec<(&str, &dyn Obstacle)> {
+        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect()
+    }
+
+    /// What the stock after `operation` (number `oi` of setup `setup`) is cut from.
+    fn inputs(&self, operation: &str, setup: &str, oi: usize) -> StockInputs {
+        let setups = self
+            .made
+            .iter()
+            .map(|(su, ops)| {
+                let mut su = (*su).clone();
+                // The operations after the picked one cut nothing in this stock.
+                if su.id == setup {
+                    su.operations.truncate(oi + 1);
+                }
+                (su, ops.iter().map(|(t, tool)| (t.clone(), (*tool).clone())).collect())
+            })
+            .collect();
+        StockInputs { operation: operation.to_string(), setups, shapes: self.shapes.clone(), notes: self.notes.clone() }
+    }
+}
+
+/// What one stock was cut from: the setups (with the operations up to the picked one) and their
+/// toolpaths and tools, the stock bodies' shapes, and what was said about it.
+struct StockInputs {
+    operation: String,
+    setups: Vec<(Setup, Vec<(Arc<Toolpath>, Tool)>)>,
+    shapes: Vec<(String, Body)>,
+    notes: Vec<String>,
+}
+
+impl StockInputs {
+    /// Whether a stock cut from `self` is the stock cut from `other`.
+    fn same(&self, other: &StockInputs) -> bool {
+        let same_ops = |a: &[(Arc<Toolpath>, Tool)], b: &[(Arc<Toolpath>, Tool)]| {
+            a.len() == b.len() && a.iter().zip(b).all(|((ta, ka), (tb, kb))| (Arc::ptr_eq(ta, tb) || ta == tb) && ka == kb)
+        };
+        self.operation == other.operation
+            && self.notes == other.notes
+            && self.setups.len() == other.setups.len()
+            && self.setups.iter().zip(&other.setups).all(|((sa, oa), (sb, ob))| sa == sb && same_ops(oa, ob))
+            && self.shapes.len() == other.shapes.len()
+            && self.shapes.iter().zip(&other.shapes).all(|((na, a), (nb, b))| na == nb && a.same_shape(b))
+    }
+}
+
+/// Stocks already worked out, newest first, shared by every run that is given them: a stock is
+/// cut again only when its operation, an operation before it, a tool, a setup or a stock body
+/// changes. At most [`KEPT_TRIANGLES`] are kept; the oldest go first.
+#[derive(Clone, Default)]
+pub struct KeptStocks(Arc<Mutex<Vec<(StockInputs, Arc<ShownStock>)>>>);
+
+impl KeptStocks {
+    fn find(&self, inputs: &StockInputs) -> Option<Arc<ShownStock>> {
+        let mut kept = self.0.lock().ok()?;
+        let at = kept.iter().position(|(k, _)| k.same(inputs))?;
+        let entry = kept.remove(at);
+        let found = entry.1.clone();
+        kept.insert(0, entry);
+        Some(found)
+    }
+
+    fn keep(&self, inputs: StockInputs, shown: Arc<ShownStock>) {
+        let Ok(mut kept) = self.0.lock() else { return };
+        kept.retain(|(k, _)| !k.same(&inputs));
+        kept.insert(0, (inputs, shown));
+        let mut total = 0;
+        let mut n = 0;
+        for (_, s) in kept.iter() {
+            total += s.triangles.len();
+            // The newest is always kept, however big.
+            if n > 0 && total > KEPT_TRIANGLES {
+                break;
+            }
+            n += 1;
+        }
+        kept.truncate(n);
+    }
+
+    /// How many stocks are kept.
+    pub fn len(&self) -> usize {
+        self.0.lock().map_or(0, |k| k.len())
+    }
+
+    /// Whether none is kept.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -212,20 +338,27 @@ pub(crate) fn gather<'a>(
             });
             match made {
                 Some((t, _, _)) => runs.push((t, tool)),
+                // A probe never cuts: with no toolpath its stock is the same, and nothing is said.
+                None if is_probe(&o.kind) => {}
                 // Why it has none is on the operation's own row; here it is said in shop words.
                 None => notes.push(format!("'{}' has no toolpath yet, so the in-process stock is shown without its cut", o.name)),
             }
         }
         made.push((su, runs));
     }
-    let mut solids = Vec::new();
+    let mut shapes = Vec::new();
     for &k in &chain {
         if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
             let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
+            shapes.push((body.clone(), b.body.clone()));
         }
     }
-    Ok(Gathered { made, solids, notes })
+    Ok(Gathered { made, shapes, notes })
+}
+
+/// Whether an operation is a probing cycle, which touches the part and cuts nothing.
+fn is_probe(kind: &OperationKind) -> bool {
+    matches!(kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
 }
 
 /// The setups the stock of setup `si` comes from, earliest first.
