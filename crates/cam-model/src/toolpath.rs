@@ -49,8 +49,20 @@ pub enum FindingKind {
     /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
     /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
     /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),
-    /// `length` the stretch's length along the path (mm, to the nearest sample).
-    EngagementOverLimit { angle: f64, limit: f64, length: f64 },
+    /// `length` the stretch's length along the path (mm, to the nearest sample). One finding
+    /// may stand for several short stretches folded together (a clearing's pass ends where each
+    /// pass meets a wall, a level after level): `spots` counts them (1, left out of the file,
+    /// for one stretch), `length` is their total and `longest` the longest one (mm; 0 when
+    /// `spots` is 1). The feed is slowed along each.
+    EngagementOverLimit {
+        angle: f64,
+        limit: f64,
+        length: f64,
+        #[serde(default = "one_spot", skip_serializing_if = "is_one_spot")]
+        spots: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        longest: f64,
+    },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
     NoEntry { helix_diameter: f64 },
@@ -561,4 +573,19 @@ pub enum Coolant {
     /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
     /// `air_through_tool`.
     AirThroughTool,
+}
+
+/// The `spots` of an [`FindingKind::EngagementOverLimit`] read from a file without one.
+fn one_spot() -> u32 {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_one_spot(n: &u32) -> bool {
+    *n == 1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }

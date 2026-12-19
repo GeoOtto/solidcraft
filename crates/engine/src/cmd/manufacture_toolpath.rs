@@ -17,6 +17,7 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -568,7 +569,7 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
     };
-    let boxes = b.body.face_boxes().map_err(|e| format!("body {:?}: {e}", b.name))?;
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
     // each one's box in the frame, as a rectangle over its heights.
@@ -733,13 +734,13 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) => {
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
                                 Err(why)
                             }
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
                             Err(other) => {
-                                Err(if matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { .. })) { other } else { why })
+                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
                             }
                         },
                         Err(why) => Err(why),
@@ -840,9 +841,8 @@ fn geometry(
 /// Whether `face` of `b` is a flat or round wall along `frame`'s tool axis.
 fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
     match solidcraft_kernel::face_surface(&b.body, face) {
-        Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), frame.z).abs() < 1e-9,
         Some(FaceSurface::Cylinder { axis, .. }) => dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9,
-        _ => false,
+        _ => super::manufacture_plane::flat_wall(&b.body, face, frame.z),
     }
 }
 
@@ -1033,7 +1033,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
 /// in design coordinates; `None` when the edge can't be read exactly.
 fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
     let e = b.body.edge_exact(index)?;
-    let c = solidcraft_geom::brep::eval::CurveEval::new(e.parameters()).ok()?;
+    let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
     let [t0, t1] = e.interval;
     (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
 }
@@ -1278,6 +1278,15 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // The library fixtures it keeps out of: the folder, the library file and the model files as
+    // they are now (the setup and the operation's frame are hashed above; the design's fixture
+    // bodies are among the bodies read).
+    if !setup.workholding.is_empty()
+        && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
+    {
+        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+    }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
     if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
@@ -1601,11 +1610,56 @@ fn strategy_toolpath(
                     }
                     None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
+                // operation's avoid distances; a fixture it ignores is a note instead.
+                _ => match fixtures_of(s, st, setup, op) {
+                    Some((fixtures, notes, bodies)) => {
+                        used.extend(bodies);
+                        let stop = solidcraft_cam_toolpath::Stop::NEVER;
+                        let mut t =
+                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                                .map_err(|e| e.to_string())?;
+                        t.findings.extend(notes);
+                        t
+                    }
+                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                },
             };
             raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
         }
+    }
+}
+
+/// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
+/// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
+/// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
+/// claimed clear (the fixture findings say only what was checked).
+fn fixtures_of(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
+    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
+        return None;
+    }
+    let to_frame = wcs_to_operation(op)?;
+    let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    let stock_box = fixture_stock_box(s, setup);
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let (keepout, notes) = keepout.for_operation(setup, op);
+    Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
+/// result (a box, cylinder or tube stock is its own: `None`).
+fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+    match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
     }
 }
 
