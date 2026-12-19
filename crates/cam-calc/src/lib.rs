@@ -20,6 +20,7 @@
 //!
 //! Lengths are in whatever unit the caller gives, the same for every argument.
 
+use cad_geom::det::DetMath;
 use std::fmt;
 
 use solidcraft_kernel_api::record::threads::{DefaultDrill, SizeLimits, ThreadClass, ThreadRefusal, ThreadSide, ThreadUnit};
@@ -76,19 +77,19 @@ fn half_angle(half: f64) -> Result<f64> {
 /// The best wire for a pitch and flank half angle (radians): it touches the flanks at the pitch
 /// line.
 pub fn best_wire(pitch: f64, half: f64) -> Result<f64> {
-    Ok(positive("pitch", pitch)? / (2.0 * half_angle(half)?.cos()))
+    Ok(positive("pitch", pitch)? / (2.0 * half_angle(half)?.det_cos()))
 }
 
 /// The measurement over three wires of diameter `wire` on a pitch diameter.
 pub fn over_wires(pitch_diameter: f64, pitch: f64, wire: f64, half: f64) -> Result<f64> {
     let (e, p, w, a) = (positive("pitch diameter", pitch_diameter)?, positive("pitch", pitch)?, positive("wire", wire)?, half_angle(half)?);
-    Ok(e - p / 2.0 / a.tan() + w * (1.0 + 1.0 / a.sin()))
+    Ok(e - p / 2.0 / a.det_tan() + w * (1.0 + 1.0 / a.det_sin()))
 }
 
 /// The pitch diameter a measurement over three wires shows (the inverse of [`over_wires`]).
 pub fn pitch_diameter_from_wires(measured: f64, pitch: f64, wire: f64, half: f64) -> Result<f64> {
     let (m, p, w, a) = (positive("measurement", measured)?, positive("pitch", pitch)?, positive("wire", wire)?, half_angle(half)?);
-    Ok(m + p / 2.0 / a.tan() - w * (1.0 + 1.0 / a.sin()))
+    Ok(m + p / 2.0 / a.det_tan() - w * (1.0 + 1.0 / a.det_sin()))
 }
 
 /// The smallest and largest usable wire for a 60° thread of this pitch.

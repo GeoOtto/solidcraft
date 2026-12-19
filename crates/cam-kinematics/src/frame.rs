@@ -4,6 +4,7 @@
 //! (plain `[f64; 3]` values, as the model carries them) and builds on its own for the post and
 //! the simulation.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model::Vec3;
@@ -113,7 +114,7 @@ pub fn inverse(m: &Mat3) -> Option<Mat3> {
 /// The rotation by `angle` radians about the unit axis `k`, right-handed (Rodrigues' formula).
 #[must_use]
 pub fn rotation(k: Vec3, angle: f64) -> Mat3 {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     let t = 1.0 - c;
     let [x, y, z] = k;
     [
@@ -190,5 +191,5 @@ pub fn angle_about(k: Vec3, u: Vec3, v: Vec3, min_len: f64) -> Option<f64> {
     if !(norm(up) > min_len) || !(norm(vp) > min_len) {
         return None;
     }
-    Some(dot(k, cross(up, vp)).atan2(dot(up, vp)))
+    Some(dot(k, cross(up, vp)).det_atan2(dot(up, vp)))
 }
