@@ -55,8 +55,9 @@ const LABELS: &[(&str, &str)] = &[
 ];
 
 thread_local! {
-    /// The table in the current language: (the first key's words, words -> icon). Built again
-    /// when the language changes (the first key's words change with it).
+    /// The table in the current language: (the language it was built in, words -> icon). Built
+    /// again when the language changes, or a surface gives labels back unchanged (Verify Vera:
+    /// keyed on one key's words, English and German "Name" kept the old table).
     static SHOWN: RefCell<(String, HashMap<String, &'static str>)> = RefCell::new((String::new(), HashMap::new()));
 }
 
@@ -65,9 +66,9 @@ thread_local! {
 pub(crate) fn for_label(text: &str) -> Option<&'static str> {
     SHOWN.with(|shown| {
         let mut shown = shown.borrow_mut();
-        let first = solidcraft_ui_text::tr_by_id(LABELS[0].0);
+        let first = format!("{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved());
         if shown.0 != first || shown.1.is_empty() {
-            shown.0 = first.to_string();
+            shown.0 = first;
             shown.1 = LABELS.iter().map(|(key, icon)| (solidcraft_ui_text::tr_by_id(key).trim().to_string(), *icon)).collect();
         }
         shown.1.get(text.trim()).copied()
@@ -92,5 +93,16 @@ mod tests {
         assert_eq!(for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine")), Some("cam_machine"));
         assert_eq!(for_label(&format!(" {} ", solidcraft_ui_text::tr_by_id("ui.cam.work_offset"))), Some("cam_work_offset"));
         assert_eq!(for_label("Not a Manufacture label"), None);
+    }
+
+    /// Switching language between two that share the first key's words ("Name" in English and
+    /// German) still builds the table again.
+    #[test]
+    fn a_language_change_finds_the_labels_in_the_new_language() {
+        let english = for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine"));
+        let _de = solidcraft_ui_text::scope("de");
+        let german = solidcraft_ui_text::tr_by_id("ui.cam.machine");
+        assert_ne!(german, "Machine", "the German catalog has its own word");
+        assert_eq!(for_label(german), english);
     }
 }
