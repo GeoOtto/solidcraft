@@ -300,7 +300,7 @@ fn finite_positive(name: &str, v: f64) -> Result<(), String> {
 }
 
 fn lin(to: Vec3, feed: f64) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed }
+    Move { role: crate::MoveRole::Auto, kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed }
 }
 
 fn with(p: Vec3, i: usize, v: f64) -> Vec3 {

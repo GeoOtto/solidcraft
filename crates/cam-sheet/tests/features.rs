@@ -153,6 +153,7 @@ fn reading_checks_a_file_from_elsewhere() {
 #[test]
 fn the_op_is_the_setup_as_the_sheet_takes_it() {
     let mut s = Setup {
+        fixture_avoid: None,
         id: "s9".into(),
         name: "OP 60 second side".into(),
         op_number: None,

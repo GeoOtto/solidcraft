@@ -126,27 +126,30 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     let menu = setup_menu(&s);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
-        ["cam:edit", "cam:new_operation", "cam:generate", "cam:save_template", "cam:delete"]
+        ["cam:edit", "cam:new_operation", "cam:generate", "cam:simulate", "cam:save_template", "cam:delete"]
     );
     assert_eq!(menu[2].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
-    assert_eq!(menu[3].1, RowAction::SaveTemplate(s.clone()));
-    assert_eq!(menu[4].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[3].1, RowAction::Simulate { setup: s.clone(), operation: None });
+    assert_eq!(menu[4].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[5].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[4].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[5].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
     assert_eq!(h.app.session.doc.manufacture.setups[0].id, s);
     // An operation's menu moves it only where it can go.
-    let first = operation_menu("op-1", false, &["op-1", "op-2"]);
+    let first = operation_menu("op-1", "s1", false, &["op-1", "op-2"]);
     let ids: Vec<&str> = first.iter().map(|(i, _)| i.id.as_str()).collect();
-    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:suppress", "cam:move_down", "cam:delete"]);
+    assert_eq!(ids, ["cam:edit", "cam:generate", "cam:simulate", "cam:suppress", "cam:move_down", "cam:delete"]);
     assert_eq!(first[1].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": "op-1" })));
-    assert_eq!(first[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
-    let last = operation_menu("op-2", true, &["op-1", "op-2"]);
-    assert_eq!(last[2].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
-    assert_eq!(last[3].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
+    // Simulate on an operation plays its setup from that operation (George: right click and simulate).
+    assert_eq!(first[2].1, RowAction::Simulate { setup: "s1".into(), operation: Some("op-1".into()) });
+    assert_eq!(first[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-1" })));
+    let last = operation_menu("op-2", "s1", true, &["op-1", "op-2"]);
+    assert_eq!(last[3].1, RowAction::Run("cam.operation.update", json!({ "operation": "op-2", "suppressed": false })));
+    assert_eq!(last[4].1, RowAction::Run("cam.operation.move", json!({ "operation": "op-2", "before": "op-1" })));
     // Edit from the menu (or a double-click) opens the setup's form in the dialog card.
     let program = program(&mut h.app);
     let mut w = h.app.manufacture.take().unwrap();

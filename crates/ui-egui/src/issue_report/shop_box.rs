@@ -63,10 +63,11 @@ pub(super) fn poll(draft: &mut Draft, ctx: &egui::Context) {
 
 /// The JSON the box takes (`bug_reports.record` in the shop's update server).
 fn payload(title: &str, body: &str, shot: Option<&egui::ColorImage>) -> Result<String, String> {
-    use crate::help::{COMMIT, VERSION};
+    use crate::help::VERSION;
+    let commit = crate::help::commit();
     let name = crate::fork_options::APP_NAME;
     let mut page = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{name} bug report</title><h1>{}</h1><p>{name} {VERSION} ({COMMIT})</p><pre>{}</pre>",
+        "<!doctype html><meta charset=\"utf-8\"><title>{name} bug report</title><h1>{}</h1><p>{name} {VERSION} ({commit})</p><pre>{}</pre>",
         escape(title),
         escape(body)
     );
@@ -81,7 +82,7 @@ fn payload(title: &str, body: &str, shot: Option<&egui::ColorImage>) -> Result<S
         "title": limited(&format!("{name} {VERSION}: {title}"), 200),
         "text": limited(&format!("[{name} {VERSION}] {title}\n\n{body}"), MAX_TEXT),
         "scriptVersion": limited(&format!("{name} {VERSION}"), 40),
-        "browser": format!("{name} {VERSION} ({COMMIT}), {} {}", std::env::consts::OS, std::env::consts::ARCH),
+        "browser": format!("{name} {VERSION} ({commit}), {} {}", std::env::consts::OS, std::env::consts::ARCH),
         "page": page,
         "screen": false,
     });
