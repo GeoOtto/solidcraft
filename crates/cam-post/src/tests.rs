@@ -845,8 +845,7 @@ fn corners_post_p9816_and_p9815_with_the_corners_position() {
 }
 
 /// Angle plan step 4: an angle is P9843 X|Y D A B Q (manual p. 9-38), with no S: the cycle sets
-/// no offset. A Rotate or TurnC choice measures and checks only, with a warning, until steps 5
-/// and 6 post what turns the part.
+/// no offset. TurnC on a machine with no C table measures and checks only, with a warning.
 #[test]
 fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
     use solidcraft_cam_model::{AngleSettings, AngleUse, ProbeAxis, ProbeCycle};
@@ -876,14 +875,14 @@ fn an_angle_probe_posts_p9843_with_its_tolerance_and_no_offset_word() {
         &["G65 P9832", "G65 P9810 X1.5 Y0. Z-0.25 F40.", "G65 P9843 X2. D2. A90. B0.5 Q0.4", "G65 P9810 X1.5 Y0. Z1. F40.", "G65 P9833"],
     );
     assert!(!text.contains("G68") && text.contains("S5000 M03"), "{text}");
-    // TurnC posts the same check, with a warning that C is not turned yet (step 6).
+    // TurnC on a machine with no C table posts the same check, with a warning that C can't turn.
     {
         let apply = AngleUse::TurnC;
         let (text, warnings) =
             run_warned(&vf2(), &setup(54), &probe_tools(), &[probe_path("Probe angle", moves(apply)), face.clone()], PostOptions::default(), None)
                 .unwrap_or_default();
         assert!(
-            matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("does not turn")),
+            matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("no C table")),
             "{warnings:?}"
         );
         assert!(text.contains("G65 P9843 X2. D2. A90. B0.5 Q0.4") && !text.contains("G68"), "{text}");
@@ -967,6 +966,82 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     let paths = [angle_probe("Probe angle", 2.0, AngleUse::CheckOnly), face("Face A")];
     let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
     assert!(warnings.is_empty() && !text.contains("#520") && !text.contains("G68") && !text.contains("G69"), "{warnings:?}\n{text}");
+}
+
+/// Angle plan step 6 (George 2026-12-19: tilted G254 programs cut square with the angle in the
+/// work offset's C): on a UMC the angle error is added to the offset's C with `G10 L2 P<n> G91
+/// C#520` (Haas G10 page: L2 P1-P6 for G54-G59, L20 for G154, G91 adds), guarded by the
+/// tolerance first, and the next operation turns the table by stating its C. No G68.
+#[test]
+fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
+    use solidcraft_cam_model::{AngleUse, ProbeCycle};
+    let bore = |op: &str| {
+        probe_path(
+            op,
+            vec![
+                rapid(p(0.0, 0.0, 1.0)),
+                guarded(p(0.0, 0.0, -0.25)),
+                probe_at(p(0.0, 0.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }),
+                guarded(p(0.0, 0.0, 1.0)),
+            ],
+        )
+    };
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::TurnC), bore("Probe bore"), face("Face A")];
+    let (text, warnings) = run_warned(&umc(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(
+        matches!(&warnings[..], [w] if !w.left_out && w.operation.as_deref() == Some("Probe angle") && w.text.contains("G10") && w.text.contains("single-block")),
+        "{warnings:?}"
+    );
+    assert_block(
+        &text,
+        &["G65 P9843 X2. D2. A90. B0.5 Q0.4", "#520=[#189-90.]", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G10 L2 P1 G91 C#520", "G90"],
+    );
+    assert!(!text.contains("G68") && !text.contains("G69") && !text.contains("#520=#0"), "{text}");
+    // The bore probe and the face after it state C again, so the table turns before either.
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+    let g10 = at("G10 L2 P1 G91 C#520");
+    let bore_at = at("(PROBE BORE)");
+    let c_after = lines.iter().enumerate().skip(g10).find(|(_, l)| l.split(' ').any(|w| w == "C0.")).map(|(i, _)| i);
+    assert!(c_after.is_some_and(|i| bore_at < i && i < at("G65 P9814 D0.75 Q0.4 S1.")), "{text}");
+    // G154 P3 is written with L20.
+    let mut extended = setup(54);
+    extended.wcs.offset = solidcraft_cam_model::WorkOffset::Extended { p: 3 };
+    let (text, _) = run_warned(
+        &umc(),
+        &extended,
+        &probe_tools(),
+        &[angle_probe("Probe angle", 2.0, AngleUse::TurnC), face("Face A")],
+        PostOptions::default(),
+        None,
+    )
+    .unwrap_or_default();
+    assert!(text.lines().any(|l| l == "G10 L20 P3 G91 C#520"), "{text}");
+    // Nothing probes X and Y after the turn: the part's zero moves unless it sits on the C
+    // centre, so a warning.
+    let (_, warnings) = run_warned(
+        &umc(),
+        &setup(54),
+        &probe_tools(),
+        &[angle_probe("Probe angle", 2.0, AngleUse::TurnC), face("Face A")],
+        PostOptions::default(),
+        None,
+    )
+    .unwrap_or_default();
+    assert!(
+        matches!(&warnings[..], [_, w] if w.operation.as_deref() == Some("Probe angle") && w.text.contains("X and Y are not both probed after it")),
+        "{warnings:?}"
+    );
+    // A probe that sets the offset in the same operation, after the angle, measures before the
+    // table turns: a warning.
+    let mut both = angle_probe("Probe angle", 2.0, AngleUse::TurnC);
+    both.moves.extend(bore("x").moves);
+    let (_, warnings) = run_warned(&umc(), &setup(54), &probe_tools(), &[both, face("Face A")], PostOptions::default(), None).unwrap_or_default();
+    assert!(
+        matches!(&warnings[..], [_, w, n] if w.operation.as_deref() == Some("Probe angle") && w.text.contains("before the table turns")
+            && n.text.contains("not both probed")),
+        "{warnings:?}"
+    );
 }
 
 #[test]

@@ -658,4 +658,33 @@ fn the_length_step_follows_the_programs_units() {
     assert!((posted.resolution - 0.00254).abs() < 1e-12, "{}", posted.resolution);
     let metric = read(&vf2(), "G21\nG00 G90 G54 X1.5 Y2.125\nG01 Z-1. F100.", &[]);
     assert!((metric.resolution - 0.001).abs() < 1e-12, "{}", metric.resolution);
+/// Angle plan step 6: the post's `G10 L2 P1 G91 C#520` after its check reads as a named
+/// NotFollowed (the moves keep C as written), `G91` stays in force until the post's `G90`, and
+/// the face after it reads back. A G10 with no check before it, or setting more than C, is
+/// unread.
+#[test]
+fn an_angle_added_to_the_work_offsets_c_is_named_and_the_moves_after_it_read_back() {
+    use solidcraft_cam_model::AngleUse;
+    let paths = [super::angle_probe("Probe angle", 2.0, AngleUse::TurnC), super::face("Face A")];
+    let (text, _) = super::run_warned(&umc(), &super::setup(54), &super::probe_tools(), &paths, crate::PostOptions::default(), None).unwrap();
+    let r = read(&umc(), &text, &paths);
+    assert!(!r.findings.iter().any(|f| matches!(f, NcFinding::Unread { .. })), "{:?}", r.findings);
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| matches!(f, NcFinding::NotFollowed { what, .. } if what.contains("work offset's C") && what.contains("up to 0.5 degrees"))),
+        "{:?}",
+        r.findings
+    );
+    round_trip(&r, &paths[1]);
+    // No check before it, or an X in it: unread.
+    for (from, to) in [("IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "(NO CHECK)"), ("G10 L2 P1 G91 C#520", "G10 L2 P1 G91 X1. C#520")] {
+        let changed = text.replacen(from, to, 1);
+        let r = read(&umc(), &changed, &paths);
+        assert!(
+            r.findings.iter().any(|f| matches!(f, NcFinding::Unread { text, why, .. } if text.starts_with("G10") && why.contains("G10"))),
+            "{from}: {:?}",
+            r.findings
+        );
+    }
 }

@@ -49,6 +49,13 @@ Owner: Post Paul. Reviewer: Verify Vera. Follows step 6 of `Plan - Probing (2026
   - Every rotary move after it is posted as usual. The control turns them by the new C zero.
   - DWO and TCPC already compute the part frame from the offset, so no second correction is written. Vera to check this against the Haas page before it is built.
   - The work offset's XY must sit on the C axis's centre for a turn of C to leave the part's origin in place. If the setup's origin is off the C centre, the post leaves the cycle out and warns, until the shop says how it handles that case.
+- **TurnC as built (2026-12-19, George's card: "Yes, C offset works with G254", his tilted G254 programs cut square with the angle in the offset's C):**
+  - After P9843: `#520=[#189-A]`, `IF[ABS[#520]GT<B>]#3000=2(ANGLE OUT OF TOLERANCE)`, `G10 L2 P<1-6> G91 C#520` (`L20 P<n>` for G154), then `G90`. Added, not set, so a second run measures the part already square and adds about nothing. C+ turns the platter clockwise from above, so a part turned counterclockwise by e gets +e.
+  - The table turns when the next operation states its C (every operation states it again). No G68.
+  - Instead of judging "off the C centre" against MRZP: the turn moves the part's zero about the C centre, so X and Y must be probed after it. A work-offset probe in the same operation after the angle warns (it measures before the turn), and a setup where X and Y are not both probed in a later operation warns on the angle probe.
+  - A machine with no C table (or an offset G10 can't write) measures and checks only, with a warning.
+  - The read-back names the `G10` (NotFollowed, up to B degrees) and reads the moves after it with C as written.
+  - The first UMC program with it runs single-block, with George's OK.
 - **CheckOnly:** nothing more than the cycle with its tolerance word.
 - **Mazak:** P9843 is a Renishaw macro, and it is not cited for the Mazak control. The cycle is left out with a warning, the same as the other probe cycles there.
 
