@@ -21,8 +21,7 @@ fn dt_set() -> JawSet {
         frame: None,
         replaces: vec![],
         grip_inset: None,
-    },
-    grip_inset: None,
+    }
 }
 
 /// A session with one part and the form parameters of a new setup holding `def` on `stock`.
