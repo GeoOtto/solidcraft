@@ -4,6 +4,7 @@
 //! like any other design change. Toolpaths, simulation and posts read the program; they are
 //! separate commands once their crates land (cam-plan/WORKSTREAMS.md).
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -248,7 +249,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
             (Some(circle), _) => circle.center,
             // A straight edge gives the corner it was clicked nearer.
             (None, Some(near)) => {
-                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
+                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).det_powi(2)).sum::<f64>();
                 let end = b
                     .body
                     .topology()
@@ -996,6 +997,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
     };

@@ -2,6 +2,7 @@
 //! from the toolpath's own numbers (millimetres / 25.4, degrees from the test kinematics' closed
 //! form) and the rules in Haas's mill programming manual, never from another product's output.
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{
@@ -67,9 +68,9 @@ struct TestTable;
 
 impl RotaryKinematics for TestTable {
     fn solve(&self, a: [f64; 3], previous: Option<&[f64]>) -> Result<Vec<f64>, String> {
-        let rho = a[0].hypot(a[1]);
-        let c = if rho < 1.0e-12 { previous.and_then(|p| p.get(1).copied()).unwrap_or(0.0) } else { -a[1].atan2(a[0]) };
-        let b = -rho.atan2(a[2]);
+        let rho = a[0].det_hypot(a[1]);
+        let c = if rho < 1.0e-12 { previous.and_then(|p| p.get(1).copied()).unwrap_or(0.0) } else { -a[1].det_atan2(a[0]) };
+        let b = -rho.det_atan2(a[2]);
         if b < -120f64.to_radians() {
             return Err("B would pass -120 degrees".into());
         }
@@ -78,8 +79,8 @@ impl RotaryKinematics for TestTable {
     fn table_rotate(&self, angles: &[f64], v: [f64; 3]) -> [f64; 3] {
         let b = angles.first().copied().unwrap_or(0.0);
         let c = angles.get(1).copied().unwrap_or(0.0);
-        let (x, y, z) = (v[0] * c.cos() - v[1] * c.sin(), v[0] * c.sin() + v[1] * c.cos(), v[2]);
-        [x * b.cos() + z * b.sin(), y, -x * b.sin() + z * b.cos()]
+        let (x, y, z) = (v[0] * c.det_cos() - v[1] * c.det_sin(), v[0] * c.det_sin() + v[1] * c.det_cos(), v[2]);
+        [x * b.det_cos() + z * b.det_sin(), y, -x * b.det_sin() + z * b.det_cos()]
     }
 }
 
@@ -386,7 +387,7 @@ fn an_arc_off_the_main_planes_becomes_lines_within_the_tolerance() {
     let text = run_with(&vf2(), 54, &[path("Tilted", "em", 5000.0, moves)], options, None).unwrap_or_default();
     assert!(!text.contains("G02") && !text.contains("G03"), "{text}");
     // 25.4 mm radius, 0.002 mm chords: 2 acos(1 - 0.002 / 25.4) is the largest step.
-    let step = 2.0 * (1.0 - 0.002 / IN).acos();
+    let step = 2.0 * (1.0 - 0.002 / IN).det_acos();
     let lines = text.lines().filter(|l| l.starts_with('X') || l.starts_with("G01")).count();
     assert_eq!(lines, (std::f64::consts::PI / step).ceil() as usize, "{text}");
 }
@@ -1453,6 +1454,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        formulas: Vec::new(),
     }
 }
 
@@ -2093,7 +2095,7 @@ fn spiral(quarters: u32) -> Vec<Move> {
             role: solidcraft_cam_model::MoveRole::Auto,
             kind: MoveKind::Linear,
             to: p(0.0, 0.0, 1.0),
-            axis: [s * t.cos(), s * t.sin(), s],
+            axis: [s * t.det_cos(), s * t.det_sin(), s],
             feed: 10.0 * IN,
         });
     }

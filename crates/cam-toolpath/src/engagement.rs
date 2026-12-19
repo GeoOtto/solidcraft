@@ -16,6 +16,7 @@
 //! This is the measure the adaptive clearing strategy holds steady
 //! (`cam-plan/Plan - 2D adaptive clearing (2026-12-05).md`, step 1).
 
+use cad_geom::det::DetMath;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cad_values::{Region2, Seg2, Vec2};
@@ -431,7 +432,7 @@ pub fn side_cut_angle(ae: f64, r: f64) -> f64 {
     if ae >= 2.0 * r {
         return PI;
     }
-    (1.0 - ae / r).clamp(-1.0, 1.0).acos()
+    (1.0 - ae / r).clamp(-1.0, 1.0).det_acos()
 }
 
 /// The angle between two directions, 0 to pi.

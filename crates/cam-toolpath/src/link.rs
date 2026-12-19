@@ -13,6 +13,7 @@
 //! Every leg of a route is then checked exactly against the true region (it crosses none of
 //! its loops and its middle is inside), so the polygon only proposes; it never decides.
 
+use cad_geom::det::DetMath;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -181,10 +182,10 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
                         if !(radius.is_finite() && radius > 0.0 && sweep.is_finite()) {
                             return None;
                         }
-                        let at = |t: f64, rr: f64| center + Vec2::new(t.cos(), t.sin()) * rr;
+                        let at = |t: f64, rr: f64| center + Vec2::new(t.det_cos(), t.det_sin()) * rr;
                         pts.push(at(start, radius));
                         // Pieces of at most 2 acos(1 - TOL_LINK / r): a chord within TOL_LINK.
-                        let max_piece = 2.0 * (1.0 - (TOL_LINK / radius).min(1.0)).acos();
+                        let max_piece = 2.0 * (1.0 - (TOL_LINK / radius).min(1.0)).det_acos();
                         let pieces = (sweep.abs() / max_piece.max(1e-3)).ceil().max(1.0);
                         if pieces > MAX_LINK_VERTICES as f64 {
                             return None;
@@ -198,7 +199,7 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
                             }
                         } else {
                             // Region on the convex side: the corners of the tangent lines.
-                            let rr = radius / (step / 2.0).cos();
+                            let rr = radius / (step / 2.0).det_cos();
                             for i in 0..pieces {
                                 pts.push(at(start + step * (i as f64 + 0.5), rr));
                             }

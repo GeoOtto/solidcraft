@@ -14,6 +14,7 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+use cad_geom::det::DetMath;
 pub mod features;
 pub mod job;
 pub mod motion;
@@ -541,6 +542,13 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
+        SetupFinding::FormulaNotUsed { operation, field, why } => (
+            "formula_not_used",
+            format!(
+                "Operation {operation}: the formula in its {} was not used ({why}); the box keeps its last number",
+                solidcraft_cam_model::formula::field_words(field)
+            ),
+        ),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -788,7 +796,7 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
         DisplayUnits::Inches => (mm / 25.4, 4, "\""),
     };
     // No "-0.000".
-    let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
+    let v = if (v * 10f64.det_powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
 }
 

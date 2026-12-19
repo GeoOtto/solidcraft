@@ -9,6 +9,7 @@
 //! caller grows the regions by booleans instead. The result is the same region the booleans give: the points within the
 //! distance of the region.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
@@ -195,7 +196,7 @@ pub(crate) fn winding(lp: &Loop2, p: Vec2) -> i64 {
     let mut turn = 0.0;
     for s in &lp.segs {
         let (a, b) = (s.start() - p, s.end() - p);
-        let mut along = a.cross(b).atan2(a.dot(b));
+        let mut along = a.cross(b).det_atan2(a.dot(b));
         // An arc goes round `p` once more than its chord when `p` lies between the two; with `p`
         // on the chord itself (a half circle's centre) the chord's turn is a half turn either
         // way, and the arc's is the half turn its own way.
@@ -408,7 +409,7 @@ fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
     let line_circle = |(p, d): (Vec2, Vec2), (c, r): (Vec2, f64)| -> Vec<Vec2> {
         let along = (c - p).dot(d);
         let foot = p + d * along;
-        let h2 = r * r - foot.dist(c).powi(2);
+        let h2 = r * r - foot.dist(c).det_powi(2);
         if h2 < 0.0 {
             return Vec::new();
         }
@@ -518,7 +519,7 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
         if cross > 0.0 {
             // A left turn: the region's corner sticks out, so the grown region rounds it.
             let start = (e - joint).angle();
-            let sweep = cross.atan2(dot);
+            let sweep = cross.det_atan2(dot);
             if !(sweep > 0.0 && sweep < std::f64::consts::PI) {
                 return None;
             }
@@ -733,7 +734,7 @@ mod tests {
     fn a_hole_shrinks_and_a_closing_hole_is_left_to_the_booleans() {
         let r = Region2 { outer: square(40.0).outer, holes: vec![Loop2::circle(Vec2::new(20.0, 20.0), 5.0).reversed()] };
         let g = grow_exactly(std::slice::from_ref(&r), 2.0).expect("the hole shrinks");
-        let expect = (40.0f64 + 4.0).powi(2) - (16.0 - 4.0 * std::f64::consts::PI) - std::f64::consts::PI * 9.0;
+        let expect = (40.0f64 + 4.0).det_powi(2) - (16.0 - 4.0 * std::f64::consts::PI) - std::f64::consts::PI * 9.0;
         assert!((area(&g) - expect).abs() < 1e-9, "{} vs {expect}", area(&g));
         assert!(grow_exactly(std::slice::from_ref(&r), 6.0).is_none());
     }
@@ -895,7 +896,7 @@ mod tests {
                 let (a, bend) = (side * (0.4 + next() * 0.6), (next() - 0.5) * 0.3);
                 for i in 0..n {
                     let t = i as f64 * (0.5 + next() * 0.5);
-                    let (x, y) = (t * (a + bend * t * 0.1).cos(), t * (a + bend * t * 0.1).sin());
+                    let (x, y) = (t * (a + bend * t * 0.1).det_cos(), t * (a + bend * t * 0.1).det_sin());
                     disks.push(Region2 { outer: Loop2::circle(Vec2::new(x, y), 0.6 + next() * 1.2), holes: Vec::new() });
                 }
             }
@@ -1021,7 +1022,7 @@ mod tests {
         };
         let mut with_arc = stepped.clone();
         with_arc.outer.segs[2] =
-            Seg2::Arc { center: v(35.0, -20.0), radius: (15.0f64 * 15.0 + 40.0 * 40.0).sqrt(), start: (40.0f64).atan2(15.0), sweep: 0.0 };
+            Seg2::Arc { center: v(35.0, -20.0), radius: (15.0f64 * 15.0 + 40.0 * 40.0).sqrt(), start: (40.0f64).det_atan2(15.0), sweep: 0.0 };
         if let Seg2::Arc { center, start, sweep, .. } = &mut with_arc.outer.segs[2] {
             *sweep = wrapped((v(20.0, 20.0) - *center).angle() - *start);
         }
