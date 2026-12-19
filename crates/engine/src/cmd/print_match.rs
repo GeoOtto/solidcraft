@@ -55,6 +55,8 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
 pub(crate) const ALSO_POSITION: &str = "also a hole position";
 /// How a matched hole position's note starts when a round size fits too (print.features keys on it).
 pub(crate) const ALSO_ROUND: &str = "also a round size";
+/// The note a chamfer row carries when its angle agrees only from the other face.
+pub(crate) const OTHER_SIDE: &str = "chamfer angle from the other side";
 
 /// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
 /// reads a few millionths of a millimetre either side once converted.
@@ -101,6 +103,9 @@ struct Size {
     through: Option<bool>,
     /// For a chamfer: its angle to the face its leg is measured along, degrees.
     degrees: Option<f64>,
+    /// For a chamfer: its angle to the other face its leg meets, degrees (a print may give it
+    /// from that side).
+    other_degrees: Option<f64>,
 }
 
 fn arr(v: solidcraft_kernel::api::record::Vec3) -> [f64; 3] {
@@ -178,6 +183,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
                 depth: g["depth"].as_f64(),
                 through: g["through"].as_bool(),
                 degrees: None,
+                other_degrees: None,
             };
             if let Some(d) = g["diameter"].as_f64() {
                 sizes.push(Size { size: d, ..base.clone() });
@@ -249,9 +255,9 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         for index in 0..count {
-            for (leg, degrees) in chamfer_legs(&b.body, index) {
+            for (leg, degrees, other) in chamfer_legs(&b.body, index) {
                 let face = FaceRef { body: b.name.clone(), index, name: names.get(index).cloned() };
-                chamfers += push_chamfer(&mut sizes, leg, degrees, face);
+                chamfers += push_chamfer(&mut sizes, leg, [degrees, other], face);
             }
         }
     }
@@ -284,7 +290,17 @@ fn push_round(sizes: &mut Vec<Size>, what: &'static str, size: f64, face: FaceRe
                 s.faces.push(face);
             }
         }
-        None => sizes.push(Size { what, size, count: None, faces: vec![face], at: Vec::new(), depth: None, through: None, degrees: None }),
+        None => sizes.push(Size {
+            what,
+            size,
+            count: None,
+            faces: vec![face],
+            at: Vec::new(),
+            depth: None,
+            through: None,
+            degrees: None,
+            other_degrees: None,
+        }),
     }
 }
 
@@ -324,7 +340,17 @@ fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> (u
                         }
                     }
                     None => {
-                        sizes.push(Size { what: "distance", size: d, count: None, faces, at: Vec::new(), depth: None, through: None, degrees: None });
+                        sizes.push(Size {
+                            what: "distance",
+                            size: d,
+                            count: None,
+                            faces,
+                            at: Vec::new(),
+                            depth: None,
+                            through: None,
+                            degrees: None,
+                            other_degrees: None,
+                        });
                         made += 1;
                     }
                 }
@@ -337,10 +363,10 @@ fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> (u
 /// How far a chamfer's angle may be from the callout's when the title block gives none, degrees.
 const CHAMFER_ANGLE_TOL: f64 = 0.5;
 
-/// Add a chamfer leg (mm) at its angle (degrees), or the face to a like one already there;
-/// returns 1 when it is new.
-fn push_chamfer(sizes: &mut Vec<Size>, leg: f64, degrees: f64, face: FaceRef) -> usize {
-    if !(leg.is_finite() && leg > SAME_MM && degrees.is_finite()) {
+/// Add a chamfer leg (mm) at its angles (degrees: to the face it runs along, and to the other
+/// face it meets), or the face to a like one already there; returns 1 when it is new.
+fn push_chamfer(sizes: &mut Vec<Size>, leg: f64, [degrees, other]: [f64; 2], face: FaceRef) -> usize {
+    if !(leg.is_finite() && leg > SAME_MM && degrees.is_finite() && other.is_finite()) {
         return 0;
     }
     match sizes.iter_mut().find(|s| s.what == "chamfer" && (s.size - leg).abs() <= SAME_MM && s.degrees.is_some_and(|d| (d - degrees).abs() <= 1e-6))
@@ -361,6 +387,7 @@ fn push_chamfer(sizes: &mut Vec<Size>, leg: f64, degrees: f64, face: FaceRef) ->
                 depth: None,
                 through: None,
                 degrees: Some(degrees),
+                other_degrees: Some(other),
             });
             1
         }
@@ -371,7 +398,7 @@ fn push_chamfer(sizes: &mut Vec<Size>, leg: f64, degrees: f64, face: FaceRef) ->
 /// flat face between exactly two flat faces (each leg its setback along one of them, to the line
 /// where they would meet), or a cone between two round edges (its run across the axis and
 /// along it). Anything else gives none. All from the faces' and edges' exact geometry.
-fn chamfer_legs(body: &solidcraft_kernel::Body, face: usize) -> Vec<(f64, f64)> {
+fn chamfer_legs(body: &solidcraft_kernel::Body, face: usize) -> Vec<(f64, f64, f64)> {
     let topo = body.topology();
     let Some(loops) = topo.face_edge_loops(face) else { return Vec::new() };
     let edges: Vec<usize> = loops.iter().flatten().map(|(e, _)| *e as usize).take(64).collect();
@@ -409,7 +436,8 @@ fn chamfer_legs(body: &solidcraft_kernel::Body, face: usize) -> Vec<(f64, f64)> 
             // Each leg: from the chamfer's edge on one face to the other face's plane, along the first.
             let leg_a = (affine::distance_along([0.0; 3], nb, pa) - ob).abs() / sin;
             let leg_b = (affine::distance_along([0.0; 3], na, pb) - oa).abs() / sin;
-            vec![(leg_a, solidcraft_kernel::angle_between_deg(nc, na)), (leg_b, solidcraft_kernel::angle_between_deg(nc, nb))]
+            let (to_a, to_b) = (solidcraft_kernel::angle_between_deg(nc, na), solidcraft_kernel::angle_between_deg(nc, nb));
+            vec![(leg_a, to_a, to_b), (leg_b, to_b, to_a)]
         }
         Some(FaceSurface::Cone { axis, half_angle, .. }) => {
             let axis = arr(axis.into());
@@ -430,8 +458,9 @@ fn chamfer_legs(body: &solidcraft_kernel::Body, face: usize) -> Vec<(f64, f64)> 
             }
             let half = half_angle.to_degrees();
             // Across the axis it runs along the end face, at 90° less the half angle to it; along
-            // the axis, along the round face, at the half angle.
-            vec![(across, 90.0 - half), (along, half)]
+            // the axis, along the round face, at the half angle. (The end face is square to the
+            // axis: a cone's rims are circles about it.)
+            vec![(across, 90.0 - half, half), (along, half, 90.0 - half)]
         }
         _ => Vec::new(),
     }
@@ -480,7 +509,17 @@ fn rim_sizes(directions: &[Direction], rims: &[([f64; 3], [f64; 3])], sizes: &mu
                         }
                     }
                     None => {
-                        sizes.push(Size { what: "edge_distance", size: d, count: None, faces, at, depth: None, through: None, degrees: None });
+                        sizes.push(Size {
+                            what: "edge_distance",
+                            size: d,
+                            count: None,
+                            faces,
+                            at,
+                            depth: None,
+                            through: None,
+                            degrees: None,
+                            other_degrees: None,
+                        });
                         made += 1;
                     }
                 }
@@ -542,6 +581,7 @@ fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 
             depth: None,
             through: None,
             degrees: None,
+            other_degrees: None,
         });
         for p in at {
             if entry.at.len() < 16 && !entry.at.iter().any(|q| length(minus(*p, *q)) <= SAME_MM) {
@@ -644,6 +684,7 @@ fn position_sizes(directions: &[Direction], holes: &[HolePoint], axes: &[([f64; 
                     depth: None,
                     through: None,
                     degrees: None,
+                    other_degrees: None,
                 });
                 made += 1;
             }
@@ -679,6 +720,7 @@ fn plane_angles(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> u
                         depth: None,
                         through: None,
                         degrees: None,
+                        other_degrees: None,
                     });
                     made += 1;
                 }
@@ -857,7 +899,8 @@ fn match_one(
     row.limits_mm = Some(limits);
     row.limits_from = Some(from.to_owned());
     let width = (limits[1] - limits[0]).max(1e-6);
-    // A chamfer's angle ("C" alone is 45°) must agree with the face's, from either side.
+    // A chamfer's angle ("C" alone is 45°) must agree with the face's: to the face its leg runs
+    // along, or to the other face it meets (a print may give it from that side, said in a note).
     let chamfer_angle = (c.kind == "chamfer").then(|| {
         let tol = defaults.iter().find(|d| d.angular).map_or(CHAMFER_ANGLE_TOL, |d| d.tolerance.abs().max(CHAMFER_ANGLE_TOL));
         (c.degrees.unwrap_or(45.0), tol)
@@ -865,10 +908,14 @@ fn match_one(
     let mut found: Vec<(usize, Candidate)> = Vec::new();
     for s in sizes {
         let Some(rank) = kinds.iter().position(|k| *k == s.what) else { continue };
+        let mut other_side = false;
         if let (Some((want, tol)), Some(have)) = (chamfer_angle, s.degrees)
-            && (want - have).abs().min((want - (90.0 - have)).abs()) > tol + 1e-9
+            && (want - have).abs() > tol + 1e-9
         {
-            continue;
+            match s.other_degrees {
+                Some(other) if (want - other).abs() <= tol + 1e-9 => other_side = true,
+                _ => continue,
+            }
         }
         let off = s.size - value;
         let within = s.size >= limits[0] - LIMIT_SLACK_MM && s.size <= limits[1] + LIMIT_SLACK_MM;
@@ -885,6 +932,13 @@ fn match_one(
             at: s.at.clone(),
             degrees: s.degrees,
         };
+        if other_side && cand.within {
+            let (want, have) = (chamfer_angle.map_or(45.0, |(w, _)| w), s.degrees.unwrap_or(0.0));
+            row.notes.push(format!(
+                "{OTHER_SIDE}: the print's {want}\u{b0} is the model's angle to the face the {:.4} mm leg meets, not the {have:.2}\u{b0} to the face it runs along",
+                s.size
+            ));
+        }
         if c.kind == "hole" || c.kind == "thread" {
             if let (Some(want), Some(have)) = (c.count, s.count)
                 && want as usize != have
