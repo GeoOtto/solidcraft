@@ -486,7 +486,7 @@ fn tenon_width_from_stock(cmd: &str, stock: &mut Stock, blank: bool) -> Result<(
             model::StockAxis::X => max[1] - min[1],
             model::StockAxis::Y => max[0] - min[0],
         };
-        let width = (across * TENON_DEFAULT_SHARE).min(across - 2.0 * t.height * t.angle.tan());
+        let width = (across * TENON_DEFAULT_SHARE).min(across - 2.0 * t.height * t.angle.det_tan());
         if !(width.is_finite() && width > 1e-9) {
             return Err(bad(
                 cmd,
