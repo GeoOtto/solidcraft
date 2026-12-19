@@ -52,9 +52,17 @@ pub enum RebuildKind {
 /// A picked curve, in model coordinates and millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickCurve {
-    Line { from: Vec3, to: Vec3 },
+    Line {
+        from: Vec3,
+        to: Vec3,
+    },
     /// Anticlockwise about `normal` (unit) from `from` to `to`.
-    Arc { from: Vec3, to: Vec3, center: Vec3, normal: Vec3 },
+    Arc {
+        from: Vec3,
+        to: Vec3,
+        center: Vec3,
+        normal: Vec3,
+    },
 }
 
 /// A picked hole, in model coordinates and millimetres.
@@ -223,7 +231,10 @@ fn curve(c: CurveIn, k: f64) -> Result<PickCurve, String> {
             let normal = unit("a picked arc's normal", normal)?;
             let (a, b) = (sub(from, center), sub(to, center));
             let (ra, rb) = (norm(&a), norm(&b));
-            if ra <= ARC_TOLERANCE || (ra - rb).abs() > ARC_TOLERANCE || dot(&a, &normal).abs() > ARC_TOLERANCE || dot(&b, &normal).abs() > ARC_TOLERANCE
+            if ra <= ARC_TOLERANCE
+                || (ra - rb).abs() > ARC_TOLERANCE
+                || dot(&a, &normal).abs() > ARC_TOLERANCE
+                || dot(&b, &normal).abs() > ARC_TOLERANCE
             {
                 return Err("a picked arc's ends are not on one circle about its center, square to its normal".into());
             }

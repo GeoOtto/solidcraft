@@ -29,7 +29,9 @@
 
 pub mod font;
 
-use solidcraft_cam_model::{Engrave, EngraveContent, Finding, FindingKind, LeftOutChar, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath};
+use solidcraft_cam_model::{
+    Engrave, EngraveContent, Finding, FindingKind, LeftOutChar, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath,
+};
 
 /// The punctuation a Haas G47 line engraves from its comment, besides letters and digits. Left
 /// out though G47 takes them: `,` `;` `%` `\` `(` `)` `"` `'`, which end, split or escape a
@@ -205,16 +207,23 @@ pub fn engrave(e: &Engrave, feed: f64, plunge_feed: f64) -> Result<Vec<Move>, En
     for stroke in layout(&shown_text(&e.content), e.height) {
         let pts: Vec<[f64; 2]> = stroke.iter().map(|p| place(*p, e.start, e.angle)).collect();
         let (Some(first), Some(last)) = (pts.first(), pts.last()) else { continue };
-        strokes.push(Move { kind: MoveKind::Rapid, to: [first[0], first[1], retract], axis, feed: 0.0 });
-        strokes.push(Move { kind: MoveKind::Linear, to: [first[0], first[1], bottom], axis, feed: plunge_feed });
+        strokes.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [first[0], first[1], retract], axis, feed: 0.0 });
+        strokes.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: [first[0], first[1], bottom],
+            axis,
+            feed: plunge_feed,
+        });
         for p in pts.iter().skip(1) {
-            strokes.push(Move { kind: MoveKind::Linear, to: [p[0], p[1], bottom], axis, feed });
+            strokes.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [p[0], p[1], bottom], axis, feed });
         }
-        strokes.push(Move { kind: MoveKind::Rapid, to: [last[0], last[1], retract], axis, feed: 0.0 });
+        strokes.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [last[0], last[1], retract], axis, feed: 0.0 });
     }
     Ok(vec![
-        Move { kind: MoveKind::Rapid, to: [e.start[0], e.start[1], retract], axis, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [e.start[0], e.start[1], retract], axis, feed: 0.0 },
         Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
             kind: MoveKind::TextEngrave {
                 content: e.content.clone(),
                 height: e.height,
