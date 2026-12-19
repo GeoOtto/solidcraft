@@ -7043,6 +7043,7 @@ version = "0.67.1"
 dependencies = [
  "cad-geom",
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
 ]
 
 [[package]]
@@ -7050,9 +7051,14 @@ name = "solidcraft-cam-surface"
 version = "0.67.1"
 dependencies = [
  "cad-geom",
+ "cad-values",
+ "serde_json",
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
+ "solidcraft-cam-smooth",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
+ "solidcraft-math",
  "thiserror 2.0.21",
 ]
 
@@ -7063,6 +7069,7 @@ dependencies = [
  "cad-geom",
  "cad-values",
  "solidcraft-cam-model",
+ "solidcraft-cam-surface",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
  "solidcraft-math",
