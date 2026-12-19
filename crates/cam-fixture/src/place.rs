@@ -396,6 +396,10 @@ fn by_stock(
     // origin is; else the stock is against the fixed jaw's face.
     let centering = def.slide.is_some_and(|sl| sl.centering);
     let mid = (lo + hi) / 2.0;
+    // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
+    // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
+    // opening (measured at the jaw faces) is the stock less both insets.
+    let inset = set.and_then(|s| s.grip_inset).unwrap_or(0.0);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
@@ -419,7 +423,10 @@ fn by_stock(
         Some(h) => (b.0[2] + h - seat.jaw_height, h),
         None => (b.0[2] - (seat.jaw_height - grip), grip),
     };
-    if let Some(min) = def.min_grip {
+    // A gripper or dovetail set's own seat is the bite it was made for (a gripper's lip is
+    // shallow on purpose): the fixture's least grip is for its plain jaws.
+    let own_bite = set.is_some_and(|s| s.seat.is_some() && !s.grips.is_plain());
+    if let Some(min) = def.min_grip.filter(|_| !own_bite) {
         if !(min.is_finite() && min >= 0.0) {
             return bad(format!("`{}`: the least grip must be a length of at least 0", id));
         }
@@ -430,7 +437,7 @@ fn by_stock(
     // The seat's origin along the turned axes: x the stock's middle, y the fixed jaw side (`lo` is
     // along the slide, `sigma` times y; the middle line on a centering vise), z the floor of the
     // jaws.
-    let origin = x_t * mx + y_t * (sigma * if centering { mid } else { lo }) + z_t * oz;
+    let origin = x_t * mx + y_t * (sigma * if centering { mid } else { lo + inset }) + z_t * oz;
     let target = Rigid3 { x: x_t, y: y_t, z: z_t, shift: origin };
     let fixture = s_local.inverse().then(&target);
 
@@ -439,7 +446,7 @@ fn by_stock(
         Some(sl) => {
             check_slide(u, &sl)?;
             let needed = match u.config.opening {
-                Opening::ToStock => hi - lo,
+                Opening::ToStock => hi - lo - 2.0 * inset,
                 Opening::Value { mm } => typed_opening(id, &sl, mm)?,
             };
             // A typed opening must hold the stock: never narrower (the jaws inside it), never
@@ -448,7 +455,7 @@ fn by_stock(
             if let Opening::Value { mm } = u.config.opening
                 && mm >= 0.0
             {
-                let width = hi - lo;
+                let width = hi - lo - 2.0 * inset;
                 if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
                     findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
                 }
@@ -467,9 +474,9 @@ fn by_stock(
     let mut parallels = Vec::new();
     if let (None, Some(p)) = (on_step, &u.config.parallels) {
         // Flipped jaws (an opening below 0) leave the stock's own width between the parallels.
-        let gap = opening.filter(|o| *o >= 0.0).unwrap_or(hi - lo);
+        let gap = opening.filter(|o| *o >= 0.0).unwrap_or(hi - lo - 2.0 * inset);
         // The fixed jaw's face along the slide.
-        let face = if centering { mid - gap / 2.0 } else { lo };
+        let face = if centering { mid - gap / 2.0 } else { lo + inset };
         if p.fixed_thickness + p.moving_thickness > gap {
             return bad(format!(
                 "`{}`: the parallels ({} + {} mm thick) don't fit in the {gap} mm between the jaws",

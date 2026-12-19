@@ -358,6 +358,12 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(f) = &j.frame {
             frame("jaw set frame", f)?;
         }
+        if let Some(d) = j.grip_inset {
+            length("jaw set's grip inset", d)?;
+            if d < 0.0 {
+                return Err(format!("jaw set `{}`: its grip inset must be 0 or more", j.name));
+            }
+        }
         items("replaced bodies", j.replaces.len())?;
         for b in &j.replaces {
             if !def.parts.iter().any(|p| p.bodies.iter().any(|x| x == b)) {

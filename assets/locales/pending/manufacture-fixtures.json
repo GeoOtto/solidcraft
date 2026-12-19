@@ -159,6 +159,7 @@
     "ui.cam.fixlib_version_file": "File",
     "ui.cam.fixlib_version_grips": "Grips",
     "ui.cam.fixlib_version_height": "Grip height",
+    "ui.cam.fixlib_version_inset": "Lip set back from the jaw face",
     "ui.cam.fixlib_version_name": "Version name",
     "ui.cam.fixlib_version_need_name": "Every jaw version needs a name.",
     "ui.cam.fixlib_version_on_fixed": "On the fixed jaw",
@@ -179,7 +180,8 @@
     "ui.cam.fixlib_view_jaw_face": "Click the fixed jaw face that touches the stock.",
     "ui.cam.fixlib_view_moving": "Click the parts of the moving jaw. Click a part again to take it out.",
     "ui.cam.fixlib_view_moving_face": "Click the face of the moving jaw.",
-    "ui.cam.fixlib_view_top": "Click the top face."
+    "ui.cam.fixlib_view_top": "Click the top face.",
+    "ui.cam.fixlib_zero_or_more": "must be 0 or more"
   },
   "ar": {
     "cmd.cam.fixtures.add": "إضافة مثبت",
@@ -341,6 +343,7 @@
     "ui.cam.fixlib_version_file": "الملف",
     "ui.cam.fixlib_version_grips": "يقبض على",
     "ui.cam.fixlib_version_height": "ارتفاع القبض",
+    "ui.cam.fixlib_version_inset": "ارتداد الحافة عن وجه الفك",
     "ui.cam.fixlib_version_name": "اسم النسخة",
     "ui.cam.fixlib_version_need_name": "كل نسخة فكوك تحتاج إلى اسم.",
     "ui.cam.fixlib_version_on_fixed": "على الفك الثابت",
@@ -361,7 +364,8 @@
     "ui.cam.fixlib_view_jaw_face": "انقر على وجه الفك الثابت الذي يلامس الخام.",
     "ui.cam.fixlib_view_moving": "انقر على أجزاء الفك المتحرك. انقر على الجزء مرة أخرى لإخراجه.",
     "ui.cam.fixlib_view_moving_face": "انقر على وجه الفك المتحرك.",
-    "ui.cam.fixlib_view_top": "انقر على الوجه العلوي."
+    "ui.cam.fixlib_view_top": "انقر على الوجه العلوي.",
+    "ui.cam.fixlib_zero_or_more": "يجب أن يكون 0 أو أكثر"
   },
   "de": {
     "cmd.cam.fixtures.add": "Spannmittel hinzufügen",
@@ -523,6 +527,7 @@
     "ui.cam.fixlib_version_file": "Datei",
     "ui.cam.fixlib_version_grips": "Spannt",
     "ui.cam.fixlib_version_height": "Spannhöhe",
+    "ui.cam.fixlib_version_inset": "Rücksprung der Lippe von der Backenfläche",
     "ui.cam.fixlib_version_name": "Name der Version",
     "ui.cam.fixlib_version_need_name": "Jede Backenversion braucht einen Namen.",
     "ui.cam.fixlib_version_on_fixed": "An der festen Backe",
@@ -543,7 +548,8 @@
     "ui.cam.fixlib_view_jaw_face": "Klicken Sie die Fläche der festen Backe an, die das Rohteil berührt.",
     "ui.cam.fixlib_view_moving": "Klicken Sie die Teile der beweglichen Backe an. Erneutes Klicken nimmt ein Teil wieder heraus.",
     "ui.cam.fixlib_view_moving_face": "Klicken Sie die Fläche der beweglichen Backe an.",
-    "ui.cam.fixlib_view_top": "Klicken Sie die Oberseite an."
+    "ui.cam.fixlib_view_top": "Klicken Sie die Oberseite an.",
+    "ui.cam.fixlib_zero_or_more": "muss 0 oder mehr sein"
   },
   "he": {
     "cmd.cam.fixtures.add": "הוספת התקן קיבוע",
@@ -705,6 +711,7 @@
     "ui.cam.fixlib_version_file": "קובץ",
     "ui.cam.fixlib_version_grips": "אוחז",
     "ui.cam.fixlib_version_height": "גובה אחיזה",
+    "ui.cam.fixlib_version_inset": "נסיגת השפה מפני הלסת",
     "ui.cam.fixlib_version_name": "שם הגרסה",
     "ui.cam.fixlib_version_need_name": "לכל גרסת לסתות נדרש שם.",
     "ui.cam.fixlib_version_on_fixed": "על הלסת הקבועה",
@@ -725,7 +732,8 @@
     "ui.cam.fixlib_view_jaw_face": "לחצו על פני הלסת הקבועה שנוגעים בחומר הגלם.",
     "ui.cam.fixlib_view_moving": "לחצו על חלקי הלסת הנעה. לחיצה נוספת על חלק מוציאה אותו.",
     "ui.cam.fixlib_view_moving_face": "לחצו על פני הלסת הנעה.",
-    "ui.cam.fixlib_view_top": "לחצו על הפאה העליונה."
+    "ui.cam.fixlib_view_top": "לחצו על הפאה העליונה.",
+    "ui.cam.fixlib_zero_or_more": "חייב להיות 0 או יותר"
   },
   "ja": {
     "cmd.cam.fixtures.add": "治具を追加",
@@ -887,6 +895,7 @@
     "ui.cam.fixlib_version_file": "ファイル",
     "ui.cam.fixlib_version_grips": "つかむもの",
     "ui.cam.fixlib_version_height": "つかみ高さ",
+    "ui.cam.fixlib_version_inset": "ジョー面からのリップの引っ込み",
     "ui.cam.fixlib_version_name": "版の名前",
     "ui.cam.fixlib_version_need_name": "ジョー版にはすべて名前が必要です。",
     "ui.cam.fixlib_version_on_fixed": "固定ジョー側",
@@ -907,7 +916,8 @@
     "ui.cam.fixlib_view_jaw_face": "素材に触れる固定ジョーの面をクリックします。",
     "ui.cam.fixlib_view_moving": "可動ジョーの部品をクリックします。もう一度クリックすると外れます。",
     "ui.cam.fixlib_view_moving_face": "可動ジョーの面をクリックします。",
-    "ui.cam.fixlib_view_top": "上面をクリックします。"
+    "ui.cam.fixlib_view_top": "上面をクリックします。",
+    "ui.cam.fixlib_zero_or_more": "0 以上にしてください"
   },
   "ko": {
     "cmd.cam.fixtures.add": "고정구 추가",
@@ -1069,6 +1079,7 @@
     "ui.cam.fixlib_version_file": "파일",
     "ui.cam.fixlib_version_grips": "물리는 것",
     "ui.cam.fixlib_version_height": "물림 높이",
+    "ui.cam.fixlib_version_inset": "조 면에서 립까지의 후퇴량",
     "ui.cam.fixlib_version_name": "버전 이름",
     "ui.cam.fixlib_version_need_name": "모든 조 버전에는 이름이 필요합니다.",
     "ui.cam.fixlib_version_on_fixed": "고정 조 쪽",
@@ -1089,7 +1100,8 @@
     "ui.cam.fixlib_view_jaw_face": "소재에 닿는 고정 조 면을 클릭하십시오.",
     "ui.cam.fixlib_view_moving": "이동 조의 부품을 클릭하십시오. 다시 클릭하면 빠집니다.",
     "ui.cam.fixlib_view_moving_face": "이동 조 면을 클릭하십시오.",
-    "ui.cam.fixlib_view_top": "윗면을 클릭하십시오."
+    "ui.cam.fixlib_view_top": "윗면을 클릭하십시오.",
+    "ui.cam.fixlib_zero_or_more": "0 이상이어야 합니다"
   },
   "vi": {
     "cmd.cam.fixtures.add": "Thêm đồ gá",
@@ -1251,6 +1263,7 @@
     "ui.cam.fixlib_version_file": "Tệp",
     "ui.cam.fixlib_version_grips": "Kẹp",
     "ui.cam.fixlib_version_height": "Chiều cao kẹp",
+    "ui.cam.fixlib_version_inset": "Độ lùi của mép so với mặt hàm",
     "ui.cam.fixlib_version_name": "Tên phiên bản",
     "ui.cam.fixlib_version_need_name": "Mỗi phiên bản má kẹp cần có tên.",
     "ui.cam.fixlib_version_on_fixed": "Trên má cố định",
@@ -1271,7 +1284,8 @@
     "ui.cam.fixlib_view_jaw_face": "Nhấp vào mặt hàm cố định chạm vào phôi.",
     "ui.cam.fixlib_view_moving": "Nhấp vào các chi tiết của hàm di động. Nhấp lại vào một chi tiết để bỏ nó ra.",
     "ui.cam.fixlib_view_moving_face": "Nhấp vào mặt hàm di động.",
-    "ui.cam.fixlib_view_top": "Nhấp vào mặt trên."
+    "ui.cam.fixlib_view_top": "Nhấp vào mặt trên.",
+    "ui.cam.fixlib_zero_or_more": "phải từ 0 trở lên"
   },
   "zh": {
     "cmd.cam.fixtures.add": "添加夹具",
@@ -1433,6 +1447,7 @@
     "ui.cam.fixlib_version_file": "文件",
     "ui.cam.fixlib_version_grips": "夹持",
     "ui.cam.fixlib_version_height": "夹持高度",
+    "ui.cam.fixlib_version_inset": "夹爪面到唇边的后退量",
     "ui.cam.fixlib_version_name": "版本名称",
     "ui.cam.fixlib_version_need_name": "每个钳口版本都需要名称。",
     "ui.cam.fixlib_version_on_fixed": "在固定钳口上",
@@ -1453,6 +1468,7 @@
     "ui.cam.fixlib_view_jaw_face": "单击接触毛坯的固定钳口面。",
     "ui.cam.fixlib_view_moving": "单击活动钳口的零件。再次单击某个零件可将其取出。",
     "ui.cam.fixlib_view_moving_face": "单击活动钳口面。",
-    "ui.cam.fixlib_view_top": "单击顶面。"
+    "ui.cam.fixlib_view_top": "单击顶面。",
+    "ui.cam.fixlib_zero_or_more": "必须为 0 或以上"
   }
 }
