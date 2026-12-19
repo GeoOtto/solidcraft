@@ -1682,6 +1682,43 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     assert_eq!(rapids_into_stock(&r), vec![5], "{:?}", r.events);
 }
 
+#[test]
+fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
+    // Paul's 2-10865 look-alike (2026-12-19): the G47 part mark read "a rapid move takes the
+    // flutes through material" at its depth. Each stroke rapids straight up out of the line it
+    // just cut, within the one engraving move: the retract rule takes it as any other.
+    let engraving = |strokes: Vec<Move>| {
+        mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "I".into() },
+                height: 6.0,
+                angle: 0.0,
+                depth: 0.5,
+                retract: 22.0,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [50.0, 20.0, 20.0],
+            400.0,
+        )
+    };
+    let stroke = |x: f64| {
+        vec![rapid([x, 20.0, 22.0]), mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0), mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0), rapid([x, 26.0, 22.0])]
+    };
+    let run = |strokes: Vec<Move>| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+        let tp = path(vec![rapid([50.0, 20.0, 40.0]), engraving(strokes)]);
+        crate::sim::simulate_eroded(&tp, &flat(3.0), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+    };
+    let r = run([stroke(50.0), stroke(60.0)].concat());
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A stroke whose rapid crosses into the next one at depth is still a rapid through material.
+    let mut bad = stroke(50.0);
+    bad.push(rapid([60.0, 26.0, 19.5]));
+    assert_eq!(rapids_into_stock(&run(bad)), vec![1]);
+}
+
 /// Two passes along y 20 with a flat 10 of 4 mm flutes and a shank `shaft` across, on
 /// Conservative stock (eroded 0.6, cell 0.5): at Z16, then at Z13, where the shank rides up the
 /// slot the first pass cut (the stock is 18 tall: the first pass's flutes reach past its top).

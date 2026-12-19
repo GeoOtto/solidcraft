@@ -386,6 +386,9 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             st.from[i] = JointFrom::Machine;
         }
         forget(st);
+        if z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, Arrive::Rapid);
     }
     if !moving {
@@ -409,6 +412,9 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             }
             st.from[i] = JointFrom::Machine;
         }
+        if axes.iter().all(|l| *l == 'Z') && z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, arrive);
     }
     if m.mode == NcMode::Machine {
@@ -420,6 +426,10 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             }
         }
         forget(st);
+        let only_z = ['X', 'Y', 'B', 'C'].iter().all(|l| m.target.get(*l).is_none());
+        if only_z && m.target.get('Z').is_some_and(|z| z.abs() <= 1e-9) && z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, arrive);
     }
     let offset = match m.mode {
@@ -569,6 +579,22 @@ fn samples(path: &Path, turn_by: f64, options: &ReplayOptions) -> Result<usize, 
         return Err(format!("a move that needs more than {} samples", options.max_samples));
     }
     Ok((n as usize).max(1))
+}
+
+/// Whether Z has just gone to machine home (the top of its travel) while another joint is not
+/// placed yet: the program's safe start (`G53 Z0.`, then the tool change, before the first
+/// X Y move; or a retract after a move the reader could not follow). The tool only climbs to the
+/// top of its travel, which nothing the program put there can be above, and where X and Y are
+/// is not the program's to check (Paul's 2-10865 look-alike, 2026-12-19: "Line 11 not checked
+/// on the machine: not every axis has been placed yet" on every program). Nothing is sampled, so
+/// nothing is swept across it: the next sample starts a run.
+fn z_home_unplaced(ax: &Axes, st: &mut State) -> bool {
+    let z_home = ax.letter_joint('Z').and_then(|i| st.joints.get(i).copied().flatten()).is_some_and(|z| z.abs() <= 1e-9);
+    let unplaced = st.joints.iter().any(Option::is_none);
+    if z_home && unplaced {
+        st.broken = true;
+    }
+    z_home && unplaced
 }
 
 /// A sample at the joints now, when all are known; else the line is not checked. A rapid that
@@ -741,6 +767,36 @@ mod tests {
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
         assert!(close(&r.samples[1].joints, &[0.0, -180.0, -390.0]), "{:?}", r.samples);
         assert!(r.complete());
+    }
+
+    #[test]
+    fn the_programs_safe_start_at_z_home_is_not_listed_as_not_checked() {
+        // Every posted program starts `G53 Z0.`, then the tool change, before its first X Y move
+        // (Paul's 2-10865 look-alike: "not every axis has been placed yet" on each program). Z
+        // only climbs to the top of its travel there: nothing to check, nothing listed, and the
+        // first sample starts a run, so nothing is swept from a place not known.
+        let home = NcAxes { z: Some(0.0), ..NcAxes::default() };
+        let p = program(vec![
+            mv(1, NcMotionKind::Rapid, NcMode::Machine, home, None),
+            mv(2, NcMotionKind::ToolChange { tool: 24, by_hand: false }, work(G54), NcAxes::default(), None),
+            mv(3, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+        ]);
+        let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
+        assert!(r.complete(), "{:?}", r.not_checked);
+        assert_eq!(r.samples.len(), 1);
+        assert!(r.samples[0].line == 3 && r.samples[0].starts_run, "{:?}", r.samples);
+        // A G28 of Z alone is the same start.
+        let p = program(vec![
+            mv(1, NcMotionKind::Home { axes: vec!['Z'] }, NcMode::Machine, NcAxes::default(), None),
+            mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+        ]);
+        assert!(run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0)).complete());
+        // Z sent anywhere but home, or X with it, while X and Y are not known: still listed.
+        for (line1, why) in [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")] {
+            let p = program(vec![mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None), mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1))]);
+            let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
+            assert_eq!(r.not_checked, vec![NotChecked { from: 1, to: 1, why: "not every axis has been placed yet".into() }], "{why}");
+        }
     }
 
     #[test]
