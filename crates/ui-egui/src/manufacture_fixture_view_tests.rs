@@ -118,7 +118,12 @@ fn what_is_not_drawn_is_said_in_words() {
 fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
     const { assert!(DEFAULT_OPACITY < 100, "see-through at the start") };
     let (face, edge) = alphas(DEFAULT_OPACITY);
-    assert!(face < 128 && edge > face, "{face} {edge}");
+    // Plainly there at the start (35 % read too faint): faces past half, edges near solid.
+    assert!(face > 128 && face < 255 && edge > face, "{face} {edge}");
+    // The outline stays clear however far the slider goes down.
+    for o in [0, LEAST_OPACITY, 20, 35, 60, 99] {
+        assert!(alphas(o).1 >= 216, "{o}: {:?}", alphas(o));
+    }
     assert_eq!(alphas(100), (255, 255));
     assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
     assert!(alphas(LEAST_OPACITY).0 > 0);

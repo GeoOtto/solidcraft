@@ -25,8 +25,9 @@ use crate::SolveApp;
 use crate::gpu::GpuScene;
 use crate::manufacture_window::{Form, Pick};
 
-/// The fixtures' opacity at the start, in percent: the part reads through them.
-pub(crate) const DEFAULT_OPACITY: u8 = 35;
+/// The fixtures' opacity at the start, in percent: the part still reads through them, but the
+/// vise is plainly there (35 % drew it too faint to see at a glance, Bill's hands-on 2026-12-19).
+pub(crate) const DEFAULT_OPACITY: u8 = 60;
 
 /// How solid the fixtures are drawn, in percent (100 opaque): kept in Preferences
 /// (`cam_fixture_opacity`), so it comes back on the next start.
@@ -37,12 +38,16 @@ pub(crate) fn opacity(app: &SolveApp) -> u8 {
 /// The least opacity the slider gives, so a fixture never disappears without the eye.
 const LEAST_OPACITY: u8 = 10;
 
-/// The alpha of the fixtures' faces and of their edges at `opacity` percent: the edges a little
-/// stronger than the faces, so a see-through fixture keeps its outline.
+/// The least alpha of a fixture's edges, percent: the outline stays clear at any opacity, so a
+/// see-through vise never fades out of sight.
+const LEAST_EDGE: u32 = 85;
+
+/// The alpha of the fixtures' faces and of their edges at `opacity` percent: the edges much
+/// stronger than the faces, so a see-through fixture keeps a clear outline.
 pub(crate) fn alphas(opacity: u8) -> (u8, u8) {
     let o = u32::from(opacity.clamp(LEAST_OPACITY, 100));
     let face = o * 255 / 100;
-    let edge = (o * 2).min(100) * 255 / 100;
+    let edge = (o * 2).clamp(LEAST_EDGE, 100) * 255 / 100;
     (u8::try_from(face).unwrap_or(u8::MAX), u8::try_from(edge).unwrap_or(u8::MAX))
 }
 
@@ -229,8 +234,9 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let Some(answer) = current(app) else { return };
     let Ok(shown) = answer.as_ref() else { return };
     let tk = Tokens::get();
-    // The body colour darkened: a muted grey of the model's own hue that reads behind the part.
-    let dim = |c: u8| (f32::from(c) * 0.55) as u8;
+    // The body colour a little darkened: a grey of the model's own hue that reads behind the part
+    // and still stands out from the background.
+    let dim = |c: u8| (f32::from(c) * 0.8) as u8;
     let opacity = opacity(app);
     let (face_alpha, edge_alpha) = alphas(opacity);
     let solid = opacity >= 100;
