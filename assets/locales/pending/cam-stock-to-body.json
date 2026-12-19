@@ -1,34 +1,6 @@
 {
   "en": {
-    "cmd.cam.stock.to_body": "Stock to Solid Body",
-    "help.cam.stock.to_body": "Makes the material left after this operation into a solid you can export as STEP. It is never smaller than the real stock. It can be a little bigger: a few tenths of a millimetre on a hand-sized part, more on a big one. It does not follow later edits: run it again for a new one."
-  },
-  "ar": {
-    "cmd.cam.stock.to_body": "الخامة إلى جسم مصمت",
-    "help.cam.stock.to_body": "يحوّل المادة المتبقية بعد هذه العملية إلى جسم مصمت يمكن تصديره بصيغة STEP. لا يكون أصغر من الخامة الحقيقية أبدًا. قد يكون أكبر قليلًا: بضعة أعشار المليمتر لقطعة بحجم اليد، وأكثر لقطعة كبيرة. لا يتبع التعديلات اللاحقة: شغّله مرة أخرى للحصول على جسم جديد."
-  },
-  "de": {
-    "cmd.cam.stock.to_body": "Rohteil als Volumenkörper",
-    "help.cam.stock.to_body": "Macht das nach diesem Arbeitsgang verbleibende Material zu einem Volumenkörper, den Sie als STEP exportieren können. Er ist nie kleiner als das echte Rohteil. Er kann etwas größer sein: einige Zehntelmillimeter bei einem handgroßen Teil, mehr bei einem großen. Er folgt späteren Änderungen nicht: Führen Sie den Befehl erneut aus, um einen neuen zu erhalten."
-  },
-  "he": {
-    "cmd.cam.stock.to_body": "חומר גלם לגוף מוצק",
-    "help.cam.stock.to_body": "הופך את החומר שנשאר אחרי פעולה זו לגוף מוצק שאפשר לייצא כ-STEP. הוא לעולם אינו קטן מחומר הגלם האמיתי. הוא יכול להיות מעט גדול יותר: כמה עשיריות מילימטר בחלק בגודל כף יד, ויותר בחלק גדול. הוא אינו מתעדכן לפי עריכות מאוחרות: הריצו שוב כדי לקבל גוף חדש."
-  },
-  "ja": {
-    "cmd.cam.stock.to_body": "素材をソリッドボディに",
-    "help.cam.stock.to_body": "この加工の後に残る材料を、STEP で書き出せるソリッドにします。実際の素材より小さくなることはありません。少し大きくなることがあり、手のひら大の部品で 0.数 mm、大きな部品ではそれ以上です。後の編集には追従しません。新しく作るには再実行してください。"
-  },
-  "ko": {
-    "cmd.cam.stock.to_body": "소재를 솔리드 바디로",
-    "help.cam.stock.to_body": "이 가공 후 남은 재료를 STEP으로 내보낼 수 있는 솔리드로 만듭니다. 실제 소재보다 작아지지 않습니다. 조금 클 수 있으며, 손바닥만 한 부품은 0.몇 mm, 큰 부품은 그보다 더 큽니다. 이후 편집을 따라가지 않으므로 새로 만들려면 다시 실행하세요."
-  },
-  "vi": {
-    "cmd.cam.stock.to_body": "Phôi thành khối đặc",
-    "help.cam.stock.to_body": "Biến phần vật liệu còn lại sau nguyên công này thành một khối đặc có thể xuất ra STEP. Khối này không bao giờ nhỏ hơn phôi thật. Nó có thể lớn hơn một chút: vài phần mười milimét với chi tiết cỡ bàn tay, nhiều hơn với chi tiết lớn. Nó không theo các chỉnh sửa sau đó: chạy lại để có khối mới."
-  },
-  "zh": {
-    "cmd.cam.stock.to_body": "毛坯转为实体",
-    "help.cam.stock.to_body": "将此工序后剩余的材料生成可导出为 STEP 的实体。它绝不会小于真实毛坯。它可能稍大一些：手掌大小的零件约大零点几毫米，大零件会更多。它不会随后续编辑更新：如需新的实体，请再次运行。"
+    "cmd.cam.stock.to_body": "In-Process Stock to Solid Body",
+    "help.cam.stock.to_body": "Makes the in-process stock after this operation into a solid you can export as STEP. It is never smaller than the real in-process stock. It can be a little bigger: a few thousandths of an inch on a hand-sized part, more on a big one. It does not follow later edits: run it again for a new one."
   }
 }

@@ -7,6 +7,7 @@
 //! bound (never more than the true distance) rather than the distance itself. The app's
 //! kernel-backed obstacle for design bodies answers the exact distance through `kernel-api`.
 
+use cad_geom::det::DetMath;
 use solidcraft_math::{Region2, Seg2Geom};
 use solidcraft_math::{Seg2, Vec2, Vec2Geom, Vec3, Vec3Geom};
 
@@ -150,7 +151,7 @@ fn slab_disc(sd2: impl Fn(Vec2) -> f64, c: Vec2, radius: f64, qz: f64) -> Option
     for ring in [radius, radius / 2.0] {
         for k in 0..SPOKES {
             let a = std::f64::consts::TAU * k as f64 / SPOKES as f64;
-            if sd2(Vec2::new(c.x + ring * a.cos(), c.y + ring * a.sin())) <= qz {
+            if sd2(Vec2::new(c.x + ring * a.det_cos(), c.y + ring * a.det_sin())) <= qz {
                 return Some(qz);
             }
         }
@@ -165,7 +166,7 @@ fn along_z(normal: Vec3) -> bool {
 
 /// The signed distance of a point to a box given by its centre's offset `q = |p − c| − half`.
 fn box_distance(q: &[f64]) -> f64 {
-    let outside: f64 = q.iter().map(|v| v.max(0.0).powi(2)).sum::<f64>().sqrt();
+    let outside: f64 = q.iter().map(|v| v.max(0.0).det_powi(2)).sum::<f64>().sqrt();
     let inside = q.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(0.0);
     outside + inside
 }
@@ -369,7 +370,7 @@ impl Prism {
                         if x <= p.x {
                             continue;
                         }
-                        let angle = dy.atan2(x - center.x);
+                        let angle = dy.det_atan2(x - center.x);
                         let along = if sweep >= 0.0 {
                             (angle - start).rem_euclid(std::f64::consts::TAU)
                         } else {
@@ -409,7 +410,7 @@ impl Obstacle for Prism {
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
         let sd2 = self.distance_2d(Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0));
-        let r = (max.x - min.x).hypot(max.y - min.y) / 2.0;
+        let r = (max.x - min.x).det_hypot(max.y - min.y) / 2.0;
         Some(Ok(slab_bounds((sd2 - r, sd2 + r), abs_range(min.z, max.z, zc, hz))))
     }
     fn bounds(&self) -> (Vec3, Vec3) {

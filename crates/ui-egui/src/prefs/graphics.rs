@@ -79,6 +79,8 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     }
                 }
             });
+            let response = setting::adaptive_mesh_detail(app, ui).backing_on_hover_text(tr!(app, "prefs.graphics_page.adaptive_mesh_detail_help"));
+            crate::scenario::publish_target("prefs:adaptive_mesh_detail", response.rect);
         });
         ui_kit::settings_section(ui, "edges", tr!(app, "prefs.edges"), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -342,11 +344,9 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 let response = setting::highlight_moving_joints(app, ui).on_hover_text(tr!(app, "prefs.highlight_moving_joints_help"));
                 crate::scenario::publish_handle("prefs:highlight_moving_joints", response.rect.center());
             });
+            cam_stock_colour_row(app, ui);
         });
         ui_kit::settings_section(ui, "surfaces_edges", tr!(app, "prefs.graphics_page.surfaces_edges"), |ui| {
-            let response = ui_kit::checkbox(ui, tr!(app, "ui.cosmetic_thread_markings"), &mut app.preferences.cosmetic_threads)
-                .backing_on_hover_text(tr!(app, "ui.cosmetic_thread_markings_help"));
-            crate::scenario::publish_target("prefs:cosmetic_threads", response.rect);
             setting::sketch_halo(app, ui);
             let fade = setting::fade_other_component_sketches(app, ui).backing_on_hover_text(tr!(app, "prefs.fade_other_component_sketches_help"));
             crate::scenario::publish_target("prefs:fade_other_component_sketches", fade.rect);
@@ -411,6 +411,37 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
 }
 
 /// Graphics uses the refined canonical pictures while retaining the shared legacy figure API.
+/// The in-process stock's colour in Manufacture: the theme's yellow, or one the user picks.
+/// Custom starts at the theme's yellow, so switching to it changes nothing until a colour is picked.
+fn cam_stock_colour_row(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    let theme = {
+        let c = Tokens::view().cam_stock.to_array();
+        [c[0], c[1], c[2]]
+    };
+    let label = tr!(app, "prefs.cam_stock_colour").to_string();
+    ui_kit::settings_block_hint(ui, &label, tr!(app, "prefs.cam_stock_colour_note"), t.form_label_width + t.space_24, |ui| {
+        let labels = [tr!(app, "prefs.cam_stock_colour_theme"), tr!(app, "prefs.dimension_colour_custom")];
+        let mut selected = usize::from(app.preferences.cam_stock_colour.is_some());
+        if ui_kit::settings_segments(ui, &label, &mut selected, &labels) {
+            app.preferences.cam_stock_colour = (selected == 1).then_some(theme);
+        }
+        for (key, caption) in [("theme", labels[0]), ("custom", labels[1])] {
+            if let Some(at) = crate::scenario::handle_at(&format!("dialog:{label}:{caption}")) {
+                crate::scenario::publish_handle(&format!("prefs:cam_stock_colour:{key}"), at);
+            }
+        }
+        let mut rgb = app.preferences.cam_stock_colour.unwrap_or(theme);
+        ui.add_enabled_ui(app.preferences.cam_stock_colour.is_some(), |ui| {
+            let response = ui_kit::color_field(ui, &mut rgb);
+            crate::scenario::publish_target("prefs:cam_stock_colour_picker", response.rect);
+            if response.changed() {
+                app.preferences.cam_stock_colour = Some(rgb);
+            }
+        });
+    });
+}
+
 fn paint_graphics_figure(p: &egui::Painter, rect: egui::Rect, figure: PreferenceFigure) {
     let paint: fn(&egui::Painter, egui::Rect) = match figure {
         PreferenceFigure::Quality(8) => ui_kit::paint_tess_coarse,
@@ -575,10 +606,35 @@ fn graphics_api_row(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
     }
 }
 
+/// The graphics cards the picker offers: each name once, with the first listed adapter's
+/// description (#32060). The card is saved by its name alone and start-up resolves the name to one
+/// adapter (the first with it that can draw to the window), so entries that share a name, such as
+/// a card Windows reports twice (once more for a virtual monitor's driver), are one choice.
+fn graphics_cards(adapters: &[(String, String)]) -> Vec<&(String, String)> {
+    let mut cards: Vec<&(String, String)> = Vec::new();
+    for adapter in adapters {
+        if !cards.iter().any(|(name, _)| *name == adapter.0) {
+            cards.push(adapter);
+        }
+    }
+    cards
+}
+
+/// The listed card (`adapters`: name and label) the saved one names, in start-up's order: the
+/// same name, then the same name in another case, then the same card under another graphics
+/// API's name ([`same_graphics_card`]).
+pub(super) fn saved_graphics_card(adapters: &[(String, String)], saved: &str) -> Option<usize> {
+    if saved.is_empty() {
+        return None;
+    }
+    let find = |matches: &dyn Fn(&str) -> bool| adapters.iter().position(|(name, _)| matches(name));
+    find(&|name| name == saved).or_else(|| find(&|name| name.eq_ignore_ascii_case(saved))).or_else(|| find(&|name| same_graphics_card(saved, name)))
+}
+
 /// The saved adapter picker retains validation, persistence and all fallback notices.
 fn graphics_card_row(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
     let t = Tokens::get();
-    let selected = app.services.graphics_adapters.iter().position(|(name, _)| *name == app.preferences.graphics_adapter);
+    let selected = saved_graphics_card(&app.services.graphics_adapters, &app.preferences.graphics_adapter);
     let missing = !app.preferences.graphics_adapter.is_empty() && selected.is_none();
     let row_width = (label_width + t.space_14 + t.space_24 * 10.0).min(ui.available_width());
     ui.horizontal_wrapped(|ui| {
@@ -589,8 +645,8 @@ fn graphics_card_row(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
                         egui::vec2((t.space_24 * 10.0).min(ui.available_width()), t.control_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            let adapters = &app.services.graphics_adapters;
-                            let selected = adapters.iter().position(|(name, _)| *name == app.preferences.graphics_adapter);
+                            let adapters: Vec<(String, String)> = graphics_cards(&app.services.graphics_adapters).into_iter().cloned().collect();
+                            let selected = saved_graphics_card(&adapters, &app.preferences.graphics_adapter);
                             let current =
                                 selected.and_then(|i| adapters.get(i)).map_or(tr!(app, "prefs.graphics_card_auto"), |(_, label)| label.as_str());
                             let mut requested = None;
@@ -619,9 +675,14 @@ fn graphics_card_row(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
         ui_kit::text(ui, tr!(app, "prefs.graphics_card_missing"), ui_kit::Text::Hint("graphics_card_missing"));
     } else if !app.preferences.graphics_adapter.is_empty() {
         // Status / Help show the adapter actually in use; the dropdown shows the saved
-        // preference. When they differ the saved card was not applied (#8341).
+        // preference. When they differ the saved card was not applied (#8341). A card chosen
+        // since this window started applies at the next start: it was not tried yet.
+        let at_start = app.services.graphics_adapter_at_start.as_deref().unwrap_or(&app.preferences.graphics_adapter);
         let active = app.viewport.adapter.rsplit(" · ").next().unwrap_or("");
-        if !active.is_empty() && !active.eq_ignore_ascii_case(&app.preferences.graphics_adapter) {
+        if !active.is_empty()
+            && same_graphics_card(&app.preferences.graphics_adapter, at_start)
+            && !same_graphics_card(&app.preferences.graphics_adapter, active)
+        {
             ui_kit::text(ui, tr!(app, "prefs.graphics_card_unused"), ui_kit::Text::Hint("graphics_card_unused"));
         }
     }
