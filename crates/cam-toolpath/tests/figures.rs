@@ -1,5 +1,6 @@
 //! A toolpath's figures and drawn polylines, against lengths worked out by hand.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{Coolant, DrillCycle, Move, MoveKind, Toolpath};
@@ -32,7 +33,7 @@ fn arcs_and_helices_are_measured_along_the_curve() {
         mv(MoveKind::Linear, [0.0, 9.0, -3.0]),
     ]);
     let f = figures(&t);
-    let helix = ((5.0 * PI).powi(2) + 9.0).sqrt();
+    let helix = ((5.0 * PI).det_powi(2) + 9.0).sqrt();
     assert_eq!(f.moves, 7);
     assert!((f.rapid_length - 10.0).abs() < 1e-12, "{f:?}");
     assert!((f.cutting_length - (10.0 * PI + 2.5 * PI + helix + 4.0)).abs() < 1e-9, "{f:?}");

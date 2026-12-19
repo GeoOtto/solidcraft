@@ -1,6 +1,7 @@
 //! Engraving: the font, the layout and the toolpath, with expected values worked out by hand from
 //! the font's own grid (capitals 6 units tall, 1.5 units between letters).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_engrave::{self as engrave, EngraveError, font};
 use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, FindingKind, LeftOutChar, MoveKind, Operation, OperationKind, Passes, Strategy};
 
@@ -58,8 +59,8 @@ fn round_letters_are_round() {
     // O is two half circles of radius 2 about (2, 4) and (2, 2) joined by straight sides.
     let Some(o) = font::glyph('O') else { panic!("no O") };
     for p in o.strokes.iter().flatten() {
-        let r_top = ((p[0] - 2.0).powi(2) + (p[1] - 4.0).powi(2)).sqrt();
-        let r_bot = ((p[0] - 2.0).powi(2) + (p[1] - 2.0).powi(2)).sqrt();
+        let r_top = ((p[0] - 2.0).det_powi(2) + (p[1] - 4.0).det_powi(2)).sqrt();
+        let r_bot = ((p[0] - 2.0).det_powi(2) + (p[1] - 2.0).det_powi(2)).sqrt();
         let on_side = (p[0].abs() < EPS || (p[0] - 4.0).abs() < EPS) && (2.0 - EPS..=4.0 + EPS).contains(&p[1]);
         assert!(((r_top - 2.0).abs() < 1e-9 && p[1] >= 4.0 - EPS) || ((r_bot - 2.0).abs() < 1e-9 && p[1] <= 2.0 + EPS) || on_side, "{p:?}");
     }
@@ -137,7 +138,7 @@ fn every_cut_is_at_depth_inside_the_box() {
     };
     let MoveKind::TextEngrave { strokes, .. } = &moves[1].kind else { panic!("no engraving") };
     let len = engrave::text_length(&engrave::shown_text(&e.content), e.height);
-    let (s, c) = e.angle.sin_cos();
+    let (s, c) = e.angle.det_sin_cos();
     let margin = e.height / 12.0 + 1e-9; // brackets and bars reach half a unit past the cap line
     for m in strokes {
         let dx = m.to[0] - e.start[0];
@@ -246,6 +247,8 @@ fn operation(kind: OperationKind) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
     }
 }
 

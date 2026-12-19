@@ -8,6 +8,7 @@
 //! cycle runs along the tool axis through `to`, so the R point is where that line reaches it).
 //! The tool axis turns between two moves' axes by normalised interpolation.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Move, MoveKind, Toolpath};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -295,12 +296,12 @@ fn follow(
             }
             let x = ps / radius;
             let y = n.cross(x);
-            let end_angle = pe.dot(y).atan2(pe.dot(x));
+            let end_angle = pe.dot(y).det_atan2(pe.dot(x));
             let mut sweep = if *ccw { end_angle.rem_euclid(std::f64::consts::TAU) } else { -(-end_angle).rem_euclid(std::f64::consts::TAU) };
             if sweep.abs() < 1e-12 {
                 sweep = if *ccw { std::f64::consts::TAU } else { -std::f64::consts::TAU };
             }
-            let step = 2.0 * (1.0 - (chord_tol / radius).min(1.0)).acos();
+            let step = 2.0 * (1.0 - (chord_tol / radius).min(1.0)).det_acos();
             let pieces = (sweep.abs() / step.max(1e-9)).ceil();
             if !(pieces < MAX_POSES as f64) {
                 return Err(SimError::TooMuchWork(format!("an arc of radius {radius} mm at chord tolerance {chord_tol}")));
@@ -310,7 +311,7 @@ fn follow(
             for i in 1..=pieces {
                 let t = i as f64 / pieces as f64;
                 let ang = sweep * t;
-                let p = if i == pieces { to } else { c + (x * ang.cos() + y * ang.sin()) * radius + n * (hs + (he - hs) * t) };
+                let p = if i == pieces { to } else { c + (x * ang.det_cos() + y * ang.det_sin()) * radius + n * (hs + (he - hs) * t) };
                 let a0 = axis_from.lerp(axis, (i - 1) as f64 / pieces as f64).normalized().unwrap_or(axis);
                 let a1 = axis_from.lerp(axis, t).normalized().unwrap_or(axis);
                 push(out, span(prev, p, a0, a1, false))?;
@@ -373,7 +374,7 @@ pub fn poses(toolpath: &Toolpath, start: Option<[f64; 3]>, step: f64, chord_tol:
 /// How many pieces a span is cut into so that no point of a tool `reach` long moves more than
 /// `step` per piece.
 pub(crate) fn span_samples(s: &Span, step: f64, reach: f64) -> Result<usize, SimError> {
-    let turn = s.axis_from.dot(s.axis_to).clamp(-1.0, 1.0).acos();
+    let turn = s.axis_from.dot(s.axis_to).clamp(-1.0, 1.0).det_acos();
     let travel = s.length() + turn * reach;
     let n = (travel / step).ceil();
     if !(n < MAX_POSES as f64) {
