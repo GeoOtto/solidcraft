@@ -159,17 +159,59 @@ fn strategies_not_built_yet_give_an_empty_toolpath_that_says_so_and_2d_ones_are_
     assert!(made(&s, &face).unwrap().is_none());
 }
 
+/// Faces picked to machine are machined alone (Paul's 2-10865 look-alike, 2026-12-19: a 3D
+/// Contour on the countersinks' cones contoured the whole part): the boundary is their outline,
+/// a tool width (Adaptive's room) round it.
 #[test]
-fn picked_faces_go_ahead_on_the_whole_part_and_say_so() {
+fn picked_faces_bound_the_toolpath_to_their_outline() {
     let (mut s, setup) = boss();
     let faces = boss_faces(&s);
     let mut op = adaptive(json!([]));
     op["faces"] = json!(faces);
     let op = add_op(&mut s, &setup, op);
-    // Generate never refuses (George, 2026-12-08): the whole part is cut, with a note.
     let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
-    assert!(!t.moves.is_empty());
-    assert!(t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("not built yet"))), "{:?}", t.findings);
+    assert!(cuts_stay_off(&t, 5.0) > 0, "it cuts");
+    for m in t.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+        // The boss's outline grown by the tool's width, and the outline fit's slack.
+        assert!(off_boss(m.to) <= 10.0 + 0.5, "{:?} at {:?} is outside the picked boss's outline", m.kind, m.to);
+    }
+    assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
+}
+
+/// 3D Contour on picked faces: the picked boss's sides are contoured, a second boss beside it
+/// is not (it is without the pick), and the tool still never comes nearer the second boss than
+/// its radius.
+#[test]
+fn contour3d_on_picked_faces_contours_only_them() {
+    let (mut s, setup) = boss();
+    // A small boss in a corner: 2..8 square, up to 16.
+    run(&mut s, "solid.box", json!({"length": 6, "width": 6, "height": 6, "corner": [2, 2, 10], "operation": "join", "targets": ["Part"]}));
+    let faces = boss_faces(&s);
+    let off_small = |p: [f64; 3]| {
+        let dx = (2.0 - p[0]).max(p[0] - 8.0).max(0.0);
+        let dy = (2.0 - p[1]).max(p[1] - 8.0).max(0.0);
+        dx.hypot(dy)
+    };
+    let tol = 0.0004 * 25.4;
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    let all = add_op(&mut s, &setup, kind.clone());
+    let (whole, _) = made(&s, &all).unwrap().expect("a 3D strategy");
+    let cutting = |t: &Toolpath| -> Vec<[f64; 3]> {
+        t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect()
+    };
+    assert!(cutting(&whole).iter().any(|p| off_small(*p) <= 5.0 + tol + 1e-6 && p[2] < 16.0), "without a pick the small boss is contoured too");
+    kind["faces"] = json!(faces);
+    let picked = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &picked).unwrap().expect("a 3D strategy");
+    let cuts = cutting(&t);
+    assert!(cuts.len() > 8, "only {} contour moves", cuts.len());
+    for p in &cuts {
+        let d = off_boss(*p);
+        assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol + 1e-6, "{p:?} is {d} off the picked boss: only its sides are contoured");
+        assert!(off_small(*p) >= 5.0 - 1e-6, "{p:?} is inside the small boss's radius");
+    }
+    assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
 }
 
 /// Feed length (chords for arcs: enough to compare two toolpaths).
@@ -545,11 +587,12 @@ fn finishing_rides_over_a_capped_hole_instead_of_dropping_in() {
     run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 14, "width": 14, "height": 10, "corner": [13, 13, 0], "operation": "cut", "targets": ["Part"]}));
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
-        ["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let op = |cap: Value| {
         json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.1, "surfaces": [],
                "boundary": {"boundary": "stock"}, "cap_openings": cap,
@@ -596,7 +639,10 @@ fn adaptive_with_flats_clears_just_above_the_boss_top() {
     let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
     let z = over_boss(&t);
     assert!((20.0..=20.0 + 2.0 * 0.1 + 1e-6).contains(&z), "a level just above the boss top: {z}");
-    assert!(!t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9), "nothing below the bottom");
+    assert!(
+        !t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9),
+        "nothing below the bottom"
+    );
 }
 
 /// 3D Contour round the boss: Steep and shallow's contours on the boss's sides, a radius off
