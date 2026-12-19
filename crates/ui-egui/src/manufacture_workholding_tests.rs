@@ -202,18 +202,38 @@ fn ticking_parallels_fills_in_the_shops_height() {
     let mut u = fresh_use(&doc, &vise());
     u.parallels = false;
     u.parallel_height.clear();
-    tick_parallels(&mut u, "1.5");
+    tick_parallels(&doc, &mut u, "1.5", None);
     assert!(u.parallels);
     assert_eq!(u.parallel_height, "1.5");
     u.parallel_height = "2".into();
-    tick_parallels(&mut u, "1.5");
-    tick_parallels(&mut u, "1.5");
+    tick_parallels(&doc, &mut u, "1.5", None);
+    tick_parallels(&doc, &mut u, "1.5", None);
     assert_eq!(u.parallel_height, "2");
-    let mut none = fresh_use(&doc, &vise());
-    none.parallels = false;
-    none.parallel_height.clear();
-    tick_parallels(&mut none, "");
-    assert!(none.parallels && none.parallel_height.is_empty());
+}
+
+/// George (2026-12-19, "I like the parallel presets"): with no shop height, ticked parallels
+/// start 1/8 in thick and tall enough that the stock stands 1/4 in above the jaws.
+#[test]
+fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise());
+    u.parallels = false;
+    u.parallel_height.clear();
+    u.parallel_fixed.clear();
+    u.parallel_moving.clear();
+    // Jaws 40 mm tall, stock 30 mm: 40 + 6.35 - 30 = 16.35 mm of parallels.
+    tick_parallels(&doc, &mut u, "", Some(30.0));
+    assert_eq!(u.parallel_height, length_input::shown(&doc, 16.35));
+    assert_eq!(u.parallel_fixed, length_input::shown(&doc, 3.175));
+    assert_eq!(u.parallel_moving, length_input::shown(&doc, 3.175));
+    // Stock taller than the jaws: the thinnest; very thin stock: just under the jaw tops.
+    for (stock, height) in [(60.0, 3.175), (2.0, 40.0 - 3.175)] {
+        let mut v = fresh_use(&doc, &vise());
+        v.parallels = false;
+        v.parallel_height.clear();
+        tick_parallels(&doc, &mut v, "", Some(stock));
+        assert_eq!(v.parallel_height, length_input::shown(&doc, height), "{stock} mm stock");
+    }
 }
 
 /// George (2026-12-17): nothing starts blank. The grip box shows the jaws' full height and the

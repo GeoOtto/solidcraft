@@ -1315,6 +1315,14 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
+/// The drawn stock's height along the setup's Z, mm; `None` with no stock drawn.
+fn stock_height(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option<f64> {
+    let along = |q: &[f64; 3]| q[0] * p.z[0] + q[1] * p.z[1] + q[2] * p.z[2];
+    let zs = p.stock_edges.iter().flatten().map(along);
+    let (lo, hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)));
+    (hi > lo && (hi - lo).is_finite()).then_some(hi - lo)
+}
+
 fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
     let mut probe = f.clone();
     if let Some(place) = shown {
@@ -1381,6 +1389,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
+    f.workholding.stock_height = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_height);
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);

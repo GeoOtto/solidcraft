@@ -88,6 +88,9 @@ pub struct WorkholdingFields {
     /// The shop's parallels height as shown, filled in when parallels are ticked with no height
     /// yet; empty: left for the person to type.
     pub parallels_height: String,
+    /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
+    /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
+    pub stock_height: Option<f64>,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -366,12 +369,37 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
     }
 }
 
-/// Parallels ticked on or off; ticked on with no height yet, the shop's height is filled in
-/// (`shop`, as shown; empty: left for the person to type).
-pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
+/// How far the stock stands above the jaws on parallels nobody sized, mm (George, 2026-12-19).
+pub(crate) const PARALLEL_SHOWS: f64 = 0.25 * 25.4;
+/// A parallel's thickness nobody typed, mm: 1/8 in (George, 2026-12-19).
+pub(crate) const PARALLEL_THICKNESS: f64 = 0.125 * 25.4;
+
+/// Parallels ticked on or off. Ticked on, an empty box starts filled (George, 2026-12-17: nothing
+/// blank): the height is the shop's (`shop`, as shown), else tall enough that the stock
+/// (`stock_height`, mm) stands [`PARALLEL_SHOWS`] above the jaws, kept between 1/8 in and 1/8 in
+/// under the jaw tops; each thickness is [`PARALLEL_THICKNESS`].
+pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stock_height: Option<f64>) {
     u.parallels = !u.parallels;
-    if u.parallels && u.parallel_height.trim().is_empty() {
-        u.parallel_height = shop.to_string();
+    if !u.parallels {
+        return;
+    }
+    let len = |mm: f64| length_input::shown(doc, mm);
+    if u.parallel_height.trim().is_empty() {
+        u.parallel_height = if shop.trim().is_empty() {
+            match (seat_of(u).map(|s| s.jaw_height), stock_height) {
+                (Some(jaw), Some(h)) if jaw > 2.0 * PARALLEL_THICKNESS => {
+                    len((jaw + PARALLEL_SHOWS - h).clamp(PARALLEL_THICKNESS, jaw - PARALLEL_THICKNESS))
+                }
+                _ => String::new(),
+            }
+        } else {
+            shop.to_string()
+        };
+    }
+    for t in [&mut u.parallel_fixed, &mut u.parallel_moving] {
+        if t.trim().is_empty() {
+            *t = len(PARALLEL_THICKNESS);
+        }
     }
 }
 
@@ -448,7 +476,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
         if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-            tick_parallels(u, &f.parallels_height);
+            tick_parallels(doc, u, &f.parallels_height, f.stock_height);
         }
         if u.parallels {
             ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
