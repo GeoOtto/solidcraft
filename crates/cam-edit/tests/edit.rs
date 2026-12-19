@@ -2,6 +2,7 @@
 //! that rise before crossing, edits found again after a regeneration, and edits that no longer
 //! fit skipped by name.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use solidcraft_cam_edit::pass_moves as moves_of_passes;
@@ -73,14 +74,14 @@ fn cut_length(t: &Toolpath) -> f64 {
         match &m.kind {
             MoveKind::Linear => sum += d(at, m.to),
             MoveKind::Arc { center, ccw, .. } => {
-                let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
-                let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                let a0 = (at[1] - center[1]).det_atan2(at[0] - center[0]);
+                let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                 let mut sw = if *ccw { (a1 - a0).rem_euclid(TAU) } else { (a0 - a1).rem_euclid(TAU) };
                 if sw < 1e-12 {
                     sw = TAU;
                 }
-                let r = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
-                sum += ((r * sw).powi(2) + (m.to[2] - at[2]).powi(2)).sqrt();
+                let r = ((at[0] - center[0]).det_powi(2) + (at[1] - center[1]).det_powi(2)).sqrt();
+                sum += ((r * sw).det_powi(2) + (m.to[2] - at[2]).det_powi(2)).sqrt();
             }
             _ => {}
         }
@@ -100,13 +101,13 @@ fn cut_length_at(t: &Toolpath, z: f64) -> f64 {
         match &m.kind {
             MoveKind::Linear if flat => sum += d(at, m.to),
             MoveKind::Arc { center, ccw, .. } if flat => {
-                let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
-                let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                let a0 = (at[1] - center[1]).det_atan2(at[0] - center[0]);
+                let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                 let mut sw = if *ccw { (a1 - a0).rem_euclid(TAU) } else { (a0 - a1).rem_euclid(TAU) };
                 if sw < 1e-12 {
                     sw = TAU;
                 }
-                sum += ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt() * sw;
+                sum += ((at[0] - center[0]).det_powi(2) + (at[1] - center[1]).det_powi(2)).sqrt() * sw;
             }
             _ => {}
         }
@@ -118,7 +119,7 @@ fn cut_length_at(t: &Toolpath, z: f64) -> f64 {
 }
 
 fn d(a: Vec3, b: Vec3) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (a[2] - b[2]).det_powi(2)).sqrt()
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Boundary {
@@ -153,7 +154,7 @@ fn rapids_stay_up(t: &Toolpath) {
     let mut at: Option<Vec3> = None;
     for m in &t.moves {
         if let (MoveKind::Rapid, Some(p)) = (&m.kind, at) {
-            let across = (p[0] - m.to[0]).hypot(p[1] - m.to[1]) > 1e-9;
+            let across = (p[0] - m.to[0]).det_hypot(p[1] - m.to[1]) > 1e-9;
             if across {
                 assert!(p[2] >= RETRACT - 1e-9 && m.to[2] >= RETRACT - 1e-9, "rapid across low: {p:?} -> {:?}", m.to);
             } else {
@@ -214,7 +215,7 @@ fn a_square_trims_a_circle_into_four_exact_arcs() {
     // acos(8/10) and asin(8/10) in each quadrant.
     let c = Context { ramp_angle: None, ..ctx() };
     let e = apply(&t, &[edit("e2", trim(rect(-8.0, -8.0, 8.0, 8.0), Keep::Inside))], &c);
-    let each = 10.0 * ((0.8f64).asin() - (0.8f64).acos());
+    let each = 10.0 * ((0.8f64).det_asin() - (0.8f64).det_acos());
     assert!((cut_length_at(&e.toolpath, -1.0) - 4.0 * each).abs() < 1e-6, "{} vs {}", cut_length_at(&e.toolpath, -1.0), 4.0 * each);
     // Four pieces: four new entries, so four ramps down to -1 from the top.
     rapids_stay_up(&e.toolpath);
@@ -262,11 +263,11 @@ fn a_trimmed_start_gets_a_ramp_from_the_level_above_never_a_plunge() {
         }
     }
     // The ramp's slope is the operation's: 1 mm down over 1/tan(3°) of path.
-    let run = 1.0 / 3f64.to_radians().tan();
+    let run = 1.0 / 3f64.to_radians().det_tan();
     let ramp: f64 = m
         .windows(2)
         .filter(|w| w[1].feed == 500.0 && w[1].to[2] < w[0].to[2])
-        .map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]))
+        .map(|w| (w[1].to[0] - w[0].to[0]).det_hypot(w[1].to[1] - w[0].to[1]))
         .sum();
     // The first level's piece ramps from the top (0) to -1, the second from -1 to -2: two runs.
     assert!((ramp - 2.0 * run).abs() < 1e-6, "{ramp} vs {}", 2.0 * run);
@@ -313,7 +314,7 @@ fn delete_split_reverse_and_move_keep_their_promises() {
     // Split level 2 at x = 8: two passes there, same total length at depth.
     let e = apply(&t, &[edit("s", EditKind::Split { pass: refs[1].clone(), at: [8.0, 0.0, -2.0] })], &ctx());
     assert_eq!(pass_refs(&e.toolpath).len(), 3);
-    assert!((cut_length_at(&e.toolpath, -2.0) - 20.0).abs() < 1e-6 + 1.0 / 3f64.to_radians().tan());
+    assert!((cut_length_at(&e.toolpath, -2.0) - 20.0).abs() < 1e-6 + 1.0 / 3f64.to_radians().det_tan());
     rapids_stay_up(&e.toolpath);
 
     // Reverse level 1: it now starts at x = 20 with a new entry and ends at x = 0.
@@ -445,7 +446,7 @@ fn an_edit_the_caller_found_would_gouge_is_skipped_and_named() {
 #[test]
 fn a_tilted_toolpath_is_not_edited_here() {
     let mut t = two_levels();
-    t.moves[3].axis = [0.0, FRAC_PI_2.sin(), FRAC_PI_2.cos()];
+    t.moves[3].axis = [0.0, FRAC_PI_2.det_sin(), FRAC_PI_2.det_cos()];
     let e = apply(&t, &[edit("t", trim(rect(5.0, -5.0, 30.0, 5.0), Keep::Inside))], &ctx());
     assert_eq!(skipped(&e), vec![("t".into(), SkipReason::NotEditableHere)]);
 }
