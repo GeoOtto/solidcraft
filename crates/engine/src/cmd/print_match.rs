@@ -712,7 +712,7 @@ fn match_one(
                     match default {
                         Some(t) => ([-t * k, t * k], "title_block"),
                         None => {
-                            let half = 0.5 * 10f64.powi(-i32::from(c.places.unwrap_or(if angle { 0 } else { 3 }))) * k;
+                            let half = 0.5 * cad_geom::det::powi(10.0, -i32::from(c.places.unwrap_or(if angle { 0 } else { 3 }))) * k;
                             ([-half, half], "as_written")
                         }
                     }
