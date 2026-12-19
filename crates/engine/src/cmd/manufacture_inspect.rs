@@ -18,6 +18,7 @@
 //!
 //! Read-only: the design is not touched, and neither makes an undo step.
 
+use solidcraft_kernel::api::eval::SurfaceEval as _;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -320,7 +321,7 @@ fn samples(b: &ModelBody, q: &solidcraft_kernel::query::Query<'_>, f: usize, one
         return points;
     }
     let Some(exact) = b.body.face_exact(f) else { return points };
-    let Ok(eval) = solidcraft_geom::brep::eval::SurfaceEval::new(exact.form.as_ref().unwrap_or(&exact.surface)) else { return points };
+    let Ok(eval) = solidcraft_kernel::record_surface(exact.form.as_ref().unwrap_or(&exact.surface)) else { return points };
     let [Some((u0, u1)), Some((v0, v1))] = eval.domain().range else { return points };
     if !(u0.is_finite() && u1.is_finite() && v0.is_finite() && v1.is_finite()) {
         return points;
