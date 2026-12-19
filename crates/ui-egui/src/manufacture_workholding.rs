@@ -15,7 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, WorkOffset};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -72,6 +72,8 @@ pub struct UseFields {
     pub table_base: Option<Frame>,
     /// Its place on the table is still to be worked out, beside this fixture (a use id).
     pub place_beside: Option<String>,
+    /// The work offset its parts run in, as typed (`G55`, `G154 P3`); blank for none.
+    pub offset: String,
 }
 
 /// The Fixture section's fields.
@@ -107,6 +109,14 @@ pub struct WorkholdingFields {
     /// The shop's parallels height as shown, filled in when parallels are ticked with no height
     /// yet; empty: left for the person to type.
     pub parallels_height: String,
+    /// A fixture standing on the table picked to hold the stock (a use id): the stock moves into
+    /// it once the form's setup is worked out, the table staying as it stood.
+    pub hold: Option<String>,
+    /// Why the stock could not be moved into the fixture picked.
+    pub hold_note: Option<(String, String)>,
+    /// The fixture holding the stock and its typed offset, when the setup's own offset last
+    /// followed it (or as the form opened), so the setup's offset follows a change only.
+    pub holder_was: Option<(String, String)>,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -153,6 +163,7 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
         table_turn: 0,
         table_base: at,
         place_beside: None,
+        offset: String::new(),
         def,
     }
 }
@@ -181,6 +192,41 @@ fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields) -> UseFiel
     let beside = f.uses.iter().rev().find(|u| u.def.id == def.id && seated(def)).map(|u| u.use_id().to_string());
     let table = beside.is_some();
     UseFields { id: if id == def.id { String::new() } else { id }, table, place_beside: beside, ..use_fields(doc, def.clone(), &config, None) }
+}
+
+/// A fixture's work offset as its row shows it: `G55`, `G154 P3`, blank for none.
+fn offset_shown(offset: Option<WorkOffset>) -> String {
+    offset.and_then(|o| serde_json::to_value(o).ok()).map(|v| crate::manufacture_window::offset_text(&v)).unwrap_or_default()
+}
+
+/// A fixture's typed work offset: `None` when blank.
+fn typed_offset(u: &UseFields) -> Result<Option<WorkOffset>, String> {
+    if u.offset.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::manufacture_window::parse_offset(&u.offset)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .map(Some)
+        .ok_or_else(|| tr!("ui.cam.bad_offset").to_string())
+}
+
+/// The fixture holding the stock (one with a seat that is not standing on the table) and its
+/// typed offset.
+pub(crate) fn holder_of(f: &WorkholdingFields) -> Option<(String, String)> {
+    f.uses.iter().find(|u| seated(&u.def) && !u.table && u.place_beside.is_none()).map(|u| (u.use_id().to_string(), u.offset.trim().to_string()))
+}
+
+/// The setup's offset as it should now read, when the fixture holding the stock changed, or its
+/// offset did, since the setup's offset last followed it: that fixture's offset. `None` leaves
+/// the setup's offset as typed.
+pub fn followed_offset(f: &mut WorkholdingFields) -> Option<String> {
+    let now = holder_of(f);
+    if now == f.holder_was {
+        return None;
+    }
+    f.holder_was = now.clone();
+    let (_, typed) = now?;
+    crate::manufacture_window::parse_offset(&typed).map(|v| crate::manufacture_window::offset_text(&v))
 }
 
 impl UseFields {
@@ -271,7 +317,8 @@ pub fn new_fields() -> WorkholdingFields {
 pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     let mut f = WorkholdingFields::default();
     let uses: Vec<FixtureUse> = serde_json::from_value(s["workholding"].clone()).unwrap_or_default();
-    f.uses = uses.into_iter().map(|u| UseFields { id: u.id, ..use_fields(doc, u.def, &u.config, u.at) }).collect();
+    f.uses = uses.into_iter().map(|u| UseFields { id: u.id, offset: offset_shown(u.offset), ..use_fields(doc, u.def, &u.config, u.at) }).collect();
+    f.holder_was = holder_of(&f);
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
@@ -289,7 +336,7 @@ pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields
             if config.parallels.is_some() {
                 config.grip = None;
             }
-            UseFields { id: u.id.clone(), ..use_fields(doc, u.def.clone(), &config, u.at) }
+            UseFields { id: u.id.clone(), offset: offset_shown(u.offset), ..use_fields(doc, u.def.clone(), &config, u.at) }
         })
         .collect();
     WorkholdingFields { uses, ..WorkholdingFields::default() }
@@ -364,7 +411,8 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
             (true, false) => None,
             (false, _) => u.at,
         };
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at };
+        let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
+        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))
@@ -452,6 +500,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
     // The fixture holding the stock, for one switched to stand on the table to start beside.
     let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && seated(&o.def) && !o.table).map(|(_, o)| o.use_id().to_string());
+    let hold_note = f.hold_note.clone();
+    let mut hold = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
     if let Some(lib) = &library_def
@@ -493,10 +543,23 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         let mut idle = usize::from(u.table);
         ui_kit::choice_row(ui, tr!("ui.cam.fix_role"), "cam_fix_role", &mut idle, &kinds);
         if (idle == 1) != u.table {
-            u.table = idle == 1;
-            if u.table && u.table_x.trim().is_empty() {
-                u.place_beside = holder.clone();
+            if idle == 0 && holder.is_some() && u.place_beside.is_none() {
+                // Another vise holds the stock: the stock moves into this one and the vises
+                // all stay where they stand (worked out with the rest of the setup).
+                hold = Some(u.use_id().to_string());
+            } else {
+                u.table = idle == 1;
+                if u.table && u.table_x.trim().is_empty() {
+                    u.place_beside = holder.clone();
+                }
             }
+        }
+        ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.fix_offset_hint"));
+        if typed_offset(u).is_err() {
+            ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
+        }
+        if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
+            ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
         }
         if u.place_beside.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
@@ -554,6 +617,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "", true, false).clicked();
     }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "", true, true).clicked();
+    if hold.is_some() {
+        f.hold = hold;
+        f.hold_note = None;
+    }
     if save {
         save_config(app, f, i);
     }
@@ -636,6 +703,38 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
         (u.table_x, u.table_y, u.table_z) = (len(at.origin[0]), len(at.origin[1]), len(at.origin[2]));
         u.table_base = Some(at);
         u.table_turn = 0;
+    }
+}
+
+/// Moves the stock into the fixture picked to hold it ([`WorkholdingFields::hold`]), from the
+/// setup the form's rows make (`params`, with that fixture still standing on the table): the one
+/// that held it stands where it was, and every fixture on the table keeps its place against the
+/// others. One that can't be worked out is left as it was, with the reason under it.
+pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) {
+    let Some(holder) = f.hold.take() else { return };
+    let moved = match solidcraft_engine::cmd::manufacture_fixture_solids::hold_stock_in(&app.session, params, &holder) {
+        Ok(moved) => moved,
+        Err(why) => {
+            f.hold_note = Some((holder, why));
+            return;
+        }
+    };
+    let len = |mm: f64| length_input::shown(&app.session.doc, mm);
+    for u in f.uses.iter_mut() {
+        let Some(w) = moved.iter().find(|w| w.use_id() == u.use_id()) else { continue };
+        if !seated(&u.def) {
+            u.at = w.at;
+            continue;
+        }
+        match w.at {
+            None => u.table = false,
+            Some(at) => {
+                u.table = true;
+                (u.table_x, u.table_y, u.table_z) = (len(at.origin[0]), len(at.origin[1]), len(at.origin[2]));
+                u.table_base = Some(at);
+                u.table_turn = 0;
+            }
+        }
     }
 }
 

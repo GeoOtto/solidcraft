@@ -344,7 +344,7 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     let at = Frame { origin: [200.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     let vise_use = s.doc.manufacture.setups[0].workholding[0].clone();
     let plate_use =
-        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at) };
+        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at), offset: None };
     for order in [vec![plate_use.clone(), vise_use.clone()], vec![vise_use.clone(), plate_use.clone()], vec![vise_use.clone()]] {
         run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": order}));
         assert_eq!(

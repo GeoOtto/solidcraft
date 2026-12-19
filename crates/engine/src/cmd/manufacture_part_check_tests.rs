@@ -190,7 +190,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
@@ -221,7 +221,7 @@ fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
     );
     assert!(super::workholding_notes(&su).is_empty());
     // Two Kurt vises, neither with a place on the table: the second is named.
-    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None });
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
     let notes = super::workholding_notes(&su);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
