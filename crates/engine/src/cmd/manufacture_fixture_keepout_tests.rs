@@ -66,7 +66,7 @@ fn two_vises_and_parallels_are_named_by_their_fixture() {
     // a fixture with a seat is always placed by the stock, so the second has none and stands
     // where its place on the table says.
     let second = FixtureDef { id: "vise-2".into(), seat: None, slide: None, ..vise(&hash) };
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: second, config: plain(), at: idle(240.0) });
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: second, config: plain(), at: idle(240.0), offset: None });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"], "unchecked {:?} boxes {:?}", k.unchecked, k.boxes.len());
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
