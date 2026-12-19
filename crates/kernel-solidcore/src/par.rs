@@ -131,7 +131,7 @@ fn run_on_threads<T: Sync, R: Send>(items: &[T], max_threads: usize, f: impl Fn(
     };
     // Std threads on the desktop, the browser build's worker pool, or this thread
     // (solidcore_par); every item already runs under the guard, so `None` is only a lost worker.
-    let run = || -> Vec<Option<R>> { solidcore_par::map("solidcraft-each", items, max_threads, &one).into_iter().map(Option::flatten).collect() };
+    let run = || -> Vec<Option<R>> { solidcore_par::map("solidcraft-each", items, max_threads, one).into_iter().map(Option::flatten).collect() };
     let out: Vec<Option<R>> = match wait {
         None => run(),
         // Watched: the items run from a helper thread while this one calls `wait` each tick.
