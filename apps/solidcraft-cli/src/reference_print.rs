@@ -653,8 +653,10 @@ fn rims(hole: &Value, view: &Seen<'_>) -> Vec<[f64; 3]> {
     let near = if dot(axis, view.sight) > 0.0 { 0.0 } else { depth };
     let ends = [near, depth - near];
     let mut points = Vec::new();
-    for angle in [50.0_f64, 130.0, 230.0, 310.0] {
-        let (cos, sin) = (angle.to_radians().cos(), angle.to_radians().sin());
+    // 50, 130, 230 and 310 degrees round: the cosine and sine of 50 degrees, signed for each.
+    const COS_50: f64 = 0.642_787_609_686_539_3;
+    const SIN_50: f64 = 0.766_044_443_118_978;
+    for (cos, sin) in [(COS_50, SIN_50), (-COS_50, SIN_50), (-COS_50, -SIN_50), (COS_50, -SIN_50)] {
         for (end, along) in ends.iter().enumerate() {
             let sizes = if end == 0 && near == 0.0 { [mouth, Some(diameter)] } else { [Some(diameter), None] };
             for size in sizes.into_iter().flatten() {
