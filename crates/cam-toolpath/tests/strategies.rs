@@ -4469,7 +4469,13 @@ fn adaptive_from_outside_keeps_off_the_part_below_its_picked_faces() {
     // the slot's floor is cut (so the test tells the two apart).
     use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
     let picks = vec![region(rect(30.0, 10.0, 45.0, 40.0), vec![]), region(rect(55.0, 10.0, 70.0, 40.0), vec![])];
-    let whole = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], bottom: -20.0, top: -3.0 };
+    let whole = Obstacle {
+        kind: ObstacleKind::Part,
+        name: "Part".into(),
+        regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])],
+        bottom: -20.0,
+        top: -3.0,
+    };
     let top = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: picks.clone(), bottom: -3.0, top: 0.0 };
     let geo = Geometry { regions: picks.clone(), obstacles: vec![whole, top], ..Default::default() };
     let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo).unwrap();

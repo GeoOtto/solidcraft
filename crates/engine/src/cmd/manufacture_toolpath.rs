@@ -679,19 +679,23 @@ fn geometry(
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
             if from_outside && !faces.is_empty() {
+                // A body that can't be read is named red and the rest is cut (Verify Vera on
+                // #539): Simulate does not re-check the part for our own cuts.
+                let not_kept = |name: &str, why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
                 for name in bodies {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
-                        read_notes.push(Finding {
-                            at: [0.0; 3],
-                            kind: FindingKind::note(
-                                format!("{name} is a mesh, so only the picked faces are kept as the part when clearing from outside: check the cut in Simulate"),
-                                &[],
-                            ),
-                        });
+                        read_notes
+                            .push(not_kept(name, format!("{name} is a mesh, so only the picked faces were kept off when clearing from outside")));
                         continue;
                     }
-                    g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                    match prisms(frame, b, ObstacleKind::Part) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(
+                            name,
+                            format!("{name}'s shape could not be read ({e}), so only the picked faces were kept off when clearing from outside"),
+                        )),
+                    }
                 }
             }
         }
