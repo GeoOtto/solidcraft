@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.engagement_over_limit_spots": "Heavier bite at {spots} short spots, feed slowed there: longest {longest} mm, {length} mm in all, worst {angle}° against the {limit}° limit."
+  }
+}

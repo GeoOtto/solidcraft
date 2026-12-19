@@ -29,7 +29,8 @@ pub struct ShopDefaults {
     pub clearance_above: f64,
     /// Retract height above the top of the cut (0.2 in); never above the clearance.
     pub retract_above: f64,
-    /// Lead-in and lead-out arc radius.
+    /// Lead-in and lead-out arc radius, mm. Read and kept, but seeds nothing: a new operation's
+    /// lead follows its tool ([`Self::lead_radius_of_diameter`], Verify Vera on #462).
     pub lead_radius: f64,
     /// The ramp angle when Ramp is ticked (ramping stays off by default, George 2026-12-08).
     pub ramp_angle: f64,
@@ -67,6 +68,9 @@ pub struct ShopDefaults {
     pub tenon_height: f64,
     /// Parallels' height when they are ticked on a vise; 0: left for the person to type.
     pub parallels_height: f64,
+    /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
+    /// quarter, as the forms always did).
+    pub lead_radius_of_diameter: f64,
 }
 
 impl Default for ShopDefaults {
@@ -94,6 +98,7 @@ impl Default for ShopDefaults {
             stock_round_to: 0.0,
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
+            lead_radius_of_diameter: 0.25,
         }
     }
 }
@@ -153,6 +158,7 @@ impl ShopDefaults {
         check("stock_round_to", self.stock_round_to, 0.0, false, MAX_LENGTH);
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
+        check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -209,7 +215,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         engrave_plunge,
         stock_round_to,
         tenon_height,
-        parallels_height
+        parallels_height,
+        lead_radius_of_diameter
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -260,7 +267,8 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         engrave_plunge,
         stock_round_to,
         tenon_height,
-        parallels_height
+        parallels_height,
+        lead_radius_of_diameter
     );
 }
 

@@ -92,6 +92,33 @@ fn a_turned_wcs_measures_the_stock_in_its_own_axes() {
     assert_eq!(program(&mut s)["setups"][1]["wcs"]["offset"], json!({"kind": "extended", "p": 7}));
 }
 
+/// A Manual NC entry is made with no tool (plan "Manual NC"): no speeds, feeds or coolant, and
+/// one given a tool, speed or coolant is refused by name.
+#[test]
+fn a_manual_nc_entry_is_made_without_a_tool() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
+    let p = program(&mut s);
+    let made = &p["setups"][0]["operations"][0];
+    assert_eq!(made["id"], json!(op));
+    assert_eq!(made["tool"], json!(""));
+    assert_eq!(made["spindle_rpm"], json!(0.0));
+    assert_eq!(made["coolant"], json!("off"));
+    let before = s.doc.manufacture.clone();
+    for refused in [
+        json!({"setup": setup, "kind": stop, "tool": "em10"}),
+        json!({"setup": setup, "kind": stop, "spindle_rpm": 1000.0}),
+        json!({"setup": setup, "kind": stop, "coolant": "flood"}),
+        json!({"setup": setup, "kind": face()}),
+    ] {
+        assert!(s.execute("cam.operation.create", &refused).is_err(), "{refused} was accepted");
+        assert_eq!(s.doc.manufacture, before, "{refused} changed the program");
+    }
+}
+
 #[test]
 fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let mut s = session_with_part();

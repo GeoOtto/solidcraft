@@ -664,7 +664,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+        FindingKind::EngagementOverLimit { angle, limit, length: run, spots, longest } if *spots > 1 => (
+            "engagement_over_limit",
+            format!(
+                "Heavier bite at {spots} short spots, feed slowed there (longest {}, {} in all; worst {place}, {}, limit {})",
+                length(*longest, units, true),
+                length(*run, units, true),
+                deg(*angle),
+                deg(*limit)
+            ),
+        ),
+        FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
         }
         FindingKind::NoEntry { helix_diameter } => {
@@ -673,6 +683,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::HolderLimited { lift } => {
+            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;
@@ -909,6 +922,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
+        Strategy::SteepShallow3d { .. } => "Steep and shallow",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
