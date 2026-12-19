@@ -111,6 +111,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // Ops before it measure or cut the part unturned (Verify Vera on #330).
+        FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
         FindingKind::Other,
     ];
     for k in &holds {
