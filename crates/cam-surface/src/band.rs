@@ -25,6 +25,7 @@
 //! This only places passes in XY. Heights, every move's proof, links and the last check are the
 //! shallow side's as before, so a badly placed loop costs finish, never a gouge.
 
+use cad_geom::det::DetMath;
 use cad_values::Seg2;
 
 use crate::outline::fit_band;
@@ -194,7 +195,7 @@ impl SegIndex {
                     let (a, b, _) = self.segs[k as usize];
                     let d = to_segment(p, a, b);
                     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                    let len = dx.hypot(dy);
+                    let len = dx.det_hypot(dy);
                     if !(len > 0.0) {
                         continue;
                     }
@@ -237,7 +238,7 @@ pub(crate) fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+    (p[0] - a[0] - t * dx).det_hypot(p[1] - a[1] - t * dy)
 }
 
 /// The band for the split `sp` inside `region`: `w` the shallow stepover, `tol` the tolerance,
@@ -491,7 +492,7 @@ fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) ->
                 let p = at(i);
                 let (a, b) = (if i == 0 && !closed { p } else { at(i + k - 1) }, at(i + 1));
                 let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                let len = dx.hypot(dy);
+                let len = dx.det_hypot(dy);
                 if !(len > 0.0) {
                     return Ok(p);
                 }
@@ -647,11 +648,11 @@ fn sampled(segs: &[Seg2], tol: f64) -> Vec<[f64; 2]> {
             }
             Seg2::Arc { center, radius, start, sweep } => {
                 let r = *radius;
-                let step = if r > 0.125 * tol { 2.0 * (1.0 - 0.125 * tol / r).acos() } else { sweep.abs() };
+                let step = if r > 0.125 * tol { 2.0 * (1.0 - 0.125 * tol / r).det_acos() } else { sweep.abs() };
                 let n = ((sweep.abs() / step.max(1e-6)).ceil() as usize).clamp(1, 100_000);
                 for k in 0..=n {
                     let t = start + sweep * k as f64 / n as f64;
-                    out.push([center.x + r * t.cos(), center.y + r * t.sin()]);
+                    out.push([center.x + r * t.det_cos(), center.y + r * t.det_sin()]);
                 }
             }
             // The fit makes lines and arcs only; any other piece is taken by its ends.
@@ -663,7 +664,7 @@ fn sampled(segs: &[Seg2], tol: f64) -> Vec<[f64; 2]> {
             }
         }
     }
-    out.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-12);
+    out.dedup_by(|a, b| (a[0] - b[0]).det_hypot(a[1] - b[1]) < 1e-12);
     out
 }
 
@@ -685,7 +686,7 @@ fn densified(pts: &[[f64; 2]], max: f64) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
     for (k, &p) in pts.iter().enumerate() {
         if let Some(&q) = k.checked_sub(1).and_then(|i| pts.get(i)) {
-            let n = ((p[0] - q[0]).hypot(p[1] - q[1]) / max).ceil().max(1.0) as usize;
+            let n = ((p[0] - q[0]).det_hypot(p[1] - q[1]) / max).ceil().max(1.0) as usize;
             for i in 1..n {
                 let t = i as f64 / n as f64;
                 out.push([q[0] + t * (p[0] - q[0]), q[1] + t * (p[1] - q[1])]);
@@ -730,14 +731,14 @@ fn clip(region: &[Vec<[f64; 2]>], shallow: &dyn Fn([f64; 2]) -> bool, line: &[[f
 }
 
 fn length(run: &[[f64; 2]]) -> f64 {
-    run.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
+    run.windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])).sum()
 }
 
 fn start_distance(run: &[[f64; 2]], p: [f64; 2]) -> f64 {
     if is_closed(run) {
-        run.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)
+        run.iter().map(|q| (q[0] - p[0]).det_hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)
     } else {
-        run.first().map_or(f64::INFINITY, |q| (q[0] - p[0]).hypot(q[1] - p[1]))
+        run.first().map_or(f64::INFINITY, |q| (q[0] - p[0]).det_hypot(q[1] - p[1]))
     }
 }
 
@@ -745,8 +746,8 @@ fn start_distance(run: &[[f64; 2]], p: [f64; 2]) -> f64 {
 fn rotated_to(run: Vec<[f64; 2]>, p: [f64; 2]) -> Vec<[f64; 2]> {
     let body = &run[..run.len() - 1];
     let Some(k) = (0..body.len()).min_by(|&a, &b| {
-        let da = (body[a][0] - p[0]).hypot(body[a][1] - p[1]);
-        let db = (body[b][0] - p[0]).hypot(body[b][1] - p[1]);
+        let da = (body[a][0] - p[0]).det_hypot(body[a][1] - p[1]);
+        let db = (body[b][0] - p[0]).det_hypot(body[b][1] - p[1]);
         da.total_cmp(&db)
     }) else {
         return run;
@@ -779,7 +780,7 @@ mod tests {
         // Each run is closed and keeps its own distance from the square (to the band cell, the
         // tolerance and a split cell, the smoothed edge cutting the square's corners), and
         // runs counter-clockwise round it (the square on the left).
-        let to_square = |p: [f64; 2]| (8.0 - p[0]).max(p[0] - 12.0).max(0.0).hypot((8.0 - p[1]).max(p[1] - 12.0).max(0.0));
+        let to_square = |p: [f64; 2]| (8.0 - p[0]).max(p[0] - 12.0).max(0.0).det_hypot((8.0 - p[1]).max(p[1] - 12.0).max(0.0));
         for run in &b.runs {
             assert!(is_closed(run));
             let d0 = to_square(run[0]);
@@ -834,17 +835,17 @@ mod round_tests {
             .map(|k| {
                 // Like the real split: a cell is steep if any corner is.
                 let p = mid(k);
-                let near = (p[0] - c[0]).abs().max(0.0).hypot((p[1] - c[1]).abs()) - 0.5 * cell * std::f64::consts::SQRT_2;
+                let near = (p[0] - c[0]).abs().max(0.0).det_hypot((p[1] - c[1]).abs()) - 0.5 * cell * std::f64::consts::SQRT_2;
                 near > r0
             })
             .collect();
         let sp = Split::for_tests([0.0, 0.0], cell, n, m, shallow);
-        let steep = move |p: [f64; 2], _s: Stop| -> Result<f64, SurfaceError> { Ok(r0 / (p[0] - c[0]).hypot(p[1] - c[1]).max(1e-9)) };
+        let steep = move |p: [f64; 2], _s: Stop| -> Result<f64, SurfaceError> { Ok(r0 / (p[0] - c[0]).det_hypot(p[1] - c[1]).max(1e-9)) };
         let edge = steep_edge(&sp, 0.01, Some(&steep), Stop::NEVER).unwrap();
         let mut worst: f64 = 0.0;
         for a in 0..360 {
             let t = (a as f64).to_radians();
-            let p = [c[0] + 8.0 * t.cos(), c[1] + 8.0 * t.sin()];
+            let p = [c[0] + 8.0 * t.det_cos(), c[1] + 8.0 * t.det_sin()];
             if let Some((dist, _)) = edge.nearest_side(p, 5.0) {
                 worst = worst.max((dist - (8.0 - r0)).abs());
             }
@@ -853,7 +854,7 @@ mod round_tests {
         for a in 0..720 {
             let t = (a as f64 * 0.5).to_radians();
             for r in [4.0, 6.0, 7.0, 8.5] {
-                let p = [c[0] + r * t.cos(), c[1] + r * t.sin()];
+                let p = [c[0] + r * t.det_cos(), c[1] + r * t.det_sin()];
                 let got = edge.nearest_side(p, 5.0);
                 let ok = match got {
                     Some((dd, side)) => side == (r > r0) && (dd - (r - r0).abs()).abs() < 0.05,
@@ -869,7 +870,7 @@ mod round_tests {
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
         let Planned::Band(b) = plan(&region, &sp, &band, 1.0, 0.01, true, Some(&steep), Stop::NEVER).unwrap() else { panic!() };
         for run in &b.runs {
-            let rr: Vec<f64> = run.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1])).collect();
+            let rr: Vec<f64> = run.iter().map(|p| (p[0] - c[0]).det_hypot(p[1] - c[1])).collect();
             let lo = rr.iter().copied().fold(f64::INFINITY, f64::min);
             let hi = rr.iter().copied().fold(0.0, f64::max);
             // Round to the fit (half the tolerance each way) and the edge's own fit.
@@ -914,7 +915,7 @@ mod round_tests {
             for b in 0..m {
                 let want = [(1.0, 1.0), (5.0, 4.0)]
                     .iter()
-                    .map(|&(x, y): &(f64, f64)| (a as f64 - x).hypot(b as f64 - y) * 0.5)
+                    .map(|&(x, y): &(f64, f64)| (a as f64 - x).det_hypot(b as f64 - y) * 0.5)
                     .fold(f64::INFINITY, f64::min);
                 assert!((d[a * m + b] - want).abs() < 1e-9, "{a} {b}: {} vs {want}", d[a * m + b]);
             }
