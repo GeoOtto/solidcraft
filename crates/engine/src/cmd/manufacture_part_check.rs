@@ -343,20 +343,21 @@ fn check_inner(
             }
         }))
     };
-    let solids_began = web_time::Instant::now();
-    let solids = (solid(&su.part_bodies), solid(&su.fixture_bodies));
-    solidcraft_cam_surface::stage_times::print("part check: part and fixture bodies read", solids_began.elapsed().as_secs_f64());
-    let (part, fixtures) = match solids {
-        (Ok(p), Ok(f)) => (p, f),
-        (Err(e), _) | (_, Err(e)) => {
-            out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
-            return Ok(out);
-        }
-    };
-    let Some(part) = part else {
+    if !su.part_bodies.iter().any(|n| st.body(n).is_some()) {
         out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), "no part body to check against".to_string())).collect();
         return Ok(out);
+    }
+    // The bodies' shapes, for keeping each operation's answer ([`CHECKS`]).
+    let shapes: Vec<(String, solidcraft_kernel::Body)> =
+        su.part_bodies.iter().chain(&su.fixture_bodies).filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    let bare = {
+        let mut bare = su.clone();
+        bare.operations.clear();
+        serde_json::to_string(&bare).ok()
     };
+    // The solids are read only when an operation is not kept: Simulate after the background
+    // check asks nothing new.
+    let mut read: Option<(Box<dyn Obstacle + Sync>, Option<Box<dyn Obstacle + Sync>>)> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -393,6 +394,41 @@ fn check_inner(
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        let key = bare.as_ref().and_then(|bare| {
+            Some(CheckKey {
+                session: s.uid,
+                setup: bare.clone(),
+                operation: serde_json::to_string(op).ok()?,
+                tool: serde_json::to_string(tool).ok()?,
+                toolpath: t.clone(),
+                bodies: shapes.clone(),
+                base: base.clone(),
+            })
+        });
+        if let Some(found) = key.as_ref().and_then(kept_check) {
+            found.add_to(&mut out);
+            continue;
+        }
+        if read.is_none() {
+            let solids_began = web_time::Instant::now();
+            let solids = (solid(&su.part_bodies), solid(&su.fixture_bodies));
+            solidcraft_cam_surface::stage_times::print("part check: part and fixture bodies read", solids_began.elapsed().as_secs_f64());
+            match solids {
+                (Ok(Some(p)), Ok(f)) => read = Some((p, f)),
+                (Ok(None), Ok(_)) => {
+                    let unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), "no part body to check against".to_string())).collect();
+                    return Ok(PartCheck { unchecked, ..PartCheck::default() });
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    let unchecked =
+                        toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
+                    return Ok(PartCheck { unchecked, ..PartCheck::default() });
+                }
+            }
+        }
+        let Some((part, fixtures)) = read.as_ref() else { continue };
+        // What this operation adds, kept apart so it can be kept.
+        let mut mine = OpFound::default();
         solidcraft_cam_surface::stage_times::begin(&format!("part check (background check / Simulate): {} ({} moves)", op.name, t.moves.len()));
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
@@ -442,12 +478,15 @@ fn check_inner(
         if !su.workholding.is_empty() {
             let fixtures_began = web_time::Instant::now();
             let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t);
-            solidcraft_cam_surface::stage_times::print(&format!("part check: {}: against the library fixtures", op.name), fixtures_began.elapsed().as_secs_f64());
+            solidcraft_cam_surface::stage_times::print(
+                &format!("part check: {}: against the library fixtures", op.name),
+                fixtures_began.elapsed().as_secs_f64(),
+            );
             match library {
                 Ok((hits, more, unread)) => {
                     for h in hits {
                         let part = if h.low { solidcraft_cam_sim::ToolPart::Flutes } else { solidcraft_cam_sim::ToolPart::Holder };
-                        out.hits.push(PartHit {
+                        mine.hits.push(PartHit {
                             operation: op_id.clone(),
                             move_index: h.move_index,
                             kind: EventKind::FixtureCollision { part },
@@ -456,30 +495,33 @@ fn check_inner(
                         });
                     }
                     if more {
-                        out.partly.push((op_id.clone(), "too many fixture hits to list: only the first are shown".into()));
+                        mine.partly.push((op_id.clone(), "too many fixture hits to list: only the first are shown".into()));
                     }
                     for (fixture, why) in unread {
-                        out.partly.push((op_id.clone(), format!("fixture {fixture} could not be read, so nothing checks against it: {why}")));
+                        mine.partly.push((op_id.clone(), format!("fixture {fixture} could not be read, so nothing checks against it: {why}")));
                     }
                 }
-                Err(e) => out.partly.push((op_id.clone(), format!("it was checked against the part, but not against the setup's library fixtures: {e}"))),
+                Err(e) => {
+                    mine.partly.push((op_id.clone(), format!("it was checked against the part, but not against the setup's library fixtures: {e}")))
+                }
             }
         }
         match answer {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
-                out.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                mine.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                mine.add_to(&mut out);
                 out.cancelled = true;
                 break;
             }
             Ok(report) => {
                 if trusted {
-                    out.made_against_part.push(op_id.clone());
+                    mine.made_against_part = Some(op_id.clone());
                 }
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
-                        out.hits.push(PartHit {
+                        mine.hits.push(PartHit {
                             operation: op_id.clone(),
                             move_index: e.move_index,
                             kind: e.kind,
@@ -489,15 +531,86 @@ fn check_inner(
                     }
                 }
                 if report.truncated {
-                    out.partly.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
+                    mine.partly.push((op_id.clone(), "too many hits to list: only the first are shown".into()));
                 }
                 // Moves the check could not follow or measure: said, never read as clear.
-                out.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
+                mine.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
             }
-            Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
+            Err(e) => mine.unchecked.push((op_id.clone(), e.to_string())),
         }
+        if let Some(key) = key {
+            keep_check(key, mine.clone());
+        }
+        mine.add_to(&mut out);
     }
     Ok(out)
+}
+
+/// What one operation's part check found ([`PartCheck`]'s lists, for that operation alone).
+#[derive(Clone, Debug, Default)]
+struct OpFound {
+    hits: Vec<PartHit>,
+    unchecked: Vec<(String, String)>,
+    partly: Vec<(String, String)>,
+    made_against_part: Option<String>,
+}
+
+impl OpFound {
+    fn add_to(self, out: &mut PartCheck) {
+        out.hits.extend(self.hits);
+        out.unchecked.extend(self.unchecked);
+        out.partly.extend(self.partly);
+        out.made_against_part.extend(self.made_against_part);
+    }
+}
+
+/// Everything one operation's part check is made from: the setup whole (its operations aside),
+/// the operation and its tool as written, its toolpath move for move, the part and fixture bodies'
+/// shapes, and the check's options.
+struct CheckKey {
+    session: u64,
+    setup: String,
+    operation: String,
+    tool: String,
+    toolpath: Arc<Toolpath>,
+    bodies: Vec<(String, solidcraft_kernel::Body)>,
+    base: PartCheckOptions,
+}
+
+impl CheckKey {
+    fn same(&self, other: &CheckKey) -> bool {
+        self.session == other.session
+            && self.setup == other.setup
+            && self.operation == other.operation
+            && self.tool == other.tool
+            && self.base == other.base
+            && self.bodies.len() == other.bodies.len()
+            && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && (Arc::ptr_eq(&self.toolpath, &other.toolpath) || *self.toolpath == *other.toolpath)
+    }
+}
+
+/// How many operations' answers are kept, newest last.
+const MAX_KEPT_CHECKS: usize = 256;
+
+/// Each operation's part check, kept while everything it was made from is the same
+/// ([`CheckKey`]): the background check and Simulate, or a check after one operation changed,
+/// check only what is new (Sam, 2026-12-19: Simulate checked every operation again right after
+/// the background check had). In memory only, never in the design.
+static CHECKS: std::sync::Mutex<Vec<(CheckKey, OpFound)>> = std::sync::Mutex::new(Vec::new());
+
+fn kept_check(key: &CheckKey) -> Option<OpFound> {
+    let kept = CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.iter().rev().find(|(k, _)| k.same(key)).map(|(_, f)| f.clone())
+}
+
+fn keep_check(key: CheckKey, found: OpFound) {
+    let mut kept = CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|(k, _)| !k.same(&key));
+    if kept.len() >= MAX_KEPT_CHECKS {
+        kept.remove(0);
+    }
+    kept.push((key, found));
 }
 
 /// The share of the check's tolerance the part's facets may stand off its faces: a value on the

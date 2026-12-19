@@ -398,6 +398,11 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
         return 0.0;
     }
+    // Most cuts miss a column's material altogether (a finishing pass over a column an earlier
+    // pass took lower): the column stays as it is, with nothing made or dropped.
+    if !col.iter().any(|&(a, b)| cut.iter().any(|&(c0, c1)| c1 > a && c0 < b)) {
+        return 0.0;
+    }
     cut.sort_by(|a, b| a.0.total_cmp(&b.0));
     let before: f64 = col.iter().map(|(a, b)| b - a).sum();
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
@@ -527,6 +532,10 @@ impl Strip<'_> {
         (self.g.y0 + a as f64 * self.g.cell - half, self.g.y0 + (b as f64 - 1.0) * self.g.cell + half)
     }
 
+    fn column(&self, i: usize, j: usize) -> Option<&Vec<(f64, f64)>> {
+        self.columns.get((j.checked_sub(self.j0)?) * self.g.nx + i)
+    }
+
     fn subtract(&mut self, i: usize, j: usize, cut: &mut [(f64, f64)]) -> f64 {
         match self.columns.get_mut((j - self.j0) * self.g.nx + i) {
             Some(col) => subtract(col, cut),
@@ -606,6 +615,19 @@ impl Strip<'_> {
                 }
                 let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
                 let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                // Nothing to take from a column whose material is all below the lowest the flutes
+                // could reach over it: no lower than the span's lower end plus the flutes' bottom
+                // at the column's nearest distance (the profile widens, so its bottom only rises
+                // with distance). The answer is then the same as cutting it: nothing is removed.
+                let top = match self.column(i, j).and_then(|c| c.last()) {
+                    Some(&(_, top)) => top,
+                    None => continue,
+                };
+                let nearest = if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) };
+                let floor = a.z.min(b.z) + cutter.flute_bottom(dist(nearest).min(radius)).unwrap_or(flute);
+                if top <= floor {
+                    continue;
+                }
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
                 // linear height); flat moves have their minimum at the nearest point.
                 let t_best = if (b.z - a.z).abs() < 1e-12 {
