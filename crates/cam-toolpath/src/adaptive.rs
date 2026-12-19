@@ -4014,6 +4014,38 @@ mod tests {
         Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
     }
 
+    /// George (2026-12-17, "the rad is backwards in the cut"): a pass that stops, turns back on
+    /// itself and runs round a small U into the next pass beside it is made one smooth loop out
+    /// to the side, with no reversal anywhere, ending where the next pass starts, heading the same
+    /// way; left as it was where the loop would leave the tool centres' region.
+    #[test]
+    fn a_hairpin_at_a_pass_end_becomes_one_smooth_loop_into_the_next_pass() {
+        // The pass runs +x to (10, 0), reverses into a U of radius 0.5 round (10, 0.5) and runs on
+        // +x from (10, 1).
+        let pass = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
+        let u = Seg2::Arc { center: Vec2::new(10.0, 0.5), radius: 0.5, start: -std::f64::consts::FRAC_PI_2, sweep: -std::f64::consts::PI };
+        let next = Seg2::Line { a: Vec2::new(10.0, 1.0), b: Vec2::new(20.0, 1.0) };
+        let roomy = Region2 { outer: rect(-5.0, -5.0, 25.0, 6.0), holes: Vec::new() };
+        let got = looped(vec![pass, u, next], 0.5, &roomy, &roomy.outer.segs);
+        assert!(got.len() > 3, "{got:?}");
+        assert_eq!(got.first().copied(), Some(pass));
+        assert_eq!(got.last().copied(), Some(next));
+        assert!(!got.contains(&u), "{got:?}");
+        for w in got.windows(2) {
+            assert!(w[0].end().dist(w[1].start()) < 1e-9, "{got:?}");
+            let (Some(t0), Some(t1)) = (w[0].end_tangent().normalized(), w[1].start_tangent().normalized()) else { panic!("{got:?}") };
+            assert!(t0.dot(t1) > 1.0 - 1e-9, "a corner or reversal between {:?} and {:?}", w[0], w[1]);
+        }
+        // Out to the side away from the U: the loop reaches y 2 (radius c plus half the step).
+        let top = got.iter().flat_map(|g| (0..=16).map(move |k| g.point_at(f64::from(k) / 16.0).y)).fold(f64::NEG_INFINITY, f64::max);
+        assert!((top - 2.0).abs() < 1e-6, "{top}");
+        // No room for the loop above y 1.5: left as it was.
+        let tight = Region2 { outer: rect(-5.0, -5.0, 25.0, 1.5), holes: Vec::new() };
+        assert_eq!(looped(vec![pass, u, next], 0.5, &tight, &tight.outer.segs), vec![pass, u, next]);
+        // A U wider than twice the rounding is a pass change, not a hairpin: left.
+        assert_eq!(looped(vec![pass, u, next], 0.2, &roomy, &roomy.outer.segs), vec![pass, u, next]);
+    }
+
     #[test]
     fn a_left_turn_between_passes_moves_is_rounded_to_the_radius_asked() {
         // A square corner: the rounding touches each line one radius back from the corner.
