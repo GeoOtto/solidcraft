@@ -430,29 +430,36 @@ fn helix(
     let plunge = path.plunge_feed();
     if internal {
         path_enter(path, c, z_in, retract, clearance, plunge, true);
-        path.line([p_in.x, p_in.y, z_in], feed);
+        path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| path.line([p_in.x, p_in.y, z_in], feed));
     } else {
         path_enter(path, p_in, z_in, retract, clearance, plunge, direct);
     }
     // Inside, the arc turns with the orbit about its own centre; outside, against it.
     let lead_ccw = if internal { s > 0.0 } else { s < 0.0 };
     let lead_sweep = if lead_ccw { PI / 2.0 } else { -PI / 2.0 };
-    path.seg(&Seg2::Arc { center: at(a0, arc_c, 0.0), radius: rho, start: a0 - s * PI / 2.0, sweep: lead_sweep }, z_in, z_from, feed);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
+        path.seg(&Seg2::Arc { center: at(a0, arc_c, 0.0), radius: rho, start: a0 - s * PI / 2.0, sweep: lead_sweep }, z_in, z_from, feed)
+    });
     let arcs = ((sweep.abs() / PI) - 1e-9).ceil().max(1.0) as usize;
     let per = sweep / arcs as f64;
     for i in 0..arcs {
         let z0 = z_from + rise * i as f64 / arcs as f64;
         let z1 = if i + 1 == arcs { z_to } else { z_from + rise * (i + 1) as f64 / arcs as f64 };
-        path.seg(&Seg2::Arc { center: c, radius: r, start: a0 + per * i as f64, sweep: per }, z0, z1, feed);
+        // The helix cuts the thread (not a ramp).
+        path.tagged(solidcraft_cam_model::MoveRole::Cut, |path| {
+            path.seg(&Seg2::Arc { center: c, radius: r, start: a0 + per * i as f64, sweep: per }, z0, z1, feed)
+        });
     }
     let a_out = if internal { a1 } else { a1 + PI };
-    path.seg(&Seg2::Arc { center: at(a1, arc_c, 0.0), radius: rho, start: a_out, sweep: lead_sweep }, z_to, z_out, feed);
-    if internal {
-        path.line([c.x, c.y, z_out], feed);
-    } else {
-        // Beside the exit, clear of the boss, for the next pass.
-        path.line([p_out.x, p_out.y, z_out], feed);
-    }
+    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
+        path.seg(&Seg2::Arc { center: at(a1, arc_c, 0.0), radius: rho, start: a_out, sweep: lead_sweep }, z_to, z_out, feed);
+        if internal {
+            path.line([c.x, c.y, z_out], feed);
+        } else {
+            // Beside the exit, clear of the boss, for the next pass.
+            path.line([p_out.x, p_out.y, z_out], feed);
+        }
+    });
     z_in.max(z_out).max(z_from).max(z_to)
 }
 

@@ -132,6 +132,7 @@ fn impossible_cycles_are_refused() {
 #[test]
 fn a_probe_move_gives_its_expanded_path_and_other_moves_none() {
     let m = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::Probe {
             cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
             overtravel: Q,
@@ -175,6 +176,7 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
 #[test]
 fn probe_moves_and_the_left_out_finding_round_trip() {
     let m = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::Probe {
             cycle: ProbeCycle::Web { axis: ProbeAxis::Y, width: 20.0, z: -4.0 },
             overtravel: Q,

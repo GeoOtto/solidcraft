@@ -6,7 +6,7 @@ use solidcraft_cam_model::{Coolant, DrillCycle, Move, MoveKind, Toolpath};
 use solidcraft_cam_toolpath::figures::{figures, polylines};
 
 fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
 
 fn toolpath(moves: Vec<Move>) -> Toolpath {
@@ -84,7 +84,7 @@ fn hostile_moves_never_panic_and_drawing_stops_at_its_budget() {
         mv(MoveKind::Rapid, [0.0; 3]),
         mv(MoveKind::Arc { center: [0.0; 3], normal: [0.0; 3], ccw: true }, [1.0, 0.0, 0.0]),
         mv(MoveKind::Arc { center: [nan; 3], normal: [0.0, 0.0, 1.0], ccw: false }, [nan, 0.0, 0.0]),
-        Move { kind: MoveKind::Linear, to: [2.0, 0.0, 0.0], axis: [0.0; 3], feed: -1.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [2.0, 0.0, 0.0], axis: [0.0; 3], feed: -1.0 },
     ]);
     let _ = figures(&t);
     let _ = polylines(&t, usize::MAX);
@@ -98,8 +98,13 @@ fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // Down 24 to X-8.08 Z-4, an X touch to X7.16 (15.24 out, cam-model's probe tests) and back,
     // up 24: 78.48 mm at feed, the lowest Z -4.
-    let probe =
-        MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 }, overtravel: 10.16, clearance: 5.08, stylus_radius: 3.0, update: Default::default() };
+    let probe = MoveKind::Probe {
+        cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
+        overtravel: 10.16,
+        clearance: 5.08,
+        stylus_radius: 3.0,
+        update: Default::default(),
+    };
     let t = toolpath(vec![
         mv(MoveKind::Rapid, [-8.08, 0.0, 20.0]),
         mv(MoveKind::ProbeMove, [-8.08, 0.0, -4.0]),
@@ -115,7 +120,7 @@ fn a_probe_cycle_is_counted_and_drawn_as_its_expanded_path() {
 
 #[test]
 fn a_change_of_feed_starts_a_new_drawn_line_and_rapids_have_none() {
-    let at = |kind, to, feed| Move { kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let at = |kind, to, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let t = toolpath(vec![
         at(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0),
         at(MoveKind::Linear, [0.0, 0.0, 0.0], 200.0),

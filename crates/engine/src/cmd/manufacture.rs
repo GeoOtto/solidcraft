@@ -643,6 +643,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         operations: Vec::new(),
         material: r.material,
         material_text: r.material_text,
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
@@ -748,12 +749,23 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
         setup.offset_place = place;
     }
+    if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
+        setup.fixture_avoid = avoid;
+    }
     setup.clear_settled_findings();
     Ok((i, setup))
 }
 
 /// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a
 /// typed place within its limits.
+/// Typed fixture avoid distances: `None` when not given, `Some(None)` when cleared.
+fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Option<model::FixtureAvoid>>> {
+    let Some(p) = p else { return Ok(None) };
+    let avoid = p.set.map(|d| model::FixtureAvoid { radial: d.radial, axial: d.axial });
+    mfg::check_fixture_avoid("fixture_avoid.set", avoid.as_ref()).map_err(|e| bad(cmd, e))?;
+    Ok(Some(avoid))
+}
+
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
     let Some(at) = p.at else { return Ok(Some(None)) };
@@ -838,6 +850,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
+        S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
@@ -933,9 +946,22 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
         return Err(bad(cmd, "too many operations in this setup"));
     }
-    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
-    let (preset, rpm, feed, plunge, coolant) = preset_values(cmd, tool, r.preset)?;
     let kind = read_kind(cmd, &r.kind)?;
+    // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
+    // refuses any given to it by name.
+    let manual = matches!(
+        &kind,
+        OperationKind::ThreeAxis(model::Strategy::ManualNc(_)) | OperationKind::Positional { strategy: model::Strategy::ManualNc(_), .. }
+    );
+    let tool = if manual && r.tool.trim().is_empty() {
+        None
+    } else {
+        Some(s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?)
+    };
+    let (preset, rpm, feed, plunge, coolant) = match tool {
+        Some(tool) => preset_values(cmd, tool, r.preset)?,
+        None => (None, 0.0, 0.0, 0.0, Coolant::Off),
+    };
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
     let name = match &r.name {
         Some(name) => check_name(cmd, name)?,
@@ -970,9 +996,13 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
+        fixtures_ignored: r.fixtures_ignored,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    if let Some(tool) = tool {
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    }
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
@@ -1029,8 +1059,15 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = r.suppressed {
         op.suppressed = v;
     }
+    if let Some(avoid) = fixture_avoid(CMD, r.fixture_avoid.as_ref())? {
+        op.fixture_avoid = avoid;
+    }
+    if let Some(v) = r.fixtures_ignored {
+        op.fixtures_ignored = v;
+    }
     if !r.clear_import_gaps.is_empty() {
-        let imported = op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+        let imported =
+            op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
         for gap in &r.clear_import_gaps {
             let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
             imported.gaps.remove(at);
