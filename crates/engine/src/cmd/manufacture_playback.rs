@@ -185,11 +185,19 @@ fn played_machine(
     ops: &[PlayerOp],
     notes: &mut Vec<String>,
 ) -> Option<PlayedMachine> {
-    let machine = setup.machine.as_deref().and_then(|id| mfg.machines.iter().find(|m| m.id == id))?;
+    let id = setup.machine.as_deref()?;
+    let Some(machine) = mfg.machines.iter().find(|m| m.id == id) else {
+        notes.push(format!("The machine is not drawn: the setup's machine ({id}) is not in this job"));
+        return None;
+    };
     if machine.models.is_empty() {
+        notes.push(format!("The {} is not drawn: it has no shapes yet", machine.name));
         return None;
     }
-    let wcs = wcs_frame(&setup.wcs).ok()?;
+    let Ok(wcs) = wcs_frame(&setup.wcs) else {
+        notes.push(format!("The {} is not drawn: the setup's X and Z directions are not square to each other", machine.name));
+        return None;
+    };
     let offset = match &setup.offset_place {
         Some(p) => p.at,
         None => {
