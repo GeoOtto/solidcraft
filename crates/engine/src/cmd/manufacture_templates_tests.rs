@@ -31,6 +31,7 @@ fn path(dir: &tempfile::TempDir) -> String {
 /// A vise: jaw floor 50 mm up, jaws 40 mm high, opening along +Y up to 200 mm.
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,

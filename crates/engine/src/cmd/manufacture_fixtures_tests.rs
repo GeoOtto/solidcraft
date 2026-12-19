@@ -23,6 +23,7 @@ fn path(dir: &tempfile::TempDir) -> String {
 /// 50 mm (as drawn) up to 200 mm; its model `vise.step` in the library folder.
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,

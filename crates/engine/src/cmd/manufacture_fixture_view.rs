@@ -71,3 +71,42 @@ pub fn shown_fixtures(setup: &Setup, folder: Option<&Path>, stock_box: Option<St
     out.boxes = solids.parallels.iter().map(|p| (p.fixture.clone(), p.min, p.max)).collect();
     Ok(out)
 }
+
+/// A fixture's model on its own, for the fixture library editor: each body's display mesh in the
+/// model's own coordinates, by the body's name (each triangle knows its face, so a picked face
+/// can be drawn). Display only: picks go through `cam.fixtures.pick`, on the exact faces.
+#[derive(Clone, Debug, Default)]
+pub struct ModelMeshes {
+    pub bodies: Vec<(String, solidcraft_geom::Mesh)>,
+    /// Some bodies left out: over [`MAX_SHOWN_TRIANGLES`], one would not mesh, or cancelled.
+    pub cut_short: bool,
+}
+
+/// [`ModelMeshes`] for the model at `path` in the library folder. Slow the first time a model is
+/// read: call it off the window thread.
+///
+/// # Errors
+/// The model can't be read, in words.
+pub fn model_meshes(folder: &Path, path: &str, cancel: &dyn Fn() -> bool) -> Result<ModelMeshes, String> {
+    let (imported, _) = super::manufacture_fixture_edit::model(folder, path)?;
+    let mut out = ModelMeshes::default();
+    let mut triangles = 0;
+    for b in &imported.bodies {
+        if cancel() {
+            out.cut_short = true;
+            break;
+        }
+        let chord = (b.body.size() * 1e-3).max(0.05);
+        let Ok(mesh) = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)) else {
+            out.cut_short = true;
+            continue;
+        };
+        triangles += mesh.triangle_count();
+        if triangles > MAX_SHOWN_TRIANGLES {
+            out.cut_short = true;
+            break;
+        }
+        out.bodies.push((b.name.clone(), mesh));
+    }
+    Ok(out)
+}

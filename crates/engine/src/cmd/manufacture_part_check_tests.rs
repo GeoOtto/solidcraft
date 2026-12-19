@@ -162,6 +162,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let def = FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "vise".into(),
         kind: FixtureKind::Vise,
