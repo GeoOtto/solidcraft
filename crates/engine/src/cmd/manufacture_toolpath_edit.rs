@@ -18,6 +18,7 @@
 //! entry that ramps along a kept cut are skipped as `not_editable_here` too; so are edits that
 //! could go where the strategy did not (leads, staying down).
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -328,7 +329,7 @@ fn ramps(t: &Toolpath, added: &[std::ops::Range<usize>]) -> usize {
             let (Some(m), Some(prev)) = (t.moves.get(i), i.checked_sub(1).and_then(|j| t.moves.get(j))) else { return false };
             let dz = (m.to[2] - prev.to[2]).abs() > 1e-9;
             match m.kind {
-                MoveKind::Linear => dz && (m.to[0] - prev.to[0]).hypot(m.to[1] - prev.to[1]) > 1e-9,
+                MoveKind::Linear => dz && (m.to[0] - prev.to[0]).det_hypot(m.to[1] - prev.to[1]) > 1e-9,
                 // A helix, even a whole turn that ends above where it began.
                 MoveKind::Arc { .. } => dz,
                 _ => false,
