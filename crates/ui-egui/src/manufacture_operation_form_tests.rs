@@ -1820,3 +1820,68 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert_eq!(form.lead_radius, "5 mm");
 }
+
+/// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
+/// machine, and stays on the form on a machine that can tilt, with no machine named, or for an
+/// operation already on a face.
+#[test]
+fn the_tool_orientation_folds_on_a_3_axis_machine_and_stays_on_a_tilting_one() {
+    let (mut app, no_machine) = job();
+    let vertical = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss"}))["setup"].as_str().unwrap().to_string();
+    let tilting = run(&mut app, "cam.setup.create", json!({"machine": "haas-umc-750"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let form = |setup: &str| OperationForm::new(doc, &p, setup, StrategyChoice::Pocket);
+    assert!(!orientation_on_form(doc, &form(&vertical)), "a 3-axis machine: in the fold");
+    assert!(orientation_on_form(doc, &form(&tilting)), "a machine that tilts: on the form");
+    assert!(orientation_on_form(doc, &form(&no_machine)), "no machine named: nothing assumed");
+    let mut on_face = form(&vertical);
+    on_face.orientation = 1;
+    assert!(orientation_on_form(doc, &on_face), "already on a face: on the form");
+}
+
+/// A saved operation whose rarely changed value is not the shop default shows it: the row in the
+/// More fold notes the shop's value, and the fold opens by itself once. A new one seeded from the
+/// shop defaults notes nothing and stays closed.
+#[test]
+fn a_saved_drilling_with_a_dwell_off_the_shop_default_opens_the_more_fold() {
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let new = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill).seeded(doc, &p, Some(shop.clone()));
+    assert!(off_shop(doc, &new).is_empty(), "a new one starts at the shop default");
+    let mut saved = new.clone();
+    saved.dwell = "0.5".into();
+    let off = off_shop(doc, &saved);
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert_eq!(off[0].0, Rare::Dwell);
+    assert!(off_shop(doc, &saved.clone().with_shop(None)).is_empty(), "no shop defaults read: nothing is off");
+
+    // A length compared as shown: the same 0.5 mm typed in inches is not off.
+    let mut chamfer = OperationForm::new(doc, &p, &setup, StrategyChoice::Chamfer).seeded(doc, &p, Some(shop.clone()));
+    let mm = length_input_eval(doc, &chamfer.tip_offset);
+    chamfer.tip_offset = format!("{} in", mm / 25.4);
+    assert!(off_shop(doc, &chamfer).is_empty(), "{:?}", chamfer.tip_offset);
+    chamfer.tip_offset = "1 mm".into();
+    assert_eq!(off_shop(doc, &chamfer).first().map(|o| o.0), Some(Rare::TipOffset));
+
+    // Drawn: the fold opens once for the off row, and a new one stays closed.
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    for (form, opens) in [(new, false), (saved, true)] {
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.frames(2);
+        let opened = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.more_opened,
+            _ => panic!("the form is open"),
+        };
+        assert_eq!(opened, opens);
+    }
+}
+
+fn length_input_eval(doc: &solidcraft_engine::doc::Document, text: &str) -> f64 {
+    crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+}

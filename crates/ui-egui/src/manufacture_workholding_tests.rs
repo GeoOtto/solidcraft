@@ -298,3 +298,42 @@ fn each_vise_carries_its_work_offset_and_the_setup_follows_the_one_holding_the_s
     f.uses[2].offset = "G60".into();
     assert!(list_param(&doc, &f).unwrap_err().contains("6 in Kurt"));
 }
+
+/// George (2026-12-17): nothing starts blank. The grip box shows the jaws' full height and the
+/// parallels' length box the jaws' width; left alone they are sent blank (the jaws' own, so a jaw
+/// set change follows), and a typed value is the person's.
+#[test]
+fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
+    let doc = inch_doc();
+    let mut def = vise();
+    if let Some(seat) = def.seat.as_mut() {
+        seat.jaw_width = Some(152.4);
+    }
+    let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, length_input::shown(&doc, 40.0), "the full jaw height");
+    assert_eq!(u.parallel_length, length_input::shown(&doc, 152.4), "the jaws' width");
+    assert_eq!(config_of(&doc, &u).unwrap().grip, None, "still the jaws' own: sent blank");
+
+    // Taller jaws: a box left alone follows them.
+    if let Some(seat) = u.def.seat.as_mut() {
+        seat.jaw_height = 50.0;
+    }
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, length_input::shown(&doc, 50.0));
+
+    // Typed over: kept, sent, and no longer follows.
+    u.grip = "1".into();
+    follow_jaws(&doc, &mut u);
+    assert_eq!(config_of(&doc, &u).unwrap().grip, Some(25.4));
+    if let Some(seat) = u.def.seat.as_mut() {
+        seat.jaw_height = 45.0;
+    }
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, "1");
+    u.parallels = true;
+    u.parallel_height = "1".into();
+    u.parallel_fixed = "0.125".into();
+    u.parallel_moving = "0.125".into();
+    assert_eq!(config_of(&doc, &u).unwrap().parallels.unwrap().length, None, "the jaws' width, sent blank");
+}
