@@ -17,10 +17,10 @@
 
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
-use solidcraft_cam_surface::parallel::{self, Parallel};
-use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
+use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
+use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -28,7 +28,8 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -158,11 +159,6 @@ fn make_3d(
     let mut asked = Vec::new();
     // The same, with lengths written in the reader's units (`{}` in the text).
     let mut measured: Vec<(String, Vec<f64>)> = Vec::new();
-    if !faces.is_empty() {
-        asked.push(
-            "Choosing faces to machine is not built yet: the whole part was machined. Use surface groups to keep the tool off faces".to_string(),
-        );
-    }
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(format!("the tolerance {tolerance} is not usable"));
     }
@@ -178,6 +174,24 @@ fn make_3d(
         _ => None,
     };
     let mut with_caps = surfaces.clone();
+    // Faces picked to machine (Fusion's machining surfaces; a countersink's cone, Paul's 2-10865
+    // look-alike, 2026-12-19): a group of their own at the operation's stock, so they can be told
+    // from the rest. The rest of the part is still read, so the tool never cuts into it.
+    // A face already in a surface group keeps that group's role, and is not machined on its own.
+    let grouped: Vec<&String> = surfaces.iter().flat_map(|g| g.faces.iter()).collect();
+    let own: Vec<String> = faces.iter().filter(|f| !grouped.contains(f)).cloned().collect();
+    let picked_group = if own.is_empty() {
+        if !faces.is_empty() {
+            asked.push("The faces picked to machine are all in surface groups: the whole part was machined".to_string());
+        }
+        None
+    } else {
+        with_caps.push(SurfaceGroup {
+            faces: own,
+            role: SurfaceRole::Cut { radial_stock_to_leave: passes.radial_stock_to_leave, axial_stock_to_leave: passes.axial_stock_to_leave },
+        });
+        Some(with_caps.len())
+    };
     if cap.is_some() {
         with_caps.push(SurfaceGroup { faces: Vec::new(), role: SurfaceRole::Ride { offset: 0.0 } });
     }
@@ -187,6 +201,34 @@ fn make_3d(
     clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
+    // The picked faces alone: their outline is the boundary, their heights the passes' band.
+    let picked: Option<Part3d> = picked_group.map(|g| {
+        let mut p = exact.clone();
+        p.patches.retain(|q| q.group == g);
+        p.unread.retain(|u| u.group == g);
+        p
+    });
+    let narrowed;
+    let passes = match picked.as_ref().and_then(Part3d::bounds) {
+        Some(b) => {
+            // The tool's tip stands no higher than the faces' top (and the stock on it), and no
+            // more than a tool width under their lowest point (a round or pointed end touches
+            // above its tip).
+            let reach = tool.diameter + passes.axial_stock_to_leave.max(0.0) + tolerance;
+            narrowed = Passes {
+                top: passes.top.min(b.max[2] + passes.axial_stock_to_leave.max(0.0) + tolerance),
+                bottom: passes.bottom.max(b.min[2] - reach),
+                ..passes.clone()
+            };
+            &narrowed
+        }
+        None => {
+            if picked.is_some() {
+                asked.push("The faces picked to machine could not be read: the whole part was machined".to_string());
+            }
+            passes
+        }
+    };
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, capped)) => {
             if let Some(w) = cap {
@@ -215,6 +257,15 @@ fn make_3d(
         }
     };
     let stack = tool_stack(tool, passes, surfaces)?;
+    // Whose outline bounds the tool: the picked faces', else the whole part's.
+    let outlined: &dyn Surface = match picked.as_ref() {
+        Some(p) if outlined_is_picked(Some(p)) => p,
+        _ => part,
+    };
+    let boundary = match (boundary, outlined_is_picked(picked.as_ref())) {
+        (Boundary3d::Faces { .. }, true) => &Boundary3d::Part,
+        _ => boundary,
+    };
     let region = match boundary {
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
@@ -229,7 +280,7 @@ fn make_3d(
             } else {
                 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
             };
-            let loops = solidcraft_cam_surface::silhouette::outline(part, grow, stop).map_err(|e| e.to_string())?;
+            let loops = solidcraft_cam_surface::silhouette::outline(outlined, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
                 boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
@@ -412,7 +463,10 @@ fn make_3d(
                     0,
                     Finding {
                         at: m.to,
-                        kind: FindingKind::note("The scallop height could not set the spacing for this tool: the typed stepdown and stepover were used", &[]),
+                        kind: FindingKind::note(
+                            "The scallop height could not set the spacing for this tool: the typed stepdown and stepover were used",
+                            &[],
+                        ),
                     },
                 );
             }
@@ -426,9 +480,8 @@ fn make_3d(
     // keeps its levels clear as it goes).
     let moves = match fixtures {
         Some(f) if !matches!(strategy, Strategy::Adaptive3d { .. }) => {
-            let (kept, taken) =
-                solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
-                    .map_err(|e| e.to_string())?;
+            let (kept, taken) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
+                .map_err(|e| e.to_string())?;
             findings.extend(taken);
             kept
         }
@@ -529,7 +582,8 @@ fn read_part(
             .iter()
             .take(4)
             .map(|&f| {
-                let kind = all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
+                let kind =
+                    all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
                 let size = rest
                     .patches
                     .iter()
@@ -537,13 +591,20 @@ fn read_part(
                     .map(|p| p.bounds)
                     .chain(rest.unread.iter().filter(|u| u.face == f).map(|u| u.bounds))
                     .reduce(|a, b| a.union(&b))
-                    .map_or_else(String::new, |b| format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]));
+                    .map_or_else(String::new, |b| {
+                        format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2])
+                    });
                 format!("face {f} ({kind}{size})")
             })
             .collect();
         (Mixed { facets, rest }, bare.len(), named.join("; "), capped)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// Whether `picked` holds any face to outline.
+fn outlined_is_picked(picked: Option<&Part3d>) -> bool {
+    picked.is_some_and(|p| !p.patches.is_empty() || !p.unread.is_empty())
 }
 
 /// The share of an operation's tolerance its facets may stand off the true faces: the tool is
@@ -903,7 +964,14 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
 /// the pass to `to`, at `to`'s height. Only moves at or under `to`'s height count, straight or
 /// arcs about the tool axis, up to the first rapid: the pass goes over each of them lower down,
 /// so the same moves at `to`'s height stay off the part. `None` when there is no such point.
-fn clear_column(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], ahead: &[Move], radius: f64, clearance: f64) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
+fn clear_column(
+    tops: &StockTops<'_>,
+    p: [f64; 3],
+    to: [f64; 3],
+    ahead: &[Move],
+    radius: f64,
+    clearance: f64,
+) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
     let below = |x: f64, y: f64, r: f64, z: f64| match tops.near_whole(x, y, r) {
         Some(None) => true,
         Some(Some(top)) => top < z,
