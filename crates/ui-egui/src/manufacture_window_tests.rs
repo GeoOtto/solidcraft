@@ -100,8 +100,8 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
     for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
-        let spec = registry.get(&solidcraft_panel_layout::PanelKind::new(kind).unwrap()).unwrap();
-        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_panel_layout::Zone::Window), "{kind}");
+        let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
+        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
     // A form opens in its own docked panel, and closing that panel cancels it.
     h.app.start("cam.setup.create");

@@ -1,5 +1,6 @@
 //! Running an operation's edits on a toolpath, and writing the moves back.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{
     Boundary as ModelBoundary, BoundarySeg, EditKind, Finding, FindingKind, Keep, LinkKind, Move, MoveKind, PassRef, SkipReason, Toolpath,
     ToolpathEdit, Vec3,
@@ -421,7 +422,7 @@ fn nearest_param(s: &Seg, q: P2) -> f64 {
             if len2 <= 1e-24 { 0.0 } else { (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0) }
         }
         Seg::Arc { c, a0, sweep, .. } => {
-            let ang = (q[1] - c[1]).atan2(q[0] - c[0]);
+            let ang = (q[1] - c[1]).det_atan2(q[0] - c[0]);
             let tau = std::f64::consts::TAU;
             let along = if sweep > 0.0 { (ang - a0).rem_euclid(tau) } else { (a0 - ang).rem_euclid(tau) };
             let span = sweep.abs();
@@ -833,8 +834,8 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
                 MoveKind::Arc { center, normal, ccw } if normal[0] == 0.0 && normal[1] == 0.0 => {
                     let c = [center[0], center[1]];
                     let r = dist(c, [p[0], p[1]]);
-                    let a0 = (p[1] - c[1]).atan2(p[0] - c[0]);
-                    let a1 = (m.to[1] - c[1]).atan2(m.to[0] - c[0]);
+                    let a0 = (p[1] - c[1]).det_atan2(p[0] - c[0]);
+                    let a1 = (m.to[1] - c[1]).det_atan2(m.to[0] - c[0]);
                     let ccw = *ccw == (normal[2] > 0.0);
                     let tau = std::f64::consts::TAU;
                     let mut sw = if ccw { (a1 - a0).rem_euclid(tau) } else { -(a0 - a1).rem_euclid(tau) };
@@ -863,7 +864,7 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
 /// The XY pieces the ramp from `z_hi` to `z_lo` walks along `path` (forward, back, ...).
 fn walk_path(path: &[Seg], z_lo: f64, z_hi: f64, ctx: &Context) -> Vec<Seg> {
     let Some(angle) = ctx.ramp_angle else { return path.to_vec() };
-    let run = (z_hi - z_lo) / angle.tan();
+    let run = (z_hi - z_lo) / angle.det_tan();
     let total: f64 = path.iter().map(Seg::length).sum();
     if !(run.is_finite() && total > 0.0) {
         return path.to_vec();
@@ -924,7 +925,7 @@ fn entry(o: &mut Out, p: &Pass, start: Vec3, ctx: &Context) {
         return;
     };
     o.line([start[0], start[1], z_hi], ctx.plunge_feed);
-    let run = (z_hi - z_lo) / angle.tan();
+    let run = (z_hi - z_lo) / angle.det_tan();
     // Walk the path forward, then back, ... until `run` is covered, going down as it goes.
     let mut done = 0.0;
     let mut forward = true;

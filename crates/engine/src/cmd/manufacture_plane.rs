@@ -6,6 +6,7 @@
 //! A work plane is given in the setup's WCS, as `OperationKind::Positional` stores it: origin,
 //! X axis and Z axis (the tool axis, from the tip to the spindle). `None` is the WCS itself.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 
 use solidcraft_cam_kinematics::{KinematicsError, TableTable, WorkOffset};
@@ -224,7 +225,7 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
             if !(c > LEVEL && c < 1.0 - LEVEL) {
                 return None;
             }
-            c.clamp(-1.0, 1.0).asin()
+            c.clamp(-1.0, 1.0).det_asin()
         }
         FaceSurface::Cone { axis, half_angle, .. } if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => {
             if !faces_tool(b, f, face) {
@@ -254,7 +255,7 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
     if !(height.is_finite() && height > TINY) {
         return None;
     }
-    Some((ChamferFace { width: height * angle.tan(), height, angle }, low))
+    Some((ChamferFace { width: height * angle.det_tan(), height, angle }, low))
 }
 
 /// Whether every point of face `face` has an outward normal with a part along the tool axis

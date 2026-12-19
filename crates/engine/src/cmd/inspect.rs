@@ -1,5 +1,6 @@
 //! Inspection: measure bodies, describe the document, sketches and model topology.
 
+use cad_geom::det::DetMath;
 use solidcraft_geom::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -1310,7 +1311,7 @@ fn model_curves(s: &mut Session, p: &Value) -> Result<Value> {
         for c in found {
             let [start, end] = c.curve.ends;
             let drawn = solidcraft_kernel::ImportedCurvePoints::points(&c.curve, 1e-3);
-            let length: f64 = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).powi(2)).sum::<f64>().sqrt()).sum();
+            let length: f64 = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).det_powi(2)).sum::<f64>().sqrt()).sum();
             let closed = (0..3).all(|k| (start[k] - end[k]).abs() <= 1e-9) && length > 1e-9;
             let [t0, t1] = c.curve.interval;
             let kind = match &c.curve.curve {

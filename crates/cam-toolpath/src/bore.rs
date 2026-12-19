@@ -19,6 +19,7 @@
 //! **Direction.** With M03, climb is counter-clockwise inside a hole and clockwise round a boss;
 //! conventional turns the other way.
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
@@ -222,7 +223,7 @@ pub fn bore(
                     at: [hole.at.x + rc, hole.at.y, top],
                     kind: FindingKind::EngagementOverLimit {
                         angle: ring_engagement(spec.internal, rc, r, open),
-                        limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
+                        limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).det_acos(),
                         length: 2.0 * PI * rc * (turns + 1) as f64,
                         spots: 1,
                         longest: 0.0,
@@ -274,7 +275,7 @@ pub fn ring_engagement(internal: bool, rc: f64, r: f64, open: Option<f64>) -> f6
     // direction is at distance^2 = rc^2 + r^2 +- 2 rc r cos(phi) from the centre; it is in metal
     // beyond (inside) or within (outside) `o`.
     let c = if internal { (o * o - rc * rc - r * r) / (2.0 * rc * r) } else { (rc * rc + r * r - o * o) / (2.0 * rc * r) };
-    c.clamp(-1.0, 1.0).acos()
+    c.clamp(-1.0, 1.0).det_acos()
 }
 
 /// One ring at orbit radius `rc` round `c`: lead arc in at `top`, `turns` helical turns down to
@@ -513,7 +514,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                 at: at3,
                 kind: FindingKind::EngagementOverLimit {
                     angle: PI,
-                    limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
+                    limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).det_acos(),
                     length: 0.0,
                     spots: 1,
                     longest: 0.0,
@@ -542,7 +543,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                 path.rapid([start.x, start.y, retract]);
                 path.line([start.x, start.y, top], feeds.plunge);
                 // Down round the loop at the pitch a lap, then once round flat at the bottom.
-                let rest = path.ramp_on_loop(&lp.segs, top, bottom, (pitch / len).atan());
+                let rest = path.ramp_on_loop(&lp.segs, top, bottom, (pitch / len).det_atan());
                 path.segs_at(&rest, bottom);
             }
         }
