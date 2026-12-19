@@ -1315,14 +1315,19 @@ impl PartPlan {
         Some(true)
     }
 
-    /// Whether `obstacle` misses the tool's `part_kind` at `frame` shrunk by the tolerance all
-    /// round, so that no point of the solid is deeper than the tolerance in it: the part's
-    /// heights in bands, each a cylinder as wide as the widest piece within the tolerance of the
-    /// band, less the tolerance (a point deeper than that has a ball of the tolerance about it in
-    /// the part, so is that far inside its radius at its own height). A band not missed is halved
-    /// up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say.
+    /// Whether `obstacle` misses the tool's `part_kind` at `frame` shrunk by the tolerance's
+    /// share `inward` from the side and `up` along the axis, `up² + inward² = 1` (each pair of
+    /// [`WHOLE_POSE_SHRINKS`] in turn), so that no point of the tool's surface is deeper than
+    /// the tolerance in the solid: the part's heights in bands, each a cylinder as wide as the
+    /// widest piece within `up` of the band, less `inward`. A surface point `q` deeper than the
+    /// tolerance has the ball of that radius about it in the solid, and that ball holds `q`
+    /// moved `inward` toward the axis and `up` toward the middle of the part's heights (the
+    /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
+    /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
+    /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
+    /// the part is too slim or short for the argument (a point near the axis).
     fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, cells: &mut u64) -> bool {
-        let tol = self.tol;
         let pieces: Vec<(f64, f64, f64)> = self
             .cutter
             .pieces()
@@ -1336,25 +1341,30 @@ impl PartPlan {
         let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
             return false;
         };
-        let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + tol && p.1 >= a - tol).map(|p| p.2).fold(0.0, f64::max) - tol;
-        let mut bands = vec![(lo + tol, hi - tol, 0u32)];
-        while let Some((a, b, depth)) = bands.pop() {
-            let r = widest(a, b);
-            if b <= a || r <= 0.0 {
-                continue;
-            }
-            *cells += 1;
-            match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, r) {
-                Some(Ok(true)) => {}
-                Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
-                    let m = (a + b) / 2.0;
-                    bands.push((a, m, depth + 1));
-                    bands.push((m, b, depth + 1));
+        WHOLE_POSE_SHRINKS.iter().any(|&(up, inward)| {
+            let (up, inward) = (up * self.tol, inward * self.tol);
+            let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
+            let mut bands = vec![(lo + up, hi - up, 0u32)];
+            while let Some((a, b, depth)) = bands.pop() {
+                let r = widest(a, b);
+                // A point within `inward` of the axis moved toward it may cross it: only a
+                // band at least that wide after the shrink holds it.
+                if b <= a || r < inward {
+                    return false;
                 }
-                _ => return false,
+                *cells += 1;
+                match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, r) {
+                    Some(Ok(true)) => {}
+                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
+                        let m = (a + b) / 2.0;
+                        bands.push((a, m, depth + 1));
+                        bands.push((m, b, depth + 1));
+                    }
+                    _ => return false,
+                }
             }
-        }
-        true
+            true
+        })
     }
 
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
