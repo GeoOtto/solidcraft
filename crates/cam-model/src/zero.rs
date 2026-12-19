@@ -9,6 +9,7 @@
 //! [`ZeroRule`] (a plane, a line or a point in design coordinates), and [`solve`] says where zero
 //! is, which way it can still slide, or which two picks disagree.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -219,12 +220,12 @@ impl Pinned {
     fn take(&mut self, a: Vec3, q: Vec3, pick: usize) -> Step {
         let r = self.outside(a);
         let sine = norm(r);
-        if sine <= ZERO_SAME_DIRECTION.sin() {
+        if sine <= ZERO_SAME_DIRECTION.det_sin() {
             // The same direction as what is pinned: it must agree where the pick is.
             let by = dot(a, sub(self.nearest(q), q)).abs();
             return if by <= ZERO_AGREE_TOL { Step::Agrees } else { Step::Stop(ZeroSolve::Clash { first: self.leans_on(a), second: pick, by }) };
         }
-        if sine < ZERO_SQUARE_ENOUGH.sin() {
+        if sine < ZERO_SQUARE_ENOUGH.det_sin() {
             return Step::Stop(ZeroSolve::NearlyParallel { first: self.leans_on(a), second: pick });
         }
         let Some(dir) = unit(r) else { return Step::Agrees };
