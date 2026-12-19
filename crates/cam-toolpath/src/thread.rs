@@ -41,6 +41,7 @@
 //! the posted feed is scaled by `(D - d) / D` inside and `(D + d) / D` outside (`D` the major
 //! diameter, `d` the tool's).
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, ThreadDirection, ThreadHand, Tool, ToolKind};
 use std::f64::consts::{PI, TAU};
@@ -415,13 +416,13 @@ fn helix(
     let s = if sweep >= 0.0 { 1.0 } else { -1.0 };
     let a1 = a0 + sweep;
     // A point given in the frame where the orbit's start (or end) is on +X.
-    let at = |a: f64, x: f64, y: f64| Vec2::new(c.x + x * a.cos() - y * a.sin(), c.y + x * a.sin() + y * a.cos());
+    let at = |a: f64, x: f64, y: f64| Vec2::new(c.x + x * a.det_cos() - y * a.det_sin(), c.y + x * a.det_sin() + y * a.det_cos());
     let rise = z_to - z_from;
     // The lead arc: a quarter turn of radius rho tangent to the orbit where it starts (ends).
     let rho = if internal { r / 2.0 } else { (hole.diameter / 2.0 + LEAD_CLEARANCE + tool_r - r).max(r / 2.0).max(LEAD_CLEARANCE) };
     let arc_c = if internal { r - rho } else { r + rho };
     // How far the tool centre turns about the hole along a lead arc: its share of the rise.
-    let turn = (rho / arc_c).atan();
+    let turn = (rho / arc_c).det_atan();
     let z_lead = rise.signum() * lead * turn / TAU;
     // Entry point (behind the start along the motion) and exit point (ahead of the end).
     let p_in = at(a0, arc_c, -s * rho);

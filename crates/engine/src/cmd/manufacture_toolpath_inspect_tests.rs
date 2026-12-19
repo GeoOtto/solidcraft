@@ -1,5 +1,6 @@
 //! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
+use cad_geom::det::DetMath;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy};
 
@@ -159,7 +160,7 @@ fn a_toolpath_point_or_move_measures_against_the_part() {
     let quarter: Vec<[f64; 3]> = (0..=8)
         .map(|k| {
             let t = f64::from(k) * std::f64::consts::FRAC_PI_2 / 8.0;
-            [20.0 + 5.0 * t.cos(), 15.0 + 5.0 * t.sin(), 20.0]
+            [20.0 + 5.0 * t.det_cos(), 15.0 + 5.0 * t.det_sin(), 20.0]
         })
         .collect();
     let arc = json!({"type": "toolpath_move", "operation": "op1", "index": 7, "points": quarter});

@@ -45,6 +45,7 @@
 //! a G53 move in another coordinate) is not known: the samples start once every joint is, and
 //! every line in between is listed in [`Replay::not_checked`] with why, never passed silently.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{AxisKind, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, Vec3, WorkOffset};
 
 use super::scene::JointSample;
@@ -195,7 +196,7 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
 /// `p` turned by `angle` about the line through `pivot` along unit `k` (right-handed).
 fn turn(p: Vec3, pivot: Vec3, k: Vec3, angle: f64) -> Vec3 {
     let v = sub(p, pivot);
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     let r = add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1.0 - c)));
     add(r, pivot)
 }
@@ -527,7 +528,7 @@ impl Path {
         if !(radius > 1e-9 && radius.is_finite()) || (norm(v) - radius).abs() > 1e-3 * radius.max(1.0) {
             return Err("an arc whose ends are not on one circle".into());
         }
-        let mut sweep = dot(n, cross(u, v)).atan2(dot(u, v));
+        let mut sweep = dot(n, cross(u, v)).det_atan2(dot(u, v));
         if *ccw && sweep <= 1e-12 {
             sweep += std::f64::consts::TAU;
         } else if !*ccw && sweep >= -1e-12 {
@@ -558,7 +559,7 @@ fn samples(path: &Path, turn_by: f64, options: &ReplayOptions) -> Result<usize, 
         if angle <= 0.0 || radius <= tol {
             return 1.0;
         }
-        (angle / (2.0 * (1.0 - tol / radius).acos())).ceil()
+        (angle / (2.0 * (1.0 - tol / radius).det_acos())).ceil()
     };
     let mut n = steps(turn_by, options.reach);
     if let Path::Arc { sweep, radius, .. } = path {
@@ -806,13 +807,13 @@ mod tests {
             let tip = tip_in_part(&s.joints, o, 100.0);
             assert!(tip.iter().all(|v| v.abs() < 1e-9), "{tip:?} at {:?}", s.joints);
             // And the machine moves the head round the C line, 100 mm out.
-            let r_xy = ((s.joints[2] - P[0]).powi(2) + (s.joints[1] - P[1]).powi(2)).sqrt();
+            let r_xy = ((s.joints[2] - P[0]).det_powi(2) + (s.joints[1] - P[1]).det_powi(2)).sqrt();
             assert!((r_xy - 100.0).abs() < 1e-9);
         }
         // Each step's straight joints stray from the true circle by no more than the tolerance.
         for w in r.samples[1..].windows(2) {
             let mid = |k: usize| (w[0].joints[k] + w[1].joints[k]) / 2.0;
-            let r_mid = ((mid(2) - P[0]).powi(2) + (mid(1) - P[1]).powi(2)).sqrt();
+            let r_mid = ((mid(2) - P[0]).det_powi(2) + (mid(1) - P[1]).det_powi(2)).sqrt();
             assert!(100.0 - r_mid <= options.chord_tol, "{r_mid}");
         }
         assert_eq!(r.samples.last().map(|s| s.joints[4]), Some(FRAC_PI_2));
@@ -859,7 +860,7 @@ mod tests {
             let w = word(s);
             let t = (k + 1) as f64 / 18.0;
             assert!(((w[0] * w[0] + w[1] * w[1]).sqrt() - 10.0).abs() < 1e-9);
-            assert!((w[1].atan2(w[0]) - FRAC_PI_2 * t).abs() < 1e-9 && (w[2] - 5.0 * t).abs() < 1e-9, "{w:?}");
+            assert!((w[1].det_atan2(w[0]) - FRAC_PI_2 * t).abs() < 1e-9 && (w[2] - 5.0 * t).abs() < 1e-9, "{w:?}");
         }
         // Clockwise from the same ends is the long way round, three quarters: 3π/2 over the same
         // step angle is 52.7, so 53.

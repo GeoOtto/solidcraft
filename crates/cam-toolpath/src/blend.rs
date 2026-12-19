@@ -16,6 +16,7 @@
 //! `P`, no two to cross, and every floor point to be within the tool radius of a pass
 //! ([`cover_left`]); a piece that fails is cut in offset rings instead.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
@@ -665,7 +666,7 @@ fn smoothed_loop(lp: &Loop2, sigma: f64) -> Option<Vec<Loop2>> {
         }
     }
     let half = ((3.0 * sigma / step).ceil() as usize).min(n / 2 - 1).max(1);
-    let weights: Vec<f64> = (0..=half).map(|j| (-0.5 * (j as f64 * step / sigma).powi(2)).exp()).collect();
+    let weights: Vec<f64> = (0..=half).map(|j| (-0.5 * (j as f64 * step / sigma).det_powi(2)).det_exp()).collect();
     let wsum: f64 = weights[0] + 2.0 * weights[1..].iter().sum::<f64>();
     let pts: Vec<Vec2> = (0..n)
         .map(|k| {

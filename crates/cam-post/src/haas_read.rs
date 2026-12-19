@@ -36,6 +36,7 @@
 //! 0.0001 in and `G04 P500` as milliseconds), `M04` and `M19` (not read), and a motion before any
 //! `G20`/`G21` (read as inch, said once, since the control's Setting 9 may not be).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
 use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
 
@@ -837,7 +838,7 @@ impl Reader {
 /// seen from +Z): X Y about the centre (both unknown when either is), and an arc's centre and
 /// axis, an engraving's start, with them.
 fn turned((c, a): ([f64; 2], f64), kind: NcMotionKind, mut target: NcAxes) -> (NcMotionKind, NcAxes) {
-    let (s, k) = a.sin_cos();
+    let (s, k) = a.det_sin_cos();
     let point = |p: [f64; 2]| [c[0] + k * (p[0] - c[0]) - s * (p[1] - c[1]), c[1] + s * (p[0] - c[0]) + k * (p[1] - c[1])];
     let (x, y) = match (target.x, target.y) {
         (Some(x), Some(y)) => {
