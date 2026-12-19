@@ -3449,6 +3449,53 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for Boxes {
     }
 }
 
+/// [`Boxes`] with the operation's own avoid distances.
+struct Avoiding(Boxes, solidcraft_cam_model::FixtureAvoid);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Avoiding {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.0.section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.top()
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.0.unchecked()
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names()
+    }
+    fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+        self.1
+    }
+}
+
+#[test]
+fn area_clearing_keeps_the_operations_own_avoid_distances_off_a_jaw() {
+    // The pocket and jaw of the test below, with the avoid distances set: 5 mm sideways keeps
+    // the tool centre r + 5 off the jaw (not r + the .100" default), and 8 mm axial lifts the
+    // retract and clearance heights 8 mm over the jaw's top. A bad value reads as the default.
+    use solidcraft_cam_model::FixtureAvoid;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let jaw = ("vise", [-20.0, -10.0, -50.0], [80.0, 1.0, -3.0]);
+    let r = tool().diameter / 2.0;
+    let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -10.0, 5.0, 4.0), rest: false };
+    let nearest = |fx: &dyn solidcraft_cam_toolpath::fixtures::Fixtures| {
+        let tp = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(fx), Stop::NEVER).unwrap();
+        let low = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -3.0 - 1e-9);
+        let near = low.map(|m| outside_box(m.to, jaw.1, jaw.2)).fold(f64::INFINITY, f64::min);
+        let high = tp.moves.iter().map(|m| m.to[2]).fold(f64::NEG_INFINITY, f64::max);
+        (near, high)
+    };
+    let (near, high) = nearest(&Avoiding(Boxes(vec![jaw], vec![]), FixtureAvoid { radial: 5.0, axial: 8.0 }));
+    assert!(near >= r + 5.0 - 1e-6 && near <= r + 5.0 + 0.5, "nearest {near}");
+    assert!(high >= -3.0 + 8.0 - 1e-9, "highest {high}");
+    let (near, _) = nearest(&Boxes(vec![jaw], vec![]));
+    assert!(near >= r + FixtureAvoid::DEFAULT.radial - 1e-6 && near < r + 5.0 - 1e-3, "default nearest {near}");
+    let (near, _) = nearest(&Avoiding(Boxes(vec![jaw], vec![]), FixtureAvoid { radial: f64::NAN, axial: -1.0 }));
+    assert!(near >= r + FixtureAvoid::DEFAULT.radial - 1e-6, "bad value nearest {near}");
+}
+
 /// How far (x, y) lies outside the box's plan rectangle (0 inside).
 fn outside_box(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
@@ -3598,9 +3645,9 @@ fn a_strategy_that_does_not_keep_out_yet_names_every_fixture_as_unchecked() {
 #[test]
 fn a_slot_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
     // A slot along y = 20 from x 0 to 100; a clamp (x 45..55, y 25..40, top -3) keeps the tool
-    // centre 6.05 off it (radius, clearance, section tolerance): the path is inside that from
-    // x = 45 - sqrt(6.05^2 - 5^2) to 55 + the same, so 10 + 2 x 3.406 is left out (to 0.1: the
-    // grown corner is the kernel's offset).
+    // centre k = 5 + c + 0.05 off it (radius, clearance c, section tolerance): the path is inside
+    // that from x = 45 - sqrt(k^2 - 5^2) to 55 + the same, so 10 + 2 sqrt(k^2 - 25) is left out
+    // (to 0.1: the grown corner is the kernel's offset).
     let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 20.0), b: v(100.0, 20.0) }]], ..Default::default() };
     let clamp = ("clamp", [45.0, 25.0, -50.0], [55.0, 40.0, -3.0]);
     let fx = Boxes(vec![clamp], vec![]);
@@ -3625,7 +3672,8 @@ fn a_slot_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
             _ => None,
         })
         .collect();
-    let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
+    let k = 5.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE + 0.05;
+    let expect = 10.0 + 2.0 * (k * k - 25.0).sqrt();
     assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
@@ -3694,9 +3742,10 @@ fn assert_clear_of_jaws(tp: &Toolpath) {
 
 #[test]
 fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
-    // The tool centre runs 5 mm off the square; the jaws' keep-out reaches 6 mm off them, to
-    // y = 4 and y = 36 (and the fixture section's tolerance, 0.05). By each jaw it leaves out the
-    // whole 40 mm side, both corner arcs and 4 mm up each side: 40 + 2 x 7.854 + 2 x 4.
+    // The tool centre runs 5 mm off the square; the jaws (2 mm off it) keep it 5 + c off them
+    // (clearance c), to y = 3 + c and y = 37 - c (and the fixture section's tolerance, 0.05). By
+    // each jaw it leaves out the whole 40 mm side, both corner arcs and 3 + c up each side:
+    // 40 + 2 x 7.854 + 2 (3 + c).
     let tp = contour_in_vise(passes(0.0, -5.0, 5.0, 1.0));
     assert_clear_of_jaws(&tp);
     let blocked: Vec<(f64, f64)> = tp
@@ -3708,7 +3757,7 @@ fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
         })
         .collect();
     assert_eq!(blocked.len(), 2, "{:?}", tp.findings);
-    let expect = 40.0 + 5.0 * std::f64::consts::PI + 8.0;
+    let expect = 40.0 + 5.0 * std::f64::consts::PI + 2.0 * (3.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     for (_, len) in &blocked {
         assert!((len - expect).abs() < 0.15, "left out {len}, expected {expect}");
     }
@@ -3744,7 +3793,7 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
             _ => None,
         })
         .collect();
-    let plain = 40.0 + 5.0 * std::f64::consts::PI + 8.0;
+    let plain = 40.0 + 5.0 * std::f64::consts::PI + 2.0 * (3.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert_eq!(lens.len(), 2);
     assert!(lens.iter().all(|l| (l - plain - 4.0).abs() < 0.15), "{lens:?}");
 }
@@ -3875,7 +3924,8 @@ fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
 fn a_floor_just_above_a_parallel_is_kept_off_it() {
     // A 60 x 40 pocket 10 deep over a parallel (y 5..15) whose top is 0.5 mm under the floor:
     // within the clearance, so the floor over it is not cut and the parallel is named. With its
-    // top 1.5 mm under the floor it is clear and nothing is named (Vera, #209).
+    // top half a millimetre more than the clearance under the floor it is clear and nothing is
+    // named (Vera, #209).
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let run = |top: f64| {
@@ -3889,7 +3939,7 @@ fn a_floor_just_above_a_parallel_is_kept_off_it() {
     for m in near.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] + 10.0).abs() < 1e-9) {
         assert!(outside_box(m.to, parallel.1, parallel.2) >= keep - 0.01, "a cut at {:?}", m.to);
     }
-    let (_, clear) = run(-11.5);
+    let (_, clear) = run(-10.5 - solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert!(!named(&clear), "{:?}", clear.findings);
 }
 
@@ -4241,7 +4291,8 @@ fn a_trace_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
             _ => None,
         })
         .collect();
-    let expect = 10.0 + 2.0 * (6.05f64.powi(2) - 25.0).sqrt();
+    let k = 5.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE + 0.05;
+    let expect = 10.0 + 2.0 * (k * k - 25.0).sqrt();
     assert!(matches!(lens.as_slice(), [l] if (l - expect).abs() < 0.1), "{lens:?}, expected {expect}");
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
