@@ -7,6 +7,7 @@
 //! (`plane_to_design`) and gives the stock's box (`saw_cut_box`), so nothing here measures the
 //! model.
 
+use cad_geom::det::DetMath;
 use std::cell::Cell;
 
 use egui::{Pos2, Shape, Stroke};
@@ -128,7 +129,7 @@ fn extent(app: &SolveApp, f: &OperationForm) -> Option<([f64; 2], [f64; 2])> {
     if f.plane().is_none() {
         return Some(([min[0] - pad(0), min[1] - pad(1)], [max[0] + pad(0), max[1] + pad(1)]));
     }
-    let d = (0..3).map(|i| (max[i] - min[i]).powi(2)).sum::<f64>().sqrt() * 0.5 * (1.0 + MARGIN);
+    let d = (0..3).map(|i| (max[i] - min[i]).det_powi(2)).sum::<f64>().sqrt() * 0.5 * (1.0 + MARGIN);
     Some(([-d, -d], [d, d]))
 }
 
