@@ -141,10 +141,6 @@ fn plane_crossing(c: &Cylinder, origin: Vec3, normal: Vec3) -> Crossing {
 /// A cylinder (`slope` 0) or cone of radius `r0` + h × `slope` at height h along unit `axis`
 /// from `origin`.
 fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64) -> Crossing {
-    // A cylinder lying across the tool (a fillet along the top of a wall the tool runs beside).
-    if slope == 0.0 && axis.dot(c.axis).abs() <= 1e-6 {
-        return across_crossing(c, origin, axis, r0.abs());
-    }
     // Only about an axis along the tool's. What little the two lean apart moves a point of the
     // cylinder at most `lean` across the surface's axis and along it: given up below.
     let sine = axis.cross(c.axis).len();
@@ -179,41 +175,6 @@ fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64) ->
     let toward = if d > 1e-9 { centre * (1.0 / d) } else { across(axis) };
     if (ra < 0.0) == (rb < 0.0) && (d - radius).abs() < c.radius - lean - (q1 - q0).len() {
         return Crossing::Maybe(origin + axis * h + toward * radius);
-    }
-    Crossing::Unknown
-}
-
-/// A cylinder of radius `rho` about unit `axis` through `origin`, square to the tool's axis:
-/// [`Crossing::Misses`] when the whole infinite surface misses the tool's cylinder, else
-/// [`Crossing::Unknown`]. Each line of the surface along its axis (at angle θ about it) runs
-/// square to the tool's axis at one height, `e + rho sin θ`, and passes it at `|c + rho cos θ|`,
-/// `c` the surface's axis off the tool's across both; the surface misses when every line at a
-/// height in the cylinder passes it further than its radius.
-fn across_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, rho: f64) -> Crossing {
-    let up = c.axis;
-    // Square to both: the side the lines pass the tool's axis on.
-    let Some(side) = up.cross(axis).normalized() else { return Crossing::Unknown };
-    let length = (c.p1 - c.p0).len();
-    // What little the axes lean off square tilts a line by at most `lean` over the cylinder.
-    let lean = (length + c.radius) * axis.dot(up).abs() + SPARE;
-    let w = origin - c.p0;
-    let (e, off) = (w.dot(up), w.dot(side));
-    if !(rho > 0.0 && e.is_finite() && off.is_finite() && length.is_finite()) {
-        return Crossing::Unknown;
-    }
-    // The sines of the lines at heights in the cylinder (grown by the lean).
-    let (s_lo, s_hi) = (((-lean - e) / rho).max(-1.0), ((length + lean - e) / rho).min(1.0));
-    if s_lo > s_hi {
-        return Crossing::Misses;
-    }
-    // Their cosines: one band each way, from the sine furthest from zero to the nearest.
-    let cos_of = |s: f64| (1.0 - s * s).max(0.0).sqrt();
-    let k_lo = cos_of(s_lo.abs().max(s_hi.abs()));
-    let k_hi = if s_lo <= 0.0 && s_hi >= 0.0 { 1.0 } else { cos_of(s_lo.abs().min(s_hi.abs())) };
-    let reach = c.radius + lean;
-    let clear = |a: f64, b: f64| a > reach || b < -reach;
-    if clear(off + rho * k_lo, off + rho * k_hi) && clear(off - rho * k_hi, off - rho * k_lo) {
-        return Crossing::Misses;
     }
     Crossing::Unknown
 }
