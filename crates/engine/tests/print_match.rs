@@ -420,6 +420,20 @@ fn chamfers_are_matched_by_leg_and_angle() {
     assert_eq!(row(&reply, 2)["status"], "unmatched", "{reply}");
     assert_eq!(row(&reply, 3)["status"], "outside", "{reply}");
 
+    // An uneven chamfer, 2 by 2/tan 30°: its 2 mm leg is 30° to one face and 60° to the other.
+    // Either angle matches it, the one from the other side with a note saying so.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 2, "distance2": 3.464_101_615_137_754_4}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 30.0), chamfer(2, 2.0, 60.0), chamfer(3, 2.0, 45.0)], "units": "mm"}));
+    let other_side = |r: &Value| {
+        r["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().is_some_and(|n| n.starts_with("chamfer angle from the other side"))))
+    };
+    let (thirty, sixty) = (row(&reply, 1), row(&reply, 2));
+    assert_eq!((thirty["status"].as_str(), sixty["status"].as_str()), (Some("matched"), Some("matched")), "{reply}");
+    assert!(other_side(thirty) != other_side(sixty), "one angle is the leg's own, the other from the other side: {reply}");
+    assert_eq!(row(&reply, 3)["status"], "unmatched", "{reply}");
+
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 50, "base": [0, 0, 0], "axis": [0, 0, 1]}));
     run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 50]], "distance": 1}));
