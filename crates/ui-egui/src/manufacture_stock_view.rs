@@ -90,11 +90,9 @@ fn state(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| d.get_temp_mut_or_insert_with(state_id(), Shared::default).clone())
 }
 
-/// Whether the stock after the picked operation is shown: off until ticked, so it never covers
-/// the toolpaths unasked (Bill's look at the Preview, 2026-12-19: the stock shown by default hid
-/// them).
+/// Whether the stock after the picked operation is shown (on until unticked).
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
-    !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(true))
+    !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
 }
 
 pub(crate) fn set_shown(ctx: &egui::Context, on: bool) {
