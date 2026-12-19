@@ -7,6 +7,7 @@
 //! leaves stock on: it keeps the whole box as material, the tenon's flank wedges included
 //! (`cam_sim`'s stock from a box with a tenon).
 
+use cad_geom::det::DetMath;
 use crate::{OperationKind, Setup, SetupFinding, Stock, StockAxis, Strategy, Tenon, Vec3};
 
 /// How far a blank's or a tenon's length may differ between the two setups, mm.
@@ -165,5 +166,5 @@ fn parallel(a: Vec3, b: Vec3) -> bool {
         return false;
     }
     let c = ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)).abs();
-    c >= PRE_OP_ANGLE_TOL.cos()
+    c >= PRE_OP_ANGLE_TOL.det_cos()
 }

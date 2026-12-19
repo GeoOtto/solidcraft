@@ -26,6 +26,7 @@
 //! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
 //! beside its edge (a lead-in arc is a later addition).
 
+use cad_geom::det::DetMath;
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, Move, Tool};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -62,7 +63,7 @@ pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f6
     if !(half_angle.is_finite() && half_angle > 1e-3 && half_angle < std::f64::consts::FRAC_PI_2 - 1e-3) {
         return Err(ToolpathError::Parameter { name: "tool tip angle", value: 2.0 * half_angle });
     }
-    let t = half_angle.tan();
+    let t = half_angle.det_tan();
     let depth = width / t + tip_offset;
     let offset = tip_offset * t;
     // The cone must still be cutting where it meets the top face.
