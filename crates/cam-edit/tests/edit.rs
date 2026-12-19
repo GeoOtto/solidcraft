@@ -16,16 +16,16 @@ const RETRACT: f64 = 2.0;
 const CLEAR: f64 = 10.0;
 
 fn rapid(to: Vec3) -> Move {
-    Move { kind: MoveKind::Rapid, to, axis: Z, feed: 0.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis: Z, feed: 0.0 }
 }
 fn line(to: Vec3) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: Z, feed: FEED }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: Z, feed: FEED }
 }
 fn plunge(to: Vec3) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: Z, feed: 300.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: Z, feed: 300.0 }
 }
 fn arc(to: Vec3, center: Vec3, ccw: bool) -> Move {
-    Move { kind: MoveKind::Arc { center, normal: Z, ccw }, to, axis: Z, feed: FEED }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Arc { center, normal: Z, ccw }, to, axis: Z, feed: FEED }
 }
 
 fn path(moves: Vec<Move>) -> Toolpath {
@@ -400,6 +400,7 @@ fn two_passes_matching_one_reference_are_never_guessed_between() {
 #[test]
 fn drill_cycles_are_kept_or_dropped_whole_and_cannot_be_reversed() {
     let cyc = |x: f64| Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 5.0, retract: RETRACT },
         to: [x, 0.0, 0.0],
         axis: Z,
@@ -597,6 +598,7 @@ fn a_later_edit_names_passes_as_the_edited_toolpath_shows_them() {
 #[test]
 fn each_pass_names_its_moves_for_picking() {
     let cycle = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 3.0, retract: RETRACT },
         to: [30.0, 0.0, 0.0],
         axis: Z,
@@ -622,6 +624,7 @@ fn a_probing_toolpath_is_never_edited() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // Down to r + R off a face at X0, touch it, back up (cam-model's probe tests).
     let probe = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::Probe {
             cycle: ProbeCycle::Surface { axis: ProbeAxis::X, target: 0.0 },
             overtravel: 10.16,
@@ -633,7 +636,7 @@ fn a_probing_toolpath_is_never_edited() {
         axis: Z,
         feed: 1016.0,
     };
-    let protected = |to: Vec3| Move { kind: MoveKind::ProbeMove, to, axis: Z, feed: 1016.0 };
+    let protected = |to: Vec3| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to, axis: Z, feed: 1016.0 };
     let t = path(vec![rapid([-8.08, 0.0, CLEAR]), protected([-8.08, 0.0, -4.0]), probe, protected([-8.08, 0.0, CLEAR])]);
     let refs = pass_refs(&t);
     let kinds: Vec<EditKind> = match refs.first() {

@@ -139,6 +139,7 @@ fn offset_of(n: u32) -> WorkOffset {
 fn setup(offset: u32) -> Setup {
     let offset = offset_of(offset);
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: "Top".into(),
         op_number: Some(10),
@@ -164,20 +165,32 @@ fn p(x: f64, y: f64, z: f64) -> [f64; 3] {
     [x * IN, y * IN, z * IN]
 }
 fn rapid(to: [f64; 3]) -> Move {
-    Move { kind: MoveKind::Rapid, to, axis: UP, feed: 0.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis: UP, feed: 0.0 }
 }
 fn line(to: [f64; 3], ipm: f64) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: UP, feed: ipm * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: UP, feed: ipm * IN }
 }
 fn arc(to: [f64; 3], center: [f64; 3], normal: [f64; 3], ccw: bool, ipm: f64) -> Move {
-    Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Arc { center, normal, ccw }, to, axis: UP, feed: ipm * IN }
 }
 /// A hole `depth_in` deep below `to`, its R plane at Z `r_in` (absolute, the toolpath's frame).
 fn cycle(to: [f64; 3], cycle: DrillCycle, depth_in: f64, r_in: f64, ipm: f64) -> Move {
-    Move { kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: r_in * IN }, to, axis: UP, feed: ipm * IN }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Cycle { cycle, depth: depth_in * IN, retract: r_in * IN },
+        to,
+        axis: UP,
+        feed: ipm * IN,
+    }
 }
 fn section(name: &str, finishing: bool) -> Move {
-    Move { kind: MoveKind::Section { name: name.into(), finishing }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Section { name: name.into(), finishing },
+        to: [0.0; 3],
+        axis: [0.0; 3],
+        feed: 0.0,
+    }
 }
 fn path(op: &str, tool: &str, rpm: f64, moves: Vec<Move>) -> Toolpath {
     Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: rpm, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
@@ -398,6 +411,8 @@ fn drilling_cycles_post_once_and_repeat_with_xy_only() {
             "X1. Y0.",
             "G80",
             "M09",
+            // The spindle stops before Z goes home, as the shop's programs write it.
+            "M05",
             "G00 G53 Z0.",
             "(TAP)",
             "T3 M06",
@@ -451,10 +466,10 @@ fn five_axis_moves_post_tool_tip_positions_under_tcpc() {
     let tilt_y = [0.0, s, s]; // B-45 C-90
     let moves = vec![
         rapid(p(0.0, 0.0, 2.0)),
-        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
-        Move { kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
     ];
     let text = run(&umc(), &[path("Swarf", "em", 8000.0, moves)]);
     assert_block(
@@ -489,7 +504,7 @@ fn smoothing_and_block_numbers_follow_the_options() {
         vec![section("Rough", false), rapid(p(0.0, 0.0, 0.1)), line(p(1.0, 0.0, 0.1), 20.0), section("Finish", true), line(p(2.0, 0.0, 0.1), 20.0)];
     let options = PostOptions {
         sequence_numbers: Some(10),
-        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+        smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }),
         ..PostOptions::default()
     };
     let text = run_with(&vf2(), 1543, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
@@ -499,9 +514,20 @@ fn smoothing_and_block_numbers_follow_the_options() {
 }
 
 #[test]
+fn inch_feeds_are_written_to_thousandths() {
+    // As the shop's programs write them (F38.197, F13.333).
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.5), 13.333), line(p(1.0, 0.0, 0.5), 38.197)];
+    let text = run(&vf2(), &[path("Face", "em", 5000.0, moves)]);
+    assert_block(&text, &["G01 Z0.5 F13.333", "X1. F38.197"]);
+}
+
+#[test]
 fn metric_output_writes_millimetres() {
     let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
-    let moves = vec![rapid([0.0, 0.0, 10.0]), Move { kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 }];
+    let moves = vec![
+        rapid([0.0, 0.0, 10.0]),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [12.5, 0.0, 10.0], axis: UP, feed: 500.0 },
+    ];
     let text = run_with(&vf2(), 55, &[path("Face", "em", 5000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G21"]);
     assert_block(&text, &["G00 G90 G55 X0. Y0. S5000 M03", "G43 H1 Z10. M08", "G01 X12.5 F500."]);
@@ -523,11 +549,17 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
     assert!(matches!(&warnings[..], [w] if !w.left_out && w.text.contains("above the machine's 12000")), "{warnings:?}");
     assert!(err(&vf2(), path("Missing", "nope", 5000.0, ok()), None).contains("not in the job's tools"));
     assert!(err(&vf2(), path("Plunge", "em", 5000.0, vec![line(p(0.0, 0.0, 0.0), 10.0)]), None).contains("start with a rapid"));
-    let tilted = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 }];
+    let tilted = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [1.0, 0.0, 0.0], feed: 10.0 },
+    ];
     assert!(err(&vf2(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no tool center point control"));
     assert!(err(&umc(), path("Tilt", "em", 5000.0, tilted.clone()), None).contains("no rotary kinematics"));
     // The test table stops at B-120: a tool axis pointing down needs B-180.
-    let under = vec![rapid(p(0.0, 0.0, 1.0)), Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [0.0, 0.0, -1.0], feed: 10.0 }];
+    let under = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(1.0, 0.0, 1.0), axis: [0.0, 0.0, -1.0], feed: 10.0 },
+    ];
     assert!(err(&umc(), path("Under", "em", 5000.0, under), Some(&TestTable)).contains("cannot reach"));
     let mut side = path("Side", "em", 5000.0, ok());
     side.work_plane = Some(([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
@@ -548,6 +580,7 @@ fn what_the_machine_cannot_do_is_refused_with_its_reason() {
 /// Z `r_in` (absolute), 15 in/min engraving and 10 in/min plunge.
 fn engrave(content: EngraveContent, to: [f64; 3], h_in: f64, deg: f64, depth_in: f64, r_in: f64, sharp: bool) -> Move {
     Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content,
             height: h_in * IN,
@@ -604,7 +637,7 @@ fn a_serial_number_posts_g47_p1_with_one_hash_per_digit_and_sharp_corners_wrap_i
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187", "M09"]);
 
     // With smoothing on, the level the toolpath was at (rough, P2) comes back after the cycle.
-    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }), ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &[path("Serial", "em", 10_000.0, moves)], options, None).unwrap_or_default();
     assert_block(&text, &["G187 P3 E0.0005", "G47 P1 (####) X-0.15 Y0.98 I-35.78 J0.125 R0.1 Z-0.004 F15. E10.", "G80", "G187 P2", "M09"]);
 }
@@ -626,6 +659,7 @@ fn engraving_on_a_3_plus_2_side_face_posts_turned_coordinates_and_a_turned_basel
 fn metric_engraving_writes_millimetres() {
     let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
     let e = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content: text("A1"),
             height: 3.0,
@@ -658,7 +692,7 @@ fn probe_tools() -> Vec<Tool> {
 
 /// A protected move at the shop's 40 in/min.
 fn guarded(to: [f64; 3]) -> Move {
-    Move { kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to, axis: UP, feed: 40.0 * IN }
 }
 
 /// A cycle starting at `to`, with the shop's 0.4 in overtravel and the manual's 0.2 in clearance.
@@ -668,7 +702,13 @@ fn probe_at(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle) -> Move {
 
 /// The same cycle, updating what `update` says.
 fn probe_updating(to: [f64; 3], cycle: solidcraft_cam_model::ProbeCycle, update: solidcraft_cam_model::ProbeUpdate) -> Move {
-    Move { kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update }, to, axis: UP, feed: 40.0 * IN }
+    Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Probe { cycle, overtravel: 0.4 * IN, clearance: 0.2 * IN, stylus_radius: 3.0, update },
+        to,
+        axis: UP,
+        feed: 40.0 * IN,
+    }
 }
 
 fn probe_path(op: &str, moves: Vec<Move>) -> Toolpath {
@@ -934,6 +974,7 @@ fn rotation_stops_at_the_next_setup_and_leaves_out_engraving_and_warns_when_the_
         ],
     );
     let e = Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
         kind: MoveKind::TextEngrave {
             content: text("A1"),
             height: 3.0,
@@ -1189,9 +1230,10 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(
         &text,
         &[
-            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
+            // By tool number, as the shop's programs list them.
             "(T1 D=0.5 CR=0. - ZMIN=1.5 - 1/2 FLAT EM)",
             "(T2 D=0.201 CR=0. TIP=135DEG - ZMIN=1.15 - #7 DRILL)",
+            "(T24 D=0.2362 CR=0. - ZMIN=1.4 - OMP40-2 6MM PROBE)",
         ],
     );
     assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
@@ -1215,10 +1257,22 @@ fn hostile_toolpaths_never_panic() {
         for c in cycles {
             let moves = vec![
                 section("x", v > 0.0),
-                Move { kind: MoveKind::Rapid, to: [v, w, v], axis: [w, v, 1.0], feed: v },
-                Move { kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 }, to: [v, 0.0, w], axis: UP, feed: w },
-                Move { kind: MoveKind::Cycle { cycle: c, depth: v, retract: w }, to: [w, w, w], axis: UP, feed: v },
-                Move { kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [v, w, v], axis: [w, v, 1.0], feed: v },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 },
+                    to: [v, 0.0, w],
+                    axis: UP,
+                    feed: w,
+                },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Cycle { cycle: c, depth: v, retract: w },
+                    to: [w, w, w],
+                    axis: UP,
+                    feed: v,
+                },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
             ];
             let mut tp = path("Junk", "tap", v, moves);
             tp.work_plane = Some(([v, 0.0, 0.0], [w, 1.0, 0.0], [v, w, 1.0]));
@@ -1344,7 +1398,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
                 && d.optional_stop
                 && d.prestage_next_tool
                 && d.park_at_end == ParkAtEnd::TableForward
-                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }),
+                && d.smoothing == Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: Some(1) }),
             "{}: {d:?}",
             m.name
         );
@@ -1355,7 +1409,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
     let paths = [cut("Face", "em"), cut("Spot", "drill")];
     let text = run_with(&m, 54, &paths, m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(text.lines().find(|l| l.starts_with('N')) == Some("N10 G20"), "{text}");
-    assert_block(&text, &["N65 M01", "N70 T2 M06"]);
+    assert_block(&text, &["N60 M05", "N65 G00 G53 Z0.", "(SPOT)", "N70 M01", "N75 T2 M06"]);
     assert_block(&text, &["N30 G00 G90 G54 X0. Y0. S3000 M03", "N35 G187 P2"]);
     // An operation that only drills puts the control's own smoothing back first.
     let holes = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
@@ -1383,6 +1437,8 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         leads: None,
     };
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: id.into(),
         name: format!("{id} name"),
         tool: "em".into(),
@@ -1398,6 +1454,54 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         feeds_source: Default::default(),
         imported: None,
     }
+}
+
+/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
+/// left-out comment, while the warning keeps the id for the caller to name.
+#[test]
+fn the_program_calls_each_operation_by_its_name() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut s = setup(54);
+    let mut face = operation("op-8", Compensation::Computer);
+    face.name = "Face1".into();
+    let mut empty = operation("op-12", Compensation::Computer);
+    empty.name = "Bore1".into();
+    s.operations = vec![face, empty];
+    let paths = [path("op-8", "em", 5000.0, moves()), path("op-8", "em", 5000.0, moves()), path("op-12", "em", 5000.0, vec![])];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(FACE1)") && text.contains("(BORE1 LEFT OUT: BORE1 HAS NO MOVES)"), "{text}");
+    assert!(!text.to_lowercase().contains("op-"), "{text}");
+    assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
+}
+
+/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
+#[test]
+fn a_facing_operation_is_smoothed_at_the_face_level() {
+    let moves = |finish: bool| vec![section("Pass", finish), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let mut face = path("Face", "em", 5000.0, moves(false));
+    face.moves.extend([section("Last", true), line(p(2.0, 0.0, 1.0), 10.0)]);
+    let contour = path("Contour", "em", 5000.0, moves(false));
+    let mut s = setup(54);
+    s.operations = vec![operation("Face", Compensation::Computer)];
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone(), contour.clone()], shop.clone(), None).unwrap_or_default();
+    let blocks: Vec<&str> = text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b)).collect();
+    assert_eq!(blocks, ["G187 P1", "G187 P2"], "{text}");
+    // On a 3+2 plane it is still facing.
+    if let Some(op) = s.operations.first_mut()
+        && let OperationKind::ThreeAxis(strategy) = op.kind.clone()
+    {
+        op.kind = OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], strategy };
+    }
+    let text = run_setup(&vf2(), &s, &tools(), &[face.clone()], shop.clone(), None).unwrap_or_default();
+    assert!(text.contains("G187 P1") && !text.contains("G187 P3"), "{text}");
+    // With no face level, facing is smoothed like any other operation.
+    let mut plain = shop;
+    plain.smoothing = plain.smoothing.map(|c| ControlSmoothing { face: None, ..c });
+    let text = run_setup(&vf2(), &s, &tools(), &[face], plain, None).unwrap_or_default();
+    assert!(!text.contains("G187 P1") && text.contains("G187 P2") && text.contains("G187 P3"), "{text}");
 }
 
 #[test]
@@ -1604,7 +1708,7 @@ fn optional_stop_comes_before_every_tool_change_but_the_first() {
     assert_eq!(on.matches("M01").count(), 2, "{on}");
     // The operation's name comes before the stop, so the operator reads what is next.
     assert_block(&on, &["(OP10 - TOP)", "G00 G53 Z0.", "(ROUGH)", "T1 M06"]);
-    assert_block(&on, &["M09", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
+    assert_block(&on, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "M01", "T2 M06"]);
     assert_block(&on, &["(TAP)", "M01", "T3 M06"]);
     // With it off, nothing else changes.
     assert_eq!(on.replace("M01\n", ""), off);
@@ -1635,6 +1739,8 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
         (r#"{"sequence_start":100000}"#, "sequence_start"),
         (r#"{"smoothing":{"rough":0,"finish":3}}"#, "smoothing.rough"),
         (r#"{"smoothing":{"rough":1,"finish":4}}"#, "smoothing.finish"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":0}}"#, "smoothing.face"),
+        (r#"{"smoothing":{"rough":1,"finish":3,"face":4}}"#, "smoothing.face"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":-0.01}}"#, "smoothing.tolerance"),
         (r#"{"smoothing":{"rough":1,"finish":3,"tolerance":0.0}}"#, "smoothing.tolerance"),
         (r#"{"max_arc_sweep":0.0}"#, "max_arc_sweep"),
@@ -1657,7 +1763,7 @@ fn bad_post_options_from_a_machine_file_are_refused_by_name() {
     }
     // The edges are taken: step 1 and 1000, levels 1 and 3, a full turn, 1 mm.
     let ok: PostOptions = serde_json::from_str(
-        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
+        r#"{"sequence_numbers":1000,"smoothing":{"rough":1,"finish":3,"tolerance":0.0127,"face":1},"max_arc_sweep":6.283185307179586,"chord_tolerance":1.0}"#,
     )
     .unwrap_or_default();
     assert_eq!(ok.check(), Ok(()));
@@ -1775,8 +1881,8 @@ fn rotary_brakes_are_released_to_turn_and_engaged_to_cut_and_stay_released_under
     let tilt = [s, 0.0, s];
     let moves = vec![
         rapid(p(0.0, 0.0, 2.0)),
-        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
     ];
     let text = run_with(&umc(), 54, &[path("Swarf", "em", 8000.0, moves)], clamps, Some(&TestTable)).unwrap_or_default();
     assert_block(&text, &["M11", "M13", "G00 G90 G54 B0. C0.", "X0. Y0. S8000 M03", "G234 H1"]);
@@ -1802,11 +1908,11 @@ fn a_fast_tool_change_leaves_z_to_m06_but_a_hand_loaded_tool_still_retracts() {
     let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
     let text = run_with(&vf2(), 54, &paths, fast.clone(), None).unwrap_or_default();
     assert_block(&text, &["(OP10 - TOP)", "(ROUGH)", "T1 M06"]);
-    assert_block(&text, &["M09", "(SPOT)", "T2 M06"]);
+    assert_block(&text, &["M09", "M05", "(SPOT)", "T2 M06"]);
     // The end still sends Z home: M06 is not there to do it.
     assert_block(&text, &["M05", "G00 G53 Z0.", "M30"]);
     let slow = run_with(&vf2(), 54, &paths, PostOptions::default(), None).unwrap_or_default();
-    assert_block(&slow, &["M09", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+    assert_block(&slow, &["M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
     // With it off, only those two retracts differ.
     assert_eq!(slow.matches("G00 G53 Z0.").count(), text.matches("G00 G53 Z0.").count() + 2, "{slow}\n---\n{text}");
 }
@@ -1890,8 +1996,8 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
         8000.0,
         vec![
             rapid(p(0.0, 0.0, 2.0)),
-            Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
-            Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt, feed: 0.0 },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt, feed: 10.0 * IN },
         ],
     );
     let paths = [side("Side A", "drill", 1.0), side("Side B", "tap", -1.0), swarf];
@@ -1977,12 +2083,27 @@ fn umc_b_limited() -> Machine {
 /// move: under the test table, C = -90 degrees per quarter.
 fn spiral(quarters: u32) -> Vec<Move> {
     let s = std::f64::consts::FRAC_1_SQRT_2;
-    let mut moves = vec![rapid(p(0.0, 0.0, 2.0)), Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 }];
+    let mut moves = vec![
+        rapid(p(0.0, 0.0, 2.0)),
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: [s, 0.0, s], feed: 0.0 },
+    ];
     for q in 1..=quarters {
         let t = f64::from(q) * std::f64::consts::FRAC_PI_2;
-        moves.push(Move { kind: MoveKind::Linear, to: p(0.0, 0.0, 1.0), axis: [s * t.cos(), s * t.sin(), s], feed: 10.0 * IN });
+        moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: p(0.0, 0.0, 1.0),
+            axis: [s * t.cos(), s * t.sin(), s],
+            feed: 10.0 * IN,
+        });
     }
-    moves.push(Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 2.0), axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis), feed: 0.0 });
+    moves.push(Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Rapid,
+        to: p(0.0, 0.0, 2.0),
+        axis: moves.last().map_or([0.0, 0.0, 1.0], |m| m.axis),
+        feed: 0.0,
+    });
     moves
 }
 
@@ -2079,7 +2200,7 @@ fn manual_nc(op: &str, action: solidcraft_cam_model::ManualAction) -> Toolpath {
         spindle_rpm: 0.0,
         coolant: Coolant::Off,
         work_plane: None,
-        moves: vec![Move { kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
+        moves: vec![Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Manual { action }, to: [0.0; 3], axis: UP, feed: 0.0 }],
         findings: vec![],
     }
 }
@@ -2111,6 +2232,29 @@ fn a_stop_between_two_operations_of_one_tool_ends_the_first_and_starts_the_secon
         ],
     );
     assert_eq!(text.matches("M06").count(), 1, "{text}");
+}
+
+/// Verify Vera on #484: after a stop, the next operation on the same tool starts the spindle
+/// again, so the tool change after it still stops the spindle before Z goes home.
+#[test]
+fn after_a_stop_and_a_cut_on_the_same_tool_the_next_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }), cut("Contour", "em"), cut("Spot", "drill")];
+    let text = run(&vf2(), &paths);
+    let after_stop: Vec<&str> = text.lines().skip_while(|l| *l != "M00").collect();
+    let joined = after_stop.join("\n");
+    assert_block(&joined, &["G01 X1. F10.", "M09", "M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
+}
+
+/// Verify Vera on #484: typed lines may start the spindle, so the tool change after them writes M05.
+#[test]
+fn after_typed_lines_the_tool_change_stops_the_spindle() {
+    use solidcraft_cam_model::ManualAction;
+    let lines = ManualAction::PassThrough { lines: vec!["S500 M03".into()] };
+    let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", lines), cut("Spot", "drill")]);
+    let after: Vec<&str> = text.lines().skip_while(|l| *l != "S500 M03").collect();
+    let joined = after.join("\n");
+    assert_block(&joined, &["M05", "G00 G53 Z0.", "(SPOT)", "T2 M06"]);
 }
 
 #[test]
