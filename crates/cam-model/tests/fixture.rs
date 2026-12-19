@@ -7,6 +7,7 @@ use solidcraft_cam_model::{
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: "OP10".into(),
         op_number: Some(10),
@@ -553,4 +554,56 @@ fn a_setup_turned_with_operations_drops_its_offset_place_and_names_the_operation
         "{:?}",
         s.findings
     );
+}
+
+#[test]
+fn fixture_avoid_follows_the_operation_then_the_setup_then_the_shop_default() {
+    use solidcraft_cam_model::FixtureAvoid;
+    let setup_avoid = FixtureAvoid { radial: 1.0, axial: 2.0 };
+    let op_avoid = FixtureAvoid { radial: 0.5, axial: 0.0 };
+    assert_eq!(FixtureAvoid::of(None, None), FixtureAvoid::DEFAULT);
+    assert!((FixtureAvoid::DEFAULT.radial - 2.54).abs() < 1e-12 && (FixtureAvoid::DEFAULT.axial - 2.54).abs() < 1e-12);
+    assert_eq!(FixtureAvoid::of(Some(setup_avoid), None), setup_avoid);
+    assert_eq!(FixtureAvoid::of(Some(setup_avoid), Some(op_avoid)), op_avoid);
+    assert_eq!(FixtureAvoid::of(None, Some(op_avoid)), op_avoid);
+    assert!(op_avoid.is_valid());
+    for bad in
+        [FixtureAvoid { radial: -0.1, axial: 1.0 }, FixtureAvoid { radial: 1.0, axial: f64::NAN }, FixtureAvoid { radial: f64::INFINITY, axial: 1.0 }]
+    {
+        assert!(!bad.is_valid(), "{bad:?}");
+    }
+}
+
+#[test]
+fn fixture_avoid_is_left_out_of_older_files_and_read_back() {
+    let mut s = setup(box_stock(), vec![]);
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(!text.contains("fixture_avoid"), "{text}");
+    let back: Setup = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.fixture_avoid, None);
+    s.fixture_avoid = Some(solidcraft_cam_model::FixtureAvoid { radial: 1.5, axial: 0.25 });
+    let back: Setup = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back.fixture_avoid, s.fixture_avoid);
+}
+
+#[test]
+fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
+    let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
+        "id": "op1", "name": "Face", "tool": "em", "preset": null, "spindle_rpm": 1000.0, "cutting_feed": 500.0, "plunge_feed": 200.0,
+        "coolant": "flood", "compensation": "computer", "suppressed": false,
+        "fixture_avoid": {"radial": 0.5, "axial": 1.0}, "fixtures_ignored": ["vise-2"],
+        "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
+            "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
+    }))
+    .unwrap();
+    assert_eq!(op.fixture_avoid, Some(solidcraft_cam_model::FixtureAvoid { radial: 0.5, axial: 1.0 }));
+    assert_eq!(op.fixtures_ignored, vec!["vise-2".to_string()]);
+    let mut plain = op.clone();
+    plain.fixture_avoid = None;
+    plain.fixtures_ignored.clear();
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("fixture_avoid") && !text.contains("fixtures_ignored"), "{text}");
+    let back: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
+    assert_eq!(back, op);
 }
