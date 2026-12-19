@@ -1080,7 +1080,9 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
 fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
-        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()],
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => {
+            [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()]
+        }
     }
 }
 

@@ -763,7 +763,9 @@ fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
     assert_eq!(at(&tool("flat_end_mill", 0.0, None)), Some(10.0));
     assert_eq!(at(&tool("bull_nose_end_mill", 0.5, None)), Some(9.5));
     // A drill's point: 118 degrees given, 90 assumed when none is.
-    assert!(at(&tool("drill", 0.0, Some(118.0_f64.to_radians()))).is_some_and(|d| (d - (10.0 - 2.0 / 59.0_f64.to_radians().det_tan())).abs() < 1e-12));
+    assert!(
+        at(&tool("drill", 0.0, Some(118.0_f64.to_radians()))).is_some_and(|d| (d - (10.0 - 2.0 / 59.0_f64.to_radians().det_tan())).abs() < 1e-12)
+    );
     assert!(at(&tool("drill", 0.0, None)).is_some_and(|d| (d - 8.0).abs() < 1e-12));
     assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
     assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
