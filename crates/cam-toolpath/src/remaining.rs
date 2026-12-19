@@ -18,7 +18,7 @@ use crate::{Region2, ToolpathError};
 
 /// The material left before an operation, in the operation's frame (the setup's WCS, or the work
 /// plane for 3+2).
-pub trait Remaining {
+pub trait Remaining: Sync {
     /// The material in the band of heights `low..=high`, seen along the frame's Z: regions in
     /// the frame's XY plane holding every point of the true material at any height in the band,
     /// widened by `tol` (a superset; it may hold air too). Outside it, the whole band is air.
