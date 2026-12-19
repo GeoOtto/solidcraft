@@ -298,9 +298,8 @@ pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Opti
             let path = folder.join(&u.def.model.path);
             let meta = if solidcraft_cam_fixture::model_path_is_valid(&u.def.model.path) { std::fs::metadata(&path).ok() } else { None };
             let stamp = match meta {
-                Some(m) if m.len() <= MODEL_HASH_BYTES => {
-                    crate::slicer_icon::read_capped(&path, MODEL_HASH_BYTES).map_or_else(|| format!("{:?}", (m.len(), m.modified().ok())), |b| sha256_hex(&b))
-                }
+                Some(m) if m.len() <= MODEL_HASH_BYTES => crate::slicer_icon::read_capped(&path, MODEL_HASH_BYTES)
+                    .map_or_else(|| format!("{:?}", (m.len(), m.modified().ok())), |b| sha256_hex(&b)),
                 Some(m) => format!("{:?}", (m.len(), m.modified().ok())),
                 None => "None".to_string(),
             };
