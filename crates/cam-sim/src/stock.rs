@@ -449,7 +449,27 @@ pub(crate) struct Strip<'a> {
     columns: &'a mut [Vec<(f64, f64)>],
 }
 
+/// A strip's material as it stood at one moment (see [`Strip::copy`]).
+pub(crate) struct StripCopy {
+    g: Layout,
+    j0: usize,
+    columns: Vec<Vec<(f64, f64)>>,
+}
+
+impl StripCopy {
+    /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
+    /// [`Strip::overlap`].
+    pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+    }
+}
+
 impl Strip<'_> {
+    /// The strip's material as it is now, kept apart from later cuts.
+    pub(crate) fn copy(&self) -> StripCopy {
+        StripCopy { g: self.g, j0: self.j0, columns: self.columns.to_vec() }
+    }
+
     fn rows(&self) -> (usize, usize) {
         (self.j0, self.j0 + self.columns.len() / self.g.nx.max(1))
     }

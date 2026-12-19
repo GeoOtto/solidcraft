@@ -937,7 +937,7 @@ fn trim_number(v: f64) -> String {
 }
 
 /// A probe type in the words the shop's probing forms use.
-fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
+pub fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
     use solidcraft_cam_model::ProbeKind as K;
     match k {
         K::SurfaceZ => "single surface Z",
