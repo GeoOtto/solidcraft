@@ -2,6 +2,7 @@
 //! reads back to the moves it was posted from, and every expanded cycle follows Haas's cycle
 //! pages, worked out by hand.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{DrillCycle, Move, MoveKind, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, Toolpath, WorkOffset};
 
 use super::{IN, UP, arc, cycle, line, p, path, post_probe, probe_at, probe_path, rapid, run, run_winding, spiral, umc, vf2};
@@ -581,7 +582,7 @@ fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
 
 /// `tp` turned about Z through the work offset's origin by `deg` (counter-clockwise from +Z).
 fn turned_about_z(tp: &Toolpath, deg: f64) -> Toolpath {
-    let (s, c) = deg.to_radians().sin_cos();
+    let (s, c) = deg.to_radians().det_sin_cos();
     let q = |v: [f64; 3]| [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
     let mut t = tp.clone();
     for m in &mut t.moves {
