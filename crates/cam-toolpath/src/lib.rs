@@ -65,7 +65,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -109,6 +109,10 @@ pub struct Geometry {
     /// Slots whose walls open onto the stock's edge: bored round the walls and out through the
     /// mouth, entered from beside the stock ([`bore::OpenSlot`]).
     pub open_slots: Vec<bore::OpenSlot>,
+    /// For a 2D contour inside: sides of `regions`' outer loops that run along the part's open
+    /// edge (no wall rises from the floor there). The contour carries each one straight out past
+    /// the stock, so the passes run the walls' whole length and off the ends.
+    pub open_sides: Vec<Seg2>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -517,9 +521,27 @@ fn made<K: Regions>(
             // Among fixtures: the heights raised over them, each pass cut where it would enter one.
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
+            // A floor running out to the part's open edge (a slot across the part): carried out
+            // past the stock, so the passes run the walls off both ends (Paul's 2-10865
+            // look-alike, 2026-12-19: the shop's slot contour runs the whole slot).
+            let opened;
+            let regions = if *side == Side::Inside && !geometry.open_sides.is_empty() {
+                // The passes are offset in by the radius (and stock): the tool's centre still ends
+                // its radius and the run-out past the stock.
+                let reach = 2.0 * cutter.radius
+                    + bore::OPEN_RUN_OUT
+                    + passes.radial_stock_to_leave.max(0.0)
+                    + f64::from(*finish_passes) * finish_stepover.max(0.0)
+                    + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0);
+                let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
+                opened = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach)?;
+                &opened
+            } else {
+                &geometry.regions
+            };
             let (moves, found) = contour::contour_passes_around(
                 kernel,
-                &geometry.regions,
+                regions,
                 cutter,
                 *side,
                 lifted.as_ref().unwrap_or(passes),
@@ -1144,6 +1166,55 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
+}
+
+/// `regions` with each of their outer loops' `open` sides carried straight out, square to the
+/// side, past the `stock` rectangle (when known) by `reach`: the area a 2D contour inside may
+/// sweep where the floor runs out to the part's open edge. Only straight sides are carried out.
+fn opened_ends<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    open: &[Seg2],
+    stock: Option<face::Rect>,
+    reach: f64,
+) -> Result<Vec<Region2>, ToolpathError> {
+    use solidcraft_math::prelude::*;
+    // Each strip starts this far inside the side, so the union never meets edge to edge.
+    const OVERLAP: f64 = 0.01;
+    let mut out = Vec::new();
+    for r in regions {
+        let turn = if r.outer.signed_area() >= 0.0 { 1.0 } else { -1.0 };
+        let mut strips = Vec::new();
+        for s in r.outer.segs.iter().filter(|s| open.contains(s)) {
+            let Seg2::Line { a, b } = *s else { continue };
+            let Some(t) = (b - a).normalized() else { continue };
+            // Outward: on the right of a counter-clockwise loop.
+            let n = Vec2::new(t.y, -t.x) * turn;
+            let beyond = stock
+                .map(|([x0, y0], [x1, y1])| {
+                    [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)].iter().map(|c| (*c - a).dot(n)).fold(0.0, f64::max)
+                })
+                .unwrap_or(0.0);
+            let far = n * (beyond + reach);
+            let back = n * OVERLAP;
+            let mut pts = vec![a - back, a + far, b + far, b - back];
+            let mut strip = Loop2::polygon(&pts);
+            if strip.signed_area() < 0.0 {
+                pts.reverse();
+                strip = Loop2::polygon(&pts);
+            }
+            strips.push(Region2 { outer: strip, holes: Vec::new() });
+        }
+        if strips.is_empty() {
+            out.push(r.clone());
+            continue;
+        }
+        let joined = kernel
+            .region_boolean(std::slice::from_ref(r), &strips, solidcraft_kernel_api::BoolOp::Union, offset::BOOLEAN_TOLERANCE)
+            .map_err(ToolpathError::kernel)?;
+        out.extend(joined);
+    }
+    Ok(out)
 }
 
 /// A rectangle (low and high corners) as a region.

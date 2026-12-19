@@ -154,6 +154,44 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
+fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
+    // contoured inside by its walls' floor edges. The floor's two ends are the part's open edge:
+    // the passes run each wall out past the stock (2 round the plate), not round the floor.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let wall = |x: f64| move |p: &Vec3| (p.x - x).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6;
+    let edges = [edge_where(&s, wall(20.0)), edge_where(&s, wall(40.0))];
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(20.0, 15.0), "side": "inside"}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.open_sides.len(), 2, "{:?}", g.open_sides);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let frame = Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+    // Design y of every cut at the floor.
+    let ys: Vec<f64> = moves_of(&mut s, &op)
+        .iter()
+        .filter(|m| matches!(m.kind, MoveKind::Linear))
+        .map(|m| frame.point_out(m.to))
+        .filter(|p| (p[2] - 15.0).abs() < 1e-6)
+        .map(|p| p[1])
+        .collect();
+    let (lo, hi) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    assert!(lo < -2.0 && hi > 42.0, "the floor cuts run y {lo} to {hi}");
+}
+
+#[test]
 fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
     // Paul's 2-10865 look-alike (2026-12-19): a slot across the top splits the top face in two;
     // From outside on those two faces cleared the floor under the slot, 0.95 mm into the part,
@@ -163,11 +201,12 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
-        ["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let tops: Vec<String> = {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();

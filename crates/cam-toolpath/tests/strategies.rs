@@ -3056,6 +3056,49 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
 }
 
 #[test]
+fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part, 30 wide, contoured by its
+    // walls. Its floor runs y 0 to 40 and is open at both ends; the stock reaches y 0 to 50. The
+    // passes run each wall off both ends, out past the stock, never round the floor's ends.
+    let floor = rect(20.0, 0.0, 50.0, 40.0);
+    let open = vec![floor.segs[0], floor.segs[2]];
+    let contour = |open: Vec<Seg2>| {
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![])], open_sides: open, ..Default::default() };
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, 2.0),
+            side: Side::Inside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let span = |tp: &Toolpath, x: f64| {
+        let ys: Vec<f64> =
+            tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0 && (m.to[0] - x).abs() < 1e-6).map(|m| m.to[1]).collect();
+        (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+    };
+    let tp = contour(open);
+    for x in [20.0 + r, 50.0 - r] {
+        let (lo, hi) = span(&tp, x);
+        assert!(lo < 0.0 - r && hi > 50.0 + r, "the wall at x {x} runs y {lo} to {hi}");
+    }
+    // Nothing cut inside the walls' own width but the two wall passes and the crossings past
+    // the stock: no cut across the floor between y 0 and 50.
+    for m in tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0) {
+        let across = m.to[0] > 20.0 + r + 1e-6 && m.to[0] < 50.0 - r - 1e-6;
+        assert!(!across || m.to[1] < 0.0 || m.to[1] > 50.0, "a cut across the floor at {:?}", m.to);
+    }
+    // Without the open sides, the loop runs round the floor's ends, short of them by r.
+    let (lo, hi) = span(&contour(Vec::new()), 20.0 + r);
+    assert!(lo >= r - 1e-6 && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
+}
+
+#[test]
 fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
     // Outside a 40 square with tool radius r, three roughing passes 2 apart and two finishing
     // passes 0.25 apart: the right-hand sides of the tool-centre loops run at
@@ -4640,7 +4683,13 @@ fn adaptive_from_outside_keeps_off_the_part_below_its_picked_faces() {
     // the slot's floor is cut (so the test tells the two apart).
     use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
     let picks = vec![region(rect(30.0, 10.0, 45.0, 40.0), vec![]), region(rect(55.0, 10.0, 70.0, 40.0), vec![])];
-    let whole = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])], bottom: -20.0, top: -3.0 };
+    let whole = Obstacle {
+        kind: ObstacleKind::Part,
+        name: "Part".into(),
+        regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])],
+        bottom: -20.0,
+        top: -3.0,
+    };
     let top = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: picks.clone(), bottom: -3.0, top: 0.0 };
     let geo = Geometry { regions: picks.clone(), obstacles: vec![whole, top], ..Default::default() };
     let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo).unwrap();

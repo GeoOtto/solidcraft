@@ -33,7 +33,9 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -462,6 +464,65 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
         .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
 }
 
+/// How far above a contour's floor, and out past its side, [`open_sides`] looks for a wall (mm).
+const OPEN_PROBE: f64 = 1e-3;
+
+/// The straight sides of `regions`' outer loops (a contour's floors at height `z`) where no wall
+/// of `bodies` rises from the floor: the part's open edge (Paul's 2-10865 look-alike, 2026-12-19:
+/// a slot across the part, contoured by its walls' floor edges, ran round the floor's open ends
+/// and cut only ±.125 of the slot). A side is open when the bodies' section just above the floor
+/// holds no material just outside it, at a quarter, half and three quarters along.
+fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Region2], z: f64) -> std::result::Result<Vec<Seg2>, String> {
+    use solidcraft_math::prelude::*;
+    let plane = frame.plane_at(z + OPEN_PROBE)?;
+    let mut above: Vec<Region2> = Vec::new();
+    let mut seen: Vec<&String> = Vec::new();
+    for name in bodies {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        if b.body.is_mesh() {
+            // A mesh can't be read exactly: every side stays a wall (the loop as before).
+            return Ok(Vec::new());
+        }
+        above.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+    }
+    let mut out = Vec::new();
+    for r in regions {
+        let turn = if r.outer.signed_area() >= 0.0 { 1.0 } else { -1.0 };
+        for s in &r.outer.segs {
+            let Seg2::Line { a, b } = *s else { continue };
+            let d = b - a;
+            let Some(t) = d.normalized() else { continue };
+            if a.dist(b) < 10.0 * OPEN_PROBE {
+                continue;
+            }
+            let n = Vec2::new(t.y, -t.x) * turn;
+            let mut air = true;
+            for f in [0.25, 0.5, 0.75] {
+                let p = a + d * f + n * OPEN_PROBE;
+                for region in &above {
+                    match Solidcore.region_place(region, p) {
+                        Ok(RegionPlace::Outside) => {}
+                        Ok(_) => air = false,
+                        Err(e) => return Err(format!("the floor's side at height {z}: {e}")),
+                    }
+                }
+            }
+            if air {
+                out.push(*s);
+            }
+        }
+    }
+    // Every side open is a floor standing alone (a boss top): no walls to run, the loop as before.
+    if regions.iter().all(|r| r.outer.segs.iter().all(|s| out.contains(s))) {
+        return Ok(Vec::new());
+    }
+    Ok(out)
+}
+
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
 /// B-rep). A curved edge is refused: slots along arcs are not wired up yet.
 fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
@@ -798,6 +859,15 @@ fn geometry(
                     g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
                 }
             }
+        }
+        Strategy::Contour2d { edges, side, .. } if *side == Side::Inside && !edges.is_empty() => {
+            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+            if let Some(z) = z {
+                g.open_sides = open_sides(st, &from, frame, &regions, z)?;
+            }
+            g.regions = regions;
+            g.top = z;
+            used.extend(from);
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             // Nothing picked gives no geometry, and the strategy names that.
