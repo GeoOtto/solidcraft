@@ -971,7 +971,10 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
 /// Angle plan step 6 (George 2026-12-19: tilted G254 programs cut square with the angle in the
 /// work offset's C): on a UMC the angle error is added to the offset's C with `G10 L2 P<n> G91
 /// C#520` (Haas G10 page: L2 P1-P6 for G54-G59, L20 for G154, G91 adds), guarded by the
-/// tolerance first, and the next operation turns the table by stating its C. No G68.
+/// tolerance first, and the next operation turns the table by stating its C. No G68. After the
+/// setup's last operation it comes back off (`C-#520`, `#520=#0`), so the next part is measured
+/// from the shop's C and the tolerance holds for that part (Verify Vera on #548); a run stopped
+/// before then stops the next one at the probe.
 #[test]
 fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
     use solidcraft_cam_model::{AngleUse, ProbeCycle};
@@ -994,9 +997,23 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
     );
     assert_block(
         &text,
-        &["G65 P9843 X2. D2. A90. B0.5 Q0.4", "#520=[#189-90.]", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "G10 L2 P1 G91 C#520", "G90"],
+        &[
+            "IF[#520NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)",
+            "G65 P9843 X2. D2. A90. B0.5 Q0.4",
+            "#520=[#189-90.]",
+            "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)",
+            "G10 L2 P1 G91 C#520",
+            "G90",
+        ],
     );
-    assert!(!text.contains("G68") && !text.contains("G69") && !text.contains("#520=#0"), "{text}");
+    assert!(!text.contains("G68") && !text.contains("G69"), "{text}");
+    // Back off after the setup's last operation, before the program ends.
+    assert_block(&text, &["G10 L2 P1 G91 C-#520", "G90", "#520=#0"]);
+    {
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
+        assert!(at("(FACE A)") < at("G10 L2 P1 G91 C-#520") && at("G10 L2 P1 G91 C-#520") < at("M30"), "{text}");
+    }
     // The bore probe and the face after it state C again, so the table turns before either.
     let lines: Vec<&str> = text.lines().collect();
     let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
@@ -1016,7 +1033,7 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
         None,
     )
     .unwrap_or_default();
-    assert!(text.lines().any(|l| l == "G10 L20 P3 G91 C#520"), "{text}");
+    assert!(text.lines().any(|l| l == "G10 L20 P3 G91 C#520") && text.lines().any(|l| l == "G10 L20 P3 G91 C-#520"), "{text}");
     // Nothing probes X and Y after the turn: the part's zero moves unless it sits on the C
     // centre, so a warning.
     let (_, warnings) = run_warned(
@@ -1042,6 +1059,64 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
             && n.text.contains("not both probed")),
         "{warnings:?}"
     );
+}
+
+/// An angle measured where the probe's frame is not square to C is not a turn about C: measured
+/// and checked only, with a warning. A probe on a tilted plane is left out (as before), so it
+/// never writes a G10 either (Verify Vera on #548).
+#[test]
+fn an_angle_not_square_to_c_is_checked_only() {
+    use solidcraft_cam_model::AngleUse;
+    let mut leaning = umc();
+    for a in &mut leaning.table_axes {
+        if a.address == 'C' {
+            a.direction = [1.0, 0.0, 0.0];
+        }
+    }
+    let paths = [angle_probe("Probe angle", 2.0, AngleUse::TurnC), face("Face A")];
+    let (text, warnings) = run_warned(&leaning, &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("G65 P9843") && !text.contains("G10") && !text.contains("#520"), "{text}");
+    assert!(matches!(&warnings[..], [w] if w.text.contains("not square to the probe")), "{warnings:?}");
+    // On a tilted plane the probe operation is left out whole.
+    let mut tilted = angle_probe("Probe angle", 2.0, AngleUse::TurnC);
+    tilted.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]));
+    let (text, warnings) =
+        run_warned(&umc(), &setup(54), &probe_tools(), &[tilted, face("Face A")], PostOptions::default(), None).unwrap_or_default();
+    assert!(!text.contains("G10") && !text.contains("#520") && !text.contains("P9843"), "{text}");
+    assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("Probe angle")), "{warnings:?}");
+}
+
+/// A setup split by a hand-loaded tool: the first program turns C and keeps it (the setup goes
+/// on); the second checks an angle was measured and takes it back off at the setup's end.
+#[test]
+fn a_hand_loaded_tools_program_takes_the_angle_back_off_c() {
+    use solidcraft_cam_model::AngleUse;
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths = [
+        angle_probe("Probe angle", 2.0, AngleUse::TurnC),
+        path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
+    ];
+    let (m, s) = (umc(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = post_programs(&job).unwrap_or_default();
+    assert_eq!(programs.len(), 2);
+    assert!(programs[0].text.contains("G10 L2 P1 G91 C#520") && !programs[0].text.contains("C-#520"), "{}", programs[0].text);
+    assert!(!programs[0].text.contains("#520=#0"), "{}", programs[0].text);
+    assert!(programs[1].text.contains("IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)"), "{}", programs[1].text);
+    assert_block(&programs[1].text, &["G10 L2 P1 G91 C-#520", "G90", "#520=#0"]);
+    assert!(!programs[1].text.contains("G10 L2 P1 G91 C#520"), "{}", programs[1].text);
 }
 
 #[test]

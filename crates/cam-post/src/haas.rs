@@ -132,6 +132,9 @@ pub(crate) struct Carry {
     pub turned: Vec<(usize, f64)>,
     /// Setups that go on in a later program (so the measured angle is kept, not cleared).
     pub continues: Vec<usize>,
+    /// Setups whose work offset's C was turned by an angle measured in an earlier program, so
+    /// this program takes it back off at the setup's end (unless the setup goes on).
+    pub turned_c: Vec<usize>,
 }
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
@@ -176,6 +179,10 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
                 // still in the variable, and this program's operations turn by it too.
                 if let Some(tol) = s.toolpaths.get(..*from).and_then(|before| before.iter().rev().find_map(rotate_tolerance)) {
                     carry.turned.push((setups.len(), tol));
+                }
+                // An angle probe that turned the offset's C in an earlier program: still turned.
+                if c_square_to_z(job.machine) && s.toolpaths.get(..*from).is_some_and(|before| before.iter().any(turns_c)) {
+                    carry.turned_c.push(setups.len());
                 }
                 // The setup goes on in a later program: its angle is kept for it.
                 if runs.iter().skip(i + 1).any(|r| r.ranges.iter().any(|(s2, f2, t2)| s2 == si && f2 < t2)) {
@@ -406,6 +413,12 @@ struct Haas<'a> {
     /// The operation whose angle turned C in this setup, and whether X and Y have been probed
     /// since the table turned (in a later operation).
     c_turned: Option<(String, [bool; 2])>,
+    /// The work offset's C is turned by [`ANGLE_VAR`] (a G10 written, or carried from an earlier
+    /// program): the `G10` register words that take it back off at the setup's end.
+    c_register: Option<[String; 2]>,
+    /// The machine's C turns the table about Z when every rotary is at 0, so an angle probed
+    /// there is a turn about C.
+    c_square: bool,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
 }
@@ -456,6 +469,8 @@ impl<'a> Haas<'a> {
             offset_probed: false,
             c_pending: false,
             c_turned: None,
+            c_register: None,
+            c_square: c_square_to_z(job.machine),
             warnings: Vec::new(),
         }
     }
@@ -833,6 +848,15 @@ impl<'a> Haas<'a> {
             self.w.comment(&op);
             // Empty only for a setup whose operations are all left out (see above).
             let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
+            // The offset's C was turned in an earlier program: check it was, and take it back off
+            // at this setup's end.
+            self.c_register = None;
+            if self.carry.turned_c.contains(&si)
+                && let Some(register) = offset_register_words(&offset)
+            {
+                self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
+                self.c_register = Some(register);
+            }
             for tp in s.toolpaths {
                 let tool = match order.get(index) {
                     Some(Ok(Some(t))) => *t,
@@ -881,6 +905,13 @@ impl<'a> Haas<'a> {
                 self.rotation_off();
                 self.w.block(&[format!("{ANGLE_VAR}=#0")]);
             }
+            // The offset's C goes back to the shop's own value after the setup's last operation,
+            // so the next part is measured from it and #520 is that part's own angle.
+            if !self.carry.continues.contains(&si)
+                && let Some(register) = self.c_register.take()
+            {
+                self.restore_c(&register);
+            }
         }
         self.end();
         Ok(None)
@@ -904,6 +935,17 @@ impl<'a> Haas<'a> {
             self.w.block(&["G68".to_string(), "X0.".into(), "Y0.".into(), format!("R{ANGLE_VAR}")]);
             self.g68 = true;
         }
+    }
+
+    /// `G10 <register> G91 C-#520`, `G90`, `#520=#0`: the measured angle taken back off the work
+    /// offset's C, which is then the shop's own again.
+    fn restore_c(&mut self, register: &[String; 2]) {
+        let mut g10 = vec!["G10".to_string()];
+        g10.extend(register.iter().cloned());
+        g10.extend(["G91".to_string(), format!("C-{ANGLE_VAR}")]);
+        self.w.block(&g10);
+        self.w.block(&["G90"]);
+        self.w.block(&[format!("{ANGLE_VAR}=#0")]);
     }
 
     /// `G69` if `G68` is in force.
@@ -1664,6 +1706,19 @@ impl<'a> Haas<'a> {
                     }
                     let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
+                    if let ProbeCycle::Angle { angle, .. } = cycle
+                        && angle.apply == AngleUse::TurnC
+                        && self.c_square
+                        && offset_register_words(offset).is_some()
+                    {
+                        // A second angle in the same setup measures from the shop's own C.
+                        if let Some(register) = self.c_register.take() {
+                            self.restore_c(&register);
+                        }
+                        // #520 is kept at power off: a run stopped between the G10 and the
+                        // restore leaves the offset turned, and this stops the next run.
+                        self.w.block(&[format!("IF[{ANGLE_VAR}NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)")]);
+                    }
                     self.w.block(&words);
                     self.after_macro();
                     match cycle {
@@ -1689,31 +1744,34 @@ impl<'a> Haas<'a> {
                                     self.warn_once(&tp.operation, ROTATE_FIRST_RUN.into());
                                 }
                                 AngleUse::TurnC => match offset_register_words(offset) {
-                                    Some(register) if self.rotaries.contains(&'C') => {
+                                    Some(register) if self.c_square => {
                                         if self.offset_probed {
                                             self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
                                         }
                                         // How far the part is turned, counterclockwise positive
                                         // (as for G68). C+ turns the platter clockwise seen from
                                         // above (George, 2026-12-05), so adding the angle to the
-                                        // offset's C turns the part back square. Added, not set:
-                                        // a second run measures the part already turned and adds
-                                        // about nothing.
+                                        // offset's C turns the part back square. Added here and
+                                        // taken back off after the setup's last operation, so the
+                                        // offset starts every run at the shop's value and #520
+                                        // (and its tolerance check) is this part's own angle.
                                         self.w.block(&[format!("{ANGLE_VAR}=[#189-{}]", num(*nominal_deg, 3))]);
                                         self.w.block(&[format!(
                                             "IF[ABS[{ANGLE_VAR}]GT{}]#3000=2(ANGLE OUT OF TOLERANCE)",
                                             num(angle.tolerance_deg, 3)
                                         )]);
                                         let mut g10 = vec!["G10".to_string()];
-                                        g10.extend(register);
+                                        g10.extend(register.iter().cloned());
                                         g10.extend(["G91".to_string(), format!("C{ANGLE_VAR}")]);
                                         self.w.block(&g10);
                                         self.w.block(&["G90"]);
                                         // The table turns when the next operation states its C.
                                         self.c_pending = true;
+                                        self.c_register = Some(register);
                                         self.c_turned = Some((tp.operation.clone(), [false; 2]));
                                         self.warn_once(&tp.operation, TURN_C_FIRST_RUN.into());
                                     }
+                                    _ if self.rotaries.contains(&'C') => self.warn_once(&tp.operation, ANGLE_NOT_SQUARE_TO_C.into()),
                                     _ => self.warn_once(&tp.operation, ANGLE_NO_C_TABLE.into()),
                                 },
                             }
@@ -2319,10 +2377,29 @@ pub(crate) const ANGLE_NO_C_TABLE: &str =
 
 /// The first-run check for a program that turns C by a measured angle (angle plan step 6;
 /// George 2026-12-19: tilted G254 programs cut square with the angle in the offset's C).
-pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every operation after it, G254 included, cuts from the turned table: single-block the first run and check #189, #520 and the offset's C after the probe";
+pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every operation after it, G254 included, cuts from the turned table, and takes it back off after the setup's last operation: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
+
+/// An angle probe set to turn C where the probe's frame is not square to C (the C axis is not
+/// along Z with every rotary at 0): #189 is not a turn about C, so it measures and checks only.
+pub(crate) const ANGLE_NOT_SQUARE_TO_C: &str = "is set to turn C, but this machine's C is not square to the probe with the table at 0: it measures the part's angle and stops the program past its tolerance only";
 
 /// An angle that turned C with X or Y not probed in a later operation of the setup.
 pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in an operation after the angle probe";
+
+/// Whether `machine` has a C table axis along Z (either way) with every rotary at 0, so an angle
+/// probed square to the table is a turn about C.
+fn c_square_to_z(machine: &solidcraft_cam_model::Machine) -> bool {
+    machine.table_axes.iter().any(|a| {
+        a.kind == AxisKind::Rotary
+            && a.address.eq_ignore_ascii_case(&'C')
+            && Vec3::from(a.direction).normalized().is_some_and(|d| same_dir(d, Vec3::new(0.0, 0.0, 1.0)) || same_dir(d, Vec3::new(0.0, 0.0, -1.0)))
+    })
+}
+
+/// Whether `tp` holds an angle probe set to turn C.
+fn turns_c(tp: &Toolpath) -> bool {
+    tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::TurnC))
+}
 
 /// Which of X and Y a probe cycle that sets the work offset sets.
 fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
