@@ -155,12 +155,14 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
     Ok(got)
 }
 
-/// `setup` with an earlier setup's in-process stock given as the box around it (which holds all
-/// of it), so stock top and bottom can be measured: George's go-through rule. Other stocks are
+/// `setup` with an earlier setup's in-process stock given as the box around it
+/// ([`super::manufacture::stock_as_box`]: top never below the stock, bottom never below the
+/// part), so stock top and bottom can be measured: George's go-through rule. Other stocks are
 /// measured as they are (a body exactly).
 pub(crate) fn measurable<'a>(s: &Session, setup: &'a Setup) -> std::borrow::Cow<'a, Setup> {
     match (&setup.stock, super::manufacture::stock_as_box(s, setup)) {
-        (Stock::FromSetup { .. }, Some((stock, _))) => std::borrow::Cow::Owned(Setup { stock, ..setup.clone() }),
+        // The part's box standing in is no measure of the stock: its heights stay unresolved.
+        (Stock::FromSetup { .. }, Some(b)) if !b.part_box => std::borrow::Cow::Owned(Setup { stock: b.stock, ..setup.clone() }),
         _ => std::borrow::Cow::Borrowed(setup),
     }
 }
