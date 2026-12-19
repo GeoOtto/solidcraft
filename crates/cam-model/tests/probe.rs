@@ -3,6 +3,7 @@
 //! `cam_model::probe` (manual: Renishaw H-2000-6222; Q p. 3-2, R p. 3-3, cycles pp. 7-2 to 7-10).
 //! Every test uses a 6 mm stylus (r = 3), the shop's Q = 10.16 (0.4 in) and R = 5.08 (0.2 in).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy};
 
@@ -340,7 +341,7 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     // A face along X turned 30 degrees counterclockwise, probed in Y from above: its place moves
     // tan 30 per mm in X, and the ball's centre touches r / cos 30 above the face line.
     let m = angle(ProbeAxis::Y, 0.0, 30.0).expanded([0.0, 30.0, -5.0], R, Q, RC, F).unwrap();
-    let (t, reach) = (20.0 * 30.0_f64.to_radians().tan(), R / 30.0_f64.to_radians().cos());
+    let (t, reach) = (20.0 * 30.0_f64.to_radians().det_tan(), R / 30.0_f64.to_radians().det_cos());
     assert!((m[1].to[1] - (-t + reach - Q)).abs() < 1e-9 && (m[4].to[1] - (t + reach - Q)).abs() < 1e-9, "{m:?}");
     // Refused: on Z, too close together, a face 45 degrees off square, a bad tolerance, and a
     // start that straddles a turned face.
@@ -367,7 +368,7 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     // At 30 degrees a start 3.2 mm off the face line (more than r, less than r / cos 30 = 3.46)
     // is refused; square to the axis, the same 3.2 mm is clear.
     let near = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 30.0, angle: set };
-    assert!(near.expanded([0.0, 3.2 + 3.5 * 30.0_f64.to_radians().tan(), -5.0], R, Q, RC, F).is_err());
+    assert!(near.expanded([0.0, 3.2 + 3.5 * 30.0_f64.to_radians().det_tan(), -5.0], R, Q, RC, F).is_err());
     let square = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 0.0, angle: set };
     assert!(square.expanded([0.0, 3.2, -5.0], R, Q, RC, F).is_ok());
     // Round trip with the units in the names, and a probe saved before the angle settings existed

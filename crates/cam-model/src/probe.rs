@@ -9,6 +9,7 @@
 //! simulation, the program reader) checks [`ProbeCycle::expanded`], the moves the stylus really
 //! makes, never only the nominal touch.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -454,9 +455,9 @@ impl ProbeCycle {
                 let j = 1 - i;
                 let t = turn.to_radians();
                 // How far the face's expected place moves on `axis` per mm along the other axis.
-                let slope = if i == 0 { -t.tan() } else { t.tan() };
+                let slope = if i == 0 { -t.det_tan() } else { t.det_tan() };
                 // The ball's centre touches this far from the face line, along `axis`.
-                let reach = r / t.cos();
+                let reach = r / t.det_cos();
                 let mut sides = Vec::with_capacity(2);
                 for side in [-1.0, 1.0] {
                     let along = side * spacing / 2.0;

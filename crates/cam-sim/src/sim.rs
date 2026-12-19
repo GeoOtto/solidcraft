@@ -1,6 +1,7 @@
 //! Running a toolpath: stock removal with stock collisions ([`simulate`]), and the tool against the
 //! part and the fixtures ([`check_part`]).
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -341,7 +342,7 @@ const RETRACT_TURN: f64 = 1e-9;
 fn retract_column(spans: &[Span], k: usize, cutter: &Cutter) -> Option<Cutter> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
-    let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
+    let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
     let straight_up = span.rapid
         && !before.rapid
         && before.move_index + 1 == span.move_index
@@ -522,7 +523,7 @@ fn surfaces(cutter: &Cutter, part: ToolPart) -> Vec<Surface> {
             // is straight (a sphere zone there is tangent to the flat, as on a bull nose).
             let side_normal = match *p {
                 Piece::Frustum { h0: a, h1: b, r0, r1 } if down && b > a => {
-                    let len = (b - a).hypot(r1 - r0);
+                    let len = (b - a).det_hypot(r1 - r0);
                     Some((-(r1 - r0) / len, (b - a) / len))
                 }
                 _ => None,
@@ -556,7 +557,7 @@ impl Frame {
         Frame { tip, axis, e1, e2: axis.cross(e1) }
     }
     fn at(&self, h: f64, rho: f64, theta: f64) -> Vec3 {
-        self.tip + self.axis * h + (self.e1 * theta.cos() + self.e2 * theta.sin()) * rho
+        self.tip + self.axis * h + (self.e1 * theta.det_cos() + self.e2 * theta.det_sin()) * rho
     }
 }
 
@@ -566,14 +567,14 @@ fn surface_point(surface: &Surface, s: f64, theta: f64, radial: f64, axial: f64,
     match *surface {
         Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
             let (dh, dr) = (h1 - h0, r1 - r0);
-            let len = dh.hypot(dr).max(1e-300);
+            let len = dh.det_hypot(dr).max(1e-300);
             let (nh, nr) = (-dr / len, dh / len);
             frame.at(h0 + dh * s + nh * axial, r0 + dr * s + nr * radial, theta)
         }
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             let phi = p0 + (p1 - p0) * s;
-            frame.at(hc + radius * phi.sin() + phi.sin() * axial, radius * phi.cos() + phi.cos() * radial, theta)
+            frame.at(hc + radius * phi.det_sin() + phi.det_sin() * axial, radius * phi.det_cos() + phi.det_cos() * radial, theta)
         }
         Surface::Ring { h, r_in, r_out, down, corner } => {
             let r_out = Surface::ring_out(r_in, r_out, corner, radial);
@@ -590,9 +591,9 @@ fn surface_point(surface: &Surface, s: f64, theta: f64, radial: f64, axial: f64,
 fn surface_rates(surface: &Surface, radial: f64, axial: f64) -> (f64, f64) {
     let grow = radial.abs() + axial.abs();
     match *surface {
-        Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => ((h1 - h0).hypot(r1 - r0), r0.max(r1) + grow),
+        Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => ((h1 - h0).det_hypot(r1 - r0), r0.max(r1) + grow),
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             ((radius + grow) * (p1 - p0).abs(), radius + grow)
         }
         Surface::Ring { r_in, r_out, corner, .. } => {
@@ -618,20 +619,20 @@ fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slac
     match *surface {
         Surface::Ring { down, .. } => {
             // √(h² + reach²) − h ≤ slack from h = (reach² − slack²) / 2·slack on; twice that.
-            let reach = ls.hypot(lt) / 2.0;
+            let reach = ls.det_hypot(lt) / 2.0;
             let h = ((reach * reach - slack * slack) / slack).max(slack);
-            [(h <= PROBE_MAX).then(|| (centre + frame.axis * if down { h } else { -h }, h.hypot(reach))), None]
+            [(h <= PROBE_MAX).then(|| (centre + frame.axis * if down { h } else { -h }, h.det_hypot(reach))), None]
         }
         Surface::Side(Piece::Frustum { r0, r1, .. }) if r0 == r1 => {
             // Every point of the cell is as far from the axis as its centre, and within half the
             // cell's length of the centre's height.
             let on_axis = frame.tip + frame.axis * (centre - frame.tip).dot(frame.axis);
             let rho = (centre - on_axis).len();
-            let far = rho.hypot(ls / 2.0);
+            let far = rho.det_hypot(ls / 2.0);
             let level = (rho > 0.0 && far - rho <= slack).then_some((on_axis, far));
             // From `h` up the side past the cell's centre, its foot is h + ls/2 away along the
             // side and at most lt/2 round it.
-            let far = (PROBE_MAX + ls / 2.0).hypot(lt / 2.0);
+            let far = (PROBE_MAX + ls / 2.0).det_hypot(lt / 2.0);
             let up = (far - (PROBE_MAX + ls / 2.0) <= slack).then(|| (centre + frame.axis * PROBE_MAX, far));
             [level, up]
         }
@@ -797,7 +798,7 @@ fn least_distance(
         // No point of the cell is further from its centre than this.
         // (The parameters are orthogonal, so the straight line in (s, θ) from the centre to a
         // corner is no longer on the surface than this.)
-        let reach = ls.hypot(lt) / 2.0;
+        let reach = ls.det_hypot(lt) / 2.0;
         let low = known.max(d - reach);
         // Once the tool touches (within the resolution), a cell that cannot go deeper than
         // `touch` changes nothing that is reported.
@@ -849,7 +850,7 @@ fn least_distance(
 
 /// The range of `cos` over `[a, b]`.
 fn cos_range(a: f64, b: f64) -> (f64, f64) {
-    let (ca, cb) = (a.cos(), b.cos());
+    let (ca, cb) = (a.det_cos(), b.det_cos());
     let (mut lo, mut hi) = (ca.min(cb), ca.max(cb));
     // A multiple of 2π inside gives the top, an odd multiple of π the bottom.
     if (b - a) >= std::f64::consts::TAU || (a / std::f64::consts::TAU).ceil() * std::f64::consts::TAU <= b {
@@ -875,16 +876,16 @@ fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial:
     let (h, rho) = match *surface {
         Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
             let (dh, dr) = (h1 - h0, r1 - r0);
-            let len = dh.hypot(dr).max(1e-300);
+            let len = dh.det_hypot(dr).max(1e-300);
             let (nh, nr) = (-dr / len, dh / len);
             (span(h0 + dh * s.0 + nh * axial, h0 + dh * s.1 + nh * axial), span(r0 + dr * s.0 + nr * radial, r0 + dr * s.1 + nr * radial))
         }
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             let (a, b) = span(p0 + (p1 - p0) * s.0, p0 + (p1 - p0) * s.1);
             // φ stays within ±π/2, where sin rises and cos peaks at 0.
-            let sin = (a.sin(), b.sin());
-            let cos = (a.cos().min(b.cos()), if a <= 0.0 && b >= 0.0 { 1.0 } else { a.cos().max(b.cos()) });
+            let sin = (a.det_sin(), b.det_sin());
+            let cos = (a.det_cos().min(b.det_cos()), if a <= 0.0 && b >= 0.0 { 1.0 } else { a.det_cos().max(b.det_cos()) });
             let hh = mul_range(sin, (radius + axial, radius + axial));
             let rr = mul_range(cos, (radius + radial, radius + radial));
             ((hc + hh.0, hc + hh.1), rr)
@@ -903,8 +904,8 @@ fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial:
     let coord = |i: usize| -> (f64, f64) {
         let pick = |v: Vec3| [v.x, v.y, v.z].get(i).copied().unwrap_or(0.0);
         let (a, e1, e2, o) = (pick(frame.axis), pick(frame.e1), pick(frame.e2), pick(frame.tip));
-        let amp = e1.hypot(e2);
-        let phase = e2.atan2(e1);
+        let amp = e1.det_hypot(e2);
+        let phase = e2.det_atan2(e1);
         let c = cos_range(t.0 - phase, t.1 - phase);
         let round = mul_range(rho, (amp * c.0, amp * c.1));
         let up = mul_range(h, (a, a));

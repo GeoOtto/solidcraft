@@ -1,6 +1,7 @@
 //! Simulation tests. Every expected value is derived by hand from the geometry in the test (the
 //! derivation is in the comment beside it); none comes from another CAM product.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
@@ -99,7 +100,7 @@ fn tip_shapes_reach_down_to_their_profiles() {
     assert!(near(iv(&chamfer, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0, 1e-12));
     // 118° drill (the default): 2 / tan 59°.
     let drill = Cutter::from_tool(&tool(ToolKind::Drill, 10.0, 0.0, 40.0, 50.0, 10.0)).unwrap();
-    assert!(near(iv(&drill, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0 / 59f64.to_radians().tan(), 1e-12));
+    assert!(near(iv(&drill, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0 / 59f64.to_radians().det_tan(), 1e-12));
     // Bull nose 10 × r2: corner centre 3 from the axis, 2 up; at 4 from the axis the torus is
     // 2 − √(4 − 1) up, kept within the corner sag.
     let bull = Cutter::from_tool(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0, 20.0, 30.0, 10.0)).unwrap();
@@ -399,7 +400,7 @@ fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 22.0 }, [20.0, 20.0, 20.0], 200.0),
     ]);
     let r = simulate(&p, &drill, &mut s, &SimOptions::default()).unwrap();
-    let h = 5.0 / 59f64.to_radians().tan();
+    let h = 5.0 / 59f64.to_radians().det_tan();
     let exact = PI * 25.0 * (10.0 - h) + PI * 25.0 * h / 3.0;
     assert!((r.removed_volume - exact).abs() / exact < 0.01, "{} vs {exact}", r.removed_volume);
     assert!(r.events.is_empty(), "{:?}", r.events);
@@ -428,7 +429,7 @@ fn a_tube_is_material_between_its_radii() {
     let mid = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).min_by(|a, b| {
         let d = |(i, j): (usize, usize)| {
             let (x, y) = t.center(i, j);
-            (x - 5.0).hypot(y + 3.0)
+            (x - 5.0).det_hypot(y + 3.0)
         };
         d(*a).total_cmp(&d(*b))
     });
@@ -816,7 +817,7 @@ fn cycle_time_adds_feeds_rapids_arcs_and_cycles() {
         None,
     )
     .unwrap();
-    assert!(near(t.feed_length, ((20.0 * PI).powi(2) + 4.0).sqrt(), 1e-9));
+    assert!(near(t.feed_length, ((20.0 * PI).det_powi(2) + 4.0).sqrt(), 1e-9));
     // G83 to 10 deep in pecks of 3 from R 2: 12 at feed 100 (7.2 s); out and back after pecks 1-3,
     // 2·(2+3) + 2·(2+6) + 2·(2+9) = 48, and 12 out at the end: 60 at 6000 = 0.6 s; 1 s dwell for
     // none.
@@ -1295,7 +1296,7 @@ fn a_section_holds_all_the_models_material_and_little_else() {
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
     // In the design, and in a frame turned 30° about Z and flipped.
-    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
     let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
     for frame in [Rigid3::IDENTITY, turned] {
         let v = stock.view(&frame);
@@ -1339,7 +1340,7 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
     let mut s = block();
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
-    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
     let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
     for frame in [Rigid3::IDENTITY, turned] {
         let v = stock.view(&frame);
@@ -1477,7 +1478,7 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
         let rho = e.flute_radius_at(h);
         for m in 0..=16 {
             let a = PI * m as f64 / 16.0;
-            let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+            let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
             assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
         }
     }
@@ -1602,7 +1603,7 @@ fn every_point_a_shrink_deep_inside_the_tool_is_in_the_shrunk_tool() {
                 // the meridian plane (mirrored across the axis), is inside the tool.
                 let inside = (0..48).all(|m| {
                     let a = 2.0 * PI * m as f64 / 48.0;
-                    let (ph, pr) = (h + 1.01 * d * a.cos(), (rho + 1.01 * d * a.sin()).abs());
+                    let (ph, pr) = (h + 1.01 * d * a.det_cos(), (rho + 1.01 * d * a.det_sin()).abs());
                     (0.0..=top).contains(&ph) && pr <= radius_of(&full, ph)
                 });
                 if inside {
@@ -1758,10 +1759,10 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
         let y = 2.5 * k as f64;
         let xs: Vec<f64> = (0..=20).map(|i| if k % 2 == 0 { 3.0 * i as f64 } else { 60.0 - 3.0 * i as f64 }).collect();
         moves.push(rapid([xs[0], y, 40.0]));
-        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).sin() * (0.3 * y).cos()])));
+        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).det_sin() * (0.3 * y).det_cos()])));
         moves.push(rapid([xs[20], y, 40.0]));
     }
-    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    let lean = [0.0, 20f64.to_radians().det_sin(), 20f64.to_radians().det_cos()];
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
@@ -2265,7 +2266,7 @@ fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
     // at the end must still be the process's, cut by the lean as well.
     let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let tool = flat(10.0);
-    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    let lean = [0.0, 20f64.to_radians().det_sin(), 20f64.to_radians().det_cos()];
     let mut t = path(vec![
         rapid([50.0, 20.0, 30.0]),
         line([50.0, 20.0, 15.0]),
@@ -2286,7 +2287,7 @@ fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
     assert!(end.volume() < plunged.volume() - 1.0, "{} after {}", end.volume(), plunged.volume());
     // Half way through the lean the tool leans 10° and the stock is between the two.
     let at = p.pose_at(1.1).unwrap();
-    assert!(near(at.pose.axis.z, 10f64.to_radians().cos(), 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{at:?}");
+    assert!(near(at.pose.axis.z, 10f64.to_radians().det_cos(), 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{at:?}");
     let mid = p.stock_at(1.1, &none).unwrap().volume();
     assert!(mid <= plunged.volume() + 1e-9 && mid >= end.volume() - 1e-9, "{mid}");
     // Times past the end are the end, tilt and all.
@@ -2350,7 +2351,7 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     // (50, 20 + 3·sin 30°, 20 − 3·cos 30°) = (50, 21.5, 17.40), the tool leaning with the plane.
     let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let tool = flat(10.0);
-    let (s30, c30) = (0.5, 30f64.to_radians().cos());
+    let (s30, c30) = (0.5, 30f64.to_radians().det_cos());
     let mut t = path(vec![rapid([-10.0, 0.0, 10.0]), rapid([-10.0, 0.0, -3.0]), line([110.0, 0.0, -3.0]), rapid([110.0, 0.0, 10.0])]);
     t.operation = "tilted".into();
     t.work_plane = Some(([0.0, 20.0, 20.0], [1.0, 0.0, 0.0], [0.0, -s30, c30]));
@@ -2531,7 +2532,7 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         moves.push(rapid([-5.0, y, 40.0]));
         moves.extend((0..=12).map(|i| {
             let x = -5.0 + 5.0 * i as f64;
-            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).sin()])
+            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).det_sin()])
         }));
         moves.push(rapid([55.0, y, 40.0]));
     }
@@ -2603,7 +2604,7 @@ fn a_dovetail_mills_tip_corner_is_tangent_to_its_flat_and_its_side() {
     let c = Cutter::from_tool(&t).unwrap();
     let rc = 9.0 - 2f64.sqrt();
     assert!(near(c.flute_radius_at(0.0), rc, 1e-12), "{}", c.flute_radius_at(0.0));
-    let top = 1.0 + (PI / 4.0).sin();
+    let top = 1.0 + (PI / 4.0).det_sin();
     for h in [top, 3.0, 5.0] {
         assert!(near(c.flute_radius_at(h), 10.0 - h, 1e-9), "{h}: {}", c.flute_radius_at(h));
     }
@@ -2709,7 +2710,7 @@ fn an_eroded_dovetail_is_its_exact_inward_offset() {
             let rho = e.flute_radius_at(h);
             for m in 0..=16 {
                 let a = PI * m as f64 / 16.0;
-                let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+                let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
                 if ph <= full.flute_length() {
                     assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
                 }
@@ -2843,7 +2844,7 @@ fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_th
     // wall (its widest, 6 mm, just clear of the wall), then 0.1 into the floor (past the
     // tolerance and the resolution, so the full search finds it too). Gouges only must find
     // what the full search finds.
-    let (s, c) = 20f64.to_radians().sin_cos();
+    let (s, c) = 20f64.to_radians().det_sin_cos();
     let tilted = |x: f64| {
         let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, s, c], feed };
         path(vec![
@@ -2889,7 +2890,7 @@ fn depth_in(p: Vec3, tip: Vec3, u: Vec3, (r, c, l): (f64, f64, f64)) -> f64 {
     let h = q.dot(u);
     let rho = (q - u * h).len();
     let (dx, dy) = (rho - (r - c), (c - h).max(h - l));
-    let sd = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0);
+    let sd = (dx.max(0.0).det_hypot(dy.max(0.0))) + dx.max(dy).min(0.0);
     -(sd - c).max(h - l)
 }
 
@@ -3028,7 +3029,7 @@ fn the_conservative_stock_holds_every_real_point_of_random_tilted_passes() {
     // pose. Read straight down and in the tilted plane's own view (which keeps a cell and a half
     // across and a cell along).
     let cell = 0.5;
-    let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+    let (s, c) = (30f64.to_radians().det_sin(), 30f64.to_radians().det_cos());
     let u = Vec3::new(0.0, s, c);
     let mut rng = Lcg(11);
     let mut missed = 0;
@@ -3089,7 +3090,7 @@ fn a_flat_end_mill_leaves_its_floors_exact_in_the_conservative_stock() {
             let top = s.column(i, j).last().map_or(0.0, |iv| iv.1);
             let dy = (y - 15.0).abs();
             if dy < 5.0 - d - 0.3 && (10.0..=30.0).contains(&x) && (y - 24.0).abs() > 5.0 + cell {
-                let w = ((5.0 - d).powi(2) - dy * dy).sqrt();
+                let w = ((5.0 - d).det_powi(2) - dy * dy).sqrt();
                 assert!(near(top, ramp(x + w), 1e-9), "ramp column ({x}, {y}): top {top}, floor {}", ramp(x + w));
                 // And never below the real floor (w for the whole tool).
                 let real = ramp(x + (25.0 - dy * dy).sqrt());
@@ -3111,7 +3112,7 @@ fn a_flat_end_mill_leaves_its_floors_exact_in_the_conservative_stock() {
     assert!(near(x, 20.25, 1e-9) && near(y, 24.25, 1e-9), "({x}, {y})");
     let top = cons.dexels.column(i, j).last().map_or(0.0, |iv| iv.1);
     let real = 16.0 + 5.0 - (25.0f64 - 0.25 * 0.25).sqrt();
-    let shrunk = 16.0 + 5.0 - ((5.0f64 - d).powi(2) - 0.25 * 0.25).sqrt();
+    let shrunk = 16.0 + 5.0 - ((5.0f64 - d).det_powi(2) - 0.25 * 0.25).sqrt();
     assert!(near(top, shrunk, 1e-9) && top > real + 0.3, "{top} {shrunk} {real}");
 }
 
@@ -3134,7 +3135,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
         let mut real = 0;
         for _ in 0..40_000 {
             let q = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(0.01, 14.99));
-            let r = q.x.hypot(q.y);
+            let r = q.x.det_hypot(q.y);
             if r < 10.0 - 1e-9 && r > hole + 1e-9 {
                 real += 1;
                 assert!(v.contains(q), "{stock:?}: real material at {q:?} is missing");
@@ -3147,7 +3148,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
         let cv = c.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let lost = (0..20_000).any(|k| {
             let a = 2.0 * PI * k as f64 / 20_000.0;
-            let q = Vec3::new(9.99 * a.cos(), 9.99 * a.sin(), 7.0);
+            let q = Vec3::new(9.99 * a.det_cos(), 9.99 * a.det_sin(), 7.0);
             !cv.contains(q)
         });
         assert!(lost, "{stock:?}: the centre copy holds the whole rim");

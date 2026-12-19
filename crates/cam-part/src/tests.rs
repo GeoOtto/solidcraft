@@ -1,5 +1,6 @@
 //! Part solid tests: the kernel's distance against the analytic one for the same shapes.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Move, MoveKind, Tool, ToolKind, Toolpath};
 use solidcraft_cam_sim::{BoxSolid, CylinderSolid, Obstacle, PartCheckOptions, check_part};
 use solidcraft_kernel::build::{box_solid, cylinder};
@@ -190,7 +191,7 @@ fn points_asked_together_measure_as_each_alone() {
     let mut points = Vec::new();
     for i in 0..40 {
         let t = f64::from(i) / 40.0;
-        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).sin(), 25.0 * (t * 5.0).cos()));
+        points.push(Vec3::new(-5.0 + 120.0 * t, 15.0 * (t * 7.0).det_sin(), 25.0 * (t * 5.0).det_cos()));
     }
     points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(25.0, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(108.0, 0.0, 5.0)]);
     let together = part.signed_distances(&points).unwrap();
@@ -332,7 +333,7 @@ fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance()
         let a = std::f64::consts::TAU * f64::from(i) / 24.0 + 0.1;
         for r in [19.0, 19.99, 20.0, 20.004, 20.05, 20.5, 25.0] {
             for z in [17.0, 18.003, 24.0, 29.99, 30.02] {
-                let p = Vec3::new(57.0 + r * a.cos(), 56.0 + r * a.sin(), z);
+                let p = Vec3::new(57.0 + r * a.det_cos(), 56.0 + r * a.det_sin(), z);
                 let (got, want) = (facets.signed_distance(p).unwrap(), truth(p));
                 // Two chords and the body's tolerance taken off each side, and a little for
                 // the kernel's own surfaces.
@@ -353,7 +354,7 @@ fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance()
     assert!(asked > 0);
     // Points asked together measure as each alone.
     let pts: Vec<Vec3> = (0..50)
-        .map(|k| Vec3::new(57.0 + 20.0 * (f64::from(k) * 0.3).cos(), 56.0 + 20.0 * (f64::from(k) * 0.3).sin(), 18.0 + f64::from(k) * 0.25))
+        .map(|k| Vec3::new(57.0 + 20.0 * (f64::from(k) * 0.3).det_cos(), 56.0 + 20.0 * (f64::from(k) * 0.3).det_sin(), 18.0 + f64::from(k) * 0.25))
         .collect();
     let together = facets.signed_distances(&pts).unwrap();
     for (p, d) in pts.iter().zip(together) {
@@ -387,7 +388,7 @@ fn a_check_on_the_facets_finds_the_gouges_the_exact_part_finds() {
 /// `into` mm into the boss's wall, over `degrees`.
 fn round_the_boss(z: f64, into: f64, degrees: f64) -> Toolpath {
     let r = 20.0 + 6.35 / 2.0 - into;
-    let at = |deg: f64| [57.0 + r * deg.to_radians().cos(), 56.0 + r * deg.to_radians().sin(), z];
+    let at = |deg: f64| [57.0 + r * deg.to_radians().det_cos(), 56.0 + r * deg.to_radians().det_sin(), z];
     let arc = MoveKind::Arc { center: [57.0, 56.0, z], normal: [0.0, 0.0, 1.0], ccw: true };
     let moves = vec![
         Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: at(0.0), axis: [0.0, 0.0, 1.0], feed: 0.0 },
@@ -433,7 +434,7 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
     // Down the dome's side at `into` mm into it, through 40° of its slope.
     let pass = |into: f64, degrees: u32| {
         let at = |deg: f64| {
-            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+            let (c, sn) = (deg.to_radians().det_cos(), deg.to_radians().det_sin());
             [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
         };
         let m = |kind, deg: u32, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed };
@@ -463,7 +464,7 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
         let mut v = vec![m(MoveKind::Rapid, [57.0 + rad, 56.0, z], 0.0)];
         for i in 1..=180 {
             let a = std::f64::consts::TAU * f64::from(i) / 180.0;
-            v.push(m(MoveKind::Linear, [57.0 + rad * a.cos(), 56.0 + rad * a.sin(), z], 1000.0));
+            v.push(m(MoveKind::Linear, [57.0 + rad * a.det_cos(), 56.0 + rad * a.det_sin(), z], 1000.0));
         }
         v
     };
@@ -509,7 +510,7 @@ fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
     let exact = dome_part();
     let facets = crate::FacetSolid::from_part(dome_part(), finish.tolerance / 8.0, finish.tolerance).unwrap();
     let tip = |x: f64, y: f64| {
-        let rho = (x - 57.0).hypot(y - 56.0);
+        let rho = (x - 57.0).det_hypot(y - 56.0);
         let over_dome = if rho < 33.0 { (33.0f64 * 33.0 - rho * rho).sqrt() } else { 0.0 };
         [x, y, over_dome.max(21.0) - 3.0]
     };
@@ -609,7 +610,7 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     // 1.6 m across: the mesher keeps to a millionth of the body (about 0.0023 mm), not the
     // 0.00125 asked, and the slack must allow for it.
     let big = cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 800.0, 300.0).unwrap();
-    let diagonal = 1600.0_f64.hypot(1600.0).hypot(300.0);
+    let diagonal = 1600.0_f64.det_hypot(1600.0).det_hypot(300.0);
     let facets = crate::FacetSolid::from_part(PartSolid::new(vec![big.clone()]).unwrap(), 0.00125, 0.01).unwrap();
     let (_, slack) = facets.mesh_distance(Vec3::new(0.0, 0.0, 0.0));
     assert!(slack >= 2.0 * diagonal * 1e-6, "{slack}");
@@ -617,7 +618,7 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     for i in 0..48 {
         let a = std::f64::consts::TAU * f64::from(i) / 48.0 + 0.013;
         for (r, z) in [(799.999, 10.0), (800.001, 150.0), (800.0, 290.0), (799.9, 50.0)] {
-            let p = Vec3::new(r * a.cos(), r * a.sin(), z);
+            let p = Vec3::new(r * a.det_cos(), r * a.det_sin(), z);
             let (mesh, s) = facets.mesh_distance(p);
             let exact = exact_signed(&big, p);
             assert!((mesh - exact).abs() <= s / 2.0, "{p:?}: mesh {mesh}, exact {exact}, slack {s}");
