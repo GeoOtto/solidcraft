@@ -5,6 +5,7 @@
 //! `cam.fixtures.station_from_holes`).
 
 use solidcraft_cam_model::{Frame, Seat};
+use solidcraft_math::prelude::*;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 /// How far from square two faces, or a hole's axis and its top face, may be: 0.5°.
@@ -87,7 +88,7 @@ fn corners(f: &FlatFace, what: &str) -> Result<Vec<Vec3>, String> {
 
 /// The sine of [`SQUARE_TOL_DEG`].
 fn square_tol() -> f64 {
-    SQUARE_TOL_DEG.to_radians().sin()
+    SQUARE_TOL_DEG.to_radians().det_sin()
 }
 
 /// The seat from the fixed jaw's clamping face and the jaw floor (or the parallel rest), both flat.
@@ -182,7 +183,7 @@ pub fn model_opening(jaw: &FlatFace, moving: &FlatFace) -> Result<f64, String> {
     let nm = unit(moving.normal, "the moving jaw face's normal")?;
     let pj = point(jaw.point, "the jaw face")?;
     let pm = point(moving.point, "the moving jaw's face")?;
-    if nj.dot(nm) > -SQUARE_TOL_DEG.to_radians().cos() {
+    if nj.dot(nm) > -SQUARE_TOL_DEG.to_radians().det_cos() {
         return Err(format!("the moving jaw's face must face the fixed jaw's face (within {SQUARE_TOL_DEG}°)"));
     }
     let gap = (pm - pj).dot(nj);
