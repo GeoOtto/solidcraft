@@ -14,6 +14,7 @@
 //! `R(angles) * work.rotation * a = +Z`; that is the inverse problem [`TableTable::solve`] answers,
 //! exactly (Paden-Kahan subproblem 2), with both solutions, unwinding and limits.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
@@ -293,7 +294,7 @@ impl TableTable {
         let g = g2.max(0.0).sqrt();
         let gammas: &[f64] = if g < 1e-12 { &[0.0] } else { &[g, -g] };
 
-        let min_len = self.singular_tolerance.sin().max(1e-15);
+        let min_len = self.singular_tolerance.det_sin().max(1e-15);
         let mut out = Vec::with_capacity(2);
         for &gamma in gammas {
             let z = add(add(scale(w1, alpha), scale(w2, beta)), scale(n, gamma));
@@ -436,11 +437,11 @@ impl TableTable {
         // R1(t1) R2(t2) u = q with one of t1, t2 known: the free rotary turns `from` onto `to`.
         let (free, w, from, to) =
             if held == 0 { (1, w2, u, mat_vec(&frame::rotation(w1, -angle), q)) } else { (0, w1, mat_vec(&frame::rotation(w2, angle), u), q) };
-        let cone = |v: Vec3| dot(w, v).clamp(-1.0, 1.0).acos();
+        let cone = |v: Vec3| dot(w, v).clamp(-1.0, 1.0).det_acos();
         if (cone(from) - cone(to)).abs() > self.singular_tolerance {
             return Err(KinematicsError::Unreachable { axis: tool_axis_wcs });
         }
-        let min_len = self.singular_tolerance.sin().max(1e-15);
+        let min_len = self.singular_tolerance.det_sin().max(1e-15);
         let t = self.place(free, angle_about(w, from, to, min_len), prev.map(|p| p[free]));
         let angles = if held == 0 { vec![angle, t] } else { vec![t, angle] };
         if !self.rotary.iter().zip(&angles).all(|(r, v)| within(r.limits, *v)) {

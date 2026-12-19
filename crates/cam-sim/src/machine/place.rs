@@ -13,6 +13,7 @@
 //! travel are still answered: the travel check is [`super::check_path`]'s, and the drawing
 //! shows where the machine would have to be.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{AxisKind, Machine, Vec3};
 
 use solidcraft_math::Rigid3;
@@ -236,7 +237,7 @@ fn angle_between(from: Vec3, to: Vec3, k: Vec3, free: f64) -> f64 {
     if dot(f, f) < 1e-18 || dot(t, t) < 1e-18 {
         return free;
     }
-    dot(k, cross(f, t)).atan2(dot(f, t))
+    dot(k, cross(f, t)).det_atan2(dot(f, t))
 }
 
 /// `t` plus the whole turns that bring it nearest `prev`.
@@ -356,7 +357,7 @@ mod tests {
             unknown: Vec::new(),
         };
         let opts = ReplayOptions { offsets: vec![(G54, O)], tool_lengths: vec![(1, L)], ..ReplayOptions::default() };
-        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new() }, m, &opts, &|| false).unwrap();
+        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new(), resolution: 0.0 }, m, &opts, &|| false).unwrap();
         r.samples.last().unwrap().joints.clone()
     }
 
@@ -383,8 +384,8 @@ mod tests {
         for i in 0..48 {
             let polar = (i as f64 / 47.0) * 110f64.to_radians();
             let az = i as f64 * 0.77;
-            let a = [polar.sin() * az.cos(), polar.sin() * az.sin(), polar.cos()];
-            let tip = [30.0 * az.sin(), -20.0 + i as f64, 12.0 - 0.5 * i as f64];
+            let a = [polar.det_sin() * az.det_cos(), polar.det_sin() * az.det_sin(), polar.det_cos()];
+            let tip = [30.0 * az.det_sin(), -20.0 + i as f64, 12.0 - 0.5 * i as f64];
             let p = pose_for_tip(&m, O, L, tip, a, previous.as_deref()).unwrap();
             let (b, c) = (p.joints[3], p.joints[4]);
             let want = replayed(&m, tip, b, c);
@@ -406,7 +407,7 @@ mod tests {
         let m = umc();
         // Tilted 60 degrees toward −X: B +60 with the table as it is, or B −60 (past −35) with C
         // half a turn round. The one inside travel wins.
-        let a = [-(60f64.to_radians().sin()), 0.0, 60f64.to_radians().cos()];
+        let a = [-(60f64.to_radians().det_sin()), 0.0, 60f64.to_radians().det_cos()];
         let p = pose_for_tip(&m, O, L, [0.0; 3], a, None).unwrap();
         assert!(p.joints[3] > 0.0 && p.joints[3] < 120f64.to_radians(), "{:?}", p.joints);
         // With C already wound two turns on, the same pose stays two turns on.

@@ -2,6 +2,7 @@
 //! reads back to the moves it was posted from, and every expanded cycle follows Haas's cycle
 //! pages, worked out by hand.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{DrillCycle, Move, MoveKind, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, Toolpath, WorkOffset};
 
 use super::{IN, UP, arc, cycle, line, p, path, post_probe, probe_at, probe_path, rapid, run, run_winding, spiral, umc, vf2};
@@ -581,7 +582,7 @@ fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
 
 /// `tp` turned about Z through the work offset's origin by `deg` (counter-clockwise from +Z).
 fn turned_about_z(tp: &Toolpath, deg: f64) -> Toolpath {
-    let (s, c) = deg.to_radians().sin_cos();
+    let (s, c) = deg.to_radians().det_sin_cos();
     let q = |v: [f64; 3]| [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
     let mut t = tp.clone();
     for m in &mut t.moves {
@@ -647,4 +648,15 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     );
     let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
+}
+
+/// The program's length step is the control's for its units: 0.0001 in for the post's inch
+/// program, 0.001 mm once G21 is read, whatever places the words happen to have.
+#[test]
+fn the_length_step_follows_the_programs_units() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let posted = read(&vf2(), &run(&vf2(), std::slice::from_ref(&tp)), std::slice::from_ref(&tp));
+    assert!((posted.resolution - 0.00254).abs() < 1e-12, "{}", posted.resolution);
+    let metric = read(&vf2(), "G21\nG00 G90 G54 X1.5 Y2.125\nG01 Z-1. F100.", &[]);
+    assert!((metric.resolution - 0.001).abs() < 1e-12, "{}", metric.resolution);
 }

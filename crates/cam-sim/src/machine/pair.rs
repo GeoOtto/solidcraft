@@ -15,6 +15,7 @@
 //! Every shape here is exact or a superset of the real one (a sphere zone of a tool is held in its
 //! band's cylinder), so every bound errs toward reporting a collision.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Primitive, Vec3};
 use thiserror::Error;
 
@@ -178,7 +179,7 @@ impl Convex {
     pub fn bounding(&self) -> (Vec3, f64) {
         match self.0 {
             Shape::Box { min, max } => (scale(add(min, max), 0.5), norm(sub(max, min)) * 0.5),
-            Shape::Frustum { base, axis, r0, r1, height } => (add(base, scale(axis, height * 0.5)), (height * 0.5).hypot(r0.max(r1))),
+            Shape::Frustum { base, axis, r0, r1, height } => (add(base, scale(axis, height * 0.5)), (height * 0.5).det_hypot(r0.max(r1))),
         }
     }
 }
@@ -373,7 +374,7 @@ pub enum ChainAxis {
 fn rotate_about(p: Vec3, pivot: Vec3, k: Vec3, angle: f64) -> Vec3 {
     // Rodrigues: v cosθ + (k × v) sinθ + k (k·v)(1 − cosθ).
     let v = sub(p, pivot);
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     add(pivot, add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1.0 - c))))
 }
 
@@ -533,7 +534,7 @@ mod tests {
     #[test]
     fn a_rotated_box_is_measured_in_its_pose() {
         // A 10 cube centred on the origin, turned 45° about Z: its corner reaches √50 along X.
-        let (s, c) = std::f64::consts::FRAC_PI_4.sin_cos();
+        let (s, c) = std::f64::consts::FRAC_PI_4.det_sin_cos();
         let turned = Placed {
             shape: Convex(Shape::Box { min: [-5.0; 3], max: [5.0; 3] }),
             pose: RigidPose { origin: [0.0; 3], rotation: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]] },
@@ -575,7 +576,7 @@ mod tests {
         let body = [([200.0, 0.0, 0.0], 0.0)];
         let c = ChainAxis::Rotary { pivot: [0.0; 3], direction: [0.0, 0.0, -1.0], start: 0.0, end: 0.01 };
         let d = chain_displacement(&body, &[c]).unwrap();
-        assert!((d - 2.0).abs() < 1e-12 && d >= 400.0 * 0.005f64.sin(), "{d}");
+        assert!((d - 2.0).abs() < 1e-12 && d >= 400.0 * 0.005f64.det_sin(), "{d}");
         // On a trunnion: B (about −Y through z = −100) carries C. With C at 90°, the point sits at
         // (0, −200, 0) (C turns clockwise from above), 100 from B's line; a B step of 0.02 adds
         // 0.02·√(100² + 0²) — the Y offset is along B's line and adds nothing.
@@ -613,14 +614,14 @@ mod tests {
     #[test]
     fn a_small_turn_far_from_the_axis_into_a_post_is_caught() {
         let post = placed(Primitive::Cylinder {
-            base: [300.0 * 0.1f64.cos(), -300.0 * 0.1f64.sin(), -20.0],
+            base: [300.0 * 0.1f64.det_cos(), -300.0 * 0.1f64.det_sin(), -20.0],
             axis: [0.0, 0.0, 1.0],
             radius: 3.0,
             height: 40.0,
         });
         let body_at = |angle: f64| {
             // C turns clockwise from above, about (0, 0, −1).
-            let (s, c) = angle.sin_cos();
+            let (s, c) = angle.det_sin_cos();
             Placed {
                 shape: Convex(Shape::Box { min: [295.0, -5.0, -5.0], max: [305.0, 5.0, 5.0] }),
                 pose: RigidPose { origin: [0.0; 3], rotation: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]] },
