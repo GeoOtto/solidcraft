@@ -323,3 +323,46 @@ fn the_operation_form_lists_job_tools_first_then_the_library() {
     assert_eq!(free_number(&program, 1), 2);
     assert_eq!(free_number(&json!({}), 7), 7);
 }
+
+#[test]
+fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
+    let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut f = ToolForm::new(&app.session.doc, &program);
+    f.diameter = "10".into();
+    f.flute_length = "20".into();
+    let (id, p) = f.command(&app.session.doc, &program).unwrap();
+    app.run(id, p).unwrap();
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let tool = program["tools"][0].clone();
+    let tool_id = tool["id"].as_str().unwrap().to_string();
+    edit(&mut app, &tool);
+    let w = app.manufacture_tools.as_ref().unwrap();
+    assert!(w.floating, "the Tools window opens");
+    assert_eq!(w.pick.as_deref(), Some(tool_id.as_str()));
+    assert_eq!(w.form.as_ref().and_then(|f| f.editing.as_deref()), Some(tool_id.as_str()), "its form edits that tool");
+
+    // A second tool: an untouched form switches to it; one with typing stays, and says why.
+    let mut g = ToolForm::new(&app.session.doc, &program);
+    g.diameter = "6".into();
+    g.flute_length = "12".into();
+    let (id, p) = g.command(&app.session.doc, &program).unwrap();
+    app.run(id, p).unwrap();
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let other = program["tools"].as_array().unwrap().iter().find(|t| t["id"] != tool_id.as_str()).unwrap().clone();
+    let other_id = other["id"].as_str().unwrap().to_string();
+    edit(&mut app, &other);
+    let editing = |app: &crate::SolveApp| app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).and_then(|f| f.editing.clone());
+    assert_eq!(editing(&app).as_deref(), Some(other_id.as_str()), "nothing typed: it switches");
+    if let Some(f) = app.manufacture_tools.as_mut().and_then(|w| w.form.as_mut()) {
+        f.description = "typed, not saved".into();
+    }
+    edit(&mut app, &tool);
+    let w = app.manufacture_tools.as_ref().unwrap();
+    assert_eq!(editing(&app).as_deref(), Some(other_id.as_str()), "typing is never thrown away");
+    assert_eq!(w.form.as_ref().map(|f| f.description.as_str()), Some("typed, not saved"));
+    assert_eq!(w.error.as_deref(), Some(tr!("ui.cam_tool_edit_unsaved").as_ref()));
+    // The same tool again keeps its form as typed.
+    edit(&mut app, &other);
+    assert_eq!(app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).map(|f| f.description.as_str()), Some("typed, not saved"));
+}

@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_tool_edit_unsaved": "Save or cancel the tool you are editing first.",
+    "ui.cam_tool_row_edit_help": "Double-click to edit this tool"
+  },
+  "ar": {
+    "ui.cam_tool_edit_unsaved": "احفظ الأداة التي تعدّلها أو ألغِها أولًا.",
+    "ui.cam_tool_row_edit_help": "انقر نقرًا مزدوجًا لتعديل هذه الأداة"
+  },
+  "de": {
+    "ui.cam_tool_edit_unsaved": "Speichern oder verwerfen Sie zuerst das Werkzeug, das Sie bearbeiten.",
+    "ui.cam_tool_row_edit_help": "Doppelklicken, um dieses Werkzeug zu bearbeiten"
+  },
+  "he": {
+    "ui.cam_tool_edit_unsaved": "שמרו או בטלו קודם את הכלי שאתם עורכים.",
+    "ui.cam_tool_row_edit_help": "לחצו פעמיים כדי לערוך את הכלי"
+  },
+  "ja": {
+    "ui.cam_tool_edit_unsaved": "先に編集中の工具を保存するか取り消してください。",
+    "ui.cam_tool_row_edit_help": "ダブルクリックでこの工具を編集"
+  },
+  "ko": {
+    "ui.cam_tool_edit_unsaved": "먼저 편집 중인 공구를 저장하거나 취소하세요.",
+    "ui.cam_tool_row_edit_help": "두 번 클릭하여 이 공구 편집"
+  },
+  "vi": {
+    "ui.cam_tool_edit_unsaved": "Hãy lưu hoặc hủy dao đang sửa trước.",
+    "ui.cam_tool_row_edit_help": "Nhấp đúp để sửa dao này"
+  },
+  "zh": {
+    "ui.cam_tool_edit_unsaved": "请先保存或取消正在编辑的刀具。",
+    "ui.cam_tool_row_edit_help": "双击编辑此刀具"
+  }
+}

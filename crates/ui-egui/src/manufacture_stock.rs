@@ -78,7 +78,8 @@ pub struct StockFields {
     pub side: String,
     pub top: String,
     pub bottom: String,
-    /// Round sizes up to a whole number of this; blank for no rounding.
+    /// Round sizes up to a whole number of this; 0 (or blank) for no rounding. A new form shows
+    /// 0, never a blank box (George, 2026-12-17: nothing defaults to blank).
     pub round_to: String,
     pub size: [String; 3],
     pub diameter: String,
@@ -170,6 +171,7 @@ pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, Stri
         side: zero.clone(),
         top: zero.clone(),
         bottom: zero.clone(),
+        round_to: zero.clone(),
         fixed_top: zero,
         tenon_height: length_input::shown(doc, TENON_HEIGHT_MM),
         tenon_angle: format!("{} deg", trim_number(TENON_ANGLE_DEG)),
@@ -189,7 +191,7 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
         f.side = len(&rule["side"]);
         f.top = len(&rule["top"]);
         f.bottom = len(&rule["bottom"]);
-        f.round_to = if rule["round_to"].is_number() { len(&rule["round_to"]) } else { String::new() };
+        f.round_to = if rule["round_to"].is_number() { len(&rule["round_to"]) } else { length_input::shown(doc, 0.0) };
     }
     let num = |k: &str| stock[k].as_f64().unwrap_or(0.0);
     let tenon = &stock["tenon"];
@@ -263,8 +265,9 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
         }
         _ if t.relative() => {
             let mut p = json!({ "shape": t.shape(), "side": mm_or_zero(&f.side)?, "top": mm_or_zero(&f.top)?, "bottom": mm_or_zero(&f.bottom)? });
-            if !f.round_to.trim().is_empty() {
-                p["round_to"] = json!(mm(&f.round_to)?);
+            let round_to = mm_or_zero(&f.round_to)?;
+            if round_to > 0.0 {
+                p["round_to"] = json!(round_to);
             }
             if t == StockType::RelativeTube {
                 p["inner_diameter"] = json!(mm(&f.inner_diameter)?);
