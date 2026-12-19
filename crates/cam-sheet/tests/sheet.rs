@@ -1,6 +1,7 @@
 //! Setup sheet tests. Every expected value is worked out by hand from the moves (lengths of
 //! lines, arcs and helices, feed times as length / feed), never taken from another program.
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -195,7 +196,7 @@ fn helix_counts_its_rise() {
         vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(MoveKind::Arc { center: [0.0; 3], normal: UP, ccw: true }, [5.0, 0.0, -2.0], 300.0)],
     );
     let m = motion::of_toolpath(&p);
-    assert!(close(m.cutting_distance, (10.0 * PI).hypot(2.0)));
+    assert!(close(m.cutting_distance, (10.0 * PI).det_hypot(2.0)));
     let (lo, hi) = m.z_range.unwrap_or((f64::NAN, f64::NAN));
     assert!(close(lo, -2.0) && close(hi, 0.0));
 }
