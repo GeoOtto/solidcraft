@@ -640,9 +640,15 @@ impl Obstacle for FacetSolid {
                 return Some(Ok(false));
             }
         }
-        // So each body holds all of it or none: one point on its axis says which (above zero
-        // on the facets, whose value is never above the true one, it is outside every body).
-        Some(self.signed_distance(base + axis * ((h0 + h1) / 2.0)).map(|d| d > 0.0))
+        // So each body holds all of it or none: one point on its axis says which. Only where
+        // it is further than the slack from every body's facets: nearer, the facets' sign is
+        // not the true one (on a convex face the chords lie inside the surface, so a point
+        // between a chord and the arc reads outside), and the cells are searched instead.
+        let mid = base + axis * ((h0 + h1) / 2.0);
+        if self.bodies.iter().any(|b| b.signed(mid).abs() <= b.slack) {
+            return None;
+        }
+        Some(self.signed_distance(mid).map(|d| d > 0.0))
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
