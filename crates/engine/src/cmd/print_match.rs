@@ -402,7 +402,7 @@ fn chamfer_legs(body: &solidcraft_kernel::Body, face: usize) -> Vec<(f64, f64)> 
             }
             let [(na, oa, pa), (nb, ob, pb)] = sides[..] else { return Vec::new() };
             let between = solidcraft_kernel::angle_between_deg(na, nb);
-            let sin = between.to_radians().sin();
+            let sin = cad_geom::det::sin(between.to_radians());
             if !(sin > ACROSS) {
                 return Vec::new();
             }
@@ -840,7 +840,7 @@ fn match_one(
                     match default {
                         Some(t) => ([-t * k, t * k], "title_block"),
                         None => {
-                            let half = 0.5 * 10f64.powi(-i32::from(c.places.unwrap_or(if angle { 0 } else { 3 }))) * k;
+                            let half = 0.5 * cad_geom::det::powi(10.0, -i32::from(c.places.unwrap_or(if angle { 0 } else { 3 }))) * k;
                             ([-half, half], "as_written")
                         }
                     }
