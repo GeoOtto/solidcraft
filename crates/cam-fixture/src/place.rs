@@ -18,7 +18,7 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -62,6 +62,9 @@ pub struct PlacedBody {
     /// The model's frame in the setup's WCS: the motion that takes the model's coordinates to the
     /// WCS for this body.
     pub frame: Frame,
+    /// The file the body is in: `None` for the fixture's own model, else a fitted jaw set's own
+    /// model (`JawSet::model`).
+    pub model: Option<ModelRef>,
 }
 
 /// One fixture placed.
@@ -146,10 +149,8 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         // parallels typed are for the plain jaws.
         let plain_config;
         let held = if picked {
-            plain_config = FixtureUse {
-                config: solidcraft_cam_model::FixtureConfig { grip: None, parallels: None, ..u.config.clone() },
-                ..u.clone()
-            };
+            plain_config =
+                FixtureUse { config: solidcraft_cam_model::FixtureConfig { grip: None, parallels: None, ..u.config.clone() }, ..u.clone() };
             &plain_config
         } else {
             u
@@ -181,10 +182,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             check_slide(u, &sl)?;
             let used = match u.config.opening {
                 Opening::ToStock => sl.model_opening,
-                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
-                Opening::Value { .. } => {
-                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", u.use_id(), crate::MAX_LENGTH));
-                }
+                Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
             };
             let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
             moving[i] = Some(mv);
@@ -254,11 +252,23 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                 PartRole::FixedJaw => fx,
                 PartRole::Base => f,
             };
-            bodies.extend(part.bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at) }));
+            // A fitted set from its own file stands in for the bodies it replaces.
+            let replaced = |b: &String| sets[i].is_some_and(|s| s.replaces.contains(b));
+            bodies.extend(
+                part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at), model: None }),
+            );
         }
         if let Some(set) = sets[i] {
-            bodies.extend(set.fixed_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&fx) }));
-            bodies.extend(set.moving_bodies.iter().map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&mv) }));
+            // The set's own file sits at `set.frame` in the fixture model's frame.
+            let own = match (&set.model, &set.frame) {
+                (Some(_), Some(sf)) => Some(rigid(sf, "jaw set frame")?),
+                _ => None,
+            };
+            let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
+            let (fx_set, mv_set) = (at(&fx), at(&mv));
+            let body = |b: &String, frame: &Rigid3| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(frame), model: set.model.clone() };
+            bodies.extend(set.fixed_bodies.iter().map(|b| body(b, &fx_set)));
+            bodies.extend(set.moving_bodies.iter().map(|b| body(b, &mv_set)));
         }
         fixtures.push(PlacedFixture {
             id: u.use_id().to_string(),
@@ -281,7 +291,14 @@ struct ByStock {
 }
 
 /// A fixture with a seat placed by the stock.
-fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b: &StockBox, findings: &mut Vec<SetupFinding>) -> Result<ByStock, PlaceError> {
+fn by_stock(
+    u: &FixtureUse,
+    seat: &Seat,
+    set: Option<&JawSet>,
+    stock: &Stock,
+    b: &StockBox,
+    findings: &mut Vec<SetupFinding>,
+) -> Result<ByStock, PlaceError> {
     let def = &u.def;
     let id = u.use_id();
     let s_local = rigid(&seat.frame, "seat")?;
@@ -423,14 +440,14 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
             check_slide(u, &sl)?;
             let needed = match u.config.opening {
                 Opening::ToStock => hi - lo,
-                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
-                Opening::Value { .. } => {
-                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", id, crate::MAX_LENGTH));
-                }
+                Opening::Value { mm } => typed_opening(id, &sl, mm)?,
             };
             // A typed opening must hold the stock: never narrower (the jaws inside it), never
-            // wider by more than the clamp margin (nothing grips it).
-            if let Opening::Value { mm } = u.config.opening {
+            // wider by more than the clamp margin (nothing grips it). Below 0 the jaws are flipped
+            // past closed: their grip is the programmer's, so nothing is said.
+            if let Opening::Value { mm } = u.config.opening
+                && mm >= 0.0
+            {
                 let width = hi - lo;
                 if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
                     findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
@@ -449,7 +466,8 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
     // Parallels: on the jaw floor, one against each jaw, as long as the stock along the jaws.
     let mut parallels = Vec::new();
     if let (None, Some(p)) = (on_step, &u.config.parallels) {
-        let gap = opening.unwrap_or(hi - lo);
+        // Flipped jaws (an opening below 0) leave the stock's own width between the parallels.
+        let gap = opening.filter(|o| *o >= 0.0).unwrap_or(hi - lo);
         // The fixed jaw's face along the slide.
         let face = if centering { mid - gap / 2.0 } else { lo };
         if p.fixed_thickness + p.moving_thickness > gap {
@@ -475,6 +493,20 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
 }
 
+/// A typed opening on slide `sl`: a length from 0 up, or on a centering vise from below 0 (the
+/// jaws flipped past closed, George 2026-12-09) up.
+fn typed_opening(id: &str, sl: &solidcraft_cam_model::Slide, mm: f64) -> Result<f64, PlaceError> {
+    let least = if sl.centering { -crate::MAX_LENGTH } else { 0.0 };
+    if mm.is_finite() && (least..=crate::MAX_LENGTH).contains(&mm) {
+        return Ok(mm);
+    }
+    if sl.centering {
+        bad(format!("`{id}`: the opening must be a length of at most {} mm either way", crate::MAX_LENGTH))
+    } else {
+        bad(format!("`{id}`: the opening must be a length from 0 to {} mm (only a centering vise's jaws go past closed)", crate::MAX_LENGTH))
+    }
+}
+
 /// Where the moving jaw's bodies go at opening `used` on a fixture placed at `fixture`, and the
 /// fixed jaw's when it moves too: on a centering vise each jaw takes half the change, the fixed
 /// one against the slide's axis.
@@ -490,8 +522,8 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
     Ok((mv, Some(fx)))
 }
 
-/// The jaw set a fixture that holds the stock uses: the one named in its config; else, with none
-/// named, its dovetail set for a stock with a tenon (a dovetail fixture grips the tenon itself),
+/// The jaw set a fixture that holds the stock uses: the one named in its config; none when the
+/// config says plain jaws; else, its dovetail set for a stock with a tenon (a dovetail fixture grips the tenon itself),
 /// its gripper set when the config says gripper (a tenon wins over gripper), else none (the jaws
 /// the model shows). A set picked so is named in a [`SetupFinding::JawSetPicked`]; one wanted
 /// that the fixture lacks, or whose seat is missing or unusable (its bite is never guessed),
@@ -499,6 +531,9 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
 fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<(Option<&'a JawSet>, bool), PlaceError> {
     if u.config.jaw_set.is_some() {
         return Ok((jaw_set(u)?, false));
+    }
+    if u.config.plain_jaws {
+        return Ok((None, false));
     }
     let tenon = matches!(stock, Stock::Box { tenon: Some(_), .. });
     let wanted = if tenon {

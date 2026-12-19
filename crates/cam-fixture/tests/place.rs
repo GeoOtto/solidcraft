@@ -2,8 +2,8 @@
 
 use solidcraft_cam_fixture::{PlaceError, Placement, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels, PartRole,
-    QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels,
+    PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
 };
 
 const EPS: f64 = 1e-9;
@@ -33,7 +33,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default() }],
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![] }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
@@ -93,7 +93,7 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
@@ -604,6 +604,9 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         moving_bodies: vec!["DtMoving".into()],
         seat: dt_seat.then(|| Seat { frame: f([0.0, 0.0, 46.0], X, Z), jaw_height: 4.0, jaw_width: None }),
         grips: JawGrip::Dovetail { rule },
+        model: None,
+        frame: None,
+        replaces: vec![],
     });
     v.jaw_sets.push(JawSet {
         name: "gripper".into(),
@@ -611,6 +614,9 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         moving_bodies: vec!["GripMoving".into()],
         seat: Some(Seat { frame: f([0.0, 0.0, 45.0], X, Z), jaw_height: 6.0, jaw_width: None }),
         grips: JawGrip::Gripper,
+        model: None,
+        frame: None,
+        replaces: vec![],
     });
     v
 }
@@ -664,7 +670,10 @@ fn jaws_wanted_but_missing_or_without_a_seat_leave_the_plain_jaws_and_say_so() {
     // Dovetail jaws with no seat of their own: their bite is never guessed.
     let tenon = dovetail_stock(12.7, 4.0, 20.0, StockAxis::X);
     let q = place(&[uses(vise_with_jaws(false), config(QuarterTurn::R0, None))], &tenon, None).unwrap();
-    assert_eq!(q.findings, vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into(), why: "the dt jaws have no seat set".into() }]);
+    assert_eq!(
+        q.findings,
+        vec![SetupFinding::JawSetMissing { fixture: "vise".into(), wanted: "dovetail".into(), why: "the dt jaws have no seat set".into() }]
+    );
     assert_eq!(q.fixtures[0].jaw_set, None);
     // The plain jaws hold the tenon by its far face (15.61 wide, centred on y 30), the step
     // (-30 + 4) on their top (40 above their floor, 50 up the model).
@@ -734,4 +743,124 @@ fn a_typed_opening_that_does_not_hold_the_stock_is_said() {
     // Opened to the stock (the default) says nothing.
     let p = place(&[uses(centering_vise(), config(QuarterTurn::R0, Some(20.0)))], &stock(), None).unwrap();
     assert!(p.findings.is_empty(), "{:?}", p.findings);
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_must_name_the_jaws_it_replaces_and_only_ones_the_vise_has() {
+    let mut v = vise();
+    v.jaw_sets.push(JawSet {
+        name: "DT jaws".into(),
+        fixed_bodies: vec!["DT fixed".into()],
+        moving_bodies: vec!["DT moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
+        frame: Some(f([0.0, 0.0, 10.0], X, Z)),
+        replaces: vec![],
+    });
+    let err = solidcraft_cam_fixture::check_fixture(&v).unwrap_err();
+    assert!(err.contains("must name the fixture's jaw bodies it replaces"), "{err}");
+    v.jaw_sets[1].replaces = vec!["Fixed".into(), "Nope".into()];
+    let err = solidcraft_cam_fixture::check_fixture(&v).unwrap_err();
+    assert!(err.contains("`Nope`"), "{err}");
+    v.jaw_sets[1].replaces = vec!["Fixed".into(), "Moving".into()];
+    assert_eq!(solidcraft_cam_fixture::check_fixture(&v), Ok(()));
+    // Its file is held to the same rules as the fixture's own.
+    let mut bad = v.clone();
+    bad.jaw_sets[1].model = Some(ModelRef { path: "../dt.step".into(), sha256: "a".repeat(64) });
+    assert!(solidcraft_cam_fixture::check_fixture(&bad).is_err());
+    let mut bad = v.clone();
+    bad.jaw_sets[1].model = Some(ModelRef { path: "jaws/dt.step".into(), sha256: "A".repeat(64) });
+    assert!(solidcraft_cam_fixture::check_fixture(&bad).is_err());
+    // A fixture with no jaw parts (a part fixture with a set of its own) needs no `replaces`.
+    let mut no_jaws = v.clone();
+    no_jaws.parts.retain(|p| p.role == PartRole::Base);
+    no_jaws.kind = FixtureKind::Custom;
+    no_jaws.slide = None;
+    no_jaws.jaw_sets[1].replaces.clear();
+    no_jaws.jaw_sets[0].moving_bodies.clear();
+    assert_eq!(solidcraft_cam_fixture::check_fixture(&no_jaws), Ok(()));
+}
+
+#[test]
+fn plain_jaws_on_purpose_keep_the_dovetail_jaws_off_a_tenon_and_say_nothing() {
+    let mut c = config(QuarterTurn::R0, None);
+    c.plain_jaws = true;
+    let p = place(&[uses(vise_with_jaws(true), c.clone())], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
+    assert_eq!(p.fixtures[0].jaw_set, None);
+    assert!(!p.findings.iter().any(|f| matches!(f, SetupFinding::JawSetPicked { .. } | SetupFinding::JawSetMissing { .. })), "{:?}", p.findings);
+    assert!(p.bodies.iter().all(|b| !b.body.starts_with("Dt")));
+    // Gripper mode too.
+    c.gripper = true;
+    let q = place(&[uses(vise_with_jaws(true), c.clone())], &stock(), None).unwrap();
+    assert_eq!(q.fixtures[0].jaw_set, None);
+    // Never with a set named beside it.
+    let mut v = vise_with_jaws(true);
+    v.configs = vec![FixtureConfig { name: "both".into(), jaw_set: Some("dt".into()), ..c }];
+    assert!(solidcraft_cam_fixture::check_fixture(&v).unwrap_err().contains("plain jaws"));
+}
+
+#[test]
+fn a_jaw_version_from_its_own_file_stands_in_for_the_jaws_it_replaces_at_its_own_frame() {
+    let mut v = vise();
+    v.jaw_sets = vec![JawSet {
+        name: "DT jaws".into(),
+        fixed_bodies: vec!["DT fixed".into()],
+        moving_bodies: vec!["DT moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
+        frame: Some(f([0.0, 0.0, 10.0], X, Z)),
+        replaces: vec!["Fixed".into(), "Moving".into()],
+    }];
+    let mut c = config(QuarterTurn::R0, None);
+    c.jaw_set = Some("DT jaws".into());
+    let with = place(&[uses(v.clone(), c)], &stock(), None).unwrap();
+    let without = place(&[uses(vise(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    assert!(with.bodies.iter().all(|b| b.body != "Fixed" && b.body != "Moving"));
+    let fixed = with.bodies.iter().find(|b| b.body == "DT fixed").unwrap();
+    assert_eq!(fixed.model.as_ref().map(|m| m.path.as_str()), Some("jaws/dt.step"));
+    assert!(with.bodies.iter().filter(|b| b.body == "Body").all(|b| b.model.is_none()));
+    // The set's file sits 10 mm up the fixture model's frame, on the jaw it rides.
+    let jaw = body(&without, "Fixed");
+    assert_frame(&fixed.frame, [jaw.origin[0], jaw.origin[1], jaw.origin[2] + 10.0], X);
+    let moving = with.bodies.iter().find(|b| b.body == "DT moving").unwrap();
+    let mjaw = body(&without, "Moving");
+    assert_frame(&moving.frame, [mjaw.origin[0], mjaw.origin[1], mjaw.origin[2] + 10.0], X);
+}
+
+#[test]
+fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do() {
+    // George (2026-12-09): jaws flipped 180° are drawn as the jaws past closed. At -20 mm on the
+    // 50 mm drawn centering vise each jaw moves 35 mm in, crossing the middle line (y 30); the
+    // stock stays centered and nothing is said about the grip.
+    let mut c = config(QuarterTurn::R0, Some(20.0));
+    c.opening = Opening::Value { mm: -20.0 };
+    let p = place(&[uses(centering_vise(), c.clone())], &stock(), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 30.0, -100.0], X);
+    assert_eq!(p.fixtures[0].opening, Some(-20.0));
+    assert_frame(body(&p, "Fixed"), [40.0, 65.0, -100.0], X);
+    assert_frame(body(&p, "Moving"), [40.0, -5.0, -100.0], X);
+    assert!(!p.findings.iter().any(|f| matches!(f, SetupFinding::OpeningNotOnStock { .. })), "{:?}", p.findings);
+    // Parallels in flipped jaws stand at the stock's own width.
+    let mut cp = with_parallels(QuarterTurn::R0, 20.0, 5.0, 5.0);
+    cp.opening = Opening::Value { mm: -20.0 };
+    let q = place(&[uses(centering_vise(), cp)], &stock(), None).unwrap();
+    assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
+    // Standing idle: the same.
+    let idle =
+        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)) };
+    let r = place(&[idle], &stock(), None).unwrap();
+    assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
+    assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);
+    // A plain vise's moving jaw never passes the fixed one: refused by name, and so is the
+    // configuration in the library.
+    let e = place(&[uses(vise(), c.clone())], &stock(), None).unwrap_err();
+    assert!(e.to_string().contains("centering"), "{e}");
+    let mut plain = vise();
+    plain.configs = vec![FixtureConfig { name: "flipped".into(), ..c.clone() }];
+    assert!(solidcraft_cam_fixture::check_fixture(&plain).is_err());
+    let mut centred = centering_vise();
+    centred.configs = vec![FixtureConfig { name: "flipped".into(), ..c }];
+    assert!(solidcraft_cam_fixture::check_fixture(&centred).is_ok(), "{:?}", solidcraft_cam_fixture::check_fixture(&centred));
 }

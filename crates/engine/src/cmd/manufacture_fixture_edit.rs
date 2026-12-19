@@ -28,6 +28,11 @@ use crate::{Result, Session};
 const SAVE_TRIES: usize = 3;
 /// The old library file kept beside the new one.
 pub const BACKUP_FILE: &str = "library.json.bak";
+/// The folder, inside the library folder, where every save also keeps the old library under the
+/// time it was replaced (`library <UTC yyyy-mm-dd hhmmss>.json`).
+pub const BACKUPS_FOLDER: &str = "backups";
+/// How many dated copies [`BACKUPS_FOLDER`] keeps; the oldest go first.
+pub const BACKUPS_KEPT: usize = 50;
 
 const SAVE: TypedContract<FixtureSaveParams> = TypedContract::new();
 const REMOVE: TypedContract<FixtureRemoveParams> = TypedContract::new();
@@ -177,9 +182,24 @@ fn body_named<'a>(imported: &'a solidcraft_kernel::StepImport, name: &str) -> st
 
 /// Every body name the fixture uses is the name of exactly one body of its model.
 fn check_body_names(def: &FixtureDef, imported: &solidcraft_kernel::StepImport) -> std::result::Result<(), String> {
-    let jaw_bodies = def.jaw_sets.iter().flat_map(|j| j.fixed_bodies.iter().chain(&j.moving_bodies));
+    // A jaw version with a file of its own names that file's bodies, checked by `jaw_files`.
+    let jaw_bodies = def.jaw_sets.iter().filter(|j| j.model.is_none()).flat_map(|j| j.fixed_bodies.iter().chain(&j.moving_bodies));
     for name in def.parts.iter().flat_map(|p| &p.bodies).chain(jaw_bodies) {
         body_named(imported, name)?;
+    }
+    Ok(())
+}
+
+/// Each jaw version with a file of its own: the file read, its hash taken as it is now (the save
+/// records the file the person saw), and the bodies it names found in it.
+fn jaw_files(cmd: &str, folder: &str, def: &mut FixtureDef) -> Result<()> {
+    for set in &mut def.jaw_sets {
+        let Some(model) = &mut set.model else { continue };
+        let (imported, sha) = load_model(cmd, folder, &model.path).map_err(|e| bad(cmd, format!("jaws {:?}: {e}", set.name)))?;
+        model.sha256 = sha;
+        for name in set.fixed_bodies.iter().chain(&set.moving_bodies) {
+            body_named(&imported, name).map_err(|e| bad(cmd, format!("jaws {:?}: {e}", set.name)))?;
+        }
     }
     Ok(())
 }
@@ -332,6 +352,7 @@ pub(crate) fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text
     }
     if let Some(old) = before {
         std::fs::write(path.with_file_name(BACKUP_FILE), old).map_err(|e| gone(format!("can't keep the old library as {BACKUP_FILE}: {e}")))?;
+        keep_dated(&path, old).map_err(gone)?;
     }
     if (disk.rename)(&tmp, &path).is_ok() {
         return Ok(Wrote::Done);
@@ -342,6 +363,49 @@ pub(crate) fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text
         Some(now) if now == text.as_bytes() => Ok(Wrote::Done),
         _ => Err(bad(cmd, format!("{path:?} did not read back as saved; the old library is in {BACKUP_FILE}"))),
     }
+}
+
+/// Keep `old` (the library as it was before this save) in [`BACKUPS_FOLDER`] beside `library`,
+/// named by the time, and keep only the newest [`BACKUPS_KEPT`] there.
+fn keep_dated(library: &Path, old: &[u8]) -> std::result::Result<(), String> {
+    let Some(dir) = library.parent().map(|d| d.join(BACKUPS_FOLDER)) else { return Ok(()) };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make the backups folder {dir:?}: {e}"))?;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stamp = utc_stamp(secs);
+    let mut file = dir.join(format!("library {stamp}.json"));
+    for n in 2..=99 {
+        if !file.exists() {
+            break;
+        }
+        file = dir.join(format!("library {stamp} ({n}).json"));
+    }
+    std::fs::write(&file, old).map_err(|e| format!("can't keep the old library as {file:?}: {e}"))?;
+    // Names sort by time: the oldest beyond the kept number are removed. Never fails the save.
+    let mut dated: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("library "))).collect())
+        .unwrap_or_default();
+    dated.sort();
+    let extra = dated.len().saturating_sub(BACKUPS_KEPT);
+    for p in dated.into_iter().take(extra) {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(())
+}
+
+/// `secs` since 1970 as `yyyy-mm-dd hhmmss` in UTC (civil-from-days).
+pub(crate) fn utc_stamp(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rest = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}{:02}{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
 /// Change the library by `change`, which sees the file as it is now, re-reading and redoing it
@@ -386,6 +450,7 @@ fn save(_s: &mut Session, p: &Value) -> Result<Value> {
     let mut def: FixtureDef = serde_json::from_value(r.fixture).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
     let (imported, sha) = load_model(CMD, &r.folder, &def.model.path).map_err(|e| bad(CMD, format!("`fixture.model`: {e}")))?;
     def.model.sha256 = sha;
+    jaw_files(CMD, &r.folder, &mut def)?;
     fixture::check_fixture(&def).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
     check_body_names(&def, &imported).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
     let replaced = change_library(CMD, &r.folder, |library| {
