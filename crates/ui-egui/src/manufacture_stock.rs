@@ -92,6 +92,10 @@ pub struct StockFields {
     pub tenon_height: String,
     pub tenon_angle: String,
     pub tenon_along: usize,
+    /// How much picking a dovetail blank added to its height (mm), so going back to a plain box
+    /// takes off exactly that even when the tenon's height was typed over since. `None`: nothing
+    /// added in this form (a dovetail setup opened as saved).
+    pub tenon_added: Option<f64>,
     /// The design's bodies, and the picked one for a stock from a body.
     pub bodies: Vec<String>,
     pub body: usize,
@@ -523,12 +527,17 @@ pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
         return;
     }
     let (t, sign) = if after.dovetail() { (after, 1.0) } else { (before, -1.0) };
-    let h = length_input::eval(doc, &f.tenon_height, Kind::Length).unwrap_or(TENON_HEIGHT_MM);
+    // Going back takes off what was added; with nothing added here, the tenon's height now.
+    let typed = || length_input::eval(doc, &f.tenon_height, Kind::Length).unwrap_or(TENON_HEIGHT_MM);
+    let h = if after.dovetail() { typed() } else { f.tenon_added.take().unwrap_or_else(typed) };
     let field = if t.relative() { &mut f.bottom } else { &mut f.size[2] };
     // A size that doesn't read is left for the person to type.
     let now = if field.trim().is_empty() { Ok(0.0) } else { length_input::eval(doc, field, Kind::Length) };
     if let Ok(now) = now {
         *field = length_input::shown(doc, (now + sign * h).max(0.0));
+        if after.dovetail() {
+            f.tenon_added = Some(h);
+        }
     }
 }
 
