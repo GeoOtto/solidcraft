@@ -606,8 +606,18 @@ fn made<K: Regions>(
                     // air the levels are entered from.
                     let reach = beside.reach(passes.bottom).max(cutter.radius);
                     let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
-                    // The part whole: a pocket inside it is not this operation's.
-                    let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
+                    // The part whole: a pocket inside it is not this operation's. The picks, and
+                    // every slab of the part's own prisms that the levels reach (from the
+                    // bottom up: the tool's column stands over each level), so a part reaching
+                    // out further below a picked face is kept too.
+                    let mut part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
+                    part.extend(
+                        geometry
+                            .obstacles
+                            .iter()
+                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL)
+                            .flat_map(|o| o.regions.iter().map(|r| Region2 { outer: r.outer.clone(), holes: Vec::new() })),
+                    );
                     let floor = match part.is_empty() {
                         true => grown,
                         false => kernel

@@ -674,6 +674,31 @@ fn geometry(
                     Err(why) => leave_out(reference, why),
                 }
             }
+            // From outside also keeps off the whole part, not only the picks: below a picked top
+            // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
+            // floor under a slot across the top was cleared 0.95 mm into the part). Each part
+            // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
+            // its levels reach.
+            if from_outside && !faces.is_empty() {
+                // A body that can't be read is named red and the rest is cut (Verify Vera on
+                // #539): Simulate does not re-check the part for our own cuts.
+                let not_kept = |name: &str, why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
+                for name in bodies {
+                    let Some(b) = st.body(name) else { continue };
+                    if b.body.is_mesh() {
+                        read_notes
+                            .push(not_kept(name, format!("{name} is a mesh, so only the picked faces were kept off when clearing from outside")));
+                        continue;
+                    }
+                    match prisms(frame, b, ObstacleKind::Part) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(
+                            name,
+                            format!("{name}'s shape could not be read ({e}), so only the picked faces were kept off when clearing from outside"),
+                        )),
+                    }
+                }
+            }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
