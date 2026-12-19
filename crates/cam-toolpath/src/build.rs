@@ -1,6 +1,7 @@
 //! The move list a strategy writes: rapids, feeds, arcs and sections at Z levels, with the
 //! linking every strategy shares (retract, rapid over, feed down).
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, Vec3};
 use solidcraft_math::prelude::*;
@@ -182,7 +183,7 @@ impl Path {
         if total <= TOL || drop <= TOL {
             return segs.to_vec();
         }
-        let run = drop / angle.tan();
+        let run = drop / angle.det_tan();
         let mut done = 0.0;
         let f = self.feeds.ramp;
         let mut guard = 0usize;
@@ -224,7 +225,7 @@ impl Path {
             self.segs_at(segs, z_to);
             return z_to;
         }
-        let run = drop / angle.tan();
+        let run = drop / angle.det_tan();
         let f = self.feeds.ramp;
         let cut = self.feeds.cutting;
         let mut done = 0.0;
