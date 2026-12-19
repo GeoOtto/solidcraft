@@ -107,6 +107,8 @@ pub struct JawEdit {
     /// How far its floor sits above the vise's floor.
     pub raise: String,
     pub seat_height: String,
+    /// How far a gripper version's lips stand back from the jaw faces (blank: none).
+    pub inset: String,
     /// Bodies of its own file and whether each rides the moving jaw. Empty for a version drawn in
     /// the vise's model (its parts stay as saved).
     pub bodies: Vec<(String, bool)>,
@@ -169,6 +171,7 @@ impl JawEdit {
             own_seat: set.seat.is_some(),
             raise,
             seat_height,
+            inset: set.grip_inset.map(|d| len(doc, d)).unwrap_or_default(),
             bodies,
             at: at.map(|v| len(doc, v)),
             was: Vec::new(),
@@ -197,6 +200,7 @@ impl JawEdit {
             model: Some(model),
             frame: None,
             replaces: vise_jaws.to_vec(),
+            grip_inset: None,
         };
         let mut e = JawEdit::of(doc, def, &set);
         // A new version has nothing saved to keep: every row is read.
@@ -216,6 +220,7 @@ impl JawEdit {
         t.extend(self.at.iter().cloned());
         t.push(self.grip.to_string());
         t.push(self.own_seat.to_string());
+        t.push(self.inset.clone());
         t
     }
 
@@ -276,6 +281,18 @@ impl JawEdit {
             }
             Some(raised(&base, raise, h))
         };
+        // The lips' set-back: kept exactly when its row is left alone; blank or 0 is none.
+        if self.changed(11, &now) {
+            set.grip_inset = if self.inset.trim().is_empty() {
+                None
+            } else {
+                let d = mm(doc, tr!("ui.cam.fixlib_version_inset"), &self.inset)?;
+                if d < 0.0 {
+                    return Err(format!("{}: {}", tr!("ui.cam.fixlib_version_inset"), tr!("ui.cam.fixlib_zero_or_more")));
+                }
+                (d > 0.0).then_some(d)
+            };
+        }
         if set.model.is_some() {
             set.fixed_bodies = self.bodies.iter().filter(|(_, m)| !m).map(|(b, _)| b.clone()).collect();
             set.moving_bodies = self.bodies.iter().filter(|(_, m)| *m).map(|(b, _)| b.clone()).collect();
@@ -371,6 +388,9 @@ pub fn version_rows(ui: &mut egui::Ui, jaws: &mut Vec<JawEdit>, vise_jaws: &[Str
         if j.own_seat || j.grip != 0 {
             ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_raise"), &format!("cam_fixlib_raise_{i}"), &mut j.raise);
             ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_height"), &format!("cam_fixlib_vheight_{i}"), &mut j.seat_height);
+        }
+        if j.grip == 1 {
+            ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_inset"), &format!("cam_fixlib_inset_{i}"), &mut j.inset);
         }
         if j.set.model.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fixlib_version_parts"), ui_kit::Text::Note("cam_fixlib_version_parts"));
