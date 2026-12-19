@@ -683,6 +683,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         on: None,
         parallels: None,
         gripper: false,
+        plain_jaws: false,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
