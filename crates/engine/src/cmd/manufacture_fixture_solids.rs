@@ -350,4 +350,4 @@ pub fn box_stock_solid(stock: &Stock) -> Result<Option<Body>, String> {
 
 #[cfg(test)]
 #[path = "manufacture_fixture_solids_tests.rs"]
-mod tests;
+pub(crate) mod tests;

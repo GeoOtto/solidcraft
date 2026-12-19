@@ -193,6 +193,27 @@ pub struct SetupCreateParams {
     /// typed; `{"at": null}` clears it (not known). Left out: not known.
     #[serde(default)]
     pub offset_place: Option<OffsetPlaceParams>,
+    /// How far the setup's toolpaths keep off its fixtures: `{"set": {"radial": mm, "axial": mm}}`.
+    /// Left out or `{"set": null}`: the shop default, .100" (2.54 mm) both ways.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+}
+
+/// Fixture avoid distances, typed; `set: null` clears them (the setup's, then the shop default).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureAvoidParams {
+    pub set: Option<FixtureAvoidDistances>,
+}
+
+/// How far toolpaths keep off fixtures, mm.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureAvoidDistances {
+    /// Sideways from the tool's side.
+    pub radial: f64,
+    /// Up and down from the tool's tip.
+    pub axial: f64,
 }
 
 /// A setup's work offset place on the machine, typed.
@@ -249,6 +270,10 @@ pub struct SetupUpdateParams {
     /// typed; `{"at": null}` clears it (not known). Left out: kept (a zero move carries it).
     #[serde(default)]
     pub offset_place: Option<OffsetPlaceParams>,
+    /// How far the setup's toolpaths keep off its fixtures (see `cam.setup.create`); `{"set":
+    /// null}` goes back to the shop default. Left out: kept.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
 }
 
 /// Name one setup.
@@ -301,6 +326,13 @@ pub struct OperationCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub formulas: Option<Value>,
+    /// How far this operation keeps off the setup's fixtures: `{"set": {"radial": mm, "axial":
+    /// mm}}`. Left out: the setup's distances.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
+    #[serde(default)]
+    pub fixtures_ignored: Vec<String>,
 }
 
 /// Change an operation. Only the fields given change.
@@ -342,6 +374,13 @@ pub struct OperationUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub formulas: Option<Value>,
+    /// How far this operation keeps off the setup's fixtures; `{"set": null}` follows the setup
+    /// again. Left out: kept.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
+    #[serde(default)]
+    pub fixtures_ignored: Option<Vec<String>>,
 }
 
 /// Name one operation.

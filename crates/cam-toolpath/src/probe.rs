@@ -648,10 +648,16 @@ pub fn probe<K: Regions>(
             left_out(ProbeLeftOut::Collision);
             continue;
         }
-        moves.push(Move { kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
-        moves.push(Move { kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
-        moves.push(Move { kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() }, to: p.start, axis: up, feed });
-        moves.push(Move { kind: MoveKind::ProbeMove, to: over, axis: up, feed });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
+        moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() },
+            to: p.start,
+            axis: up,
+            feed,
+        });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to: over, axis: up, feed });
         here = Some(over);
     }
     Ok((moves, findings))

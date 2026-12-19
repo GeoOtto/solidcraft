@@ -4,7 +4,7 @@ use crate::print_read::TextSpan;
 /// A span at `x, y` millimetres reading along `angle`, `size` mm, half an em a character.
 fn span(text: &str, x: f64, y: f64, size: f64, angle: f64) -> TextSpan {
     let length = 0.5 * size * text.chars().count() as f64;
-    let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+    let (s, c) = cad_geom::det::sin_cos(angle.to_radians());
     let end = [x + length * c, y + length * s];
     let (nx, ny) = (-s, c);
     TextSpan {

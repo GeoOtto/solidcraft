@@ -75,7 +75,7 @@ fn with_machine(s: &mut Session, setup: &str) {
 }
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed }
+    Move { role: solidcraft_doc::manufacture::model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed }
 }
 
 /// Rapid to (0,0,10), feed down 10 mm to (0,0,0), then 30 mm along X, both at 600 mm/min.
@@ -896,7 +896,15 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let w = Watch { cancel: &cancel_in_check, progress: &progress };
     let r = post_with(&mut s, &json!({"setup": setup}), &w).unwrap();
     assert_eq!(r["held"], json!(true), "{r}");
-    assert!(r["unchecked"].as_array().unwrap().iter().any(|u| u.as_str().unwrap().contains("stopped partway")), "{r}");
+    // An operation made against the part is not checked again at Post (#481), so the stop can land
+    // before that operation instead of inside it: either way the post says the check was stopped.
+    assert!(
+        r["unchecked"].as_array().unwrap().iter().any(|u| {
+            let u = u.as_str().unwrap();
+            u.contains("stopped partway") || u.contains("the part check was stopped")
+        }),
+        "{r}"
+    );
     assert!(!gcode.join("OP20").exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&gcode);
 }
