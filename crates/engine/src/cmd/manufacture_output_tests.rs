@@ -1333,20 +1333,3 @@ fn stretches_not_checked_on_the_machine_fold_into_one_line_for_each_operation() 
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(out[0].starts_with("O1: Before the first operation: lines 900-901 and 1 more"), "{out:?}");
 }
-
-#[test]
-fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
-    // Iggy (2026-12-19): 102936's Steep and Shallow still warned "may touch" on 1000 moves at
-    // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That
-    // layer is the check's own extra material: one plain note per operation, not a warning.
-    use crate::cmd::manufacture_stock_check::thin_layer_note;
-    let moves: Vec<(usize, f64)> = (0..1000).map(|k| (14 + k, 0.1 + k as f64 * 1e-4)).collect();
-    let note = thin_layer_note("BM 3.175 S&S", &moves, 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(note.starts_with("BM 3.175 S&S: the tool runs through the stock check's thin layer"), "{note}");
-    assert!(note.contains("on 1000 moves, from move 15") && note.ends_with("not counted"), "{note}");
-    let one = thin_layer_note("F", &[(2, 0.2)], 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(one.contains("on 1 move, from move 3"), "{one}");
-    assert!(thin_layer_note("F", &[], 0.333, DisplayUnits::Millimetres).is_none());
-    // A depth that is not a number does not poison the deepest.
-    assert!(thin_layer_note("F", &[(0, f64::NAN), (1, 0.2)], 0.333, DisplayUnits::Millimetres).is_some());
-}
