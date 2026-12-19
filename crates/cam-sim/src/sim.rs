@@ -74,6 +74,13 @@ pub struct SimEvent {
     /// in the skin of a sweep the tool made itself, and a holder event is never within it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub within_erosion: bool,
+    /// Only with `within_erosion`: at every pose of the move, every column the part met lies
+    /// within the erosion and a cell of a column that a cut had lowered by then, since the setup's
+    /// stock was made. So what it met is the skin a cut left, never stock no cut has touched (the
+    /// setup's own stock, or one carried from another setup): a hit less than the erosion into
+    /// uncut stock is within the erosion too, and stays a problem (Verify Vera, 2026-12-19).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_cut_skin: bool,
 }
 
 /// Events, one per move and kind, the deepest kept; in move order.
@@ -87,17 +94,18 @@ struct Events {
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
-        self.add_within(pose, kind, depth, false);
+        self.add_within(pose, kind, depth, false, false);
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
-    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool) {
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: bool) {
         let key = (pose.move_index, kind.key());
         if let Some(e) = self.found.get_mut(&key) {
             e.depth = e.depth.max(depth);
             e.within_erosion &= within;
+            e.in_cut_skin &= within && skin;
         } else if self.found.len() < self.cap {
-            self.found
-                .insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z], within_erosion: within });
+            let at = [pose.tip.x, pose.tip.y, pose.tip.z];
+            self.found.insert(key, SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin });
             self.order.push(key);
         }
     }
@@ -113,6 +121,7 @@ impl Events {
             if let Some(mine) = self.found.get_mut(&key) {
                 mine.depth = mine.depth.max(e.depth);
                 mine.within_erosion &= e.within_erosion;
+                mine.in_cut_skin &= e.in_cut_skin;
             } else if self.found.len() < self.cap {
                 self.found.insert(key, e);
                 self.order.push(key);
@@ -218,6 +227,20 @@ pub(crate) fn simulate_eroded(
     options: &SimOptions,
     erode: Erosion,
 ) -> Result<SimReport, SimError> {
+    simulate_eroded_from(toolpath, tool, stock, options, erode, None)
+}
+
+/// [`simulate_eroded`] with `origin`, the setup's stock before any operation cut it (on the same
+/// grid as `stock`): with it a stock event within the erosion is also said to be in a cut's skin
+/// when it is ([`SimEvent::in_cut_skin`]); without it (or on another grid) never.
+pub(crate) fn simulate_eroded_from(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: Erosion,
+    origin: Option<&DexelStock>,
+) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
     let shrunk = if erode.all_round > 0.0 {
@@ -262,6 +285,17 @@ pub(crate) fn simulate_eroded(
     // A shank no wider than the cut may be counted as only brushing its own skin.
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
+    // Where a cut has been, against the setup's first stock: this run's columns as they are at
+    // each pose within a strip, and as they stood when the run began beyond it (another strip's
+    // columns change at once, so this run's own cuts there are not counted: the safe side).
+    // The skin a cut leaves is the erosion thick; a column within it and a cell of a lowered one
+    // stands in that skin.
+    let at_start = match (&check, origin) {
+        (Some(_), Some(o)) if o.same_grid(stock) => Some(stock.clone()),
+        _ => None,
+    };
+    let cut_from = origin.zip(at_start.as_ref());
+    let band = erode + stock.cell();
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
         // The strip as it was when the run began (only under Conservative stock, the only run
@@ -288,6 +322,7 @@ pub(crate) fn simulate_eroded(
                         depth,
                         within: false,
                         own: false,
+                        skin: false,
                     });
                 }
                 continue;
@@ -312,14 +347,23 @@ pub(crate) fn simulate_eroded(
                                 (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
                                 _ => false,
                             };
+                        // Asked only where it can count: within, with the setup's first stock known.
+                        let skin = within
+                            && match (inner, cut_from) {
+                                (Some(_), Some((origin, at_start))) => {
+                                    strip.in_cut_skin(&cutter, pose.tip, pose.axis, |q| q == part, band, origin, at_start)
+                                }
+                                _ => false,
+                            };
                         found
                             .entry((span.move_index, span.rapid, p))
                             .and_modify(|h| {
                                 h.depth = h.depth.max(depth);
                                 h.within &= within;
                                 h.own |= own;
+                                h.skin &= skin;
                             })
-                            .or_insert(Hit { first: (k, i), depth, within, own });
+                            .or_insert(Hit { first: (k, i), depth, within, own, skin });
                     }
                 }
             }
@@ -341,6 +385,7 @@ pub(crate) fn simulate_eroded(
                     h.depth = h.depth.max(hit.depth);
                     h.within &= hit.within;
                     h.own |= hit.own;
+                    h.skin &= hit.skin;
                 })
                 .or_insert(hit);
         }
@@ -355,10 +400,10 @@ pub(crate) fn simulate_eroded(
         let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
         if !rapid && hit.within && hit.own && hit.depth <= 2.0 * erode {
             let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-            skin_brushes.push(SimEvent { move_index: pose.move_index, kind, depth: hit.depth, at, within_erosion: true });
+            skin_brushes.push(SimEvent { move_index: pose.move_index, kind, depth: hit.depth, at, within_erosion: true, in_cut_skin: hit.skin });
             continue;
         }
-        events.add_within(&pose, kind, hit.depth, hit.within);
+        events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
     let truncated = events.full();
     Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated, left_out, skin_brushes })
@@ -441,6 +486,9 @@ struct Hit {
     /// Some pose's eroded part met the stock as it was when the run began: the move rides in a
     /// cut this run made (see [`SimReport::skin_brushes`]).
     own: bool,
+    /// At every pose, every column the part met lay within the skin band of a column a cut had
+    /// lowered (see [`SimEvent::in_cut_skin`]).
+    skin: bool,
 }
 
 /// How [`check_part`] samples and what it allows.
