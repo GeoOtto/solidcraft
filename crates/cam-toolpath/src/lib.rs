@@ -41,6 +41,7 @@ pub mod figures;
 pub mod fixtures;
 mod geom2;
 mod grow;
+pub mod keep_clear;
 pub mod link;
 pub mod offset;
 pub mod outline;

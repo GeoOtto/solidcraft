@@ -733,14 +733,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -1712,8 +1708,30 @@ fn surface_toolpath(
     // Generate has no stop for one operation yet; the flag is never set.
     let never = std::sync::atomic::AtomicBool::new(false);
     let stop = solidcraft_cam_surface::Stop::on(&never);
-    Ok(super::manufacture_surface::generate_3d(st, &s.doc.manufacture.setups, setup, op, tool, None, stop)?
-        .map(|(toolpath, used)| (Arc::new(toolpath), used, None)))
+    // The 3D strategies keep clear of the setup's fixtures as 2.5D does (George, 2026-12-16);
+    // a fixture they ignore is a note.
+    let strategy = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => Some(st),
+        OperationKind::MultiAxis(_) => None,
+    };
+    let fixtures = match strategy {
+        Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
+            fixtures_of(s, st, setup, op)
+        }
+        _ => None,
+    };
+    let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));
+    Ok(super::manufacture_surface::generate_3d_with(st, &s.doc.manufacture.setups, setup, op, tool, None, keep, stop)?.map(
+        |(mut toolpath, mut used)| {
+            if let Some((_, notes, bodies)) = fixtures {
+                toolpath.findings.extend(notes);
+                used.extend(bodies);
+                used.sort();
+                used.dedup();
+            }
+            (Arc::new(toolpath), used, None)
+        },
+    ))
 }
 
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it

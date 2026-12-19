@@ -21,6 +21,8 @@ use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
+use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
+use solidcraft_cam_toolpath::keep_clear::keep_moves_clear;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
@@ -34,15 +36,33 @@ use solidcraft_kernel::Solidcore;
 use super::manufacture_ceiling::setup_ceiling;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
+/// The largest square a section of the stock left is sampled in when the stock is too big for
+/// the tolerance asked (mm): 4 million squares of it cover 100 m x 100 m.
+#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
+const MAX_SAMPLE: f64 = 50.0;
+
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
 const PLUNGE_FROM: f64 = 2.54;
+
+/// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
+/// plate sat for minutes, one level after another on one core): one level per core on the
+/// kernel's own threads, since a level's clearing calls the kernel. The cores a level does not
+/// take are shared out to the searches inside each level.
+fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync)) -> Vec<Option<rough3d::LevelDone>> {
+    let cores = solidcraft_cam_par::threads().max(1);
+    let lanes = cores.min(n).max(1);
+    let inside = (cores / lanes).max(1);
+    let items: Vec<usize> = (0..n).collect();
+    solidcraft_kernel::map_on_threads(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)))
+}
 
 /// The 3D toolpath of `op` (with `tool`, in `setup`), and the bodies it read (for keeping it until
 /// one of them changes); `None` when `op` is not a 3D strategy. `stock`: the material the
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
 /// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
-/// words.
+/// words. Without fixtures: the tests' way in; Generate calls [`generate_3d_with`].
+#[cfg(test)]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setups: &[Setup],
@@ -50,6 +70,26 @@ pub(crate) fn generate_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    generate_3d_with(st, setups, setup, op, tool, stock, None, stop)
+}
+
+/// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
+/// components to be avoided by default using avoid distances set in the setup"): links rise over
+/// them by the axial avoid distance; 3D Adaptive keeps every level, and the column it comes down
+/// through, clear of them by the avoid distances; the finishing strategies drop every stretch that
+/// comes within those distances (one `FixtureBlocked` per fixture, with the cutting length taken)
+/// and link the gaps over them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_3d_with(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn Fixtures + Sync)>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -111,6 +151,12 @@ pub(crate) fn generate_3d(
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
+    // And over the library fixtures by their axial avoid distance (the ceiling reads only the
+    // design's fixture bodies).
+    let link_z = match fixtures {
+        Some(f) => KeepOut::clearance_over(f, link_z),
+        None => link_z,
+    };
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
@@ -130,7 +176,8 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop).map_err(|e| e.to_string())?;
+            let got = rough3d::rough_among(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
+                .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -194,6 +241,37 @@ pub(crate) fn generate_3d(
             (got.moves, findings)
         }
         _ => return Ok(None),
+    };
+    // Finishing passes are made over the part alone: every stretch that comes within the avoid
+    // distances of a fixture is then dropped and the gaps linked over the fixtures. 3D Adaptive
+    // keeps its levels clear as it goes; its moves go through the same guard (Verify Vera on
+    // #549: entries, leads and links too), coming down to a stepdown over a gap's far end so
+    // the feed down is never deeper than a level.
+    let moves = match fixtures {
+        Some(f) => {
+            let plunge_from = match strategy {
+                Strategy::Adaptive3d { .. } => passes.stepdown + tolerance,
+                _ => PLUNGE_FROM,
+            };
+            let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, plunge_from, feeds.plunge).map_err(|e| e.to_string())?;
+            // One FixtureBlocked per fixture: the first, with every length taken added in.
+            for t in taken {
+                let FindingKind::FixtureBlocked { fixture, length } = &t.kind else {
+                    findings.push(t);
+                    continue;
+                };
+                let same = findings.iter_mut().find_map(|g| match &mut g.kind {
+                    FindingKind::FixtureBlocked { fixture: n, length: l } if n == fixture => Some(l),
+                    _ => None,
+                });
+                match same {
+                    Some(l) => *l += *length,
+                    None => findings.push(t),
+                }
+            }
+            kept
+        }
+        None => moves,
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
@@ -349,7 +427,17 @@ impl Remaining for StockLeft<'_> {
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
-        let regions = self.view.section_between(low, high, tol).map_err(|e| e.to_string())?;
+        // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a
+        // section too big to sample at `tol` is sampled in larger squares. Every square touching
+        // material is still taken whole, so the answer stays a superset of the material, only
+        // up to a square wider; the heights are read exactly as before.
+        let mut sample = tol;
+        let regions = loop {
+            match self.view.section_between(low, high, sample) {
+                Err(solidcraft_cam_sim::SimError::TooMuchWork(_)) if sample < MAX_SAMPLE => sample = (sample * 1.5).min(MAX_SAMPLE),
+                other => break other.map_err(|e| e.to_string())?,
+            }
+        };
         // The section comes as lines along the cells; fitted with lines and arcs that leave
         // nothing of it out (a superset stays a superset), so the clearing's region operations
         // take it.
