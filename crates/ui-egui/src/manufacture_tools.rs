@@ -469,15 +469,44 @@ pub fn open(app: &mut crate::SolveApp) {
 
 /// Open the Tools window on `tool`'s form, as its Edit button does, with the tool picked (a
 /// double-click on a tool in the Manufacture tree's TOOLS list).
+/// A form with typed but unsaved changes is never thrown away: the window stays on it and says
+/// why (Verify Vera on #520).
 pub fn edit(app: &mut crate::SolveApp, tool: &Value) {
     let form = ToolForm::edit(&app.session.doc, tool);
+    let open_form = app.manufacture_tools.as_ref().filter(|w| w.document == app.session.document_id).and_then(|w| w.form.clone());
+    let typed = match open_form {
+        None => false,
+        Some(f) if f.editing.is_some() && f.editing == form.editing => false,
+        Some(f) => !untouched(app, &f),
+    };
     open(app);
     if let Some(w) = app.manufacture_tools.as_mut() {
+        if typed {
+            w.error = Some(tr!("ui.cam_tool_edit_unsaved").to_string());
+            return;
+        }
+        if w.form.as_ref().is_some_and(|f| f.editing.is_some() && f.editing == form.editing) {
+            return;
+        }
         w.pick = tool["id"].as_str().map(str::to_string);
         w.picker = None;
         w.error = None;
         w.form = Some(Box::new(form));
     }
+}
+
+/// Whether the open tool form still shows what it opened with (a saved tool's values, or a new
+/// tool's starting ones), so switching away loses nothing.
+fn untouched(app: &mut crate::SolveApp, f: &ToolForm) -> bool {
+    let program = app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null);
+    let fresh = match &f.editing {
+        Some(id) => match program["tools"].as_array().and_then(|tools| tools.iter().find(|t| t["id"] == id.as_str())) {
+            Some(t) => ToolForm::edit(&app.session.doc, t),
+            None => return false,
+        },
+        None => ToolForm::new(&app.session.doc, &program),
+    };
+    format!("{fresh:?}") == format!("{f:?}")
 }
 
 /// The icon for a tool type in the list, from the model icons whose shape is closest to the
