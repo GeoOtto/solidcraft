@@ -75,7 +75,7 @@ fn with_machine(s: &mut Session, setup: &str) {
 }
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed }
+    Move { role: solidcraft_doc::manufacture::model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed }
 }
 
 /// Rapid to (0,0,10), feed down 10 mm to (0,0,0), then 30 mm along X, both at 600 mm/min.

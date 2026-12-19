@@ -33,7 +33,7 @@ pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening,
+    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening,
     Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon, holding_use,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
@@ -50,7 +50,7 @@ pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
-pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, Toolpath, engrave_left_out_text, note_text};
+pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, engrave_left_out_text, note_text};
 pub use zero::{
     DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,
     ZeroRule, ZeroSolve,

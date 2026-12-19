@@ -714,7 +714,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+        FindingKind::EngagementOverLimit { angle, limit, length: run, spots, longest } if *spots > 1 => (
+            "engagement_over_limit",
+            format!(
+                "Heavier bite at {spots} short spots, feed slowed there (longest {}, {} in all; worst {place}, {}, limit {})",
+                length(*longest, units, true),
+                length(*run, units, true),
+                deg(*angle),
+                deg(*limit)
+            ),
+        ),
+        FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
         }
         FindingKind::NoEntry { helix_diameter } => {

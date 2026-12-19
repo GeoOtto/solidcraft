@@ -533,3 +533,33 @@ impl SetupFinding {
         }
     }
 }
+
+/// How far every toolpath keeps off the setup's fixtures (vise jaws, clamps, plates, parallels and
+/// the design's fixture bodies), beyond the tool's own radius, holder included (mm, never
+/// negative). George, 2026-12-16: fixtures are avoided by default, by distances set in the setup
+/// and tuned per toolpath, as Fusion's Surface Manager does (plan "Fixtures avoided by default").
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureAvoid {
+    /// Sideways, from the fixture's sides.
+    pub radial: f64,
+    /// Below the tool's tip: how far over a fixture's top the tool stays.
+    pub axial: f64,
+}
+
+impl FixtureAvoid {
+    /// The shop's default, .100" both ways (George, 2026-12-16: "Let's default to .1in"; 2.5D
+    /// keep-out used a fixed 1.0 mm before it was a setting).
+    pub const DEFAULT: FixtureAvoid = FixtureAvoid { radial: 2.54, axial: 2.54 };
+
+    /// The distances an operation keeps: its own when set, else its setup's, else the default.
+    #[must_use]
+    pub fn of(setup: Option<FixtureAvoid>, operation: Option<FixtureAvoid>) -> FixtureAvoid {
+        operation.or(setup).unwrap_or(FixtureAvoid::DEFAULT)
+    }
+
+    /// Both distances finite and not negative.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.radial.is_finite() && self.radial >= 0.0 && self.axial.is_finite() && self.axial >= 0.0
+    }
+}

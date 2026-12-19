@@ -118,6 +118,33 @@ fn references_split_at_the_last_double_colon() {
 }
 
 #[test]
+fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_is_cleared() {
+    // Iggy 2026-12-16 (Bill's face 31, a counterbore floor): From outside reads the picks as the
+    // part that stays. A pocket floor, walls all round it, says the stock round it is cleared;
+    // the plate's top (the part's outline) says nothing; without From outside nothing either.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    let notes = |s: &mut Session, face: &str, outside: bool| -> usize {
+        let op = add_op(
+            s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [face], "passes": passes(20.0, 15.0), "optimal_load": 1.0, "from_outside": outside}),
+        );
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (si, oi) = mfg.find_operation(&op).unwrap();
+        let o = &mfg.setups[si].operations[oi];
+        let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
+        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap()).unwrap();
+        left.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("closed in by the part's walls"))).count()
+    };
+    assert_eq!(notes(&mut s, &floor, true), 1);
+    assert_eq!(notes(&mut s, &top, true), 0);
+    assert_eq!(notes(&mut s, &floor, false), 0);
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
@@ -309,7 +336,7 @@ fn a_setups_toolpaths_key_is_set_once_all_are_made_and_changes_with_any_of_them(
 }
 
 pub(crate) fn mv(kind: MoveKind, to: [f64; 3]) -> Move {
-    Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
+    Move { role: solidcraft_doc::manufacture::model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 600.0 }
 }
 
 #[test]
@@ -475,10 +502,7 @@ fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_p
         add_op(&mut s, &setup, positional(json!({"strategy": "contour2d", "edges": [left], "passes": passes(0.0, -5.0), "side": "outside"})));
     // A contour's edges are read as joined loops: when they can't be, the whole op cuts nothing.
     let found = findings_of(&mut s, &contour);
-    assert!(
-        matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")),
-        "{found:?}"
-    );
+    assert!(matches!(&found[..], [(k, why)] if k == "not_made" && why.contains("not level")), "{found:?}");
 }
 
 /// Operation `op`'s geometry as generate reads it, bore starts filled.
@@ -1257,4 +1281,141 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
     assert!(refused(&mut s, "cam.operation.update", json!({"operation": op, "clear_import_gaps": ["no such gap"]})).contains("no import gap"));
     let other = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     assert!(refused(&mut s, "cam.operation.update", json!({"operation": other, "clear_import_gaps": ["first gap"]})).contains("not rebuilt"));
+}
+
+#[test]
+fn a_bore_round_an_open_slots_walls_comes_in_from_beside_the_stock() {
+    // George 2026-12-16 (2-10865's OP50 slot runs off the part's side): a 14 wide slot 5 deep
+    // cut through the plate's front (x 44..58, y 0..12) bores round its three walls and out
+    // through its mouth, entered from beside the stock (2 mm round the plate): the 10 mm end
+    // mill's centre stays 5 in from the side walls and comes down past y = -2 - 5.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let wall = |s: &Session, nx: f64, ny: f64, at: f64| {
+        face_named(
+            s,
+            move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx + normal.y * ny > 0.99 && ((nx.abs() > 0.5 && (point.x - at).abs() < 1e-9) || (ny.abs() > 0.5 && (point.y - at).abs() < 1e-9))),
+        )
+    };
+    let picks = [wall(&s, 1.0, 0.0, 44.0), wall(&s, -1.0, 0.0, 58.0), wall(&s, 0.0, -1.0, 12.0)];
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T1",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": passes(20.0, 15.0)}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert!(g.bores.is_empty() && g.wall_loops.is_empty(), "{:?} {:?}", g.bores, g.wall_loops);
+    assert_eq!(g.open_slots.len(), 1, "{:?}", g.open_slots);
+    use solidcraft_math::prelude::*;
+    let slot = &g.open_slots[0];
+    assert_eq!(slot.walls.len(), 3);
+    assert!(slot.out.dist(Vec2::new(0.0, -1.0)) < 1e-9, "{:?}", slot.out);
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| (m.to[2] - 15.0).abs() < 1e-9), "reaches the floor");
+    let first_down = moves.iter().find(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).unwrap();
+    assert!(first_down.to[1] <= -2.0 - 5.0 + 1e-6, "comes down beside the stock: {first_down:?}");
+    for m in moves {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!((49.0 - 1e-6..=53.0 + 1e-6).contains(&m.to[0]) && m.to[1] <= 7.0 + 1e-6, "{m:?}");
+        }
+    }
+}
+
+#[test]
+fn a_square_bosss_walls_picked_inside_are_a_boss_not_an_open_slot() {
+    // Iggy 2026-12-16: walls on the part's outline are an open slot only when they and the mouth
+    // close round air (a notch into the metal). A 10 x 10 boss on the plate's top: one side, or
+    // two sides round its corner, picked in an inside bore are its outside, refused as a boss.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 5, "corner": [40, 25, 20], "operation": "join", "targets": ["Part"]}));
+    let wall = |s: &Session, nx: f64, ny: f64, at: f64| {
+        face_named(
+            s,
+            move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx + normal.y * ny > 0.99 && ((nx.abs() > 0.5 && (point.x - at).abs() < 1e-9) || (ny.abs() > 0.5 && (point.y - at).abs() < 1e-9))),
+        )
+    };
+    let side = wall(&s, 1.0, 0.0, 50.0);
+    let corner = [side.clone(), wall(&s, 0.0, 1.0, 35.0)];
+    for picks in [vec![side.clone()], corner.to_vec()] {
+        let op = add_op_with(
+            &mut s,
+            &setup,
+            "T1",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": passes(25.0, 20.0)}),
+        );
+        let why = geometry_of(&s, &op).unwrap_err();
+        assert!(why.contains("is a boss"), "{why}");
+    }
+}
+
+#[test]
+fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() {
+    // George 2026-12-16 ("ramp around it like Bore's helix"): one wall of the plate's 20 x 20
+    // pocket picked in a Bore reads the whole loop of walls; the 10 mm end mill's centre stays
+    // 5 in from each wall, rings stepped in by 4 from 5 (the wall less the tool's radius) to 9
+    // (one more would leave no ring), the floor at 15.
+    let (mut s, setup) = plate();
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T1",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert!(g.bores.is_empty(), "{:?}", g.bores);
+    assert_eq!(g.wall_loops.len(), 1);
+    use solidcraft_math::prelude::*;
+    let area: f64 = g.wall_loops[0].outer.signed_area();
+    assert!((area - 400.0).abs() < 1e-6, "{area}");
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| (m.to[2] - 15.0).abs() < 1e-9), "reaches the floor");
+    for m in moves {
+        if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
+            assert!((15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[0]) && (15.0 - 1e-6..=25.0 + 1e-6).contains(&m.to[1]), "{m:?}");
+        }
+    }
+}
+
+#[test]
+fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_ignores_it() {
+    // The plate's front side contoured outside: the tool centre runs on y = -5. A clamp body
+    // stands in front of the middle (x 20..40, y -20..-12, top 25), 7 mm off the path.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 8, "height": 25, "corner": [20, -20, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"}),
+    );
+    let blocked = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found
+    };
+    // The .100" default (5 + 2.54 > 7): the stretch by the clamp is left out and named, and no
+    // cut below the clamp's top comes within it.
+    let found = blocked(&mut s);
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "Clamp")), "{found:?}");
+    for m in moves_of(&mut s, &op) {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 25.0 && m.to[0] > 20.0 && m.to[0] < 40.0 {
+            assert!(m.to[1] > -12.0 + 7.5 || m.to[1] < -20.0 - 7.5, "a cut at {:?}", m.to);
+        }
+    }
+    // The operation's own 1 mm sideways (5 + 1 < 7): nothing is in the way.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": {"set": {"radial": 1.0, "axial": 1.0}}}));
+    let found = blocked(&mut s);
+    assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
+    // Ignored: cut as if it were not there, and a note says so.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": {"set": null}, "fixtures_ignored": ["Clamp"]}));
+    let found = blocked(&mut s);
+    assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
