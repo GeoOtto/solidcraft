@@ -30,6 +30,7 @@ const COMPARE: TypedContract<CompareImportParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.compare_import", "Compare With Original", crate::checked!("cam.operation.compare_import", compare_import))
+        .icon("cam_locked")
         .contract(&COMPARE)
         .output(output_schema_for::<ImportCompared>)
         .params("operation: id of an operation rebuilt from an imported job → deeper, leaves, cell (mm), within_tolerance")];
