@@ -300,6 +300,27 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         };
         uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset });
     }
+    // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
+    // G56): the first holds the stock, the next stand on the table beside the one before, as Add
+    // puts them, for the person to drag or type where they really stand. Never asked of anyone.
+    let lib = (!folder.trim().is_empty()).then(|| Path::new(folder));
+    for i in 0..uses.len() {
+        let seated = |u: &FixtureUse| u.def.seat.is_some() && u.config.on.is_none();
+        if !seated(&uses[i]) || uses[i].at.is_some() {
+            continue;
+        }
+        // Only once an earlier vise holds the stock (no place of its own); else this one holds it.
+        if !uses[..i].iter().any(|u| seated(u) && u.at.is_none()) {
+            continue;
+        }
+        let Some(before) = uses[..i].iter().rposition(seated) else { continue };
+        let beside = uses[before].use_id().to_string();
+        let mut with_before = params.clone();
+        with_before.insert("workholding".into(), json!(uses[..i]));
+        let at = super::manufacture_fixture_solids::table_place(s, &Value::Object(with_before), &beside, lib).unwrap_or(Frame::IDENTITY);
+        findings.push(format!("fixture {:?} stands on the table beside {beside:?}: drag it or type where it stands", uses[i].use_id()));
+        uses[i].at = Some(at);
+    }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
     }

@@ -319,3 +319,40 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
     assert_eq!(offsets, [Some(n(54)), Some(n(55)), Some(n(56))]);
     assert_eq!(only_setup(&b).wcs.offset, n(56));
 }
+
+#[test]
+fn a_template_of_three_vises_with_no_places_stands_the_others_on_the_table_beside_the_holder() {
+    use crate::cmd::manufacture_fixture_solids::TABLE_STEP_UNMEASURED;
+    use solidcraft_doc::manufacture::model::{SetupFinding, WorkOffset};
+    // The VF-2SS: three vises, G54 to G56, and nobody has said where they stand (George places
+    // them in the setup; he is never asked for the spacing).
+    let dir = library();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    let g = |number: u8| json!({"kind": "standard", "number": number});
+    let template = json!({
+        "id": "vf-2ss-three-vises", "name": "VF-2SS three vises",
+        "workholding": [
+            {"fixture": "vise", "config": {}, "offset": g(54)},
+            {"fixture": "vise", "id": "vise-2", "config": {}, "offset": g(55)},
+            {"fixture": "vise", "id": "vise-3", "config": {}, "offset": g(56)},
+        ],
+    });
+    std::fs::write(dir.path().join("templates/vf-2ss-three-vises.json"), template.to_string()).unwrap();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-three-vises"}));
+    let findings: Vec<&str> = made["findings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(findings.len(), 2, "{made}");
+    assert!(findings[0].contains("\"vise-2\"") && findings[0].contains("beside \"vise\""), "{made}");
+    assert!(findings[1].contains("\"vise-3\"") && findings[1].contains("beside \"vise-2\""), "{made}");
+    let setup = only_setup(&s);
+    // The first holds the stock, in G54; the others stand idle in a row along X, a vise's step
+    // apart (this test's model can't be read, so the unmeasured step), each in its own offset.
+    assert_eq!(setup.wcs.offset, WorkOffset::Standard { number: 54 });
+    assert!(setup.workholding[0].at.is_none());
+    let (a, b) = (setup.workholding[1].at.unwrap(), setup.workholding[2].at.unwrap());
+    assert!((b.origin[0] - a.origin[0] - TABLE_STEP_UNMEASURED).abs() < 1e-6, "{a:?} {b:?}");
+    assert!((b.origin[1] - a.origin[1]).abs() < 1e-6 && (b.origin[2] - a.origin[2]).abs() < 1e-6, "{a:?} {b:?}");
+    assert!(!setup.findings.iter().any(|f| matches!(f, SetupFinding::StockHeldTwice { .. })), "{:?}", setup.findings);
+    let offsets: Vec<_> = setup.workholding.iter().map(|u| u.offset).collect();
+    assert_eq!(offsets, [Some(WorkOffset::Standard { number: 54 }), Some(WorkOffset::Standard { number: 55 }), Some(WorkOffset::Standard { number: 56 })]);
+}
