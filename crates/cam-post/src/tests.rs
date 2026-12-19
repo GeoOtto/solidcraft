@@ -2615,3 +2615,82 @@ fn an_operation_with_a_missing_tool_makes_no_program_of_its_own() {
     assert!(programs[0].text.contains("SPOT LEFT OUT"), "{}", programs[0].text);
     assert!(programs[0].text.contains("LOAD T9 BY HAND"), "{}", programs[0].text);
 }
+
+/// The 2-10865 line-by-line diff: the shop sets G187 once per operation, P2 on the adaptive and
+/// P3 on the contours, the bore and the chamfer, and never changes it inside an operation; a
+/// contour that leaves stock roughs. The strategies' own "last depth is finishing" mark is
+/// overruled for those operations, and a facing operation keeps its face level.
+#[test]
+fn smoothing_is_set_once_per_operation_by_what_the_operation_does() {
+    let kind = |v: serde_json::Value| -> OperationKind {
+        let mut v = v;
+        if let Some(m) = v.as_object_mut() {
+            let face = operation("x", Compensation::Computer);
+            if let OperationKind::ThreeAxis(Strategy::Face { passes }) = face.kind {
+                m.insert("passes".into(), serde_json::to_value(passes).unwrap_or_default());
+            }
+        }
+        OperationKind::ThreeAxis(serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}")))
+    };
+    let moves = || {
+        vec![section("depth 1", false), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), section("depth 2", true), line(p(2.0, 0.0, 1.0), 10.0)]
+    };
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let levels = |k: OperationKind| -> Vec<String> {
+        let mut s = setup(54);
+        let mut op = operation("op", Compensation::Computer);
+        op.kind = k;
+        s.operations = vec![op];
+        let text = run_setup(&vf2(), &s, &tools(), &[path("op", "em", 5000.0, moves())], shop.clone(), None).unwrap_or_default();
+        text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b).to_string()).collect()
+    };
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "adaptive2d", "faces": [], "optimal_load": 1.0}))), ["G187 P2"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}))), ["G187 P3"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "chamfer2d", "edges": [], "width": 0.5, "tip_offset": 0.5}))), ["G187 P3"]);
+    // A contour leaving stock for a later pass roughs.
+    let mut rough = kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}));
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) = &mut rough {
+        passes.radial_stock_to_leave = 0.25;
+    }
+    assert_eq!(levels(rough), ["G187 P2"]);
+    // Facing keeps its level; an operation the rule doesn't name follows its sections as before.
+    assert_eq!(levels(operation("op", Compensation::Computer).kind), ["G187 P1"]);
+}
+
+/// The 2-10865 line-by-line diff: the shop drills a row of holes in one cycle, the next hole by
+/// its `X` alone (`G98 G81 X-0.75 ...`, `X0.75`, `G80`). A rapid between two holes of the same
+/// cycle at the level the cycle returns to (G98) is that `X Y` block; any other rapid still
+/// cancels the cycle first.
+#[test]
+fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        cycle(p(0.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        rapid(p(1.0, 0.0, 1.0)),
+        cycle(p(1.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // Up and over: not at the return level, so the cycle ends first.
+        rapid(p(1.0, 0.0, 2.0)),
+        rapid(p(3.0, 0.0, 2.0)),
+        cycle(p(3.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // At the return level but not over the next hole: never an X Y block inside the cycle.
+        rapid(p(4.0, 1.0, 2.0)),
+        cycle(p(5.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+    ];
+    let text = run(&vf2(), &[path("Holes", "drill", 2000.0, moves)]);
+    assert_block(
+        &text,
+        &[
+            "G98 G81 X0. Y0. Z-0.25 R0.1 F5.",
+            "X1. Y0.",
+            "G80",
+            "G00 Z2.",
+            "X3.",
+            "G98 G81 X3. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+            "G00 X4. Y1.",
+            "G98 G81 X5. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+        ],
+    );
+}
