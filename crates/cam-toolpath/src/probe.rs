@@ -58,9 +58,16 @@ use crate::offset::{offset_regions, segment_band};
 /// top stays, mm (plan).
 pub const WALL_MARGIN: f64 = 1.0;
 
-/// Room round the ball, mm, under which a bore or pocket is probed but called tight: the cycle
-/// backs off from each touch before it measures again, and that distance is not cited yet
-/// (Renishaw Inspection Plus manual H-2000-6222). Verify Vera on #531.
+/// Room round the ball, mm, under which a bore or pocket is probed but called tight. After the
+/// first touch the cycle backs off toward the opposite wall before it touches again slowly.
+/// Renishaw Inspection Plus manual H-2000-6222 (2008): P9812 (pp. 7-6..7-8) and P9814
+/// (pp. 7-10..7-12) set no back-off of their own; both move by basic move P9726, whose back-off
+/// is #562 "Basic move control factor" (p. I-3: "A default value of 0.2 is installed by the
+/// software"), a factor tuned per machine at install (O9836 into #168, O9724), also depending on
+/// the fast feed #169 (p. 9-36); the one figure in mm is p. K-4's example, an optimised back-off
+/// under 0.5 mm (0.020"). The back-off runs across the bore, so it needs the room across
+/// (`diameter - 2r`): [`WALL_MARGIN`] covers the example's 0.5 mm; past that the real value is
+/// the machine's, so under 2 mm the first run is checked. Verify Vera on #531, read by Bill.
 pub const TIGHT_ROOM: f64 = 2.0;
 
 /// The note on a bore or pocket with under [`TIGHT_ROOM`] to spare round the ball; `{}` is the
