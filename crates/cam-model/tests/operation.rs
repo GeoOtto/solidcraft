@@ -1,6 +1,57 @@
-//! How operations saved before a field existed read.
+//! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{Boundary3d, CutDirection, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+
+const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
+    "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
+
+#[test]
+fn a_3d_strategy_without_tolerance_boundary_or_direction_reads_the_defaults() {
+    let rough: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"adaptive3d","faces":[],{PASSES},"optimal_load":1.0}}"#)).unwrap();
+    let Strategy::Adaptive3d { tolerance, boundary, .. } = rough else { panic!("{rough:?}") };
+    assert_eq!((tolerance, boundary), (0.1016, Boundary3d::Stock), "0.004 in to rough (George, 2026-12-05)");
+    let finish: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"parallel3d","faces":["f1"],{PASSES},"angle":0.5}}"#)).unwrap();
+    let Strategy::Parallel3d { tolerance, direction, .. } = finish else { panic!("{finish:?}") };
+    assert_eq!((tolerance, direction), (0.01016, CutDirection::Climb), "0.0004 in to finish (George, 2026-12-05)");
+}
+
+#[test]
+fn passes_and_the_steep_slope_have_no_default() {
+    assert!(serde_json::from_str::<Strategy>(r#"{"strategy":"pencil3d","faces":[]}"#).is_err());
+    assert!(serde_json::from_str::<Strategy>(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).is_err());
+}
+
+#[test]
+fn a_region_boundary_and_direction_round_trip() {
+    let s: Strategy = serde_json::from_str(&format!(
+        r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES},"slope":0.7,"direction":"both",
+            "boundary":{{"boundary":"region","loops":[[[0.0,0.0],[10.0,0.0],[10.0,10.0]]]}}}}"#
+    ))
+    .unwrap();
+    let Strategy::SteepShallow3d { boundary, direction, slope, .. } = &s else { panic!("{s:?}") };
+    assert_eq!(boundary, &Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]] });
+    assert_eq!((*direction, *slope), (CutDirection::Both, 0.7));
+    let json = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+}
+
+#[test]
+fn surface_groups_read_with_their_role_and_default_to_none() {
+    use solidcraft_cam_model::{SurfaceGroup, SurfaceRole};
+    let s: Strategy = serde_json::from_str(&format!(
+        r#"{{"strategy":"pencil3d","faces":[],{PASSES},"surfaces":[
+            {{"faces":["part::f7"],"role":{{"role":"avoid","clearance":0.5}}}},
+            {{"faces":["cap::f1"],"role":{{"role":"ride","offset":0.0}}}},
+            {{"faces":["part::f2"],"role":{{"role":"cut","radial_stock_to_leave":0.1,"axial_stock_to_leave":0.05}}}}]}}"#
+    ))
+    .unwrap();
+    let Strategy::Pencil3d { surfaces, .. } = &s else { panic!("{s:?}") };
+    assert_eq!(surfaces[0], SurfaceGroup { faces: vec!["part::f7".into()], role: SurfaceRole::Avoid { clearance: 0.5 } });
+    assert_eq!(surfaces[1].role, SurfaceRole::Ride { offset: 0.0 });
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    let plain: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pencil3d","faces":[],{PASSES}}}"#)).unwrap();
+    assert!(matches!(plain, Strategy::Pencil3d { ref surfaces, .. } if surfaces.is_empty()));
+}
 
 #[test]
 fn passes_saved_before_feed_height_read_with_none() {
@@ -95,6 +146,42 @@ fn a_tools_centre_cutting_reads_as_unknown_when_left_out_and_survives_a_round_tr
 }
 
 #[test]
+fn pocket_and_adaptive_rest_read_off_from_older_files_and_round_trip() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":2,"stepover":4,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let p: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"pocket2d","faces":["f1"],{PASSES}}}"#)).unwrap();
+    assert!(matches!(p, Strategy::Pocket2d { rest: false, .. }), "{p:?}");
+    let a: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"adaptive2d","faces":["f1"],{PASSES},"optimal_load":1.0,"rest":true}}"#)).unwrap();
+    assert!(matches!(a, Strategy::Adaptive2d { rest: true, .. }), "{a:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+}
+
+#[test]
+fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"contour2d","edges":["e1"],"side":"outside","passes":{"top":0.0,"bottom":-5.0,"stepdown":5.0,"stepover":1.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,"clearance_height":15.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":0.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
+fn contour_tabs_read_none_from_older_files_and_round_trip() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let json = r#"{"strategy":"contour2d","edges":["e1"],"passes":{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0},"side":"outside"}"#;
+    let s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { tabs: None, .. }), "{s:?}");
+    // A tab with only its size reads 4 evenly spaced, ramped.
+    let t: Tabs = serde_json::from_str(r#"{"width":6.35,"height":1.0}"#).unwrap();
+    assert_eq!(t, Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.0, ramp: true });
+    let picked = Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, width: 3.0, height: 0.5, ramp: false };
+    let back: Tabs = serde_json::from_value(serde_json::to_value(&picked).unwrap()).unwrap();
+    assert_eq!(back, picked);
+}
+
+#[test]
 fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
     use solidcraft_cam_model::Passes;
     let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
@@ -146,6 +233,18 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
     assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+}
+
+#[test]
+fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
+    const PASSES: &str = r#""passes":{"top":0,"bottom":-5,"stepdown":5,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0}"#;
+    let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"contour2d","edges":["e1"],"side":"outside",{PASSES}}}"#)).unwrap();
+    assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
+    assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
+    let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
+    let picked =
+        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }
 
 #[test]

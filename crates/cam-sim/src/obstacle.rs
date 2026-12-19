@@ -67,6 +67,19 @@ pub trait Obstacle {
     fn box_bounds(&self, _min: Vec3, _max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         None
     }
+
+    /// Whether no point of the solid lies in the round cylinder of `radius` about the line
+    /// through `base` along unit `axis`, between `h0` and `h1` along it: `Some(Ok(true))` only
+    /// when that is sure, `Some(Ok(false))` when it may not be, `None` when this solid cannot
+    /// say (the check then asks points). A tool standing on a floor beside a wall touches both,
+    /// so neither a point nor a ball up its axis shows it clear; a solid that can answer this
+    /// clears the whole of it at once.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn misses_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<Result<bool, ObstacleError>> {
+        None
+    }
 }
 
 /// The range of `|v − c| − h` for `v` in `lo..hi`.
@@ -439,6 +452,16 @@ impl Obstacle for Union {
             }
         }
         Some(Ok(d))
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        // Missed by the union only when missed by every member.
+        for o in &self.0 {
+            match o.misses_cylinder(base, axis, h0, h1, radius)? {
+                Ok(true) => {}
+                other => return Some(other),
+            }
+        }
+        Some(Ok(true))
     }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // The least of the members: bounded by the least of their bounds.

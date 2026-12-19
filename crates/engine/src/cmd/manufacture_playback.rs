@@ -21,6 +21,10 @@ use crate::Session;
 /// made again many times a second.
 pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
 
+/// About the most triangles one column of a played stock's mesh takes: a top of its own height
+/// and its share of the walls to its neighbours.
+const TRIANGLES_PER_COLUMN: f64 = 6.0;
+
 /// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
 const RAPID_RATE: f64 = 20_000.0;
 
@@ -122,7 +126,13 @@ impl PlaybackJob {
             match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
                 Ok(_) => {}
                 Err(SimError::TooMuchWork(_)) => {
-                    cell = Some(used * 2.0);
+                    // Straight to a grid the mesh fits whatever was cut (a 3D-finished top gives
+                    // each column about six triangles: its top and its share of the walls), so
+                    // the setup is cut at most once more instead of twice (George, 2026-12-09:
+                    // "why does the simulation take so long").
+                    let (nx, ny) = end.dexels.dims();
+                    let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
+                    cell = Some((used * 2.0).max(fits));
                     continue;
                 }
                 Err(e) => return Err(e.to_string()),
@@ -208,6 +218,20 @@ impl Player {
     #[must_use]
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// When move `move_index` of operation `operation` starts, seconds (where a problem found at
+    /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        self.playback.time_of(operation, move_index)
+    }
+
+    /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
+    /// [`Playback::step`].
+    #[must_use]
+    pub fn step(&self, t: f64, forward: bool) -> f64 {
+        self.playback.step(t, forward)
     }
 
     /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design

@@ -6,6 +6,8 @@ use solidcraft_cam_model::{Compensation, Coolant, FeedsSource, FindingKind, Manu
 
 fn op(action: ManualAction) -> Operation {
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: "m1".into(),
         name: "Stop".into(),
         tool: String::new(),
@@ -19,6 +21,7 @@ fn op(action: ManualAction) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        imported: None,
     }
 }
 

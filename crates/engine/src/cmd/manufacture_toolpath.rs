@@ -17,16 +17,19 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -109,11 +112,13 @@ pub(crate) fn locate<'a>(
     };
     let what = if kind == RefKind::Face { "face" } else { "edge" };
     if let Some(body) = body {
-        let b = st.body(body).ok_or_else(|| format!("`{reference}`: no body named {body:?}"))?;
+        let b = st.body(body).ok_or_else(|| format!("`{reference}`: body {body:?} is no longer in the design"))?;
         if b.body.is_mesh() {
             return Err(format!("`{reference}`: body {body:?} is a mesh, which has no exact faces to machine"));
         }
-        return index_on(b).map(|i| (b, i)).ok_or_else(|| format!("`{reference}`: body {body:?} has no {what} named {name:?}"));
+        return index_on(b).map(|i| (b, i)).ok_or_else(|| {
+            format!("`{reference}`: that {what} ({name}) is no longer on body {body:?}; the model changed since it was picked, so pick it again")
+        });
     }
     let mut found = None;
     for b in bodies.iter().filter_map(|n| st.body(n)) {
@@ -130,7 +135,7 @@ pub(crate) fn locate<'a>(
             found = Some((b, i));
         }
     }
-    found.ok_or_else(|| format!("no part body of the setup has a {what} named {name:?}"))
+    found.ok_or_else(|| format!("no part body of the setup has that {what} ({name}); the model changed since it was picked, so pick it again"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,6 +261,26 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
     Ok(regions)
 }
 
+/// Whether the picked floor `region` (of `face` of `b`) is closed in by the body's own walls: just
+/// above the floor, its outline lies on or inside a hole of the body's section (a counterbore's
+/// or a closed pocket's floor), never out where the part ends.
+fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
+    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
+    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
+    !points.is_empty()
+        && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { return false };
+            let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+            points.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+        })
+}
+
+/// How far above a floor (mm) [`closed_in`] reads the walls round it.
+const CLOSED_IN_ABOVE: f64 = 1e-3;
+
 fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => Some(Seg2::Line { a: b, b: a }),
@@ -270,7 +295,7 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The loops' regions, the bodies they came from and the height of the first edge.
 type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
 
-fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut level_z = None;
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
@@ -368,7 +393,7 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
-    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo }, 2.0 * radius))
+    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius) }, 2.0 * radius))
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
@@ -541,7 +566,7 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
     };
-    let boxes = b.body.face_boxes().map_err(|e| format!("body {:?}: {e}", b.name))?;
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
     // each one's box in the frame, as a rectangle over its heights.
@@ -596,71 +621,181 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     Ok(out)
 }
 
-/// The geometry `strategy` cuts, in `frame`, and the bodies it was read from.
-fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) -> std::result::Result<(Geometry, Vec<String>), String> {
+/// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
+/// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
+/// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
+/// picked gives no geometry, and the strategy names that. An error is left only for what is
+/// read as one piece (a contour's joined edges) or can't be checked at all.
+fn geometry(
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    strategy: &Strategy,
+) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
+    let mut left = Vec::new();
+    // Findings about picks that were read (not left out), added after the readers.
+    let mut read_notes: Vec<Finding> = Vec::new();
     let mut g = Geometry::default();
+    // The readers name the pick by its stored reference; the shop reads "this pick" (the view
+    // shows which).
+    let mut leave_out = |reference: &str, why: String| {
+        let why = why.replace(&format!("`{reference}`"), "this pick");
+        let why = match why.strip_prefix("this pick") {
+            Some(rest) => format!("This pick{rest}"),
+            None => why,
+        };
+        left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
+    };
     match strategy {
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
-            if faces.is_empty() {
-                return Err("pick the pocket's floor faces".into());
-            }
+            let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             for reference in faces {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.regions.extend(floor(frame, b, i, reference)?);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b, i))) {
+                    Ok((regions, b, i)) => {
+                        // From outside reads the picks as the part that stays: a floor closed in
+                        // by the part's own walls (a counterbore's) is no part outline, and the
+                        // stock all round it would be cleared (Iggy 2026-12-16, Bill's face 31).
+                        if from_outside && regions.iter().any(|r| closed_in(frame, b, i, r)) {
+                            read_notes.push(Finding {
+                                at: [0.0; 3],
+                                kind: FindingKind::note(
+                                    "From outside clears the stock around what you picked: the picks are read as the part that stays, and this floor is closed in by the part's walls",
+                                    &[],
+                                ),
+                            });
+                        }
+                        g.regions.extend(regions);
+                        used.push(b.name.clone());
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
-            if edges.is_empty() {
-                return Err("pick the edges to follow".into());
+            if !edges.is_empty() {
+                let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+                g.regions = regions;
+                // A chamfer is cut at the height of the face its edges are on.
+                g.top = z;
+                used.extend(from);
             }
-            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
-            g.regions = regions;
-            // A chamfer is cut at the height of the face its edges are on.
-            g.top = z;
-            used.extend(from);
         }
         Strategy::Slot { edges, .. } => {
-            if edges.is_empty() {
-                return Err("pick the edges along the slot's centre".into());
-            }
             for reference in edges {
-                let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
-                g.paths.push(vec![straight_edge(frame, b, index, reference)?]);
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((straight_edge(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((seg, body)) => {
+                        g.paths.push(vec![seg]);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Drill { holes, chamfer, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
             for reference in holes {
-                let (h, _, body) = drill_hole(st, bodies, frame, reference, chamfer.is_some())?;
-                g.holes.push(h);
-                used.push(body);
+                match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
+                    Ok((h, _, body)) => {
+                        g.holes.push(h);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::ThreadMill { holes, .. } => {
-            if holes.is_empty() {
-                return Err("pick the holes".into());
-            }
+            // The strategy reads `threads` (Sam, 2026-12-10: a picked hole said there was no
+            // geometry): each picked wall or top edge, as for a drill, with its diameter.
             for reference in holes {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.holes.push(hole(frame, b, i, reference)?.0);
-                used.push(b.name.clone());
+                match drill_hole(st, bodies, frame, reference, false) {
+                    Ok((h, diameter, body)) => {
+                        g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
+            }
+        }
+        Strategy::Bore { holes, internal, .. } => {
+            // Walls on the part's outside, by the outline they are on: an open slot's.
+            let mut outside: Vec<(Loop2, String, Vec<(String, Vec<Vec2>)>)> = Vec::new();
+            for reference in holes {
+                let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
+                    // A whole round hole is bored as before; inside, any other wall (a slot's
+                    // side or round end, a pocket's) is bored round the loop of walls it is on.
+                    match bore_hole(frame, b, i, reference, *internal) {
+                        Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
+                        Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
+                        Err(why) if *internal => match wall_loop(frame, b, i, reference) {
+                            // A round wall bowing out into the cut (a boss) is never an open
+                            // slot's side: it keeps the bore's own reason.
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
+                                Err(why)
+                            }
+                            Ok(w) => Ok((None, Some(w), b.name.clone())),
+                            // A round face keeps the bore's own reason (a boss to bore outside).
+                            Err(other) => {
+                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
+                            }
+                        },
+                        Err(why) => Err(why),
+                    }
+                });
+                match found {
+                    Ok((h, w, body)) => {
+                        g.bores.extend(h);
+                        match w {
+                            // Two walls of one loop bore it once.
+                            Some(Walls::Closed(w)) => {
+                                if !g.wall_loops.iter().any(|o| same_loop(o, &w)) {
+                                    g.wall_loops.push(w);
+                                }
+                            }
+                            Some(Walls::Outside(outline, on)) => {
+                                let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
+                                match at {
+                                    Some(k) => outside[k].2.push((reference.clone(), on)),
+                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on)])),
+                                }
+                            }
+                            None => {}
+                        }
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
+            }
+            // The picked walls on each outline, run by run: each run an open slot.
+            for (outline, _, picks) in &outside {
+                let (slots, unread) = open_slots(outline, picks);
+                g.open_slots.extend(slots);
+                for (reference, why) in unread {
+                    leave_out(&reference, why);
+                }
+            }
+        }
+        Strategy::Trace { curves, .. } => {
+            for reference in curves {
+                match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((level_edge(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((seg, body)) => {
+                        g.paths.push(vec![seg]);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
         }
         Strategy::Probe(p) => {
-            if p.target.is_empty() {
-                return Err("pick the faces to probe".into());
-            }
             for reference in &p.target {
-                let (b, i) = locate(st, bodies, reference, RefKind::Face)?;
-                g.probe_targets.push(ProbeTarget { name: reference.clone(), feature: probe_target(frame, b, i, reference)? });
-                used.push(b.name.clone());
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((probe_target(frame, b, i, reference)?, b.name.clone()))) {
+                    Ok((feature, body)) => {
+                        g.probe_targets.push(ProbeTarget { name: reference.clone(), feature });
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
             }
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
@@ -679,7 +814,360 @@ fn geometry(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy) 
         // 3D strategies: their crate is not written yet, and generating says so.
         _ => {}
     }
-    Ok((g, used))
+    // A pick left out has no place of its own: it is shown where the operation's geometry
+    // starts, else at the frame's zero.
+    use solidcraft_math::prelude::*;
+    let start = g
+        .regions
+        .first()
+        .and_then(|r| r.outer.segs.first())
+        .map(|s| s.start())
+        .or_else(|| g.holes.first().map(|h| h.at))
+        .or_else(|| g.bores.first().map(|h| h.at))
+        .or_else(|| g.paths.first().and_then(|p| p.first()).map(|s| s.start()))
+        .map(|p| [p.x, p.y, g.top.or_else(|| g.holes.first().map(|h| h.top)).unwrap_or(0.0)]);
+    left.extend(read_notes);
+    if let Some(at) = start {
+        for f in &mut left {
+            f.at = at;
+        }
+    }
+    Ok((g, used, left))
+}
+
+/// Whether `face` of `b` is a flat or round wall along `frame`'s tool axis.
+fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
+    match solidcraft_kernel::face_surface(&b.body, face) {
+        Some(FaceSurface::Cylinder { axis, .. }) => dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9,
+        _ => super::manufacture_plane::flat_wall(&b.body, face, frame.z),
+    }
+}
+
+/// What a picked wall is on: a closed loop of walls ([`Walls::Closed`], the area inside them,
+/// metal outside), or the part's outline (an open slot's side, [`Walls::Outside`]: the outline
+/// and the wall's own points on it, seen from above).
+enum Walls {
+    Closed(Region2),
+    Outside(Loop2, Vec<Vec2>),
+}
+
+/// The loop of walls `face` of `b` is on, in `frame`'s XY plane: the hole in the part's section,
+/// halfway up the wall, whose outline the wall's level edges lie on (the kernel decides that
+/// exactly), or the section's own outline for a wall on the part's outside.
+fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Walls, String> {
+    if !is_plain_wall(frame, b, face) {
+        return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
+    }
+    let edges: Vec<Vec<Vec3>> =
+        b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    let (lo, hi) =
+        span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    if hi - lo <= 1e-6 {
+        return Err(format!("`{reference}` has no height: pick the slot's walls"));
+    }
+    // The wall's level edges, seen from above, lie on its loop.
+    let on: Vec<Vec2> = edges
+        .iter()
+        .filter(|pts| span(pts.iter().map(|p| frame.height(*p))).is_some_and(|(a, z)| z - a <= 1e-6))
+        .flatten()
+        .map(|p| {
+            let q = frame.point_in(arr(*p));
+            Vec2::new(q[0], q[1])
+        })
+        .collect();
+    if on.is_empty() {
+        return Err(format!("`{reference}`: the wall's top and bottom edges could not be read"));
+    }
+    let plane = frame.plane_at((lo + hi) / 2.0)?;
+    let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+    for region in &section {
+        if on
+            .iter()
+            .all(|p| matches!(Solidcore.region_place(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, *p), Ok(RegionPlace::Boundary)))
+        {
+            return Ok(Walls::Outside(region.outer.clone(), on));
+        }
+        for lp in &region.holes {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { continue };
+            let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
+            if on.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Boundary))) {
+                return Ok(Walls::Closed(inside));
+            }
+        }
+    }
+    Err(format!("`{reference}`: no closed loop of walls runs through it"))
+}
+
+/// Whether two wall loops are the same loop (the same sides, from wherever each starts).
+fn same_loop(a: &Region2, b: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    a.outer.segs.len() == b.outer.segs.len()
+        && a.outer.segs.iter().all(|s| b.outer.segs.iter().any(|t| s.start().dist(t.start()) <= 1e-9 && s.end().dist(t.end()) <= 1e-9))
+}
+
+/// Whether two outlines are the same loop (the same sides, from wherever each starts).
+fn same_outline(a: &Loop2, b: &Loop2) -> bool {
+    same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
+}
+
+/// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
+/// be an open slot.
+const NOTCH_AREA: f64 = 1e-6;
+
+/// The open slots the picked walls make on the part's `outline`: each run of the outline's sides
+/// that picked walls cover (both ends of a side on one pick's points), its mouth from the run's
+/// last end back to its first, the way out square to the mouth away from the slot. A pick on no
+/// run, or walls all the way round the outline (no mouth), is left out with why; so is a
+/// run that is no notch into the metal (a boss's sides: "bore it outside").
+fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
+    use solidcraft_math::prelude::*;
+    let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
+    let segs = &outline.segs;
+    let n = segs.len();
+    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on)| near(sg.start(), on) && near(sg.end(), on))).collect();
+    let mut unread: Vec<(String, String)> = Vec::new();
+    for (k, (reference, _)) in picks.iter().enumerate() {
+        if !by.contains(&Some(k)) {
+            unread.push((reference.clone(), format!("`{reference}`: its sides on the part's outline could not be read")));
+        }
+    }
+    if n == 0 || by.iter().all(|b| b.is_some()) {
+        for (reference, _) in picks {
+            if !unread.iter().any(|(r, _)| r == reference) {
+                unread.push((
+                    reference.clone(),
+                    format!("`{reference}`: these walls go all the way round the part's outside: there is no slot to bore"),
+                ));
+            }
+        }
+        return (Vec::new(), unread);
+    }
+    // Runs, starting after a side no pick covers.
+    let Some(gap) = by.iter().position(|b| b.is_none()) else { return (Vec::new(), unread) };
+    // Which way the outline runs: metal on its left when counter-clockwise.
+    let turn = if outline.signed_area() >= 0.0 { 1.0 } else { -1.0 };
+    let mut slots = Vec::new();
+    let mut run: Vec<Seg2> = Vec::new();
+    let mut whose: Vec<usize> = Vec::new();
+    for k in 1..=n {
+        let i = (gap + k) % n;
+        if let Some(p) = by[i] {
+            run.push(segs[i]);
+            if !whose.contains(&p) {
+                whose.push(p);
+            }
+            continue;
+        }
+        if let (Some(first), Some(last)) = (run.first(), run.last()) {
+            let (s0, e) = (first.start(), last.end());
+            // A slot is a notch into the metal: its walls and the mouth across them close round
+            // air, against the outline's own turn. A lone outer wall (no area) or a run bowing
+            // out (a boss's sides) is not a slot (Iggy 2026-12-16: refuse it as a boss).
+            let mouth = Seg2::Line { a: e, b: s0 };
+            let notch = (run.iter().map(Seg2::area_term).sum::<f64>() + mouth.area_term()) * turn;
+            let m = s0 - e;
+            // Metal on the run's left: the slot is on its right, the way out on the mouth's left.
+            match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
+                Some(out) if notch < -NOTCH_AREA => {
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 })
+                }
+                _ => {
+                    for p in &whose {
+                        if let Some((reference, _)) = picks.get(*p) {
+                            unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
+                        }
+                    }
+                }
+            }
+        }
+        run.clear();
+        whose.clear();
+    }
+    (slots, unread)
+}
+
+/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
+/// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
+/// of what is there before it ([`bore_starts`] fills that from the program).
+fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
+    let (h, diameter) = hole(frame, b, face, reference)?;
+    // The wall's edges, each read off its own exact curve (never points sampled along it).
+    let edges: Vec<Vec<[f64; 3]>> = b
+        .body
+        .edge_faces_and_points()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
+        .map(|(i, _)| exact_points(b, i, 4).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read")))
+        .collect::<std::result::Result<_, _>>()?;
+    // Which side the material is on: the face's normal points out of it, away from the axis on
+    // a boss, towards it in a hole.
+    let on =
+        edges.first().and_then(|pts| pts.get(pts.len() / 2)).copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let normal = b
+        .body
+        .face_normal_at(face, Vec3 { x: on[0], y: on[1], z: on[2] })
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
+    let p = frame.point_in(on);
+    let out = [p[0] - h.at.x, p[1] - h.at.y];
+    let n = frame.point_in(add(frame.origin, arr(normal)));
+    let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
+    if is_hole != internal {
+        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
+    }
+    // A whole cylinder has a closed edge going all the way round: its exact curve starts and
+    // ends at one point and goes somewhere between. A half hole or a slot end has none.
+    let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
+        (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
+        _ => false,
+    });
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
+}
+
+/// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
+/// in design coordinates; `None` when the edge can't be read exactly.
+fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
+    let e = b.body.edge_exact(index)?;
+    let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
+    let [t0, t1] = e.interval;
+    (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
+}
+
+/// Whether operation `oi` of `setup` reads what earlier operations left: an inside bore starts
+/// from the holes earlier drilling cycles made ([`bore_starts`]).
+fn reads_earlier(setup: &Setup, oi: usize) -> bool {
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. }))
+}
+
+/// The depth below a cycle's top where `tool` still cuts its whole diameter, from the cycle's
+/// depth to its tip: a drill's or reamer's point (90° assumed when the tool gives none, which
+/// over-states the point of any wider tip), an end mill's corner. `None` for a tool whose hole
+/// is not trusted as a pilot (spot and centre drills, countersinks, taps and the rest).
+fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let r = tool.diameter / 2.0;
+    let short = match tool.kind {
+        ToolKind::Drill | ToolKind::Reamer => {
+            let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
+            r / half.tan()
+        }
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
+        // A ball is round to its whole radius, whatever corner radius it was saved with.
+        ToolKind::BallEndMill => tool.corner_radius.max(r),
+        _ => return None,
+    };
+    Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// A drilled hole this much wider than the bore still counts as the bore's own size.
+const SAME_SIZE: f64 = 1e-6;
+
+/// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
+/// no wider than the bore, that a drilling cycle of an earlier operation in the same frame cut
+/// on the same centre with a drill, reamer or end mill, read from that operation's current
+/// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
+/// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
+/// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
+/// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+    let op = &setup.operations[oi];
+    let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
+    let plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    // An open slot runs out past the stock's outline: how far the stock reaches beyond its mouth
+    // (the stock's box; for stock given as a body, from the mouth itself).
+    if !g.open_slots.is_empty()
+        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref())
+    {
+        use solidcraft_math::prelude::*;
+        for slot in &mut g.open_slots {
+            let Some(e) = slot.walls.last().map(|s| s.end()) else { continue };
+            let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| (Vec2::new(*x, y) - e).dot(slot.out))).fold(0.0_f64, f64::max);
+            slot.beyond = far;
+        }
+    }
+    if !*internal {
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return };
+        for b in &mut g.bores {
+            let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
+            b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
+        }
+        return;
+    }
+    let program = &s.doc.manufacture;
+    // Holes earlier drilling cycles made: centre, diameter, bottom of the full diameter.
+    let mut made: Vec<(Vec2, f64, f64)> = Vec::new();
+    for earlier in setup.operations.iter().take(oi).filter(|o| !o.suppressed) {
+        if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
+            continue;
+        }
+        let Ok(f) = Frame::of_operation(&setup.wcs, earlier) else { continue };
+        if f != *frame {
+            continue;
+        }
+        let Some(tool) = program.tool(&earlier.tool) else { continue };
+        if full_diameter_depth(tool, 1.0e3).is_none() {
+            continue;
+        }
+        let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+        for m in &toolpath.moves {
+            if let MoveKind::Cycle { depth, .. } = &m.kind
+                && let Some(full) = full_diameter_depth(tool, *depth)
+            {
+                made.push((Vec2::new(m.to[0], m.to[1]), tool.diameter, m.to[2] - full));
+            }
+        }
+    }
+    for b in &mut g.bores {
+        let there = made
+            .iter()
+            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d <= b.diameter + SAME_SIZE)
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((_, d, bottom)) = there {
+            // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
+            // ring is left to cut.
+            b.start_diameter = Some(d.min(b.diameter));
+            b.start_bottom = Some(*bottom);
+        }
+    }
+}
+
+fn strategy_of(op: &Operation) -> Option<&Strategy> {
+    match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
+        OperationKind::MultiAxis(_) => None,
+    }
+}
+
+/// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
+/// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
+fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+    let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    use solidcraft_kernel::api::record::brep::Curve;
+    let circle = match &exact.curve {
+        Curve::Line { .. } => None,
+        Curve::Circle { frame: c, radius } => {
+            let axis = unit(cross(c.x_axis, c.y_axis)).ok_or_else(|| format!("`{reference}`: the arc's plane could not be read"))?;
+            if (dot(axis, frame.z).abs() - 1.0).abs() > 1e-9 {
+                return Err(format!("`{reference}` is an arc tilted to the tool axis: a trace follows level edges"));
+            }
+            let centre = frame.point_in(c.origin);
+            Some(([centre[0], centre[1]], *radius))
+        }
+        _ => return Err(format!("`{reference}` is a free-form curve: a trace follows lines and arcs")),
+    };
+    // Its ends and the way round it goes, off its own exact curve: start, quarter, middle,
+    // three quarters, end.
+    let pts: Vec<[f64; 3]> = exact_points(b, index, 4)
+        .ok_or_else(|| format!("`{reference}`: the edge could not be read"))?
+        .into_iter()
+        .map(|q| frame.point_in(q))
+        .collect();
+    solidcraft_cam_toolpath::resolve::level_edge(&pts, circle).map_err(|e| format!("`{reference}`: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -773,7 +1261,36 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
+    // operation and its tool, more than it reads, never less.
+    if reads_earlier(setup, oi) {
+        for earlier in setup.operations.iter().take(oi) {
+            serde_json::to_string(earlier).ok()?.hash(&mut h);
+            serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+        }
+    }
+    // An imported toolpath also depends on its stored moves being there (their content is named by
+    // the operation's checksum).
+    if let Some(l) = solidcraft_doc::manufacture_locked::locked_of(&op.kind) {
+        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
+    }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // The library fixtures it keeps out of: the folder, the library file and the model files as
+    // they are now (the setup and the operation's frame are hashed above; the design's fixture
+    // bodies are among the bodies read).
+    if !setup.workholding.is_empty()
+        && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
+    {
+        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+    }
+    // A rebuilt operation's kept compare names its original and the original's tool, so its
+    // findings change with them.
+    if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
+        let original = setup.operations.iter().find(|o| o.id == id);
+        serde_json::to_string(&original).ok()?.hash(&mut h);
+        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
+    }
     Some((h.finish(), setup.id.clone()))
 }
 
@@ -817,7 +1334,7 @@ pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>
 /// the background): it changes whenever any of the setup's operations gets a different current
 /// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
 /// any of them has no current toolpath (not generated yet, or out of date). One that nothing could
-/// be made for has one, empty, with its [`FindingKind::NotGenerated`]. Each call checks the
+/// be made for has one, empty, with its [`FindingKind::NotMade`]. Each call checks the
 /// operations' keys, so ask it when the design's revision changes or a Generate ends, not every
 /// frame.
 ///
@@ -876,7 +1393,45 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_zero_finding(s, op_id, toolpath), stats, reused))
+    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+}
+
+/// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
+/// its kept compare with the original found when that compare is of this toolpath, original, tool
+/// and stock, else "not yet compared". The setup and operation are in the toolpath's key, so they
+/// are kept with it.
+fn import_findings(setup: &Setup, op: &Operation, tool: Option<&Tool>, original_tool: Option<&Tool>, toolpath: &mut Toolpath) {
+    let Some(i) = &op.imported else { return };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    toolpath.findings.extend(i.gaps.iter().map(|g| Finding { at, kind: FindingKind::ImportGap { text: g.clone() } }));
+    let now = tool.zip(original_tool).and_then(|(t, ot)| super::manufacture_import_compare::key(setup, op, t, ot, toolpath));
+    match (&i.compared, now) {
+        (Some(c), Some(k)) if c.key == k => toolpath.findings.extend(super::manufacture_import_compare::findings(c)),
+        _ => toolpath.findings.push(Finding { at, kind: FindingKind::ImportNotCompared }),
+    }
+}
+
+/// `toolpath` with a [`FindingKind::ImportOriginalActive`] added when its operation was rebuilt from
+/// an imported job and it and the original imported toolpath kept beside it are both on (both
+/// would cut). Asked every time a toolpath is handed out, because suppressing the original changes
+/// no key of this operation.
+fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some((setup, op)) = mfg.find_operation(op_id).and_then(|(si, oi)| mfg.setups.get(si).and_then(|su| Some((su, su.operations.get(oi)?))))
+    else {
+        return toolpath;
+    };
+    let original =
+        op.imported.as_ref().and_then(|i| i.original.as_deref()).and_then(|id| setup.operations.iter().find(|o| o.id == id && o.id != op.id));
+    match original {
+        Some(o) if !op.suppressed && !o.suppressed => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
+            Arc::new(held)
+        }
+        _ => toolpath,
+    }
 }
 
 /// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
@@ -896,7 +1451,7 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 
 /// [`toolpath_of`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
-/// is an empty toolpath carrying a [`FindingKind::NotGenerated`] that says why, kept like any
+/// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
 /// other until what it depends on changes. Only an operation that isn't in the program is an
 /// error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
@@ -944,10 +1499,11 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     };
     // The hand edits, run on it and checked (`manufacture_toolpath_edit`). A Manual NC entry
     // takes no edits (`doc::manufacture` refuses them): it has no tool, so it skips them here.
-    let toolpath = match (tool, &frame) {
+    let mut toolpath = match (tool, &frame) {
         (Some(tool), Ok(frame)) => super::manufacture_toolpath_edit::edited(st, setup, op, tool, frame, &raw),
         _ => (*raw).clone(),
     };
+    import_findings(setup, op, tool, super::manufacture_import_compare::original_tool(mfg, setup, op), &mut toolpath);
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let paths = Arc::new(display_paths(&wcs, &toolpath));
     let axis = tool_axis(&wcs, &toolpath);
@@ -1008,14 +1564,17 @@ fn strategy_toolpath(
     let op_id = op.id.as_str();
     // Only a Manual NC entry comes without its tool (`made_toolpath`).
     let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
+    // An imported toolpath is read from the design, never made: its findings are red warnings
+    // (not checked, model changed, moves missing, holder unproved) that post with it.
+    if let Some(tool) = tool
+        && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
+    {
+        return Ok((Arc::new(t), Vec::new(), None));
+    }
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
     };
-    // Its moves are stored in the design, never made; reading them comes with the job import.
-    if matches!(strategy, Strategy::Locked(_)) {
-        return Err("imported toolpaths can't be shown in this version yet".into());
-    }
     // The strategy's toolpath: kept when only the hand edits changed, else made again.
     let kept_raw = {
         let kept = store();
@@ -1027,8 +1586,12 @@ fn strategy_toolpath(
     match kept_raw {
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
-            let (geometry, mut used) = geometry(st, setup, frame, strategy)?;
-            let raw = match strategy {
+            // A pick that can't be read is left out and named; the rest is cut.
+            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
+            if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
+                bore_starts(s, st, setup, oi, frame, &mut geometry);
+            }
+            let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
@@ -1044,15 +1607,61 @@ fn strategy_toolpath(
                     }
                     None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                 },
-                _ => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
+                // operation's avoid distances; a fixture it ignores is a note instead.
+                _ => match fixtures_of(s, st, setup, op) {
+                    Some((fixtures, notes, bodies)) => {
+                        used.extend(bodies);
+                        let stop = solidcraft_cam_toolpath::Stop::NEVER;
+                        let mut t =
+                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                                .map_err(|e| e.to_string())?;
+                        t.findings.extend(notes);
+                        t
+                    }
+                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                },
             };
+            raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
         }
     }
 }
 
+/// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
+/// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
+/// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
+/// claimed clear (the fixture findings say only what was checked).
+fn fixtures_of(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
+    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
+        return None;
+    }
+    let to_frame = wcs_to_operation(op)?;
+    let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    let stock_box = fixture_stock_box(s, setup);
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let (keepout, notes) = keepout.for_operation(setup, op);
+    Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
+/// result (a box, cylinder or tube stock is its own: `None`).
+fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+    match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    }
+}
+
 /// The toolpath of an operation nothing could be made for: no moves, and one
-/// [`FindingKind::NotGenerated`] at the zero of its frame saying `why`.
+/// [`FindingKind::NotMade`] at the zero of its frame saying `why`.
 fn not_generated(op: &Operation, why: String) -> Toolpath {
     let work_plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
@@ -1065,7 +1674,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         coolant: op.coolant,
         work_plane,
         moves: Vec::new(),
-        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotGenerated { why } }],
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why, lengths: Vec::new() } }],
     }
 }
 
@@ -1229,6 +1838,9 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+    // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
+    // never kept with the toolpath, so they are added here as in `toolpath_of`.
+    let t = with_original_finding(s, &r.operation, with_zero_finding(s, &r.operation, t));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")
@@ -1297,6 +1909,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| bad(CMD, e))?;
     let mut part_top: Option<f64> = None;
+    let mut part_bottom: Option<f64> = None;
     for b in setup.part_bodies.iter().filter_map(|n| st.body(n)) {
         let bx = b.body.exact_bounds().map_err(|e| bad(CMD, format!("can't measure body {:?}: {e}", b.name)))?;
         for corner in 0..8 {
@@ -1307,10 +1920,11 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             ];
             let z = frame.point_in(q)[2];
             part_top = Some(part_top.map_or(z, |t| t.max(z)));
+            part_bottom = Some(part_bottom.map_or(z, |t| t.min(z)));
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, stock_top, stock_bottom }))
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate

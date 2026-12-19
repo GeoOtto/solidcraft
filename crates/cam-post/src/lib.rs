@@ -23,6 +23,7 @@
 mod arc;
 mod format;
 pub mod haas;
+mod haas_read;
 mod kinematics;
 pub mod mazak;
 mod writer;
@@ -31,7 +32,7 @@ mod writer;
 mod tests;
 
 pub use kinematics::RotaryKinematics;
-pub use solidcraft_cam_model::{ControlSmoothing, PostOptions, Units};
+pub use solidcraft_cam_model::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 
 use solidcraft_cam_model::{Machine, Setup, Tool, Toolpath};
 
@@ -53,6 +54,13 @@ pub struct PostJob<'a> {
     /// per piece that [`plan_programs`] lists. Empty: the first takes `program_number` and
     /// `comment`, and any more the numbers after it.
     pub program_names: Vec<(u32, String)>,
+}
+
+/// The name an operation is shown by in the program (its comment, the left-out lines): the
+/// operation's own name in the setup that holds it, else the toolpath's operation as it is (a
+/// toolpath posted with no operations, such as a test's, names itself).
+pub(crate) fn op_name<'a>(setups: &'a [PostSetup<'a>], id: &'a str) -> &'a str {
+    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id).map_or(id, |o| o.name.as_str())
 }
 
 /// One setup and the toolpaths generated for it.

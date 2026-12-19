@@ -49,8 +49,20 @@ pub enum FindingKind {
     /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
     /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
     /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),
-    /// `length` the stretch's length along the path (mm, to the nearest sample).
-    EngagementOverLimit { angle: f64, limit: f64, length: f64 },
+    /// `length` the stretch's length along the path (mm, to the nearest sample). One finding
+    /// may stand for several short stretches folded together (a clearing's pass ends where each
+    /// pass meets a wall, a level after level): `spots` counts them (1, left out of the file,
+    /// for one stretch), `length` is their total and `longest` the longest one (mm; 0 when
+    /// `spots` is 1). The feed is slowed along each.
+    EngagementOverLimit {
+        angle: f64,
+        limit: f64,
+        length: f64,
+        #[serde(default = "one_spot", skip_serializing_if = "is_one_spot")]
+        spots: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        longest: f64,
+    },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
     NoEntry { helix_diameter: f64 },
@@ -59,6 +71,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
+    /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
+    /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
+    /// (integrator).
+    HolderLimited { lift: f64 },
     /// A hand edit of the toolpath (`Operation.edits`) that could not be applied to this toolpath
     /// and was skipped; the rest of the edits and the toolpath still stand. `at` is the pass it
     /// named (its start) or the middle of its boundary; `edit` is the edit's id.
@@ -94,6 +111,27 @@ pub enum FindingKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lengths: Vec<f64>,
     },
+    /// The whole operation cut nothing: whatever stopped its strategy (a value it can't use,
+    /// nothing picked, a tool that can't do it, a piece not built yet...) became this finding on
+    /// an empty toolpath instead of a refusal (George's go-through rule, 2026-12-08). `why` is one
+    /// plain sentence for the machinist, written like a [`FindingKind::Note`]'s: each length is in
+    /// `lengths` (mm) and read where `why` holds `{}`; read it with [`note_text`]. `at` is the
+    /// first point of the picked geometry, or the frame's origin. Work not done ranks red, never
+    /// as a plain `Note` (Verify Vera on #324): Post holds it. The one kind for an operation that
+    /// cuts nothing, whatever stopped it (a pick that is gone, a tool not in the program, a
+    /// strategy not written yet); files saved with the older `not_generated` read as this.
+    #[serde(alias = "not_generated")]
+    NotMade {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
+    /// One of the operation's picks (a face, edge or hole it names) could not be read, so it was
+    /// left out and the rest was cut (George's go-through rule, 2026-12-08). `pick` is the
+    /// reference as the operation stores it; `why` one plain sentence saying what is wrong with
+    /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
+    /// red (Verify Vera on #283): Post holds it.
+    PickLeftOut { pick: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -128,29 +166,55 @@ pub enum FindingKind {
     ZeroPicksMoved { by: f64, why: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
-    /// fixtures changed since. Post holds it.
+    /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
+    /// the responsibility).
     LockedNotChecked,
     /// The imported model `import` changed after the locked toolpath was imported (its stored
-    /// file's hash differs): the moves were made for another model. Post holds it.
+    /// file's hash differs): the moves were made for another model. Shown red; it still posts.
     LockedModelChanged { import: String },
     /// The locked toolpath's stored moves are missing or don't match the operation's hash, count
-    /// or bounds; the operation has no moves. Post holds it.
+    /// or bounds; the operation has no moves, so it posts nothing. Shown red.
     LockedMovesMissing,
     /// The tool's holder is unknown, or the shop library's stick-out differs from the source's,
     /// so the part check can't prove the holder clear. `reason` says which, in plain words.
-    /// Post holds it.
+    /// Shown red; it still posts.
     LockedHolderUnproved { reason: String },
     /// A Manual NC entry posts `lines` typed lines as typed: nothing checks or simulates them.
     /// `moves` is true when one can move the machine or change the tool ([`crate::manual::moves`]);
     /// the warning then says so. It never holds Post (George's card 2026-12-08, "Never hold typed
     /// lines"): it is listed on the setup sheet and the Post summary.
     ManualPassThrough { lines: u32, moves: bool },
-    /// Nothing could be made for the operation, so its toolpath has no moves: `why` says what
-    /// stopped it, in the person's words (a pick that is gone, a tool not in the program, a
-    /// strategy not written yet, heights it can't cut between). Generate never refuses (George,
-    /// 2026-12-08: "the programmer takes all responsibility"); an operation with one posts as
-    /// nothing, with a red warning. `at` is the zero of the toolpath's frame.
-    NotGenerated { why: String },
+    /// A rebuilt operation's line of what did not carry over from the source job
+    /// ([`crate::ImportedFrom::gaps`]), in shop words. Shown red; it still posts.
+    ImportGap { text: String },
+    /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
+    /// nothing says it cuts what the source cut. Shown red; it still posts.
+    ImportNotCompared,
+    /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
+    /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
+    ImportOriginalActive { original: String },
+    /// A rebuilt operation cuts deeper or wider than its original did, by up to `by` mm (at this
+    /// finding's point), compared on a grid of `cell` mm; by at least `by` when `at_least` (the
+    /// number is how far across the original reaches as deep, a lower bound). Shown red, first; it
+    /// still posts.
+    ImportCutsDeeper {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation leaves up to `by` mm more than its original did (at least `by` when
+    /// `at_least`), on a grid of `cell` mm. Shown red; it still posts.
+    ImportLeavesMore {
+        by: f64,
+        cell: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least: bool,
+    },
+    /// A rebuilt operation matches its original within the tolerance, but only on a grid of
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
+    /// it still posts.
+    ImportCompareCoarse { cell: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -181,15 +245,26 @@ impl FindingKind {
             Self::FixtureUnchecked { .. }
             | Self::HeightUnresolved { .. }
             | Self::EditSkipped { .. }
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. }
-            | Self::NotGenerated { .. }
+            // Rebuilt from another program's job: red until compared with the source's toolpath
+            // and every gap is seen. Under George's rule (2026-12-08) they still post.
+            | Self::ImportGap { .. }
+            | Self::ImportNotCompared
+            | Self::ImportOriginalActive { .. }
+            | Self::ImportCutsDeeper { .. }
+            | Self::ImportLeavesMore { .. }
+            | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            // Imported toolpaths: shown red at the top until checked as the design is now. Under
+            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
+            | Self::LockedNotChecked
+            | Self::LockedModelChanged { .. }
+            | Self::LockedMovesMissing
+            | Self::LockedHolderUnproved { .. }
+            | Self::NotMade { .. }
+            | Self::PickLeftOut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }
@@ -199,7 +274,8 @@ impl FindingKind {
             | Self::TooNarrow { .. }
             | Self::EditLeftUncut { .. }
             | Self::Note { .. }
-            | Self::FixtureBlocked { .. } => false,
+            | Self::FixtureBlocked { .. }
+            | Self::HolderLimited { .. } => false,
         }
     }
 }
@@ -267,9 +343,137 @@ pub struct Move {
     pub axis: Vec3,
     /// mm/min; ignored for rapids.
     pub feed: f64,
+    /// What the move is for, where the strategy that made it knows (George 2026-12-11: every
+    /// kind of move its own color, only real cutting blue). Readers go through
+    /// [`Move::shown_role`]. The post ignores it. Left out of the file when [`MoveRole::Auto`],
+    /// so files from before it load and save the same.
+    #[serde(default, skip_serializing_if = "MoveRole::is_auto")]
+    pub role: MoveRole,
 }
 
+/// What a feed move is for, as the strategy that made it tags it. `Auto` (every move from before
+/// the tags, and any a strategy leaves untagged) is worked out from the move by
+/// [`Move::shown_role`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveRole {
+    #[default]
+    Auto,
+    /// Removing material.
+    Cut,
+    /// Staying down between two cuts, through floor already cut.
+    Link,
+    /// Onto the cut (arc or straight).
+    LeadIn,
+    /// Off the cut (arc or straight).
+    LeadOut,
+    /// Going down on a slope (ramp or helix).
+    Ramp,
+    /// Going straight down the tool axis at feed.
+    Plunge,
+    /// Going straight up the tool axis at feed.
+    Retract,
+}
+
+impl MoveRole {
+    /// Whether it is [`MoveRole::Auto`] (left out of the file).
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        *self == MoveRole::Auto
+    }
+}
+
+/// What a move is shown as: one of these per color (the view, the setup sheet and the playback
+/// all read it from [`Move::shown_role`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownMove {
+    Rapid,
+    /// A drilling cycle (or engraving cycle).
+    Drill,
+    /// A probe move or cycle.
+    Probe,
+    Cut,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    /// A Manual NC entry or a section marker: nothing to draw.
+    None,
+}
+
+/// A feed move whose sideways travel is below this share of its travel along the tool axis is
+/// shown as straight down or up ([`Move::shown_role`]).
+const ALONG_AXIS: f64 = 1e-6;
+
 impl Move {
+    /// A rapid to `to` along +Z.
+    #[must_use]
+    pub fn rapid(to: Vec3) -> Move {
+        Move { kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0, role: MoveRole::Auto }
+    }
+
+    /// A straight feed move to `to` along +Z, tagged `role`.
+    #[must_use]
+    pub fn linear(to: Vec3, feed: f64, role: MoveRole) -> Move {
+        Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed, role }
+    }
+
+    /// A feed arc to `to` about `center` in the plane normal to `normal` (`ccw` seen from it),
+    /// along +Z, tagged `role`.
+    #[must_use]
+    pub fn arc(to: Vec3, center: Vec3, normal: Vec3, ccw: bool, feed: f64, role: MoveRole) -> Move {
+        Move { kind: MoveKind::Arc { center, normal, ccw }, to, axis: [0.0, 0.0, 1.0], feed, role }
+    }
+
+    /// This move tagged `role` (keeps everything else).
+    #[must_use]
+    pub fn with_role(mut self, role: MoveRole) -> Move {
+        self.role = role;
+        self
+    }
+
+    /// What this move is shown as, coming from `from` (where the move before left the tip). The
+    /// one place [`MoveRole::Auto`] is worked out: a rapid is a rapid whatever its role, a cycle a
+    /// drill, a probe move a probe; otherwise an explicit role wins; an untagged feed move
+    /// straight down the tool axis is a plunge, straight up a retract, anything else a cut.
+    #[must_use]
+    pub fn shown_role(&self, from: Vec3) -> ShownMove {
+        match &self.kind {
+            MoveKind::Rapid => return ShownMove::Rapid,
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => return ShownMove::Drill,
+            MoveKind::Probe { .. } | MoveKind::ProbeMove => return ShownMove::Probe,
+            MoveKind::Manual { .. } | MoveKind::Section { .. } => return ShownMove::None,
+            MoveKind::Linear | MoveKind::Arc { .. } => {}
+        }
+        match self.role {
+            MoveRole::Cut => ShownMove::Cut,
+            MoveRole::Link => ShownMove::Link,
+            MoveRole::LeadIn => ShownMove::LeadIn,
+            MoveRole::LeadOut => ShownMove::LeadOut,
+            MoveRole::Ramp => ShownMove::Ramp,
+            MoveRole::Plunge => ShownMove::Plunge,
+            MoveRole::Retract => ShownMove::Retract,
+            MoveRole::Auto => {
+                if !matches!(self.kind, MoveKind::Linear) {
+                    return ShownMove::Cut;
+                }
+                let d = [self.to[0] - from[0], self.to[1] - from[1], self.to[2] - from[2]];
+                let along = d[0] * self.axis[0] + d[1] * self.axis[1] + d[2] * self.axis[2];
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let side = (length * length - along * along).max(0.0).sqrt();
+                if !(length > 0.0) || !along.is_finite() || side > ALONG_AXIS * along.abs() {
+                    ShownMove::Cut
+                } else if along < 0.0 {
+                    ShownMove::Plunge
+                } else {
+                    ShownMove::Retract
+                }
+            }
+        }
+    }
+
     /// For a `Probe` move: the tip's moves for the whole cycle (`ProbeCycle::expanded` from this
     /// move's `to`, at its feed), or why its values cannot make one. `None` for any other move.
     /// Every checker (strategy, simulation, the program reader) walks these instead of the move.
@@ -369,4 +573,19 @@ pub enum Coolant {
     /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
     /// `air_through_tool`.
     AirThroughTool,
+}
+
+/// The `spots` of an [`FindingKind::EngagementOverLimit`] read from a file without one.
+fn one_spot() -> u32 {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_one_spot(n: &u32) -> bool {
+    *n == 1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }

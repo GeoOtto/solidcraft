@@ -167,6 +167,108 @@ pub fn try_map_watched<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R
     Ok(out)
 }
 
+/// As [`try_map`], with the calling thread keeping watch instead of taking items: it calls
+/// `poll` about every [`POLL_EVERY`] until every item is done (on one thread, and in the browser,
+/// before each item instead). For a stop that a caller can only ask on its own thread and that the
+/// items read through a shared flag `poll` sets: they hear it within a poll, however long one
+/// item runs. The result is [`try_map`]'s.
+///
+/// # Errors
+/// The lowest failing index's error.
+pub fn try_map_polled<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R, E> + Sync, poll: &mut dyn FnMut()) -> Result<Vec<R>, E> {
+    let threads = threads().min(n);
+    if threads <= 1 {
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            poll();
+            out.push(f(i)?);
+        }
+        return Ok(out);
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(usize::MAX);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n || i > failed.load(Ordering::Relaxed) {
+                break;
+            }
+            let r = f(i);
+            if r.is_err() {
+                failed.fetch_min(i, Ordering::Relaxed);
+            }
+            done.push((i, r));
+        }
+        done
+    };
+    let mut slots: Vec<Option<Result<R, E>>> = (0..n).map(|_| None).collect();
+    for (i, r) in watched(threads, &work, poll).into_iter().flatten() {
+        if let Some(s) = slots.get_mut(i) {
+            *s = Some(r);
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, s) in slots.into_iter().enumerate() {
+        out.push(s.unwrap_or_else(|| f(i))?);
+    }
+    Ok(out)
+}
+
+/// How often [`try_map_polled`]'s calling thread calls its `poll`.
+pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// `work` on `threads` worker threads while this one calls `poll` every [`POLL_EVERY`] until they
+/// are all done; `work` runs here instead when no worker can be started.
+#[cfg(not(target_arch = "wasm32"))]
+fn watched<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync), poll: &mut dyn FnMut()) -> Vec<D> {
+    let finished = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let me = std::thread::current();
+        let started: Vec<_> = (0..threads)
+            .filter_map(|k| {
+                let (finished, me) = (&finished, me.clone());
+                std::thread::Builder::new()
+                    .name(format!("cam-worker-{k}"))
+                    .stack_size(STACK)
+                    .spawn_scoped(scope, move || {
+                        let d = with_threads(1, work);
+                        finished.fetch_add(1, Ordering::Release);
+                        me.unpark();
+                        d
+                    })
+                    .ok()
+            })
+            .collect();
+        let mut out = Vec::new();
+        if started.is_empty() {
+            poll();
+            out.push(with_threads(1, work));
+        }
+        while finished.load(Ordering::Acquire) < started.len() {
+            poll();
+            std::thread::park_timeout(POLL_EVERY);
+        }
+        let mut panic = None;
+        for h in started {
+            match h.join() {
+                Ok(d) => out.push(d),
+                Err(p) => panic = Some(p),
+            }
+        }
+        if let Some(p) = panic {
+            std::panic::resume_unwind(p);
+        }
+        out
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn watched<D: Send>(_threads: usize, work: &(impl Fn() -> D + Sync), poll: &mut dyn FnMut()) -> Vec<D> {
+    poll();
+    vec![with_threads(1, work)]
+}
+
 /// `f(k, chunk)` for each `size`-long chunk of `data` (the last may be shorter), results in chunk
 /// order: for work that changes its own stretch of one long array, as the strips of a stock.
 pub fn map_chunks_mut<T: Send, R: Send>(data: &mut [T], size: usize, f: impl Fn(usize, &mut [T]) -> R + Sync) -> Vec<R> {
@@ -226,6 +328,41 @@ fn spread<D: Send>(_threads: usize, _work: &(impl Fn() -> D + Sync), mine: impl 
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_polled_map_gives_the_same_answer_and_its_poll_is_heard_while_an_item_runs() {
+        let one = with_threads(1, || map(300, |i| i * 3));
+        for t in [1, 2, 5] {
+            let mut polls = 0;
+            let r = with_threads(t, || try_map_polled(300, |i| Ok::<usize, ()>(i * 3), &mut || polls += 1));
+            assert_eq!(r, Ok(one.clone()), "{t} threads");
+            assert!(polls >= 1, "{t} threads");
+            assert_eq!(with_threads(t, || try_map_polled(300, |i| if i == 77 { Err(i) } else { Ok(i) }, &mut || {})), Err(77));
+        }
+        // One long item that waits for the flag only the poll sets: it ends because the calling
+        // thread keeps polling while it runs.
+        let flag = AtomicBool::new(false);
+        let mut asked = 0;
+        let r = with_threads(3, || {
+            try_map_polled(
+                2,
+                |i| {
+                    while i == 0 && !flag.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok::<usize, ()>(i)
+                },
+                &mut || {
+                    asked += 1;
+                    if asked >= 3 {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                },
+            )
+        });
+        assert_eq!(r, Ok(vec![0, 1]));
+        assert!(asked >= 3);
+    }
 
     #[test]
     fn one_core_is_left_for_the_window() {
