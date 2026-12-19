@@ -9,7 +9,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -249,6 +249,50 @@ fn a_level_outline_is_fitted_with_few_pieces_that_take_in_no_more_than_the_slack
 }
 
 #[test]
+fn a_level_outline_round_a_block_has_one_arc_at_each_corner_tangent_to_the_sides() {
+    // A flat end mill of radius 3 beside a block 40 x 30: its centre stays 3 from the block, so
+    // the level's outline is the block's sides moved out by 3 with a quarter circle at each
+    // corner. The fit gives each corner ONE arc that leaves and meets the straight sides without
+    // a change of direction: a join with a kink leaves a tiny piece every time it is offset.
+    use solidcraft_cam_surface::{Stop as SurfaceStop, waterline};
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -15.0, 0.0), Vec3::new(20.0, 15.0, 20.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&flat_tool(6.0), 0.0).unwrap();
+    let (cell, slack) = (0.1, 0.1);
+    let level = waterline::level(&part, &stack, 10.0, [-40.0, -40.0], [40.0, 40.0], cell, 0.1, SurfaceStop::NEVER).unwrap();
+    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].abs() < 30.0 && p[1].abs() < 30.0)).expect("the hole round the block");
+    let fitted = fit_outline(hole, slack, 1.5 * cell);
+    let m = fitted.segs.len();
+    assert_eq!(m, 8, "four sides and four corners: {:?}", fitted.segs);
+    // The direction a piece starts and ends in.
+    let dirs = |s: &Seg2| match *s {
+        Seg2::Line { a, b } => {
+            let d = (b - a) * (1.0 / (b - a).length());
+            (d, d)
+        }
+        Seg2::Arc { start, sweep, .. } => {
+            let at = |t: f64| Vec2::new(-t.sin(), t.cos()) * sweep.signum();
+            (at(start), at(start + sweep))
+        }
+        _ => panic!("a fitted outline is lines and arcs"),
+    };
+    for k in 0..m {
+        let (here, next) = (&fitted.segs[k], &fitted.segs[(k + 1) % m]);
+        assert_ne!(matches!(here, Seg2::Arc { .. }), matches!(next, Seg2::Arc { .. }), "sides and corners take turns");
+        assert!((next.start() - here.end()).length() < 1e-9, "a gap after piece {k}");
+        let kink = (dirs(next).0 - dirs(here).1).length();
+        assert!(kink < 1e-9, "the direction jumps by {kink} after piece {k}");
+    }
+    // How far a point is from the block.
+    let away = |p: Vec2| (p.x.abs() - 20.0).max(0.0).hypot((p.y.abs() - 15.0).max(0.0));
+    for p in along(&fitted) {
+        let d = away(p);
+        assert!(d >= 3.0 - slack - 1e-9, "the fit takes in {d}, inside 3 - {slack}");
+        assert!(d <= 3.0 + 2.0 * cell + 0.5 * slack + 1.5 * cell, "the fit leaves out too much: {d}");
+    }
+}
+
+#[test]
 fn holes_go_in_the_smallest_outline_that_holds_them() {
     let sq = |h: f64, ccw: bool| {
         let mut v = vec![[-h, -h], [h, -h], [h, h], [-h, h]];
@@ -405,7 +449,7 @@ fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids
     assert!(!a.moves.is_empty());
     assert_eq!(a.moves, b.moves, "the skin changed the toolpath");
     // Only the bands moved up.
-    let (pa, pb) = (plain.asked.lock().unwrap().clone(), skinned.asked.lock().unwrap().clone());
+    let (pa, pb) = (plain.asked.lock().unwrap(), skinned.asked.lock().unwrap());
     assert_eq!(pa.len(), pb.len());
     for (x, y) in pa.iter().zip(pb.iter()) {
         assert!((y.0 - (x.0 + 0.2).min(x.1)).abs() < 1e-12 && y.1 == x.1, "{x:?} -> {y:?}");
@@ -433,4 +477,82 @@ fn a_large_floor_skin_is_capped_so_rest_never_leaves_much_on_a_floor() {
     for &(low, high) in asked.iter() {
         assert!(zs.iter().any(|z| (low - (z + cap).min(high)).abs() < 1e-12), "band {low}..{high} not read from a level plus {cap}");
     }
+}
+
+/// Every job on its own thread, answers in order.
+fn on_threads(n: usize, job: &(dyn Fn(usize) -> LevelDone + Sync)) -> Vec<Option<LevelDone>> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n).map(|i| scope.spawn(move || job(i))).collect();
+        handles.into_iter().map(|h| h.join().ok()).collect()
+    })
+}
+
+#[test]
+fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
+    // Plain roughing round the dome, and rest roughing where the top levels are skipped and a
+    // ledge is read across two levels (so a guess about the level above is wrong and the rest
+    // are worked out again).
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = settings();
+    let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+    let heard = std::cell::RefCell::new(Vec::new());
+    let report = |f: f64| heard.borrow_mut().push(f);
+    let all =
+        rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads)).unwrap();
+    assert!(one.moves.len() > 100);
+    assert_eq!(one, all);
+    let heard = heard.into_inner();
+    assert!(heard.windows(2).all(|w| w[0] <= w[1]) && heard.last().copied() == Some(1.0), "{heard:?}");
+
+    for (bottom, top) in [(0.0, 9.0), (0.0, 30.0), (6.0, 10.5)] {
+        let ring = Ring::new(20.0, 28.0, bottom, top);
+        let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER).unwrap();
+        let ring = Ring::new(20.0, 28.0, bottom, top);
+        let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER, Some(&on_threads)).unwrap();
+        assert_eq!(one, all, "material from {bottom} to {top}");
+    }
+
+    // A stop set before it starts ends it, at once or from inside a level.
+    let flag = AtomicBool::new(true);
+    let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads));
+    assert!(stopped.is_err());
+}
+
+#[test]
+#[ignore = "timing: a 10 x 8 in plate, 1/4 in end mill, 2 in deep (George, 2026-12-07)"]
+fn big_plate_timing() {
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -60.0), Vec3::new(252.0, 202.0, -50.8)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(60.0, 50.0, -50.8), Vec3::new(190.0, 150.0, 0.0)));
+    let part = Part3d::read(&[plate.record(), block.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(6.35);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let (a, b, c, d) = (v(-2.0, -2.0), v(254.0, -2.0), v(254.0, 204.0), v(-2.0, 204.0));
+    let region = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let s = Rough3d {
+        top: 0.0,
+        bottom: -50.8,
+        stepdown: 6.35,
+        ae: 0.635,
+        tolerance: 0.1016,
+        ramp_angle: None,
+        helix_diameter: None,
+        retract_height: 5.0,
+        clearance_height: 10.0,
+        style: FrontStyle::Sharp,
+    };
+    let t0 = std::time::Instant::now();
+    let all = rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads)).unwrap();
+    eprintln!("at once: {:.1} s, {} moves, {} findings", t0.elapsed().as_secs_f64(), all.moves.len(), all.findings.len());
+    let t0 = std::time::Instant::now();
+    let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
+    eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
+    assert_eq!(one, all);
 }

@@ -170,8 +170,9 @@ pub fn fit_outline(lp: &[[f64; 2]], slack: f64, steps: f64) -> Loop2 {
     fit_band(lp, slack, 0.5 * slack + steps)
 }
 
-/// A closed loop of corners (the area on its left; at least three) as lines and arcs, each
-/// starting and ending on a corner, that take in at most `take_in` past the loop (half at the
+/// A closed loop of corners (the area on its left; at least three) as lines and arcs (each
+/// starting and ending on a corner, but for the rounded corners between two lines, which are one
+/// tangent arc each: [`tangent_corners`]) that take in at most `take_in` past the loop (half at the
 /// corners and sides, half where an arc bulges between two corners) and leave out at most
 /// `leave_out`. With `leave_out` 0 the fitted area holds the loop's: right for a superset, such
 /// as the material left (cam-toolpath's `remaining`).
@@ -191,6 +192,8 @@ pub fn fit_band(lp: &[[f64; 2]], take_in: f64, leave_out: f64) -> Loop2 {
     };
     let first = (0..n).max_by(|&x, &y| turn(x).total_cmp(&turn(y))).unwrap_or(0);
     let mut segs = Vec::new();
+    // The corners each piece runs between (the second may wrap past the end).
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut i = first;
     let end = first + n;
     while i < end {
@@ -220,10 +223,12 @@ pub fn fit_band(lp: &[[f64; 2]], take_in: f64, leave_out: f64) -> Loop2 {
         match arc {
             Some((k, a)) if k > j => {
                 segs.push(a);
+                spans.push((i, k));
                 i = k;
             }
             _ => {
                 segs.push(Seg2::Line { a: v(lp[i % n]), b: v(lp[j % n]) });
+                spans.push((i, j));
                 i = j;
             }
         }
@@ -237,7 +242,177 @@ pub fn fit_band(lp: &[[f64; 2]], take_in: f64, leave_out: f64) -> Loop2 {
             *a = prev;
         }
     }
-    Loop2 { segs }
+    Loop2 { segs: tangent_corners(lp, segs, &spans, e, inner) }
+}
+
+/// Smallest and largest turn between two lines (radians) that [`tangent_corners`] rounds with
+/// one arc.
+const MIN_CORNER_TURN: f64 = 0.05;
+const MAX_CORNER_TURN: f64 = 3.0;
+/// Points along each side of the loop at which a rounded corner is held to the fit.
+const CORNER_SIDE_CHECKS: usize = 8;
+
+/// The fitted pieces with each rounded corner between two lines as ONE arc tangent to both.
+///
+/// The greedy fit ends every piece on a corner of the loop, so where an arc meets a line the
+/// direction jumps a little, and the loop's seam can split a corner into two arcs. Offsetting
+/// such a join leaves a tiny piece beside a tiny arc at every step, which the 2D clearing pays
+/// for on every pass. Here the arcs between two lines give way to the fillet tangent to both
+/// lines, when one holds the loop's corners and sides to the same fit (`e` taken in at the
+/// corners, `2e` along the sides, `inner` left out); else the pieces stay as they were. `spans`
+/// are the corners each piece runs between.
+fn tangent_corners(lp: &[[f64; 2]], segs: Vec<Seg2>, spans: &[(usize, usize)], e: f64, inner: f64) -> Vec<Seg2> {
+    let (n, m) = (lp.len(), segs.len());
+    if m < 3 || spans.len() != m {
+        return segs;
+    }
+    let is_line = |k: usize| matches!(segs[k % m], Seg2::Line { .. });
+    // What takes the place of the pieces after line `k`, up to the next line: the line's new
+    // end, the arc, the next line's new start.
+    let mut fillets: Vec<Option<(usize, Vec2, Seg2, Vec2)>> = vec![None; m];
+    for k in 0..m {
+        if !is_line(k) || is_line(k + 1) {
+            continue;
+        }
+        let Some(run) = (1..m).find(|&d| is_line(k + 1 + d)) else { continue };
+        let next = (k + 1 + run) % m;
+        if next == k {
+            continue;
+        }
+        let (Seg2::Line { a: a1, b: b1 }, Seg2::Line { a: a2, b: b2 }) = (segs[k], segs[next]) else { continue };
+        let radii: Vec<f64> = (1..=run).filter_map(|d| if let Seg2::Arc { radius, .. } = segs[(k + d) % m] { Some(radius) } else { None }).collect();
+        // The corners the fillet answers for: from the middle of the first line to the middle of
+        // the second (the far halves belong to the corners at the lines' other ends).
+        let (s1, e1) = spans[k];
+        let (mut s2, mut e2) = spans[next];
+        while s2 < e1 {
+            s2 += n;
+            e2 += n;
+        }
+        let range = (s1 + e1).div_ceil(2)..=(s2 + e2) / 2;
+        if let Some((t1, arc, t2)) = fillet(lp, [a1, b1], [a2, b2], &radii, range, e, inner) {
+            fillets[k] = Some((run, t1, arc, t2));
+        }
+    }
+    if fillets.iter().all(Option::is_none) {
+        return segs;
+    }
+    let mut out = Vec::with_capacity(m);
+    let mut starts: Vec<Option<Vec2>> = vec![None; m];
+    let mut skip = vec![false; m];
+    for (k, f) in fillets.iter().enumerate() {
+        if let Some((run, _, _, t2)) = f {
+            for d in 1..=*run {
+                skip[(k + d) % m] = true;
+            }
+            starts[(k + 1 + run) % m] = Some(*t2);
+        }
+    }
+    for k in 0..m {
+        if skip[k] {
+            continue;
+        }
+        match (segs[k], &fillets[k]) {
+            (Seg2::Line { a, b }, f) => {
+                let a = starts[k].unwrap_or(a);
+                match f {
+                    Some((_, t1, arc, _)) => {
+                        out.push(Seg2::Line { a, b: *t1 });
+                        out.push(*arc);
+                    }
+                    None => out.push(Seg2::Line { a, b }),
+                }
+            }
+            (other, _) => out.push(other),
+        }
+    }
+    out
+}
+
+/// The arc tangent to the lines `l1` and `l2` (each start, end; `l1` comes first along the loop)
+/// that holds the loop's corners in `range` and the sides between them to the fit, tried at the
+/// radii the two lines' ends suggest and at `radii`: where it leaves `l1`, the arc, where it
+/// meets `l2`.
+fn fillet(
+    lp: &[[f64; 2]],
+    l1: [Vec2; 2],
+    l2: [Vec2; 2],
+    radii: &[f64],
+    range: std::ops::RangeInclusive<usize>,
+    e: f64,
+    inner: f64,
+) -> Option<(Vec2, Seg2, Vec2)> {
+    let n = lp.len();
+    let (len1, len2) = (dist([l1[0].x, l1[0].y], [l1[1].x, l1[1].y]), dist([l2[0].x, l2[0].y], [l2[1].x, l2[1].y]));
+    if !(len1 > 0.0 && len2 > 0.0) {
+        return None;
+    }
+    let u1 = [(l1[1].x - l1[0].x) / len1, (l1[1].y - l1[0].y) / len1];
+    let u2 = [(l2[1].x - l2[0].x) / len2, (l2[1].y - l2[0].y) / len2];
+    let cross = u1[0] * u2[1] - u1[1] * u2[0];
+    let turn = cross.atan2(u1[0] * u2[0] + u1[1] * u2[1]);
+    if !(MIN_CORNER_TURN..=MAX_CORNER_TURN).contains(&turn.abs()) {
+        return None;
+    }
+    // Where the two lines cross: `l1`'s end plus `w` along it.
+    let w = ((l2[0].x - l1[1].x) * u2[1] - (l2[0].y - l1[1].y) * u2[0]) / cross;
+    let x = [l1[1].x + w * u1[0], l1[1].y + w * u1[1]];
+    // Along `l1` from its start to the crossing, and along `l2` from the crossing to its end.
+    let d1 = len1 + w;
+    let d2 = (l2[1].x - x[0]) * u2[0] + (l2[1].y - x[1]) * u2[1];
+    let half = (0.5 * turn.abs()).tan();
+    let side = if turn > 0.0 { 1.0 } else { -1.0 };
+    // The tangent lengths that put the arc's ends at the lines' ends, and between; then the
+    // fitted arcs' own radii.
+    let (g1, g2) = (w.abs(), (d2 - len2).abs());
+    let mut tries = vec![0.5 * (g1 + g2) / half, g1 / half, g2 / half];
+    tries.extend_from_slice(radii);
+    for scale in [0.9, 1.1, 0.8, 1.2, 0.7, 1.3] {
+        tries.push(scale * 0.5 * (g1 + g2) / half);
+    }
+    tries.into_iter().find_map(|r| {
+        if !(MIN_FIT_RADIUS..=MAX_FIT_RADIUS).contains(&r) {
+            return None;
+        }
+        let t = r * half;
+        // Each line keeps at least half its length, so the corners at its two ends never meet.
+        if !(d1 - t >= 0.5 * len1 && d2 - t >= 0.5 * len2) {
+            return None;
+        }
+        let t1 = [x[0] - t * u1[0], x[1] - t * u1[1]];
+        let t2 = [x[0] + t * u2[0], x[1] + t * u2[1]];
+        let c = [t1[0] - side * r * u1[1], t1[1] + side * r * u1[0]];
+        // How far a point of the loop is left out of the fitted area (below zero: taken in).
+        let out = |p: [f64; 2]| {
+            if (p[0] - t1[0]) * u1[0] + (p[1] - t1[1]) * u1[1] <= 0.0 {
+                -(u1[0] * (p[1] - t1[1]) - u1[1] * (p[0] - t1[0]))
+            } else if (p[0] - t2[0]) * u2[0] + (p[1] - t2[1]) * u2[1] >= 0.0 {
+                -(u2[0] * (p[1] - t2[1]) - u2[1] * (p[0] - t2[0]))
+            } else {
+                side * (dist(p, c) - r)
+            }
+        };
+        for k in range.clone() {
+            let p = lp[k % n];
+            let o = out(p);
+            if o < -e || o > inner {
+                return None;
+            }
+            if k == *range.end() {
+                break;
+            }
+            let q = lp[(k + 1) % n];
+            for i in 1..=CORNER_SIDE_CHECKS {
+                let f = i as f64 / (CORNER_SIDE_CHECKS + 1) as f64;
+                let o = out([p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])]);
+                if o < -2.0 * e || o > inner {
+                    return None;
+                }
+            }
+        }
+        let start = (t1[1] - c[1]).atan2(t1[0] - c[0]);
+        Some((Vec2::new(t1[0], t1[1]), Seg2::Arc { center: Vec2::new(c[0], c[1]), radius: r, start, sweep: turn }, Vec2::new(t2[0], t2[1])))
+    })
 }
 
 /// Loops (outer counter-clockwise, holes clockwise, as [`crate::waterline::level`] gives them) as regions:

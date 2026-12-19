@@ -533,3 +533,40 @@ fn a_raised_fixture_or_an_earlier_setups_stock_makes_the_3d_toolpath_again() {
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 6.0, "bottom": 0.0}}));
     assert_eq!(generated(&mut s, &later)["reused"], json!(false), "the first setup's stock changed");
 }
+
+#[test]
+fn the_stock_left_on_a_big_plate_is_read_at_a_fine_tolerance() {
+    // George's plate (2026-12-07): about 10 x 8 in, roughed at 0.004 in. 2,523 x 2,032 squares
+    // of 0.1016 mm was refused as too much work; it is read in slightly larger squares instead.
+    use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, StockModel, run as simulate};
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 252, "width": 202, "height": 50, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let setup_id =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.iter().find(|x| x.id == setup_id).unwrap();
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    let runs = [SetupRun { setup, operations: vec![] }];
+    let stock = simulate(&runs, &[], &options, &|| false).unwrap();
+    let left = StockLeft::new(stock.start(&setup_id).unwrap(), setup, None).unwrap();
+    let whole = left.section(20.0, 25.0, 0.1016).expect("a big plate is read, never refused");
+    assert_eq!(whole.len(), 1, "{} regions", whole.len());
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for seg in &whole[0].outer.segs {
+        if let Seg2::Line { a, b } = seg {
+            for p in [[a.x, a.y], [b.x, b.y]] {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+    }
+    // The whole stock (-2..254, -2..204) is inside, and nothing reaches far past it.
+    assert!(lo[0] <= -2.0 + 1e-6 && lo[1] <= -2.0 + 1e-6 && hi[0] >= 254.0 - 1e-6 && hi[1] >= 204.0 - 1e-6, "{lo:?} {hi:?}");
+    assert!(lo[0] >= -3.0 && lo[1] >= -3.0 && hi[0] <= 255.0 && hi[1] <= 205.0, "{lo:?} {hi:?}");
+}
