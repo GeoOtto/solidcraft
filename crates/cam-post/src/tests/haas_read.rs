@@ -241,10 +241,10 @@ fn under_tcpc_a_top_feed_line_is_a_rapid_and_the_tip_words_carry_the_angles() {
     let tilt_y = [0.0, s, s];
     let moves = vec![
         rapid(p(0.0, 0.0, 2.0)),
-        Move { kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
-        Move { kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
-        Move { kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.0, 0.0, 1.0), axis: tilt_x, feed: 0.0 },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 1.0), axis: tilt_x, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(0.5, 0.0, 0.5), axis: tilt_y, feed: 10.0 * IN },
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: p(0.5, 0.0, 2.0), axis: tilt_y, feed: 0.0 },
     ];
     let tp = path("Swarf", "em", 8000.0, moves);
     let text = run(&umc(), std::slice::from_ref(&tp));

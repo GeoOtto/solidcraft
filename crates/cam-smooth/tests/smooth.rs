@@ -64,7 +64,7 @@ fn to_polyline(p: P, pts: &[P]) -> f64 {
 }
 
 fn feed(to: P) -> Move {
-    Move { kind: MoveKind::Linear, to, axis: Z, feed: 1000.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: Z, feed: 1000.0 }
 }
 fn lines(pts: &[P]) -> Vec<Move> {
     pts[1..].iter().map(|p| feed(*p)).collect()
@@ -242,7 +242,7 @@ fn a_refused_stretch_is_kept_exactly_and_the_rest_still_fits() {
 fn runs_end_at_feed_changes_plunges_rapids_sections_and_the_strategys_marks() {
     let mut moves = Vec::new();
     let line = |x: f64, z: f64| feed([x, 0.0, z]);
-    moves.push(Move { kind: MoveKind::Rapid, to: [0.0, 0.0, 5.0], axis: Z, feed: 0.0 });
+    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [0.0, 0.0, 5.0], axis: Z, feed: 0.0 });
     moves.push(line(0.0, 0.0)); // along the axis: kept
     for k in 1..=10 {
         moves.push(line(k as f64, 0.0));
@@ -250,7 +250,13 @@ fn runs_end_at_feed_changes_plunges_rapids_sections_and_the_strategys_marks() {
     for k in 11..=20 {
         moves.push(Move { feed: 500.0, ..line(k as f64, 0.0) });
     }
-    moves.push(Move { kind: MoveKind::Section { name: "finish".into(), finishing: true }, to: [0.0; 3], axis: Z, feed: 0.0 });
+    moves.push(Move {
+        role: solidcraft_cam_model::MoveRole::Auto,
+        kind: MoveKind::Section { name: "finish".into(), finishing: true },
+        to: [0.0; 3],
+        axis: Z,
+        feed: 0.0,
+    });
     for k in 21..=30 {
         moves.push(Move { feed: 500.0, ..line(k as f64, 0.0) });
     }
