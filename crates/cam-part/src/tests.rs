@@ -837,7 +837,7 @@ fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_th
             // Nearest the tool's axis where the line passes it, and either way of that.
             let t0 = (base - origin).dot(along);
             for t in [-20.0, -3.0, -0.5, 0.0, 0.5, 3.0, 20.0] {
-                let p = origin + along * (t0 + t) + (side * a.cos() + up * a.sin()) * rho;
+                let p = origin + along * (t0 + t) + (side * a.det_cos() + up * a.det_sin()) * rho;
                 let w = p - base;
                 let h = w.dot(up);
                 let d = (w - up * h).len();
@@ -967,14 +967,14 @@ fn no_point_of_a_line_is_further_from_a_surface_than_its_bound_says() {
             // A point on the surface at angle `t` round the axis and height `h` (a sphere's
             // at latitude `h` / radius).
             let on = |t: f64, h: f64| match s {
-                SurfaceBound::Plane { .. } => origin + across * (radius * t.cos()) + other * (radius * t.sin()),
+                SurfaceBound::Plane { .. } => origin + across * (radius * t.det_cos()) + other * (radius * t.det_sin()),
                 SurfaceBound::Revolved { profile: Profile::Line { r0, slope }, .. } => {
                     let r = r0 + slope * h;
-                    origin + axis * h + (across * t.cos() + other * t.sin()) * r
+                    origin + axis * h + (across * t.det_cos() + other * t.det_sin()) * r
                 }
                 _ => {
-                    let lat = (h / radius).clamp(-1.0, 1.0).asin();
-                    origin + (axis * lat.sin() + (across * t.cos() + other * t.sin()) * lat.cos()) * radius
+                    let lat = (h / radius).clamp(-1.0, 1.0).det_asin();
+                    origin + (axis * lat.det_sin() + (across * t.det_cos() + other * t.det_sin()) * lat.det_cos()) * radius
                 }
             };
             let (t, h) = (dice.between(0.0, 6.3), dice.between(-radius, radius) * 0.9);
@@ -1071,7 +1071,7 @@ fn a_seam_is_measured_against_its_one_face() {
         {
             for p in [start, end] {
                 let (dx, dy) = (p[0] - 57.0, p[1] - 56.0);
-                let k = (20.0 + 0.004) / dx.hypot(dy);
+                let k = (20.0 + 0.004) / dx.det_hypot(dy);
                 (p[0], p[1]) = (57.0 + dx * k, 56.0 + dy * k);
             }
             seam = Some(i);
