@@ -21,6 +21,8 @@ use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
+use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
+use solidcraft_cam_toolpath::keep_clear::keep_moves_clear;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
@@ -67,6 +69,26 @@ pub(crate) fn generate_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    generate_3d_with(st, setups, setup, op, tool, stock, None, stop)
+}
+
+/// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
+/// components to be avoided by default using avoid distances set in the setup"): links rise over
+/// them by the axial avoid distance; 3D Adaptive keeps every level, and the column it comes down
+/// through, clear of them by the avoid distances; the finishing strategies drop every stretch that
+/// comes within those distances (one `FixtureBlocked` per fixture, with the cutting length taken)
+/// and link the gaps over them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_3d_with(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn Fixtures + Sync)>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -128,6 +150,12 @@ pub(crate) fn generate_3d(
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
+    // And over the library fixtures by their axial avoid distance (the ceiling reads only the
+    // design's fixture bodies).
+    let link_z = match fixtures {
+        Some(f) => KeepOut::clearance_over(f, link_z),
+        None => link_z,
+    };
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
@@ -147,7 +175,7 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
+            let got = rough3d::rough_among(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
@@ -212,6 +240,17 @@ pub(crate) fn generate_3d(
             (got.moves, findings)
         }
         _ => return Ok(None),
+    };
+    // Finishing passes are made over the part alone: every stretch that comes within the avoid
+    // distances of a fixture is then dropped and the gaps linked over the fixtures (3D Adaptive
+    // keeps its levels clear as it goes).
+    let moves = match fixtures {
+        Some(f) if !matches!(strategy, Strategy::Adaptive3d { .. }) => {
+            let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge).map_err(|e| e.to_string())?;
+            findings.extend(taken);
+            kept
+        }
+        _ => moves,
     };
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));

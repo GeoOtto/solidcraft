@@ -10,7 +10,7 @@ use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
-use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough, rough_spread};
+use solidcraft_cam_toolpath::rough3d::{LevelDone, MAX_FLOOR_SKIN, Rough3d, Rough3dError, levels, rough, rough_among, rough_spread};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_kernel_api::record::Vec3;
@@ -556,4 +556,139 @@ fn big_plate_timing() {
     let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
     eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
     assert_eq!(one, all);
+}
+
+/// Vise jaws as boxes `[x0, y0, z0]..[x1, y1, z1]`, at the shop's default avoid distances.
+struct Jaws(Vec<([f64; 3], [f64; 3])>);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|(a, b)| a[2] <= high && b[2] >= low)
+            .map(|(a, b)| {
+                let (p, q, r, s) = (
+                    Vec2::new(a[0] - tol, a[1] - tol),
+                    Vec2::new(b[0] + tol, a[1] - tol),
+                    Vec2::new(b[0] + tol, b[1] + tol),
+                    Vec2::new(a[0] - tol, b[1] + tol),
+                );
+                let segs = vec![Seg2::Line { a: p, b: q }, Seg2::Line { a: q, b: r }, Seg2::Line { a: r, b: s }, Seg2::Line { a: s, b: p }];
+                ("vise".to_string(), Region2 { outer: Loop2 { segs }, holes: Vec::new() })
+            })
+            .collect())
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.iter().map(|(_, b)| b[2]).reduce(f64::max)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".to_string()]
+    }
+}
+
+/// How far `p` is from the box `(a, b)` seen from above.
+fn off_box(p: [f64; 3], (a, b): &([f64; 3], [f64; 3])) -> f64 {
+    let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
+    let dy = (a[1] - p[1]).max(p[1] - b[1]).max(0.0);
+    dx.det_hypot(dy)
+}
+
+/// George (2026-12-16): fixtures are avoided by default by the setup's avoid distances. A jaw
+/// reaching into the boundary on +Y up to z 10: without it the low levels cut right over it; with
+/// it, no move at or below the jaw's top plus the axial avoid comes within the tool's radius plus
+/// the radial avoid of the jaw, and the levels are still cut elsewhere.
+#[test]
+fn a_3d_adaptive_level_keeps_the_avoid_distance_off_a_vise_jaw() {
+    let jaw = ([-45.0, 22.0, -20.0], [45.0, 40.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let keep = 5.0 + avoid.radial - 0.01;
+    let low = |m: &&solidcraft_cam_model::Move| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid) && m.to[2] <= 10.0 + avoid.axial;
+    let run = |f: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>| match rough_among(
+        &K,
+        &part,
+        &stack,
+        cutter,
+        &[square(30.0)],
+        &settings(),
+        &feeds(),
+        None,
+        f,
+        Stop::NEVER,
+        None,
+    ) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let bare = run(None);
+    assert!(bare.moves.iter().filter(low).any(|m| off_box(m.to, &jaw) < keep), "the test needs low cuts by the jaw without it");
+    let got = run(Some(&jaws));
+    let mut low_cuts = 0;
+    for m in got.moves.iter().filter(low) {
+        low_cuts += 1;
+        assert!(off_box(m.to, &jaw) >= keep, "a move at {:?} is {:.3} off the jaw", m.to, off_box(m.to, &jaw));
+    }
+    assert!(low_cuts > 0, "the levels by the jaw are still cut");
+    // The area the jaw took is named once, whatever the number of levels it took it from.
+    let named = got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "vise")).count();
+    assert_eq!(named, 1, "{:?}", got.findings);
+}
+
+#[test]
+fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_them() {
+    // One pass across the jaws at z 5 (under their top 10 plus the axial avoid), fed down at its
+    // start and up off its end, then one over them at z 15. The low pass keeps only the stretch at
+    // least the tool radius plus the radial avoid off each jaw, and is linked over the jaws; the
+    // high one is kept whole. One finding names the vise with the cutting it took.
+    use solidcraft_cam_model::{Move, MoveRole};
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 10.0])]);
+    let tool = flat_tool(10.0);
+    let moves = vec![
+        Move::rapid([0.0, -30.0, 20.0]),
+        Move::linear([0.0, -30.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::linear([0.0, 30.0, 5.0], 1000.0, MoveRole::Cut),
+        Move::rapid([0.0, 30.0, 20.0]),
+        Move::rapid([5.0, 30.0, 20.0]),
+        Move::linear([5.0, 30.0, 15.0], 300.0, MoveRole::Plunge),
+        Move::linear([5.0, -30.0, 15.0], 1000.0, MoveRole::Cut),
+    ];
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let edge = 25.0 - 5.0 - avoid.radial - solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL;
+    let mut from = kept[0].to;
+    for m in &kept[1..] {
+        for k in 0..=20 {
+            let t = f64::from(k) / 20.0;
+            let p = [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, from[2] + (m.to[2] - from[2]) * t];
+            if p[2] < 10.0 + avoid.axial {
+                assert!(p[1].abs() <= edge + 1e-6, "{p:?} is inside the keep-out of a jaw");
+            }
+        }
+        from = m.to;
+    }
+    // The low pass's kept stretch and the high pass whole.
+    let cut: Vec<_> = kept.iter().filter(|m| m.role == MoveRole::Cut).collect();
+    assert_eq!(cut.len(), 2, "{kept:#?}");
+    assert!((cut[0].to[1] - edge).abs() < 1e-6 && (cut[1].to[1] + 30.0).abs() < 1e-9, "{cut:#?}");
+    let blocked: Vec<_> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } => Some((fixture.clone(), *length)),
+            _ => None,
+        })
+        .collect();
+    // The plunge (15) and both ends of the low pass.
+    assert_eq!(blocked.len(), 1, "{findings:?}");
+    assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
 }
