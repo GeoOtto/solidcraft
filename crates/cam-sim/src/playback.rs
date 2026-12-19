@@ -94,6 +94,9 @@ pub struct Playback {
     notes: Vec<String>,
     /// The operations left out, by id.
     left_out: Vec<String>,
+    /// The times a move of a toolpath starts at, and the end: rising, no two the same. A move
+    /// that takes no time shares its time with the next one.
+    stops: Vec<f64>,
 }
 
 /// The seconds a span takes on the display clock, and whether its feed had to be replaced: the
@@ -164,6 +167,12 @@ impl Playback {
         let mut notes = Vec::new();
         let mut left_out = Vec::new();
         let mut now = 0.0_f64;
+        let mut stops: Vec<f64> = Vec::new();
+        let mut stop = |at: f64| {
+            if stops.last().is_none_or(|last| at > *last) {
+                stops.push(at);
+            }
+        };
         for op in &played.operations {
             if cancel() {
                 return Ok(None);
@@ -196,7 +205,12 @@ impl Playback {
             }
             let (first, begins) = (all.len(), now);
             let mut replaced = 0usize;
+            let mut moving = None;
             for s in these {
+                if moving != Some(s.move_index) {
+                    moving = Some(s.move_index);
+                    stop(now);
+                }
                 let (dt, bad) = span_seconds(&s, rapid_rate, rotary_rate);
                 replaced += usize::from(bad);
                 now += dt;
@@ -208,6 +222,7 @@ impl Playback {
             }
             ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter });
         }
+        stop(now);
         // Cut once from start to end, keeping copies of the stock on the way: evenly by span, as
         // many as the memory is likely to allow, and at each operation's start while that still
         // fits. Each copy's size is added up as it is kept, and no copy is kept that would take
@@ -246,7 +261,7 @@ impl Playback {
                 }
             }
         }
-        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out }))
+        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out, stops }))
     }
 
     /// The setup's length on the display clock, seconds.
@@ -284,6 +299,43 @@ impl Playback {
     #[must_use]
     pub fn keyframes(&self) -> usize {
         self.keys.len()
+    }
+
+    /// When move `move_index` of operation `operation` (an index into its toolpath's moves)
+    /// starts on the display clock, seconds: where a problem found at that move is marked. A move
+    /// with no motion of its own (or one left out) is marked where the next move of the operation
+    /// that moves starts, and one past its last at the operation's end. `None` when the operation
+    /// is not played.
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        let op = self.ops.iter().find(|o| o.operation == operation)?;
+        let spans = self.spans.get(op.first..op.last)?;
+        let k = op.first + spans.partition_point(|s| s.move_index < move_index);
+        if k >= op.last {
+            return Some(op.end);
+        }
+        // A move before the operation's first moving one starts with the operation, not in the
+        // gap before it (the tool change).
+        Some(if k == op.first { op.start } else { self.ends.get(k - 1).copied().unwrap_or(op.start).max(op.start) })
+    }
+
+    /// One move on or back from `t`: forward, the time the next move of a toolpath starts (the
+    /// end after the last); back, the start of the move under way, or of the one before when `t`
+    /// is already at a start. Moves that take no time are passed over with their neighbor. Any
+    /// `t` is taken; the answer is always a time of the playback.
+    #[must_use]
+    pub fn step(&self, t: f64, forward: bool) -> f64 {
+        let t = self.clamp(t);
+        // Two times closer than this are the same stop: a time read back from a slider or a
+        // frame clock is not exact.
+        let same = 1e-9 * self.duration().max(1.0);
+        if forward {
+            let next = self.stops.partition_point(|s| *s <= t + same);
+            self.stops.get(next).copied().unwrap_or_else(|| self.duration())
+        } else {
+            let before = self.stops.partition_point(|s| *s < t - same);
+            before.checked_sub(1).and_then(|k| self.stops.get(k).copied()).unwrap_or(0.0)
+        }
     }
 
     /// `t` brought into the playback: a time that is not a number counts as the start.

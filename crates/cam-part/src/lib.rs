@@ -125,7 +125,7 @@ impl PartSolid {
             lo = lo.min(blo);
             hi = hi.max(bhi);
             let faces: Vec<usize> = (0..body.face_count()).collect();
-            let boxes = body.face_boxes().map_err(|e| failed("the faces' boxes", e))?;
+            let boxes = body.face_boxes().ok_or_else(|| failed("the faces' boxes", "the kernel could not box them"))?;
             if boxes.len() != faces.len() {
                 return Err(ObstacleError::Failed(format!("the kernel gave {} face boxes for {} faces", boxes.len(), faces.len())));
             }
