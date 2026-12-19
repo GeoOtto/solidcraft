@@ -18,6 +18,7 @@
 //! fitted to the cells, so they stand up to a cell's diagonal inside the true boundary: right for
 //! roughing levels; a finishing contour refines its points on the faces themselves.
 
+use cad_geom::det::DetMath;
 use std::collections::HashMap;
 
 use crate::path::widened;
@@ -186,7 +187,7 @@ fn walk(
         if s > 1 {
             let reach = half * std::f64::consts::SQRT_2;
             if let search::Fit::Above { at, group } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
-                let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
+                let rho = (at[0] - centre[0]).det_hypot(at[1] - centre[1]) + reach;
                 if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
                     continue;
                 }
@@ -335,7 +336,7 @@ fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
             // Every skipped point on the right of a -> b (or on it): the line cuts area off. And
             // within a cell of it: across a pocket (the allowed region convex) a long line lies in
             // allowed cells yet cuts the corners off, and the walls' contours went with them.
-            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
             let right = (k + 1..j).all(|q| {
                 let p = f(q);
                 let cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);

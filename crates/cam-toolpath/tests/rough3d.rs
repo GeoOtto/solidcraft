@@ -2,6 +2,7 @@
 //! the 2D adaptive fronts. Every expected distance is worked out by hand from the shape (a sphere on
 //! a plate, a flat end mill), never taken from another CAM product.
 
+use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
@@ -142,7 +143,7 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
                     cut_at[i] += 1;
                     let need = 5.0 + (SPHERE * SPHERE - z * z).sqrt();
                     for p in [last, m.to] {
-                        let rho = p[0].hypot(p[1]);
+                        let rho = p[0].det_hypot(p[1]);
                         assert!(rho >= need - 1e-6, "at z {z} the tool centre is {rho} from the axis, inside {need}");
                     }
                 }
@@ -162,7 +163,7 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
         let closest = cuts
             .iter()
             .filter(|(_, q)| (q[2] - z).abs() < 1e-9)
-            .flat_map(|(p, q)| [p[0].hypot(p[1]), q[0].hypot(q[1])])
+            .flat_map(|(p, q)| [p[0].det_hypot(p[1]), q[0].det_hypot(q[1])])
             .fold(f64::INFINITY, f64::min);
         assert!(closest <= need + 0.5, "at {z} the path comes no closer than {closest}, {} past {need}", closest - need);
     }
@@ -208,7 +209,7 @@ fn along(lp: &Loop2) -> Vec<Vec2> {
             Seg2::Arc { center, radius, start, sweep } => {
                 out.extend((0..=40).map(|k| {
                     let t = start + sweep * k as f64 / 40.0;
-                    center + Vec2::new(t.cos(), t.sin()) * radius
+                    center + Vec2::new(t.det_cos(), t.det_sin()) * radius
                 }));
             }
             _ => panic!("a fitted outline is lines and arcs"),
@@ -231,7 +232,7 @@ fn a_level_outline_is_fitted_with_few_pieces_that_take_in_no_more_than_the_slack
     let stack = Stack::of(&flat_tool(10.0), 0.0).unwrap();
     let (cell, slack) = (0.1, 0.1);
     let level = waterline::level(&part, &stack, 12.0, [-25.0, -25.0], [25.0, 25.0], cell, 0.1, SurfaceStop::NEVER).unwrap();
-    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].hypot(p[1]) < 20.0)).expect("the hole round the sphere");
+    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].det_hypot(p[1]) < 20.0)).expect("the hole round the sphere");
     let fitted = fit_outline(hole, slack, 1.5 * cell);
     assert!(fitted.segs.len() <= 16, "{} pieces for {} corners", fitted.segs.len(), hole.len());
     // The loop closes: each piece starts where the one before ends.
@@ -264,7 +265,7 @@ fn holes_go_in_the_smallest_outline_that_holds_them() {
     holes.sort();
     assert_eq!(holes, vec![1, 1]);
     let total: f64 = regions.iter().map(|r| r.area()).sum();
-    let want = 60.0f64.powi(2) - 40.0f64.powi(2) + 20.0f64.powi(2) - 10.0f64.powi(2);
+    let want = 60.0f64.det_powi(2) - 40.0f64.det_powi(2) + 20.0f64.det_powi(2) - 10.0f64.det_powi(2);
     assert!((total - want).abs() < 1e-6, "area {total}, want {want}");
 }
 
@@ -364,7 +365,7 @@ fn rest_roughing_cuts_only_where_material_is_left() {
         if !matches!(m.kind, MoveKind::Rapid) && (m.to[2] - last[2]).abs() < 1e-9 && m.to[2] < 11.0 {
             cuts += 1;
             for p in [last, m.to] {
-                let rho = p[0].hypot(p[1]);
+                let rho = p[0].det_hypot(p[1]);
                 assert!(rho <= 23.0 + 1e-6, "a cut at {p:?} is {rho} from the axis, beyond the ring's reach");
                 let need = 5.0 + (SPHERE * SPHERE - p[2] * p[2]).sqrt();
                 assert!(rho >= need - 1e-6, "a cut at {p:?} is inside the dome's {need}");

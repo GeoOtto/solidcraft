@@ -3,6 +3,7 @@
 //! homogeneous points. Every piece lies in the convex hull of its control points when its weights
 //! are positive, which is what makes the boxes here contain the surface.
 
+use cad_geom::det::DetMath;
 /// Homogeneous point: `[x w, y w, z w, w]` (3D) or `[u w, v w, w, 0]` (2D, last unused).
 pub type H = [f64; 4];
 
@@ -255,7 +256,7 @@ impl Patch {
             q.iter().all(|c| {
                 let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
                 let t = if l2 > 0.0 { (ac[0] * ab[0] + ac[1] * ab[1] + ac[2] * ab[2]) / l2 } else { 0.0 };
-                (0..3).map(|k| (ac[k] - t * ab[k]).powi(2)).sum::<f64>().sqrt() <= eps
+                (0..3).map(|k| (ac[k] - t * ab[k]).det_powi(2)).sum::<f64>().sqrt() <= eps
             })
         };
         let cols = self.pts.first().map_or(0, |r| r.len());
@@ -264,7 +265,7 @@ impl Patch {
         let w = if upright_across && hi[2] - lo[2] >= across && (ruled_u || ruled_v) { 0.0 } else { 0.25 };
         let d = |a: &H, b: &H| {
             let (a, b) = (p(a), p(b));
-            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (w * (a[2] - b[2])).powi(2)).sqrt()
+            ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (w * (a[2] - b[2])).det_powi(2)).sqrt()
         };
         let mut du = 0.0f64;
         let mut dv = 0.0f64;
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn splitting_and_evaluating_on_the_stack_match_the_plain_way() {
         for n in 1..=MAX_ROW + 1 {
-            let c: Vec<H> = (0..n).map(|i| [i as f64 * 1.5, (i * i) as f64 - 3.0, (i as f64).sin(), 1.0 + 0.1 * i as f64]).collect();
+            let c: Vec<H> = (0..n).map(|i| [i as f64 * 1.5, (i * i) as f64 - 3.0, (i as f64).det_sin(), 1.0 + 0.1 * i as f64]).collect();
             for t in [0.0, 0.3, 0.5, 1.0] {
                 assert_eq!(split(&c, t), split_vec(&c, t), "n {n} t {t}");
                 let mut row = c.clone();

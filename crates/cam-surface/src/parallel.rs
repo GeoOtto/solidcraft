@@ -13,6 +13,7 @@
 //! a height above the whole part's bounds, and come down over the next pass's start, the last
 //! stretch at the plunge feed.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
 use crate::path::follow;
@@ -107,7 +108,7 @@ pub fn parallel(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Para
         return Err(SurfaceError::Parameter { name: "feed or plunge height", value: s.feed.min(s.plunge_feed).min(s.plunge_from) });
     }
     crate::region::check_region(region)?;
-    let (cs, sn) = (s.angle.cos(), s.angle.sin());
+    let (cs, sn) = (s.angle.det_cos(), s.angle.det_sin());
     let turn = |p: [f64; 2]| [p[0] * cs + p[1] * sn, -p[0] * sn + p[1] * cs];
     let back = |q: [f64; 2]| [q[0] * cs - q[1] * sn, q[0] * sn + q[1] * cs];
     let turned: Vec<Vec<[f64; 2]>> = region.iter().map(|lp| lp.iter().map(|&p| turn(p)).collect()).collect();
@@ -253,7 +254,7 @@ fn link(
     stop: Stop,
 ) -> Result<(), SurfaceError> {
     if let Some(end) = last {
-        let near = (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover;
+        let near = (to[0] - end[0]).det_hypot(to[1] - end[1]) <= 2.0 * s.stepover;
         if near
             && s.direction == CutDirection::Both
             && inside(region, [end[0], end[1]], [to[0], to[1]])
