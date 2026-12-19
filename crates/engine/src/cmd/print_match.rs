@@ -3,7 +3,9 @@
 //!
 //! - **Sizes of the model, all exact:** the holes as `inspect.holes` reads them (diameter, count
 //!   of like holes, depth, THRU, counterbore and countersink); the distances between parallel flat
-//!   faces, from each plane's own normal and point as the kernel holds it; the radius and
+//!   faces, from each plane's own normal and point as the kernel holds it; from a round edge
+//!   along such a direction where no flat face is (a taper's start on a pin) to the flat faces
+//!   and the other such edges (`edge_distance`); the radius and
 //!   diameter of every round face (cylinder, a round's tube); the included angle of every cone
 //!   and the angles between flat faces; where the holes are (each centre from every flat level
 //!   across its axis, centre to centre, and bolt circles round a round face's axis). Nothing is
@@ -43,7 +45,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
     .params(
         "callouts: [callout as `solidcraft-cli print-callouts` reads it], bodies?: [body names] (default every solid body), units?: in|mm (default: read \
          from the print, else in) → units, units_from, rows: per callout {number, kind, status (matched|several|outside|unmatched|not_a_size|\
-         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|diameter|radius|angle|hole_to_face|hole_spacing|hole_from_axis|bolt_circle), \
+         not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|edge_distance|diameter|radius|angle|hole_to_face|hole_spacing|hole_from_axis|bolt_circle), \
          size (mm, degrees for an angle), off, within, count?, faces: [{body, index, name?}], at?}], notes?}, measured: {holes, distances, rounds, \
          angles, positions}, left_out",
     )];
@@ -189,9 +191,22 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let mut planes: Vec<([f64; 3], f64, FaceRef)> = Vec::new();
     let mut axes: Vec<([f64; 3], [f64; 3], FaceRef)> = Vec::new();
+    let mut rims: Vec<([f64; 3], [f64; 3])> = Vec::new();
     let mut rounds = 0;
     let mut angles = 0;
     for b in st.bodies.iter().filter(|b| body_names.contains(&b.name)) {
+        // Round edges: their centre and axis, for lengths to where no flat face is.
+        let edges = b.body.edge_count();
+        if edges > MAX_FACES {
+            left_out.push(format!("{}: round edges past {MAX_FACES} edges", b.name));
+        }
+        for e in 0..edges.min(MAX_FACES) {
+            if let Some(solidcraft_kernel::EdgeCurveKind::Circle { center, axis, .. }) = b.body.edge_curve(e).map(|c| c.kind())
+                && rims.len() < MAX_RIMS
+            {
+                rims.push((arr(center), arr(axis.into())));
+            }
+        }
         let names = solidcraft_doc::naming::face_names(b);
         let count = b.body.face_count();
         if count > MAX_FACES {
@@ -227,6 +242,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     }
     drop(st);
     let (distances, directions) = plane_sizes(&planes, &mut sizes);
+    let distances = distances + rim_sizes(&directions, &rims, &mut sizes);
     angles += plane_angles(&planes, &mut sizes);
     let positions = position_sizes(&directions, &hole_points, &axes, &mut sizes);
 
@@ -301,6 +317,55 @@ fn plane_sizes(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> (u
         }
     }
     (made, directions)
+}
+
+/// The most round edges read for lengths.
+const MAX_RIMS: usize = 20_000;
+
+/// Lengths to round edges where no flat face is: a round edge (its centre and axis) whose axis
+/// runs along a direction of flat faces sits at a level along it; from each such level not on a
+/// flat face's, to every flat level and every other such level (a pin's length to where its
+/// taper starts). Returns how many.
+fn rim_sizes(directions: &[Direction], rims: &[([f64; 3], [f64; 3])], sizes: &mut Vec<Size>) -> usize {
+    let mut made = 0;
+    for (n, levels) in directions {
+        let mut own: BTreeMap<i64, f64> = BTreeMap::new();
+        for (center, axis) in rims {
+            if cosine(*axis, *n).abs() < PARALLEL {
+                continue;
+            }
+            let along = affine::distance_along([0.0; 3], *n, *center);
+            if !along.is_finite() || levels.iter().any(|(l, _)| (l - along).abs() <= POSITION_KEY_MM) {
+                continue;
+            }
+            if own.len() < MAX_LEVELS {
+                own.entry((along / POSITION_KEY_MM).round() as i64).or_insert(along);
+            }
+        }
+        let own: Vec<f64> = own.into_values().collect();
+        for (i, a) in own.iter().enumerate() {
+            let to_planes = levels.iter().map(|(l, faces)| (*l, faces.iter().take(2).cloned().collect::<Vec<_>>()));
+            let to_rims = own[i + 1..].iter().map(|l| (*l, Vec::new()));
+            for (b, faces) in to_planes.chain(to_rims) {
+                let d = (b - a).abs();
+                if !d.is_finite() || d <= SAME_MM {
+                    continue;
+                }
+                match sizes.iter_mut().find(|s| s.what == "edge_distance" && (s.size - d).abs() <= SAME_MM) {
+                    Some(s) => {
+                        if s.faces.len() < 16 {
+                            s.faces.extend(faces);
+                        }
+                    }
+                    None => {
+                        sizes.push(Size { what: "edge_distance", size: d, count: None, faces, at: Vec::new(), depth: None, through: None });
+                        made += 1;
+                    }
+                }
+            }
+        }
+    }
+    made
 }
 
 /// A direction of flat faces with its levels (offset along it, faces there), low to high.
@@ -578,7 +643,7 @@ fn match_one(
     let kinds: &[&str] = match c.kind.as_str() {
         "hole" => &["hole", "counterbore", "countersink", "diameter"],
         "dimension" if c.diameter_sign => &["hole", "diameter", "counterbore", "countersink", "bolt_circle"],
-        "dimension" => &["distance", "diameter", "hole", "hole_to_face", "hole_spacing", "hole_from_axis", "bolt_circle"],
+        "dimension" => &["distance", "edge_distance", "diameter", "hole", "hole_to_face", "hole_spacing", "hole_from_axis", "bolt_circle"],
         "radius" => &["radius"],
         "angle" => &["angle"],
         "thread" => &["hole"],
