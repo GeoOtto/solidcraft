@@ -710,6 +710,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }

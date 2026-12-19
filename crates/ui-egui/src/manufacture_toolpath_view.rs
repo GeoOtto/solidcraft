@@ -323,6 +323,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
+        FindingKind::UnroughedStock { length } => tr!("ui.cam.finding.unroughed_stock", length = &millimetres(*length)).to_string(),
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
         // One sentence quoting the text as cut, shared with the setup sheet (cam-model).
         FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),
@@ -332,7 +333,6 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),
         FindingKind::LockedMovesMissing => tr!("ui.cam.finding.locked_moves_missing").to_string(),
         FindingKind::LockedHolderUnproved { reason } => tr!("ui.cam.finding.locked_holder_unproved", reason = reason).to_string(),
-        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::ManualPassThrough { lines, moves: true } => {
             tr!("ui.cam.finding.manual_pass_through_moves", lines = &lines.to_string()).to_string()
         }

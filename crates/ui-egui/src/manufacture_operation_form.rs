@@ -200,6 +200,15 @@ pub enum Geometry {
     Surfaces,
 }
 
+/// Steep and Shallow's settings the form keeps as read (see [`OperationForm::steep_extras`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SteepExtras {
+    pub cusp: Option<f64>,
+    pub overlap: Option<f64>,
+    pub shallow_angle: Option<f64>,
+    pub edge_band: f64,
+}
+
 /// A surface group as the form edits it: its role (index into [`ROLES`]), its faces, and the
 /// role's lengths as typed (`Avoid`: clearance; `Cut`: radial and axial stock; `Ride`: offset,
 /// the second unused).
@@ -490,8 +499,12 @@ pub struct OperationForm {
     pub cut_direction: usize,
     pub parallel_angle: String,
     pub slope: String,
+    /// Steep and Shallow's settings the form has no rows for yet (cusp, overlap, shallow pass
+    /// angle, edge band), kept as read so a save leaves them as they were.
+    pub steep_extras: SteepExtras,
     /// Where the tool's centre may go: 0 the stock outline, 1 the silhouette of
-    /// `boundary_faces`, 2 a drawn region read back (kept as saved; the form draws none yet).
+    /// `boundary_faces`, 2 the part's outline plus a tool width, 3 a drawn region read back
+    /// (kept as saved; the form draws none yet).
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
@@ -769,6 +782,7 @@ impl OperationForm {
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
+            steep_extras: SteepExtras::default(),
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
@@ -1031,8 +1045,9 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.steep_extras = SteepExtras { cusp: *cusp, overlap: *overlap, shallow_angle: *shallow_angle, edge_band: *edge_band };
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
             Strategy::Probe(probe) => {
@@ -1100,7 +1115,8 @@ impl OperationForm {
         (self.boundary, self.boundary_faces, self.boundary_region) = match boundary {
             Boundary3d::Stock => (0, Vec::new(), None),
             Boundary3d::Faces { faces } => (1, faces.clone(), None),
-            Boundary3d::Region { loops } => (2, Vec::new(), Some(loops.clone())),
+            Boundary3d::Part => (2, Vec::new(), None),
+            Boundary3d::Region { loops } => (3, Vec::new(), Some(loops.clone())),
         };
         self.groups = surfaces
             .iter()
@@ -1440,7 +1456,20 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+                let SteepExtras { cusp, overlap, shallow_angle, edge_band } = self.steep_extras;
+                Strategy::SteepShallow3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    slope,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    cusp,
+                    overlap,
+                    shallow_angle,
+                    edge_band,
+                }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
@@ -1528,7 +1557,8 @@ impl OperationForm {
         let boundary = match (self.boundary, &self.boundary_region) {
             (1, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
-            (2, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            (2, _) => Boundary3d::Part,
+            (3, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
             _ => Boundary3d::Stock,
         };
         let mut surfaces = Vec::new();
@@ -3769,7 +3799,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
     }
-    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_part")];
     if form.boundary_region.is_some() {
         boundaries.push(tr!("ui.cam_op_boundary_region"));
     }

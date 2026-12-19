@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.unroughed_stock": "Finishing cuts stock no roughing has taken: {length} mm of moves between passes go through it at the plunge feed. Check that the roughing runs before it."
+  }
+}

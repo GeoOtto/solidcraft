@@ -1,0 +1,167 @@
+//! A finishing toolpath's rapids kept out of the stock left before it. Every expected point is
+//! worked out by hand from the stock shapes given.
+
+use cad_geom::det::DetMath;
+use solidcraft_cam_model::{Move, MoveKind, MoveRole};
+use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_into_stock};
+
+struct Given<F: Fn(f64, f64, f64) -> Option<Option<f64>>>(F);
+
+impl<F: Fn(f64, f64, f64) -> Option<Option<f64>>> StockTops for Given<F> {
+    fn top_near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+        (self.0)(x, y, r)
+    }
+}
+
+fn rapid(to: [f64; 3]) -> Move {
+    Move::rapid(to)
+}
+
+fn line(to: [f64; 3]) -> Move {
+    Move::linear(to, 1000.0, MoveRole::Cut)
+}
+
+const CLEAR: f64 = 2.54;
+
+fn feed(moves: &mut Vec<Move>, tops: &dyn StockTops, widest: &dyn Fn(f64) -> f64, offset: f64) -> Fed {
+    let ok = |_: [f64; 3], _: [f64; 3]| true;
+    feed_into_stock(moves, tops, &FeedTool { widest, part_clear: &ok }, CLEAR, offset, 300.0)
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+}
+
+/// A thin pin (radius 0.05) at (4.5, 1.0), top 5, the rest flat at 0.
+fn pin(x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+    Some(Some(if (x - 4.5).det_hypot(y - 1.0) <= 0.05 + r { 5.0 } else { 0.0 }))
+}
+
+/// Verify Vera (2026-12-10): a rapid passing a thin pin that falls between two samples is still
+/// seen and fed; the first move counts as coming straight down; a rapid just at the stock's top
+/// is fed, one well over it is not; with nothing read, every rapid down is fed.
+#[test]
+fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
+    let tops = Given(pin);
+    let one = |_: f64| 1.0;
+    // Radius 1 along x from 0 to 10: samples at whole x. The pin's edge (y 0.95) is under the swept
+    // tool, but 1.118 from the samples at x 4 and 5: the disc alone misses it, the half-step reach
+    // does not.
+    let mut moves = vec![rapid([0.0, 0.0, 4.0]), rapid([10.0, 0.0, 4.0])];
+    let fed = feed(&mut moves, &tops, &one, 0.3);
+    assert_eq!(moves[1].kind, MoveKind::Linear, "{moves:?}");
+    assert_eq!(fed.through, Some([0.0, 0.0, 4.0]));
+    assert!((fed.through_length - 10.0).abs() < 1e-9);
+    let mut moves = vec![rapid([0.0, 0.0, 6.0]), rapid([10.0, 0.0, 6.0])];
+    assert_eq!(feed(&mut moves, &tops, &one, 0.3), Fed::default());
+    let mut moves = vec![rapid([0.0, 0.0, 5.0]), rapid([10.0, 0.0, 5.0])];
+    assert_eq!(feed(&mut moves, &tops, &one, 0.3).changed, 1);
+    // The first move straight to a point in the stock: a rapid to 2.54 over it, then fed.
+    let mut moves = vec![rapid([4.5, 1.0, 1.0]), line([6.0, 1.0, 1.0])];
+    assert_eq!(feed(&mut moves, &tops, &one, 0.3).changed, 1);
+    assert!(moves[0].kind == MoveKind::Rapid && near(moves[0].to, [4.5, 1.0, 7.54]), "{moves:?}");
+    assert_eq!((moves[1].kind.clone(), moves[1].to, moves[1].feed), (MoveKind::Linear, [4.5, 1.0, 1.0], 300.0));
+    // Nothing read: every move down is fed, from where it starts.
+    let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 3.0])];
+    feed(&mut moves, &Unknown, &one, 0.3);
+    assert!(moves.iter().all(|m| m.kind == MoveKind::Linear), "{moves:?}");
+    // A stand-in for the stock (nothing read, or the raw stock's top) never says the tool cuts
+    // stock no roughing took, and leaves retracts as they were.
+    let mut moves = vec![line([0.0, 0.0, 2.0]), rapid([0.0, 0.0, 30.0])];
+    assert_eq!(feed(&mut moves, &Unknown, &one, 0.3), Fed::default());
+    let mut moves = vec![line([0.0, 0.0, 4.0]), rapid([10.0, 0.0, 4.0])];
+    let fed = feed(&mut moves, &RawTop(5.0), &one, 0.3);
+    assert_eq!((fed.changed, fed.through), (1, None));
+}
+
+/// A wall's leftover 0.25 thick at x <= 0.25, top 10; flat at 0 beyond.
+fn leftover(x: f64, _y: f64, r: f64) -> Option<Option<f64>> {
+    Some(Some(if x - r <= 0.25 { 10.0 } else { 0.0 }))
+}
+
+/// Verify Vera (2026-12-17): a pass start touching a 0.25 mm leftover on a wall is never rapided
+/// down beside it. The tool comes down in a column on the pass's own path, the first point a
+/// quarter radius apart whose whole disc is clear of the leftover (x 1.5), and feeds back along
+/// the path to the start; with no such column on the path (it climbs at once) and no offset
+/// column, the rapid stops 2.54 over the leftover and the rest is fed.
+#[test]
+fn a_pass_start_touching_a_wall_leftover_is_never_rapided_down_beside_it() {
+    let tops = Given(leftover);
+    let one = |_: f64| 1.0;
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([1.0, 0.0, 20.0]), rapid([1.0, 0.0, 3.0]), line([1.0, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
+    let fed = feed(&mut moves, &tops, &one, 0.0);
+    assert_eq!(fed.changed, 1, "{moves:?}");
+    assert_eq!(fed.through, None);
+    let got: Vec<_> = moves.iter().map(|m| (m.kind.clone(), m.to, m.feed)).collect();
+    assert_eq!(got.len(), 7, "{got:?}");
+    assert!(got[2].0 == MoveKind::Rapid && near(got[2].1, [1.5, 0.0, 20.0]), "{got:?}");
+    assert!(got[3].0 == MoveKind::Rapid && near(got[3].1, [1.5, 0.0, 3.0]), "{got:?}");
+    assert!(got[4].0 == MoveKind::Linear && near(got[4].1, [1.0, 0.0, 3.0]) && got[4].2 == 300.0, "{got:?}");
+    // No rapid ever ends with the tool's disc on the leftover below its top plus 2.54.
+    for m in moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
+        assert!(m.to[2] >= 12.54 - 1e-9 || m.to[0] - 1.0 > 0.25, "{m:?}");
+    }
+    // The pass climbs over the start before any clear column, and no offset is given.
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([1.0, 0.0, 20.0]), rapid([1.0, 0.0, 3.0]), line([1.1, 0.0, 3.5]), line([4.0, 0.0, 3.5])];
+    assert_eq!(feed(&mut moves, &tops, &one, 0.0).changed, 1);
+    let got: Vec<_> = moves.iter().map(|m| (m.kind.clone(), m.to)).collect();
+    assert!(got[2].0 == MoveKind::Rapid && near(got[2].1, [1.0, 0.0, 12.54]), "{got:?}");
+    assert!(got[3].0 == MoveKind::Linear && near(got[3].1, [1.0, 0.0, 3.0]), "{got:?}");
+}
+
+/// Verify Vera's offset column (2026-12-10): with no column on the path, the tool comes down just
+/// off the start where the whole disc is clear (0.6 away along +x, the first direction tried)
+/// and feeds across onto it, only where that feed keeps off the part.
+#[test]
+fn with_no_column_on_the_path_the_tool_comes_down_just_off_the_start() {
+    let tops = Given(leftover);
+    let one = |_: f64| 1.0;
+    let pass = || vec![rapid([5.0, 0.0, 20.0]), rapid([1.0, 0.0, 20.0]), rapid([1.0, 0.0, 3.0]), line([1.1, 0.0, 3.5])];
+    let mut moves = pass();
+    assert_eq!(feed(&mut moves, &tops, &one, 0.6).changed, 1);
+    let got: Vec<_> = moves.iter().map(|m| (m.kind.clone(), m.to)).collect();
+    assert!(got[2].0 == MoveKind::Rapid && near(got[2].1, [1.6, 0.0, 20.0]), "{got:?}");
+    assert!(got[3].0 == MoveKind::Rapid && near(got[3].1, [1.6, 0.0, 3.0]), "{got:?}");
+    assert!(got[4].0 == MoveKind::Linear && near(got[4].1, [1.0, 0.0, 3.0]), "{got:?}");
+    // The part is in the way of every feed across: fed down from over the leftover instead.
+    let mut moves = pass();
+    let blocked = |_: [f64; 3], _: [f64; 3]| false;
+    feed_into_stock(&mut moves, &tops, &FeedTool { widest: &one, part_clear: &blocked }, CLEAR, 0.6, 300.0);
+    assert!(near(moves[2].to, [1.0, 0.0, 12.54]) && moves[3].kind == MoveKind::Linear, "{moves:?}");
+}
+
+/// Verify Vera (2026-12-19): the plunge column reads the tool's widest radius at every height. A
+/// tool of radius 1 with a shank of radius 3 from 2 above its tip comes down to z 5 beside a pin
+/// 2.5 off, top 10: the cutting disc misses it, the shank (at z 7 and up) does not, so the rapid
+/// stops 2.54 over the pin.
+#[test]
+fn a_rapid_down_reads_the_shank_where_it_stands_beside_the_stock() {
+    let tops = Given(|x: f64, y: f64, r: f64| Some(Some(if (x - 2.5).det_hypot(y) <= r { 10.0 } else { 0.0 })));
+    let shank = |h: f64| if h < 2.0 { 1.0 } else { 3.0 };
+    let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 5.0]), line([0.0, -1.0, 5.0])];
+    feed(&mut moves, &tops, &shank, 0.0);
+    assert!(near(moves[1].to, [0.0, 0.0, 12.54]) && moves[1].kind == MoveKind::Rapid, "{moves:?}");
+    // The same tool without its shank: a rapid all the way.
+    let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 5.0]), line([0.0, -1.0, 5.0])];
+    assert_eq!(feed(&mut moves, &tops, &|_| 1.0, 0.0), Fed::default());
+}
+
+/// Verify Vera (2026-12-10): no retract up through uncut stock. A pass that ends in stock no
+/// roughing took (top 10, the tip at 2) is fed up out of it to 2.54 over, then rapids, and it is
+/// said; one ending beside a wall's leftover, which it just finished, rapids up as before.
+#[test]
+fn a_retract_is_fed_up_out_of_uncut_stock_and_said() {
+    let block = Given(|_x: f64, _y: f64, _r: f64| Some(Some(10.0)));
+    let one = |_: f64| 1.0;
+    let mut moves = vec![line([0.0, 0.0, 2.0]), rapid([0.0, 0.0, 30.0])];
+    let fed = feed(&mut moves, &block, &one, 0.3);
+    assert_eq!(fed.changed, 1);
+    assert_eq!(fed.through, Some([0.0, 0.0, 2.0]));
+    assert!((fed.through_length - 10.54).abs() < 1e-9, "{fed:?}");
+    assert!(moves[1].kind == MoveKind::Linear && near(moves[1].to, [0.0, 0.0, 12.54]) && moves[1].role == MoveRole::Retract, "{moves:?}");
+    assert!(moves[2].kind == MoveKind::Rapid && near(moves[2].to, [0.0, 0.0, 30.0]), "{moves:?}");
+    // Beside the leftover (the disc reaches it, inside the tool by 0.3 it does not).
+    let tops = Given(leftover);
+    let mut moves = vec![line([1.1, 0.0, 2.0]), rapid([1.1, 0.0, 30.0])];
+    assert_eq!(feed(&mut moves, &tops, &one, 0.3), Fed::default());
+}

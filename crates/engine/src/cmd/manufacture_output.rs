@@ -468,6 +468,12 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::UnroughedStock { length } => {
+                    format!(
+                        "{op} cuts stock no roughing has taken: {} of its moves between passes go through it. Check that the roughing runs before it",
+                        length_in(*length, units)
+                    )
+                }
                 FindingKind::AngleProbeNotFirst { before } => {
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
                 }
