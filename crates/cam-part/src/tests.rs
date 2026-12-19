@@ -766,6 +766,117 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     }
 }
 
+#[test]
+fn a_flat_beside_a_wall_under_a_rounded_edge_of_an_imported_part_is_cleared_whole() {
+    // The bench plate's 2D Adaptive along a shoulder with a rounded top edge, read back from a
+    // STEP stating 0.01 (245 s, 31 M cells for 2,052 poses): the round lies across the tool, so
+    // only a test of a cylinder square to the tool's axis can clear a flat standing on the floor
+    // beside the wall under it.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    // A shoulder 5 deep along the block's x = 40 side, its top edge rounded 3: one body.
+    let block = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(60.0, 30.0, 15.0)).unwrap();
+    let step = box_solid(Vec3::new(40.0, -1.0, 10.0), Vec3::new(61.0, 31.0, 16.0)).unwrap();
+    let stepped = solidcraft_kernel::boolean(&block, &step, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let rounded = solidcraft_kernel::fillet_radii(&stepped, &[(Vec3::new(40.0, 15.0, 15.0), 3.0)]).unwrap();
+    let part = || PartSolid::new(vec![through_step(&rounded, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // A 12.7 flat on the floor beside the 5 high wall, its flutes up past the round (12..15).
+    let along = |x: f64, z: f64, y: f64| {
+        let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
+        let moves = vec![m(MoveKind::Rapid, [x, -10.0, 30.0], 0.0), m(MoveKind::Rapid, [x, -10.0, z], 0.0), m(MoveKind::Linear, [x, y, z], 1000.0)];
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    let r = check_part(&along(40.0 + 6.35, 10.0, 40.0), &flat(12.7), Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 2_000, "{} cells", r.cells_searched);
+    // 0.1 into the wall, or into the floor, it gouges as on the exact part (a short way in: the
+    // exact part is slow).
+    for (x, z) in [(40.0 + 6.25, 10.0), (40.0 + 6.35, 9.9)] {
+        let t = along(x, z, 5.0);
+        let on = check_part(&t, &flat(12.7), Some(&facets), None, &opts).unwrap();
+        let want = check_part(&t, &flat(12.7), Some(&part()), None, &opts).unwrap();
+        let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+        assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{x} {z}: {:?} vs {:?}", on.events, want.events);
+    }
+}
+
+#[test]
+fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_the_tool() {
+    // Random tools (any axis) and cylinders lying square to them, many near touching: wherever
+    // the surface is said to miss, no point of it (walked along and round, far out along its
+    // axis) is in the tool's cylinder; and some are said to miss.
+    use crate::bound::{Profile, SurfaceBound};
+    use crate::whole::{Crossing, Cylinder};
+    let mut dice = Dice(7);
+    let (mut missed, mut asked) = (0, 0);
+    for _ in 0..4_000 {
+        let up = dice.unit();
+        let along = (dice.unit() - up * dice.unit().dot(up)).normalized().unwrap_or_else(|| up.cross(Vec3::new(1.0, 0.0, 0.0)).normalized().unwrap());
+        let along = (along - up * along.dot(up)).normalized().unwrap();
+        let side = up.cross(along);
+        let (radius, rho, length) = (dice.between(0.5, 8.0), dice.between(0.5, 10.0), dice.between(1.0, 30.0));
+        let base = Vec3::new(dice.between(-5.0, 5.0), dice.between(-5.0, 5.0), dice.between(-5.0, 5.0));
+        // The surface's axis: often just touching the tool from the side or from above.
+        let (off, e) = match (dice.next() * 3.0) as u32 {
+            0 => (radius + rho + dice.between(-0.01, 0.05), dice.between(-rho, length + rho)),
+            1 => (radius - rho + dice.between(-0.05, 0.01), dice.between(0.0, length)),
+            _ => (dice.between(-radius - rho - 2.0, radius + rho + 2.0), dice.between(-rho - 2.0, length + rho + 2.0)),
+        };
+        let origin = base + side * off + up * e + along * dice.between(-20.0, 20.0);
+        let c = Cylinder::new(base, up, 0.0, length, radius);
+        let surface = SurfaceBound::Revolved { origin, axis: along, profile: Profile::Line { r0: rho, slope: 0.0 } };
+        let big = Vec3::new(1e3, 1e3, 1e3);
+        asked += 1;
+        if !matches!(surface.crossing(&c, origin - big, origin + big), Crossing::Misses) {
+            continue;
+        }
+        missed += 1;
+        for i in 0..360 {
+            let a = std::f64::consts::TAU * f64::from(i) / 360.0;
+            // Nearest the tool's axis where the line passes it, and either way of that.
+            let t0 = (base - origin).dot(along);
+            for t in [-20.0, -3.0, -0.5, 0.0, 0.5, 3.0, 20.0] {
+                let p = origin + along * (t0 + t) + (side * a.cos() + up * a.sin()) * rho;
+                let w = p - base;
+                let h = w.dot(up);
+                let d = (w - up * h).len();
+                assert!(!((0.0..=length).contains(&h) && d < radius - 1e-9), "{p:?} is in the tool (h {h}, d {d}, r {radius})");
+            }
+        }
+    }
+    assert!(missed > asked / 10 && missed < asked, "{missed} of {asked} missed");
+}
+
+#[test]
+fn a_shank_beside_a_wall_of_an_imported_part_is_cleared_whole_and_one_into_it_still_collides() {
+    // The shank and the holder are never grown, and only whether they reach past the tolerance
+    // into the part is asked: on 102936 read from STEP they fell to the facets' slack band along
+    // every deep wall (2D Adaptive 270 s, Steep and Shallow 322 s on a plate read back at
+    // 0.01). The part missing them shrunk by the tolerance clears them at once.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let facets = crate::FacetSolid::from_part(imported_plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // 3 of flutes, the shank as wide from 3 up: beside the boss (18..30) from z 21.
+    let tool = Tool { flute_length: 3.0, shoulder_length: 3.0, ..flat(6.35) };
+    let r = check_part(&round_the_boss(18.0, 0.0, 90.0), &tool, Some(&facets), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 2_000, "{} cells", r.cells_searched);
+    // 0.1 into the wall the shank meets the boss, as on the exact part.
+    let exact = imported_plate_with_a_boss();
+    let t = round_the_boss(18.0, 0.1, 6.0);
+    let on = check_part(&t, &tool, Some(&facets), None, &opts).unwrap();
+    let want = check_part(&t, &tool, Some(&exact), None, &opts).unwrap();
+    let shank = |r: &solidcraft_cam_sim::PartReport| {
+        r.events
+            .iter()
+            .filter(|e| matches!(e.kind, solidcraft_cam_sim::EventKind::PartCollision { part: solidcraft_cam_sim::ToolPart::Shank }))
+            .map(|e| e.move_index)
+            .collect::<Vec<_>>()
+    };
+    assert!(!shank(&on).is_empty() && shank(&on) == shank(&want), "{:?} vs {:?}", on.events, want.events);
+}
+
 /// `body` written to STEP and read back as a file stating `uncertainty` mm would give it.
 fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str) -> solidcraft_kernel::Body {
     let text = solidcraft_kernel::step_export(&[body], "test").unwrap();
