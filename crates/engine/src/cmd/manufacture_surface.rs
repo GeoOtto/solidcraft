@@ -61,7 +61,8 @@ fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync)) 
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
 /// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
-/// words.
+/// words. Without fixtures: the tests' way in; Generate calls [`generate_3d_with`].
+#[cfg(test)]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setups: &[Setup],
