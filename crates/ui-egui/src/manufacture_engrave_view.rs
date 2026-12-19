@@ -5,6 +5,7 @@
 //! and the work plane are placed in the design by the engine (`plane_to_design`, `plane_ray`),
 //! so nothing here measures the model.
 
+use cad_geom::det::DetMath;
 use egui::{Pos2, Shape, Stroke};
 use solidcraft_cam_engrave::{shown_text, text_box, text_length};
 use solidcraft_engine::cmd::manufacture_plane::{plane_ray, plane_to_design};
@@ -53,7 +54,7 @@ fn engraving(app: &SolveApp, f: &OperationForm) -> Option<Engrave> {
 
 /// `p` (WCS X and Y) in the text's own frame: along the baseline and up the letters.
 pub(crate) fn in_text_frame(e: &Engrave, p: [f64; 2]) -> [f64; 2] {
-    let (s, c) = e.angle.sin_cos();
+    let (s, c) = e.angle.det_sin_cos();
     let d = [p[0] - e.start[0], p[1] - e.start[1]];
     [d[0] * c + d[1] * s, -d[0] * s + d[1] * c]
 }

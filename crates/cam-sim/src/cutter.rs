@@ -18,6 +18,7 @@
 //! reduced neck is drawn at the shank's diameter, which is never smaller, so collisions with it
 //! are found, never missed.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Tool, ToolKind};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -276,9 +277,9 @@ impl Cutter {
         if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            let cone = r / (angle / 2.0).tan();
+            let cone = r / (angle / 2.0).det_tan();
             if cone >= flute {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).tan() });
+                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).det_tan() });
             } else {
                 flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: 0.0, r1: r });
             }
@@ -290,11 +291,11 @@ impl Cutter {
             flutes.push(Piece::Sphere { hc: r, radius: r, h0: 0.0, h1: r.min(flute) });
         } else if corner > 0.0 {
             // The torus corner as inscribed frustums.
-            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).acos();
+            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).det_acos();
             let n = ((std::f64::consts::FRAC_PI_2 / step.max(1e-6)).ceil() as usize).clamp(2, 64);
             let at = |i: usize| {
                 let phi = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
-                (corner + corner * phi.sin(), (r - corner) + corner * phi.cos())
+                (corner + corner * phi.det_sin(), (r - corner) + corner * phi.det_cos())
             };
             for i in 0..n {
                 let ((h0, r0), (h1, r1)) = (at(i), at(i + 1));
@@ -329,7 +330,7 @@ impl Cutter {
             Some(a) => return Err(bad(format!("a dovetail mill's side angle ({a} rad) is not between 0 and a quarter turn"))),
             None => return Err(bad("a dovetail mill without its side angle can't be drawn".into())),
         };
-        let (tan, cos) = (a.tan(), a.cos());
+        let (tan, cos) = (a.det_tan(), a.det_cos());
         let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
         let flute = Cutter::dovetail_cone(tool, r, flute, tan, neck);
         let top_r = r - flute * tan;
@@ -339,24 +340,24 @@ impl Cutter {
         // The corner arc is tangent to the tip's flat and to the side: its centre is c up and
         // r − c·tan a − c / cos a out; it turns from straight down (−90°) to the side's normal (a).
         // A radius too large for the tip, or reaching above the flutes, is cut back to fit.
-        let fits = (r / (tan + 1.0 / cos)).min(flute / (1.0 + a.sin()));
+        let fits = (r / (tan + 1.0 / cos)).min(flute / (1.0 + a.det_sin()));
         let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, fits) } else { 0.0 };
         let mut flutes: Vec<Piece> = Vec::new();
         let mut h_side = 0.0;
         if corner > 0.0 {
             let rc = r - corner * tan - corner / cos;
             let turn = std::f64::consts::FRAC_PI_2 + a;
-            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).acos();
+            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).det_acos();
             let n = ((turn / step.max(1e-6)).ceil() as usize).clamp(2, 64);
             let at = |i: usize| {
                 let phi = -std::f64::consts::FRAC_PI_2 + turn * i as f64 / n as f64;
-                (corner + corner * phi.sin(), rc + corner * phi.cos())
+                (corner + corner * phi.det_sin(), rc + corner * phi.det_cos())
             };
             for i in 0..n {
                 let ((h0, r0), (h1, r1)) = (at(i), at(i + 1));
                 flutes.push(Piece::Frustum { h0, h1, r0, r1 });
             }
-            h_side = corner * (1.0 + a.sin());
+            h_side = corner * (1.0 + a.det_sin());
         }
         if h_side < flute {
             flutes.push(Piece::Frustum { h0: h_side, h1: flute, r0: r - h_side * tan, r1: top_r });
@@ -486,7 +487,7 @@ impl Cutter {
         let shift = if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            delta / (angle / 2.0).sin()
+            delta / (angle / 2.0).det_sin()
         } else {
             delta
         };
@@ -574,7 +575,7 @@ impl Cutter {
     /// stop just under that point (a part of the exact offset, so still at least δ inside).
     fn eroded_dovetail(tool: &Tool, full: &Cutter, delta: f64) -> Option<Cutter> {
         let a = tool.taper_angle?;
-        let (tan, cos) = (a.tan(), a.cos());
+        let (tan, cos) = (a.det_tan(), a.det_cos());
         let r = tool.diameter / 2.0 - delta / cos - delta * tan;
         if r <= 0.0 {
             return None;
@@ -643,7 +644,7 @@ impl Cutter {
                     if dh <= 0.0 {
                         continue;
                     }
-                    let shift = delta * dh.hypot(r1 - r0) / dh;
+                    let shift = delta * dh.det_hypot(r1 - r0) / dh;
                     let (r0, r1) = (r0 - shift, r1 - shift);
                     let at = |h: f64| r0 + (r1 - r0) * (h - h0) / dh;
                     // Where the side is above zero radius.

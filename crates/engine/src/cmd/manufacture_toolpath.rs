@@ -17,6 +17,7 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -406,7 +407,7 @@ fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bo
     };
     let o = frame.point_in(arr(origin));
     let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
-    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+    (along && ((o[0] - at.x).det_powi(2) + (o[1] - at.y).det_powi(2)).sqrt() < 1e-6).then_some(cylinder)
 }
 
 /// The faces of `b` that share an edge with `face`, with that edge's points.
@@ -1052,7 +1053,7 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     let short = match tool.kind {
         ToolKind::Drill | ToolKind::Reamer => {
             let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
-            r / half.tan()
+            r / half.det_tan()
         }
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
@@ -1416,7 +1417,7 @@ fn toolpath_with(
     stop: Option<&AtomicBool>,
 ) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+    Ok((with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath))), stats, reused))
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
@@ -1455,6 +1456,25 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
         }
         _ => toolpath,
     }
+}
+
+/// `toolpath` with a [`FindingKind::AngleProbeNotFirst`](solidcraft_doc::manufacture::model::FindingKind)
+/// added when it is an angle probe that is not the first operation its setup runs
+/// (`cam_model::angle_probe_not_first`). Asked afresh every time a toolpath is handed out, kept
+/// toolpaths too: moving or suppressing another operation changes no toolpath's key.
+fn with_angle_order_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(before) = mfg
+        .find_operation(op_id)
+        .and_then(|(si, _)| mfg.setups.get(si))
+        .and_then(|setup| solidcraft_doc::manufacture::model::angle_probe_not_first(setup, op_id))
+    else {
+        return toolpath;
+    };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    let mut held = (*toolpath).clone();
+    held.findings.push(Finding { at, kind: FindingKind::AngleProbeNotFirst { before } });
+    Arc::new(held)
 }
 
 /// `toolpath` with a [`FindingKind::ZeroPicksMoved`](solidcraft_doc::manufacture::model::FindingKind)
@@ -2118,7 +2138,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
     // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
     // never kept with the toolpath, so they are added here as in `toolpath_of`.
-    let t = with_original_finding(s, &r.operation, with_zero_finding(s, &r.operation, t));
+    let t = with_original_finding(s, &r.operation, with_angle_order_finding(s, &r.operation, with_zero_finding(s, &r.operation, t)));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")
