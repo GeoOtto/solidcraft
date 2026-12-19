@@ -43,6 +43,11 @@ use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotio
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
 
+/// The control's length step (Haas: 4 places in inch, 3 in mm), in mm: a posted arc's ends sit on
+/// its circle only to within this rounding (`NcReadBack::resolution`).
+const INCH_STEP_MM: f64 = 0.00254;
+const MM_STEP_MM: f64 = 0.001;
+
 /// Haas Setting 22, Can Cycle Delta Z, at its default (inches): how far `G73` backs off after a
 /// peck, and how far above the last peck's depth `G83` comes back down at rapid
 /// (<https://www.haascnc.com/service/codes-settings.type=setting.machine=mill.value=S22.html>).
@@ -175,7 +180,8 @@ impl Reader {
     fn new(machine: &Machine, operations: &[&str]) -> Self {
         let top = if machine.max_feed.is_finite() && machine.max_feed > 0.0 { machine.max_feed } else { machine.rapid_feed };
         Self {
-            out: NcReadBack::default(),
+            // Read as inch until G21 says otherwise (see `inch`).
+            out: NcReadBack { resolution: INCH_STEP_MM, ..NcReadBack::default() },
             line: 0,
             sections: operations.iter().map(|o| comment_text(o)).collect(),
             section: None,
@@ -380,6 +386,7 @@ impl Reader {
                 21 => {
                     self.inch = false;
                     self.units_stated = true;
+                    self.out.resolution = self.out.resolution.min(MM_STEP_MM);
                 }
                 28 => home = true,
                 // G69 ends a G68 turn (see `turn`). After one the reader couldn't follow, X and
