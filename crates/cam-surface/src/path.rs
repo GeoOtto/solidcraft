@@ -102,7 +102,7 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             MoveCheck::Clear if depth < MAX_SPLIT && (q[0] - p[0]).det_hypot(q[1] - p[1]) > tolerance => {
                 let mut seen = Followed::default();
                 let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut seen)?;
-                let long = (q[0] - p[0]).hypot(q[1] - p[1]) > sample;
+                let long = (q[0] - p[0]).det_hypot(q[1] - p[1]) > sample;
                 if long || 0.5 * (p[2] + q[2]) - m[2] > half {
                     out.unsettled.extend(seen.unsettled);
                     out.held.extend(seen.held);
