@@ -833,7 +833,7 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         // A glyph's reading direction: along its advance, else square to its up vector.
         let dir = if length(along) > 1e-9 { [along[0] / length(along), along[1] / length(along)] } else { [g.up[1] / size, -g.up[0] / size] };
         if let Some(o) = open.as_mut() {
-            let same_dir = (o.dir[0] * dir[0] + o.dir[1] * dir[1]).clamp(-1.0, 1.0).acos().to_degrees() <= SAME_DIRECTION_DEG;
+            let same_dir = cad_geom::det::acos((o.dir[0] * dir[0] + o.dir[1] * dir[1]).clamp(-1.0, 1.0)).to_degrees() <= SAME_DIRECTION_DEG;
             let same_size = (size - o.size).abs() <= SAME_SIZE_SHARE * o.size.max(size);
             let gap = [g.start[0] - o.end[0], g.start[1] - o.end[1]];
             let ahead = gap[0] * o.dir[0] + gap[1] * o.dir[1];
