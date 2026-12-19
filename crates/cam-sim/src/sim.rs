@@ -1260,6 +1260,48 @@ impl PartPlan {
         Some(true)
     }
 
+    /// Whether `obstacle` misses the tool's `part_kind` at `frame` shrunk by the tolerance all
+    /// round, so that no point of the solid is deeper than the tolerance in it: the part's
+    /// heights in bands, each a cylinder as wide as the widest piece within the tolerance of the
+    /// band, less the tolerance (a point deeper than that has a ball of the tolerance about it in
+    /// the part, so is that far inside its radius at its own height). A band not missed is halved
+    /// up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say.
+    fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, cells: &mut u64) -> bool {
+        let tol = self.tol;
+        let pieces: Vec<(f64, f64, f64)> = self
+            .cutter
+            .pieces()
+            .iter()
+            .filter(|(k, _)| *k == part_kind)
+            .map(|(_, p)| {
+                let (h0, h1) = p.h_range();
+                (h0, h1, p.max_radius())
+            })
+            .collect();
+        let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
+            return false;
+        };
+        let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + tol && p.1 >= a - tol).map(|p| p.2).fold(0.0, f64::max) - tol;
+        let mut bands = vec![(lo + tol, hi - tol, 0u32)];
+        while let Some((a, b, depth)) = bands.pop() {
+            let r = widest(a, b);
+            if b <= a || r <= 0.0 {
+                continue;
+            }
+            *cells += 1;
+            match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, r) {
+                Some(Ok(true)) => {}
+                Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
+                    let m = (a + b) / 2.0;
+                    bands.push((a, m, depth + 1));
+                    bands.push((m, b, depth + 1));
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
     fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
         let mut out = Vec::new();
@@ -1319,7 +1361,13 @@ impl PartPlan {
                         // from a few points on the axis (along a wall at the stock to leave) needs
                         // no search of the tool's surface.
                         let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
-                        let d = if whole {
+                        // The shank, the holder and a rapid's flutes are not grown, and here only
+                        // whether they reach past the tolerance into the part is asked: none of
+                        // them does where the part misses them shrunk by the tolerance (102936
+                        // read from STEP: the shank along deep walls fell to the facets' slack band
+                        // at every pose and took minutes per operation).
+                        let apart = near && !grow && limit <= tol && self.part_misses_shrunk(obstacle, &frame, *part_kind, &mut found.cells);
+                        let d = if whole || apart {
                             -tol
                         } else if near {
                             match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
