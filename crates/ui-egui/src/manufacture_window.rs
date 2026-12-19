@@ -972,7 +972,9 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::EditOperation(id) => {
-            w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
+            let shop = shop_defaults(app);
+            w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
+                .map(|f| Form::Operation(Box::new(f.with_shop(shop))));
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
@@ -1345,7 +1347,13 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     if f.editing.is_none() {
         crate::manufacture_templates::show(app, ui, f);
     }
-    ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
+    // A blank name is made from the op number, else the setup's place: the box shows that name
+    // (George, 2026-12-17: nothing looks blank).
+    let made = match f.op_number.trim().parse::<u32>() {
+        Ok(op) => format!("OP{op}"),
+        Err(_) => format!("Setup {}", app.session.doc.manufacture.setups.len() + 1),
+    };
+    ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, &made);
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
