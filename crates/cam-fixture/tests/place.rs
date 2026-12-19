@@ -33,7 +33,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![] }],
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![], grip_inset: None }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
@@ -607,6 +607,7 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         model: None,
         frame: None,
         replaces: vec![],
+        grip_inset: None,
     });
     v.jaw_sets.push(JawSet {
         name: "gripper".into(),
@@ -617,6 +618,7 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         model: None,
         frame: None,
         replaces: vec![],
+        grip_inset: None,
     });
     v
 }
@@ -656,6 +658,49 @@ fn square_stock_in_gripper_mode_fits_the_gripper_jaws_and_sits_on_their_seat() {
     // The stock's bottom (-30) on the gripper jaws' floor, 45 mm up the model.
     assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -75.0], X);
     assert_frame(body(&p, "GripMoving"), [40.0, 10.0, -75.0], X);
+}
+
+#[test]
+fn gripper_lips_set_back_from_the_jaw_faces_close_on_the_stock() {
+    // George's centering vises (2026-12-10): the gripper lips stand 2.5 mm behind the jaw faces,
+    // so the lips touch the stock's sides and the jaw faces sit inside it.
+    let lipped = |centering: bool| {
+        let mut v = vise_with_jaws(true);
+        v.min_grip = Some(10.0);
+        v.slide = Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering });
+        if let Some(g) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+            g.grip_inset = Some(2.5);
+        }
+        v
+    };
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    // Plain vise: the fixed jaw's face 2.5 mm inside the stock's side (y 0), 55 mm open (the
+    // stock's 60 less both lips), the moving jaw 5 mm past where the model draws it.
+    let p = place(&[uses(lipped(false), c.clone())], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0].opening, Some(55.0));
+    assert_frame(&p.fixtures[0].frame, [40.0, 2.5, -75.0], X);
+    assert_frame(body(&p, "GripMoving"), [40.0, 7.5, -75.0], X);
+    // The gripper's 6 mm lip is the bite it was made for: the vise's 10 mm least grip is for its
+    // plain jaws, so nothing is said of it.
+    assert_eq!(p.findings, vec![SetupFinding::JawSetPicked { fixture: "vise".into(), set: "gripper".into() }]);
+    // Centering vise: still on the stock's middle line, each jaw 2.5 mm out from drawn.
+    let q = place(&[uses(lipped(true), c)], &stock(), None).unwrap();
+    assert_eq!(q.fixtures[0].opening, Some(55.0));
+    assert_frame(&q.fixtures[0].frame, [40.0, 30.0, -75.0], X);
+    assert_frame(body(&q, "GripMoving"), [40.0, 32.5, -75.0], X);
+    assert_frame(body(&q, "GripFixed"), [40.0, 27.5, -75.0], X);
+    // The plain jaws keep the least grip: 5 mm is less than 10.
+    let plain = place(&[uses(lipped(false), config(QuarterTurn::R0, Some(5.0)))], &stock(), None).unwrap();
+    assert!(plain.findings.iter().any(|f| matches!(f, SetupFinding::GripTooShallow { .. })), "{:?}", plain.findings);
+    // A set-back below 0, or not a number, is refused in the library.
+    for bad in [-1.0, f64::NAN] {
+        let mut v = lipped(false);
+        if let Some(g) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+            g.grip_inset = Some(bad);
+        }
+        assert!(solidcraft_cam_fixture::check_fixture(&v).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -757,6 +802,7 @@ fn a_jaw_version_from_its_own_file_must_name_the_jaws_it_replaces_and_only_ones_
         model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
         frame: Some(f([0.0, 0.0, 10.0], X, Z)),
         replaces: vec![],
+        grip_inset: None,
     });
     let err = solidcraft_cam_fixture::check_fixture(&v).unwrap_err();
     assert!(err.contains("must name the fixture's jaw bodies it replaces"), "{err}");
@@ -812,6 +858,7 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_jaws_it_replaces_at_its_own
         model: Some(ModelRef { path: "jaws/dt.step".into(), sha256: "a".repeat(64) }),
         frame: Some(f([0.0, 0.0, 10.0], X, Z)),
         replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: None,
     }];
     let mut c = config(QuarterTurn::R0, None);
     c.jaw_set = Some("DT jaws".into());

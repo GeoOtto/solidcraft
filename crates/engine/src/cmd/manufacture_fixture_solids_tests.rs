@@ -511,6 +511,7 @@ fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, replaces: &[&str
         model: Some(ModelRef { path: "jaws.step".into(), sha256: jaws_sha.into() }),
         frame: Some(Frame { origin: [0.0, 0.0, up], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
         replaces: replaces.iter().map(|s| s.to_string()).collect(),
+        grip_inset: None,
     }];
     def
 }
@@ -588,6 +589,7 @@ fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_
         model: Some(ModelRef { path: "jaws.step".into(), sha256: "a".repeat(64) }),
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: None,
     }];
     let config = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, def, config);
