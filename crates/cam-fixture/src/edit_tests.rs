@@ -61,7 +61,7 @@ fn a_vises_drawn_opening_is_the_gap_between_its_jaw_faces() {
 #[test]
 fn a_seat_needs_square_faces_that_face_each_other() {
     // Half a degree is allowed, one degree is not.
-    let tilt = |deg: f64| FlatFace { normal: [0.0, deg.to_radians().cos(), deg.to_radians().sin()], ..jaw() };
+    let tilt = |deg: f64| FlatFace { normal: [0.0, deg.to_radians().det_cos(), deg.to_radians().det_sin()], ..jaw() };
     assert!(seat_from_faces(&tilt(0.4), &floor()).is_ok());
     assert!(seat_from_faces(&tilt(1.0), &floor()).expect_err("1° off").contains("square"));
     // The back of the jaw (facing away from the floor).
@@ -110,7 +110,7 @@ fn four_holes_off_a_rectangle_and_tilted_holes_are_said() {
     assert!(off.warnings.iter().any(|w| w.contains("rectangle")), "{:?}", off.warnings);
     let twice = station_from_holes(&top(), &[hole(48.0, 48.0), hole(48.0, 48.0)]).expect("warns");
     assert!(twice.warnings.iter().any(|w| w.contains("same centre")));
-    let tilted = HoleAxis { origin: [0.0; 3], axis: [1f64.to_radians().sin(), 0.0, 1f64.to_radians().cos()] };
+    let tilted = HoleAxis { origin: [0.0; 3], axis: [1f64.to_radians().det_sin(), 0.0, 1f64.to_radians().det_cos()] };
     assert!(station_from_holes(&top(), &[tilted]).expect_err("tilted").contains("square"));
     assert!(station_from_holes(&top(), &[]).is_err());
     assert!(station_from_holes(&top(), &[hole(0.0, 0.0); 5]).is_err());
