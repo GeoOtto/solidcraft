@@ -167,3 +167,28 @@ fn a_tilted_operation_measures_its_heights_along_its_own_tool_axis() {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     assert!(near(h.top, 0.0) && near(h.bottom, -40.0) && near(h.clearance, 12.0) && near(h.retract, -42.0), "{h:?}");
 }
+
+#[test]
+fn a_setup_started_from_the_in_process_stock_faces_from_the_box_around_it_and_says_so() {
+    // OP20 starts from what OP10 left (the trial job's OP60 from OP50): the face and its
+    // heights from the stock top are made from the box around that stock, with a note, never
+    // refused (George's go-through rule).
+    let (mut s, one) = plate();
+    let two =
+        run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": one}}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let op = add_op(&mut s, &two, json!({"kind": "three_axis", "strategy": "face", "passes": passes_with(refs)}));
+    let g = generated(&mut s, &op);
+    assert!(height_findings(&g).is_empty(), "{g}");
+    let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
+    assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{g}");
+    assert!(findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("box around the in-process stock"))), "{g}");
+    // Stock top 21 (OP10's box, 1 over the part) down to the part's top, 10 clear above it.
+    assert!((g["stats"]["z_min"].as_f64().unwrap() - 20.0).abs() < 1e-9, "{g}");
+    assert!((g["stats"]["z_max"].as_f64().unwrap() - 31.0).abs() < 1e-9, "{g}");
+    let r = run(&mut s, "cam.operation.resolve_heights", json!({"operation": op}));
+    assert_eq!(r["unresolved"], json!([]), "{r}");
+}

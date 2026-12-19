@@ -1483,7 +1483,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let op = &setup.operations[oi];
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
-    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);
@@ -1610,6 +1610,13 @@ fn strategy_toolpath(
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
+            // Stock given as a body or as an earlier setup's in-process stock: the strategies
+            // read heights and face areas from the box around it, said so (go-through rule).
+            let boxed = match strategy {
+                Strategy::Engrave(_) | Strategy::ManualNc(_) | Strategy::DovetailFlanks { .. } | Strategy::Scribe { .. } => None,
+                _ => super::manufacture::stock_as_box(s, setup).map(|(stock, note)| (Setup { stock, ..setup.clone() }, note)),
+            };
+            let cut_setup = boxed.as_ref().map_or(setup, |(su, _)| su);
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -1633,14 +1640,17 @@ fn strategy_toolpath(
                         used.extend(bodies);
                         let stop = solidcraft_cam_toolpath::Stop::NEVER;
                         let mut t =
-                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                            solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
                                 .map_err(|e| e.to_string())?;
                         t.findings.extend(notes);
                         t
                     }
-                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
+                    None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
                 },
             };
+            if let Some((_, note)) = boxed {
+                raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) });
+            }
             raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
         }
