@@ -196,7 +196,7 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     }
     let mut found = Vec::new();
     for ((key, group), spans) in directions {
-        let (c, s) = ((key as f64).to_radians().cos(), (key as f64).to_radians().sin());
+        let (s, c) = cad_geom::det::sin_cos((key as f64).to_radians());
         let pieces: Vec<Piece> = spans
             .iter()
             .map(|t| {
@@ -445,7 +445,7 @@ fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
     // Biggest first, by size steps of about 3% (a stacked piece can read a hair bigger than its
     // value), and within a step a value before a sign or a signed piece, so a value gathers its
     // tolerance before the tolerance's own pieces are taken as lines.
-    let step = |p: &Piece| if p.size > 0.0 && p.size.is_finite() { -(p.size.ln() / 0.03).round() as i64 } else { 0 };
+    let step = |p: &Piece| if p.size > 0.0 && p.size.is_finite() { -(cad_geom::det::ln(p.size) / 0.03).round() as i64 } else { 0 };
     let signed = |p: &Piece| p.text.trim_start().starts_with(['+', '-', '\u{00B1}']);
     pieces.sort_by(|a, b| step(a).cmp(&step(b)).then(signed(a).cmp(&signed(b))).then(a.u0.total_cmp(&b.u0)));
     let mut taken = vec![false; pieces.len()];
