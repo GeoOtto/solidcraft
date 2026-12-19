@@ -15,9 +15,13 @@
 //!   stock.
 //! - **Sideways or slanted:** fed whole where the tool comes within [`SIDEWAYS_CLEAR`] of the
 //!   stock anywhere along it. That is the tool cutting stock no roughing took, and it is said.
-//! - **Up** (with the stock left read, not a stand-in): a retract never rapids up through stock over the tool's path (read inside the tool
-//!   and over its tip by `offset`, so the wall or floor it just finished is not stock): it is fed
-//!   up out of it, and said.
+//! - **Up:** a retract never rapids up through stock over the tool's path: it is fed up out of it.
+//!   With the stock left read, stock is read inside the tool and over its tip by `offset` (the wall
+//!   or floor it just finished is not stock), and said; with [`RawTop`] it is fed up to the raw
+//!   top plus `clearance`, with [`Unknown`] all the way up.
+//!
+//! Stock a plunge, sideways or up move goes through (read as for a retract) is said in
+//! [`Fed::through`], with the stock left read only.
 //!
 //! Nothing moves anywhere else: the same points, only some of the way at the feed, plus the
 //! column's two rapids and its feed back onto the start.
@@ -97,8 +101,8 @@ pub struct FeedTool<'a> {
 pub struct Fed {
     /// Rapids made (partly or wholly) feed moves, or come down in a column.
     pub changed: usize,
-    /// Where the first rapid fed through stock starts (sideways, slanted or up): the finishing
-    /// tool cuts stock no roughing took there.
+    /// Where the first rapid fed through stock starts (down, sideways, slanted or up): the
+    /// finishing tool cuts stock no roughing took there.
     pub through: Option<[f64; 3]>,
     /// How far (mm) the rapids fed through stock run, all together.
     pub through_length: f64,
@@ -181,17 +185,14 @@ pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedT
         // The first move comes from wherever the tool is: taken as straight down from above.
         let p = from.unwrap_or([to[0], to[1], f64::INFINITY]);
         let flat = flat_dist(p, to);
-        if flat <= 1e-9 && to[2] >= p[2] && !tops.read() {
-            // Up, with no stock read: as it was.
-            out.push(m);
-            continue;
-        }
         if flat <= 1e-9 && to[2] >= p[2] {
-            // Straight up: through stock over the tool's path (read inside it by `offset`, and
-            // more than `offset` over the tip: what the pass itself just cut is not), fed up out
-            // of it.
-            let top = match top_for(tops, tool, p[0], p[1], p[2], 0.0, offset, 0.0) {
-                Some(Some(top)) if top > p[2] + offset.max(0.0) => Some(top),
+            // Straight up: through stock over the tool's path, fed up out of it. The stock left
+            // is read inside the tool by `offset`, and more than `offset` over the tip (what the
+            // pass itself just cut is not); a stand-in, over the whole tool (a pass may have fed
+            // through stock nobody read, and ends buried in it).
+            let (inside, over) = if tops.read() { (offset, offset.max(0.0)) } else { (0.0, 0.0) };
+            let top = match top_for(tops, tool, p[0], p[1], p[2], 0.0, inside, 0.0) {
+                Some(Some(top)) if top > p[2] + over => Some(top),
                 Some(_) => None,
                 None => Some(f64::INFINITY),
             };
@@ -200,7 +201,7 @@ pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedT
                     fed.changed += 1;
                     let out_at = (top + clearance).min(to[2]);
                     out.push(Move { kind: MoveKind::Linear, to: [to[0], to[1], out_at], feed: plunge_feed, role: MoveRole::Retract, ..m.clone() });
-                    if top.is_finite() {
+                    if top.is_finite() && tops.read() {
                         fed.through.get_or_insert(p);
                         fed.through_length += out_at - p[2];
                     }
@@ -240,6 +241,17 @@ pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedT
             }
             if floor < p[2] {
                 out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+            }
+            // Fed down into stock over the tool's end (read as a retract reads it): said.
+            if tops.read()
+                && let Some(Some(top)) = top_for(tops, tool, to[0], to[1], to[2], 0.0, offset, 0.0)
+                && top > to[2] + offset.max(0.0)
+            {
+                let start = floor.min(p[2]);
+                if start.is_finite() {
+                    fed.through.get_or_insert([to[0], to[1], start]);
+                    fed.through_length += start - to[2];
+                }
             }
             out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, role: MoveRole::Plunge, ..m });
             continue;

@@ -66,9 +66,7 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     feed(&mut moves, &Unknown, &one, 0.3);
     assert!(moves.iter().all(|m| m.kind == MoveKind::Linear), "{moves:?}");
     // A stand-in for the stock (nothing read, or the raw stock's top) never says the tool cuts
-    // stock no roughing took, and leaves retracts as they were.
-    let mut moves = vec![line([0.0, 0.0, 2.0]), rapid([0.0, 0.0, 30.0])];
-    assert_eq!(feed(&mut moves, &Unknown, &one, 0.3), Fed::default());
+    // stock no roughing took.
     let mut moves = vec![line([0.0, 0.0, 4.0]), rapid([10.0, 0.0, 4.0])];
     let fed = feed(&mut moves, &RawTop(5.0), &one, 0.3);
     assert_eq!((fed.changed, fed.through), (1, None));
@@ -164,4 +162,50 @@ fn a_retract_is_fed_up_out_of_uncut_stock_and_said() {
     let tops = Given(leftover);
     let mut moves = vec![line([1.1, 0.0, 2.0]), rapid([1.1, 0.0, 30.0])];
     assert_eq!(feed(&mut moves, &tops, &one, 0.3), Fed::default());
+}
+
+/// Verify Vera on #552: with the stock left unread, a pass may have fed through stock nobody
+/// read and ends buried, so its retract never rapids up out of it: fed to the raw top plus the
+/// clearance, or with nothing read all the way up. Neither is said (nothing was read).
+#[test]
+fn a_retract_with_the_stock_unread_is_fed_up_past_the_raw_top_or_all_the_way() {
+    let one = |_: f64| 1.0;
+    let mut moves = vec![line([0.0, 0.0, 2.0]), rapid([0.0, 0.0, 30.0])];
+    let fed = feed(&mut moves, &Unknown, &one, 0.3);
+    assert_eq!((fed.changed, fed.through), (1, None));
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!((moves[1].kind.clone(), moves[1].to, moves[1].feed, moves[1].role), (MoveKind::Linear, [0.0, 0.0, 30.0], 300.0, MoveRole::Retract));
+
+    let mut moves = vec![line([0.0, 0.0, 2.0]), rapid([0.0, 0.0, 30.0])];
+    let fed = feed(&mut moves, &RawTop(5.0), &one, 0.3);
+    assert_eq!((fed.changed, fed.through), (1, None));
+    assert_eq!(moves.len(), 3, "{moves:?}");
+    assert_eq!((moves[1].kind.clone(), moves[1].role), (MoveKind::Linear, MoveRole::Retract));
+    assert!(near(moves[1].to, [0.0, 0.0, 5.0 + CLEAR]), "{moves:?}");
+    assert!(moves[2].kind == MoveKind::Rapid && near(moves[2].to, [0.0, 0.0, 30.0]));
+
+    // Over the raw top already: as it was.
+    let mut moves = vec![line([0.0, 0.0, 6.0]), rapid([0.0, 0.0, 30.0])];
+    assert_eq!(feed(&mut moves, &RawTop(5.0), &one, 0.3), Fed::default());
+}
+
+/// Verify Vera on #552 (Sid's 12-10 plate: plunges up to 16 mm into stock no roughing took): a
+/// plunge fed down into stock over the tool's end is said, from where the feed starts.
+#[test]
+fn a_plunge_fed_into_unroughed_stock_is_said() {
+    let one = |_: f64| 1.0;
+    let slab = Given(|_: f64, _: f64, _: f64| Some(Some(10.0)));
+    let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, -6.0]), line([5.0, 0.0, -6.0])];
+    let fed = feed(&mut moves, &slab, &one, 0.3);
+    assert_eq!(fed.changed, 1, "{moves:?}");
+    assert_eq!(fed.through, Some([0.0, 0.0, 10.0 + CLEAR]));
+    assert!((fed.through_length - (16.0 + CLEAR)).abs() < 1e-9, "{}", fed.through_length);
+    assert!(moves[1].kind == MoveKind::Rapid && near(moves[1].to, [0.0, 0.0, 10.0 + CLEAR]), "{moves:?}");
+    assert_eq!((moves[2].kind.clone(), moves[2].role), (MoveKind::Linear, MoveRole::Plunge));
+
+    // Down beside the stock only (a wall leftover the tool's side touches, read away by the
+    // offset): fed, not said.
+    let mut moves = vec![rapid([1.2, 0.0, 30.0]), rapid([1.2, 0.0, 0.0])];
+    let fed = feed(&mut moves, &Given(leftover), &one, 0.3);
+    assert_eq!(fed.through, None, "{moves:?}");
 }
