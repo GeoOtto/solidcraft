@@ -1,5 +1,6 @@
 //! How high a setup's part, stock and fixtures reach, worked out by hand.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 
@@ -43,7 +44,7 @@ fn the_stock_top_counts_in_the_wcs_and_tilted_a_corner_does() {
     near(ceiling(&s, &setup, &wcs).unwrap().top, 11.0);
     // Tilted 30° about X (Z towards -Y): the highest corner is (any x, -2, 11), at
     // -(-2) sin 30° + 11 cos 30°.
-    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let (sn, cs) = 30f64.to_radians().det_sin_cos();
     let tilted = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -sn, cs]).unwrap();
     near(ceiling(&s, &setup, &tilted).unwrap().top, 2.0 * sn + 11.0 * cs);
 }
@@ -109,7 +110,7 @@ fn a_cylinder_stock_tilted_reaches_its_rim() {
     let st = s.world_state().unwrap();
     let mut setups = s.doc.manufacture.setups.clone();
     setups[0].stock = Stock::Cylinder { center: [20.0, 20.0, 0.0], radius: 25.0, z_min: -2.0, z_max: 11.0 };
-    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let (sn, cs) = 30f64.to_radians().det_sin_cos();
     let tilted = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -sn, cs]).unwrap();
     // The axis ends: (20, 20, z) has height -20 sin 30° + z cos 30°.
     let want = -20.0 * sn + 11.0 * cs + 25.0 * sn;
@@ -137,7 +138,7 @@ fn a_mesh_fixture_counts_by_its_highest_point() {
     let c = ceiling(&s, &setup, &wcs).unwrap();
     near(c.top, 30.0);
     assert_eq!(c.read, vec!["Mesh".to_string()]);
-    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let (sn, cs) = 30f64.to_radians().det_sin_cos();
     let tilted = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -sn, cs]).unwrap();
     near(ceiling(&s, &setup, &tilted).unwrap().top, 30.0 * cs);
 }

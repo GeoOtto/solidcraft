@@ -1,6 +1,7 @@
 //! 3D toolpaths made from an operation: the design's exact faces read into the toolpath's frame,
 //! surface groups kept, every distance worked out by hand from the shape.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FindingKind, MoveKind};
@@ -95,7 +96,7 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
 fn off_boss(p: [f64; 3]) -> f64 {
     let dx = (15.0 - p[0]).max(p[0] - 25.0).max(0.0);
     let dy = (15.0 - p[1]).max(p[1] - 25.0).max(0.0);
-    dx.hypot(dy)
+    dx.det_hypot(dy)
 }
 
 /// Every cutting move's ends, at or below the boss's top, stand at least `need` off it.
@@ -168,7 +169,7 @@ fn cut_length(t: &Toolpath) -> f64 {
         if let Some(p) = at
             && !matches!(m.kind, MoveKind::Rapid)
         {
-            n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2) + (m.to[2] - p[2]).powi(2)).sqrt();
+            n += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2) + (m.to[2] - p[2]).det_powi(2)).sqrt();
         }
         at = Some(m.to);
     }
@@ -259,7 +260,7 @@ fn rest_roughing_after_a_shallower_roughing_still_clears_the_levels_below_it() {
                 && m.to[2] < 15.0
                 && p[2] < 15.0
             {
-                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
+                n += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2)).sqrt();
             }
             at = Some(m.to);
         }
@@ -307,7 +308,7 @@ fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
                 && (m.to[2] - 11.0).abs() < 1e-9
                 && (p[2] - 11.0).abs() < 1e-9
             {
-                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
+                n += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2)).sqrt();
             }
             at = Some(m.to);
         }
@@ -331,7 +332,7 @@ fn lowest_crossing(t: &Toolpath) -> Option<f64> {
     for m in &t.moves {
         if let Some(p) = at
             && m.kind == MoveKind::Rapid
-            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+            && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 1e-9
         {
             let z = p[2].min(m.to[2]);
             low = Some(low.map_or(z, |l: f64| l.min(z)));
@@ -407,7 +408,7 @@ fn a_blend_band_adds_passes_round_the_boss_and_leaves_no_gap() {
 
 /// `strategy` in a work plane through the plate's middle tilted `deg` about X (3+2).
 fn tilted(mut strategy: Value, deg: f64) -> Value {
-    let (sn, cs) = deg.to_radians().sin_cos();
+    let (sn, cs) = deg.to_radians().det_sin_cos();
     let obj = strategy.as_object_mut().unwrap();
     obj.remove("kind");
     obj["passes"]["top"] = json!(30.0);
