@@ -2216,9 +2216,9 @@ fn strategy_toolpath(
     // heights and face areas from the box around it, said so (go-through rule).
     let boxed = match strategy {
         Strategy::Engrave(_) | Strategy::Scribe { .. } => None,
-        _ => super::manufacture::stock_as_box(s, setup).map(|(stock, note)| (Setup { stock, ..setup.clone() }, note)),
+        _ => super::manufacture::stock_as_box(s, setup).map(|b| (Setup { stock: b.stock, ..setup.clone() }, b.note, b.part_box)),
     };
-    let cut_setup = boxed.as_ref().map_or(setup, |(su, _)| su);
+    let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
     // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
     let made_3d = {
         let fixtures = match strategy {
@@ -2290,8 +2290,11 @@ fn strategy_toolpath(
                 (raw, used)
             }
         };
-    if let Some((_, note)) = boxed {
-        raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) });
+    match boxed {
+        // The part's top standing in for the stock's: red, held at Post.
+        Some((_, why, true)) => raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::HeightUnresolved { height: "stock top".into(), why } }),
+        Some((_, note, false)) => raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) }),
+        None => {}
     }
     let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
     raw.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));

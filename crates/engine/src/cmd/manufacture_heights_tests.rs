@@ -192,3 +192,54 @@ fn a_setup_started_from_the_in_process_stock_faces_from_the_box_around_it_and_sa
     let r = run(&mut s, "cam.operation.resolve_heights", json!({"operation": op}));
     assert_eq!(r["unresolved"], json!([]), "{r}");
 }
+
+#[test]
+fn a_flipped_second_side_never_takes_the_stock_bottom_below_the_part() {
+    // OP20 is OP10 turned over. OP10's stock box reaches 1 below the part there (its top skin),
+    // which OP10 may have faced off: a cut to the stock bottom would run into the parallels. The
+    // bottom is raised to the part's, and the toolpath says so (Verify Vera on #534).
+    let (mut s, one) = plate();
+    let two = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part"], "wcs": {"origin": [0.0, 0.0, 21.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]},
+               "stock": {"kind": "from_setup", "setup": one}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let refs =
+        json!({"top": from("stock_top", 0.0), "bottom": from("stock_bottom", 0.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let op = add_op(&mut s, &two, json!({"kind": "three_axis", "strategy": "face", "passes": passes_with(refs)}));
+    let g = generated(&mut s, &op);
+    assert!(height_findings(&g).is_empty(), "{g}");
+    // The part sits at 1..21 in OP20's frame; the box around OP10's stock at 0..21.
+    assert!((g["stats"]["z_min"].as_f64().unwrap() - 1.0).abs() < 1e-9, "never below the part's bottom: {g}");
+    let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
+    assert!(
+        findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("stock bottom is taken as the part's bottom"))),
+        "{g}"
+    );
+}
+
+#[test]
+fn stock_that_cant_be_measured_is_faced_from_the_part_box_and_held_red() {
+    // The stock body is gone: the part's box stands in for the area to face, and since its top
+    // is the part's, the first pass may start in material. That is red, held at Post, never a
+    // plain note (Verify Vera on #534); still never refused.
+    let (mut s, _) = plate();
+    run(&mut s, "solid.box", json!({"length": 64, "width": 44, "height": 22, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
+    let two = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = add_op(&mut s, &two, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "body.rename", json!({"body": "Blank", "name": "Gone"}));
+    let g = generated(&mut s, &op);
+    let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
+    assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{g}");
+    let red = findings.iter().find(
+        |f| matches!(&f.kind, FindingKind::HeightUnresolved { height, why } if height == "stock top" && why.contains("may already be in material")),
+    );
+    assert!(red.is_some_and(|f| f.kind.holds_post()), "{g}");
+}
