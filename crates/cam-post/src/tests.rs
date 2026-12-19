@@ -2694,3 +2694,33 @@ fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
         ],
     );
 }
+
+/// The 2-10865 diff: between the two webs the toolpath rose to the same clearance twice, and the
+/// post wrote the same `G65 P9810` twice. A protected move to where the probe already is moves
+/// nothing and is not written.
+#[test]
+fn a_protected_move_to_where_the_probe_is_is_not_written() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = post_probe(55, probe_path("Probe top", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9810 X1. Y1. Z0.4 F40.",
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+}

@@ -1726,6 +1726,11 @@ impl<'a> Haas<'a> {
 
     /// `G65 P9810 X Y Z F`: a protected move (manual p. 5-2) to `p`, all three axes written.
     fn protected(&mut self, p: Vec3, feed: f64) {
+        // A move to where the probe already is moves nothing (2-10865: the toolpath rose to the
+        // same clearance twice between the two webs).
+        if self.pos.is_some_and(|q| (q - p).len() <= 1.0e-6) {
+            return;
+        }
         self.note_clamp(feed);
         let words = [
             "G65".to_string(),
