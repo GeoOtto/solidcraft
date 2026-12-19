@@ -356,3 +356,32 @@ fn a_template_of_three_vises_with_no_places_stands_the_others_on_the_table_besid
     let offsets: Vec<_> = setup.workholding.iter().map(|u| u.offset).collect();
     assert_eq!(offsets, [Some(WorkOffset::Standard { number: 54 }), Some(WorkOffset::Standard { number: 55 }), Some(WorkOffset::Standard { number: 56 })]);
 }
+
+#[test]
+fn a_template_vise_whose_place_cant_be_worked_out_is_left_unplaced_and_said_in_red() {
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    // Never put where nobody stands it (on top of the first vise or the part): left with no place,
+    // and the finding says to place it first.
+    let mut findings = Vec::new();
+    let at = super::stand_beside("vise-2", "vise", Err("the stock can't be made".into()), &mut findings);
+    assert_eq!(at, None);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].contains("could not be placed beside \"vise\"") && findings[0].contains("before trusting the fixture check"), "{findings:?}");
+    // Left so, it stands with the holder: placing names it as holding the stock a second time,
+    // which is red and leaves its fixture not checked.
+    let dir = library();
+    let mut s = with_part(40.0);
+    let mut second = vise_use(&dir);
+    second["id"] = json!("vise-2");
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": [vise_use(&dir), second]}));
+    let setup = only_setup(&s);
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).unwrap();
+    let twice: Vec<&SetupFinding> = placed.findings.iter().filter(|f| matches!(f, SetupFinding::StockHeldTwice { .. })).collect();
+    assert_eq!(twice.len(), 1, "{:?}", placed.findings);
+    assert!(twice[0].is_red());
+    // Placed beside: the finding to drag it.
+    let mut findings = Vec::new();
+    let frame = Frame { origin: [254.0, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    assert_eq!(super::stand_beside("vise-2", "vise", Ok(frame), &mut findings), Some(frame));
+    assert!(findings[0].contains("stands on the table beside \"vise\""), "{findings:?}");
+}
