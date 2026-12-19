@@ -468,7 +468,7 @@ fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
     let facets = crate::FacetSolid::from_part(dome(), opts.tolerance / 8.0, opts.tolerance).unwrap().with_slack(slack);
     let pass = |into: f64, degrees: u32| {
         let at = |deg: f64| {
-            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+            let (c, sn) = (deg.to_radians().det_cos(), deg.to_radians().det_sin());
             [(33.0 - into) * sn, 0.0, (33.0 - into) * c - 3.0]
         };
         let m = |kind, deg: u32, feed| Move { kind, to: at(f64::from(deg)), axis: [0.0, 0.0, 1.0], feed, role: Default::default() };
