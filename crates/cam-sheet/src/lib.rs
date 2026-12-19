@@ -713,7 +713,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::UnroughedStock { length: run } => (
             "unroughed_stock",
             format!(
-                "Finishing cuts stock no roughing has taken {place}: {} of moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
                 length(*run, units, true)
             ),
         ),

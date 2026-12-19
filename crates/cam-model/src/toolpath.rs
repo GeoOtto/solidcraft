@@ -143,7 +143,7 @@ pub enum FindingKind {
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
     /// A finishing toolpath goes through stock no operation before it has taken: the rapids it
-    /// would have made there (between passes, up out of a pass) were fed instead, `length` (mm)
+    /// would have made there (plunges, between passes, up out of a pass) were fed instead, `length` (mm)
     /// of them in all, from `at`. The roughing is missing or runs after it, so the finishing tool
     /// cuts the full stock (Verify Vera, 2026-12-10). Red: Post holds the program.
     UnroughedStock { length: f64 },
