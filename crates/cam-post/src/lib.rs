@@ -60,7 +60,9 @@ pub struct PostJob<'a> {
 /// operation's own name in the setup that holds it, else the toolpath's operation as it is (a
 /// toolpath posted with no operations, such as a test's, names itself).
 pub(crate) fn op_name<'a>(setups: &'a [PostSetup<'a>], id: &'a str) -> &'a str {
-    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id).map_or(id, |o| o.name.as_str())
+    // A blank name would give the operation an empty comment and so no section to read back by:
+    // the id stands in for it (Vera, #498).
+    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id && !o.name.trim().is_empty()).map_or(id, |o| o.name.as_str())
 }
 
 /// One setup and the toolpaths generated for it.
@@ -197,9 +199,35 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 
 /// [`post`], with what the programmer must know about the program ([`PostWarning`]).
 pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<PostWarning>), PostError> {
-    match job.machine.post.as_str() {
+    let (text, mut warnings) = match job.machine.post.as_str() {
         "haas-ngc" => haas::post_with_warnings(job),
         "mazak-smooth" => mazak::post_with_warnings(job),
         other => Err(PostError::UnknownPost(other.to_string())),
+    }?;
+    warnings.extend(shared_names(job));
+    Ok((text, warnings))
+}
+
+/// Vera on #498: the program calls each operation by its name, so two posted operations with
+/// the same name (as the comment writes it) get the same section, and the machine check reads
+/// them back as one. Said once for each later one.
+fn shared_names(job: &PostJob<'_>) -> Vec<PostWarning> {
+    let posted: Vec<&str> = job.setups.iter().flat_map(|s| s.toolpaths.iter()).map(|t| t.operation.as_str()).collect();
+    let mut seen: Vec<(String, &str)> = Vec::new();
+    let mut out = Vec::new();
+    for o in job.setups.iter().flat_map(|s| s.setup.operations.iter()).filter(|o| posted.contains(&o.id.as_str())) {
+        let name = format::comment_text(op_name(&job.setups, &o.id));
+        if seen.iter().any(|(n, id)| *n == name && *id != o.id) {
+            out.push(PostWarning::about(
+                &o.id,
+                format!(
+                    "another operation is also called \"{}\": the program's comments can't tell them apart, so give each its own name",
+                    o.name.trim()
+                ),
+            ));
+        } else if !seen.iter().any(|(_, id)| *id == o.id) {
+            seen.push((name, &o.id));
+        }
     }
+    out
 }
