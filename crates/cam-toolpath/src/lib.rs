@@ -498,7 +498,23 @@ fn made<K: Regions>(
                     findings = found;
                     moves
                 }
-                (Some(area), None) => face::face(area, cutter, passes, &feeds)?,
+                (Some(area), None) => {
+                    let moves = face::face(area, cutter, passes, &feeds)?;
+                    // Each level after the first steps down past the area's end, beside the
+                    // stock: with no vise or fixture modelled that is not checked, so one red
+                    // warning at the first step down (Verify Vera on #542).
+                    let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1);
+                    if let Some(m) = step.and_then(|i| moves.get(i)) {
+                        findings.push(Finding {
+                            at: m.to,
+                            kind: FindingKind::FixtureUnchecked {
+                                fixture: fixtures::NO_WORKHOLDING.to_string(),
+                                reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
+                            },
+                        });
+                    }
+                    moves
+                }
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
                 // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
                 (None, _) => {
