@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::{OperationKind, Setup, Strategy};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
 pub const DEFAULT_OVERTRAVEL: f64 = 10.16;
@@ -530,4 +531,35 @@ fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64
         }
     }
     Ok(())
+}
+
+/// When operation `op_id` of `setup` is an angle probe ([`ProbeKind::AngleX`] or
+/// [`ProbeKind::AngleY`]) and is not the first operation the setup runs, the name of the operation
+/// that runs before it; `None` otherwise. Suppressed operations don't run and don't count, nor
+/// does a Manual NC comment, stop, optional stop or dwell (typed lines do).
+///
+/// The angle is measured, and the part's turn corrected, before any other probe sets the zero
+/// and before anything cuts (Verify Vera on #330, plan "Angle probing"): whatever runs before it
+/// measures or cuts the part as it sits, unturned. Generate shows it as
+/// [`crate::FindingKind::AngleProbeNotFirst`].
+#[must_use]
+pub fn angle_probe_not_first(setup: &Setup, op_id: &str) -> Option<String> {
+    // A note, a stop or a dwell typed as a Manual NC entry ("(LOAD PART)", M00) measures and
+    // cuts nothing: it doesn't count as running first (Verify Vera on #494). Typed lines do.
+    let quiet = |o: &&crate::Operation| match &o.kind {
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. } => {
+            !matches!(m.action, crate::manual::ManualAction::PassThrough { .. })
+        }
+        _ => false,
+    };
+    let mut running = setup.operations.iter().filter(|o| !o.suppressed && !quiet(o));
+    let first = running.next()?;
+    let op = setup.operations.iter().find(|o| o.id == op_id && !o.suppressed)?;
+    let angle = match &op.kind {
+        OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } => {
+            matches!(p.probe, ProbeKind::AngleX | ProbeKind::AngleY)
+        }
+        _ => false,
+    };
+    (angle && first.id != op.id).then(|| first.name.clone())
 }
