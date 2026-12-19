@@ -275,6 +275,18 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     g.size[0] = "90 mm".into();
     drive_tenon_width(&doc, &mut g);
     assert!((mm(&g.tenon_width) - 25.0).abs() < 1e-3, "typed stays, {}", g.tenon_width);
+    // The tenon's height typed over after picking: going back takes off what was added (.080),
+    // not the new height (Vera on #391).
+    g.tenon_height = "0.25".into();
+    g.kind = at(StockType::FixedBox);
+    room_for_tenon(&doc, &mut g, StockType::FixedDovetail);
+    assert!((mm(&g.size[2]) - 25.4).abs() < 1e-6, "{}", g.size[2]);
+    assert_eq!(g.tenon_added, None);
+    // A dovetail opened as saved (nothing added here) gives back the tenon's height as it reads.
+    g.size[2] = "1.25".into();
+    g.kind = at(StockType::FixedBox);
+    room_for_tenon(&doc, &mut g, StockType::FixedDovetail);
+    assert!((mm(&g.size[2]) - 25.4).abs() < 1e-6, "{}", g.size[2]);
 }
 
 /// A saw cut typed in the earlier setup's WCS goes to the model as a plane in design
