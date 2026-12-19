@@ -873,11 +873,13 @@ fn geometry(
         Strategy::Contour2d { edges, side, .. } if *side == Side::Inside && !edges.is_empty() => {
             let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
             if let Some(z) = z {
-                g.open_sides = open_sides(st, &from, frame, &regions, z)?;
-                // The strategy checks each run-out against the whole part, at every height.
+                // Every part body of the setup, not only the picked edges' (Verify Vera on #541).
+                g.open_sides = open_sides(st, bodies, frame, &regions, z)?;
+                // The strategy checks each run-out against the whole part, at every height up to
+                // its top (the shank and holder stand over the run-out too).
                 if !g.open_sides.is_empty() {
                     let mut seen: Vec<&String> = Vec::new();
-                    for name in &from {
+                    for name in bodies {
                         if seen.contains(&name) {
                             continue;
                         }

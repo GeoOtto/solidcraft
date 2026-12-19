@@ -536,11 +536,8 @@ fn made<K: Regions>(
                     + f64::from(*finish_passes) * finish_stepover.max(0.0)
                     + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0);
                 let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
-                let part: Vec<&probe::Obstacle> = geometry
-                    .obstacles
-                    .iter()
-                    .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL && o.bottom < passes.top - geom2::TOL)
-                    .collect();
+                let part: Vec<&probe::Obstacle> =
+                    geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL).collect();
                 let o = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach, &part, passes.bottom)?;
                 opened_notes = o.notes;
                 // Come in on a run-out, in the air past the stock, unless a start was picked
