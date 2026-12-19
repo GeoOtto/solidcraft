@@ -67,7 +67,13 @@ fn a_move_into_the_part_reads_how_far_in_it_goes() {
     let mut t = (*super::current_toolpath(&s, &op).unwrap()).clone();
     // A cut across the pocket's middle 2 mm under its floor (15): the tool's bottom is 2 into
     // the part, so the clearance is about -2.
-    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let line = |to: [f64; 3]| Move {
+        role: solidcraft_doc::manufacture::model::MoveRole::Auto,
+        kind: MoveKind::Linear,
+        to,
+        axis: [0.0, 0.0, 1.0],
+        feed: 500.0,
+    };
     t.moves = vec![line([25.0, 20.0, 13.0]), line([27.0, 20.0, 13.0])];
     let frame = super::toolpath_frame(&wcs, &t);
     let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap().unwrap();

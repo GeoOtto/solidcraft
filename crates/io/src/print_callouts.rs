@@ -101,6 +101,9 @@ pub struct Callout {
     pub qualifiers: Vec<String>,
     /// The title block's default tolerances, for a [`CalloutKind::ToleranceNote`].
     pub defaults: Vec<DefaultTolerance>,
+    /// Read off a picture of the print (a scan), not its text: never a dimension until a person
+    /// accepts it.
+    pub scan: bool,
 }
 
 /// Where on the sheet a callout sits.
@@ -181,17 +184,18 @@ fn join(pieces: &[Piece]) -> String {
 
 /// Group a page's spans into callouts, numbered from `first`.
 pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
-    // Spans by reading direction, in whole degrees.
-    let mut directions: Vec<(i64, Vec<&TextSpan>)> = Vec::new();
+    // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
+    // in: a numbered group is one callout, whatever lies near it.
+    let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
     for s in &page.spans {
-        let key = s.angle.round() as i64;
+        let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
             None => directions.push((key, vec![s])),
         }
     }
     let mut found = Vec::new();
-    for (key, spans) in directions {
+    for ((key, group), spans) in directions {
         let (c, s) = ((key as f64).to_radians().cos(), (key as f64).to_radians().sin());
         let pieces: Vec<Piece> = spans
             .iter()
@@ -211,7 +215,14 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
                 }
             })
             .collect();
-        for lines in blocks(lines_of(stacked(pieces))) {
+        let lines = lines_of(stacked(pieces));
+        if group.is_some() {
+            if !lines.is_empty() {
+                found.push(read_block(page.number, key as f64, &lines));
+            }
+            continue;
+        }
+        for lines in blocks(lines) {
             found.push(read_block(page.number, key as f64, &lines));
         }
     }
@@ -661,6 +672,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         degrees: None,
         qualifiers: Vec::new(),
         defaults: Vec::new(),
+        scan: false,
     };
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;

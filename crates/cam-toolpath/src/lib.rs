@@ -25,10 +25,12 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod blend;
 pub mod bore;
 mod build;
 pub mod chamfer;
 mod clip;
+mod close;
 pub mod contour;
 mod dilate;
 pub mod drill;
@@ -94,6 +96,13 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
+    /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
+    /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
+    pub wall_loops: Vec<Region2>,
+    /// Slots whose walls open onto the stock's edge: bored round the walls and out through the
+    /// mouth, entered from beside the stock ([`bore::OpenSlot`]).
+    pub open_slots: Vec<bore::OpenSlot>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -572,6 +581,8 @@ fn made<K: Regions>(
             }
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
+            // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
+            // blended loops.
             let style = match heavy_bite {
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
@@ -752,13 +763,61 @@ fn made<K: Regions>(
                 None => geometry.bores.clone(),
             };
             // Every hole skipped for a fixture: the operation is still made, with no moves.
-            if kept.is_empty() && !geometry.bores.is_empty() {
+            let mut moves = if kept.is_empty() {
                 Vec::new()
             } else {
                 let (moves, found) = cut(&kept)?;
                 findings.extend(found);
                 moves
+            };
+            // Loops of walls (a slot, a pocket's outline), and slots open to the stock's edge
+            // carried out past it, each kept only clear of the fixtures.
+            let r = tool.diameter / 2.0;
+            let mut walls: Vec<(Region2, Option<cad_values::Vec2>)> = geometry.wall_loops.iter().map(|w| (w.clone(), None)).collect();
+            for slot in &geometry.open_slots {
+                match slot.opened(r) {
+                    Some(w) => walls.push((w, Some(slot.out))),
+                    None => {
+                        use solidcraft_math::prelude::*;
+                        let at = slot.walls.first().map(|s| s.start()).unwrap_or_default();
+                        findings.push(Finding {
+                            at: [at.x, at.y, passes.top],
+                            kind: FindingKind::note("The slot's walls make no area to bore: it is left out", &[]),
+                        });
+                    }
+                }
             }
+            if let Some(fx) = fixtures {
+                let keep = fixtures::KeepOut::new(fx, tool, passes);
+                let mut kept = Vec::new();
+                use solidcraft_math::prelude::*;
+                // The tool stays inside the walls (and the open slot's run-out): the loop is kept
+                // when no fixture's keep-out reaches inside them at the bottom.
+                for (w, out) in walls {
+                    match keep.blocking(kernel, std::slice::from_ref(&w), passes.bottom)? {
+                        Some(fixture) => {
+                            let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
+                            findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+                        }
+                        None => kept.push((w, out)),
+                    }
+                }
+                walls = kept;
+            }
+            let (closed, open): (Vec<_>, Vec<_>) = walls.into_iter().partition(|(_, out)| out.is_none());
+            let closed: Vec<Region2> = closed.into_iter().map(|(w, _)| w).collect();
+            let open: Vec<(Region2, cad_values::Vec2)> = open.into_iter().filter_map(|(w, out)| out.map(|o| (w, o))).collect();
+            if !closed.is_empty() {
+                let (more, found) = bore::wall_loops(kernel, &closed, &spec, passes, tool, &feeds, stop)?;
+                findings.extend(found);
+                moves.extend(more);
+            }
+            if !open.is_empty() {
+                let (more, found) = bore::open_slots(kernel, &open, &spec, passes, tool, &feeds, stop)?;
+                findings.extend(found);
+                moves.extend(more);
+            }
+            moves
         }
         Strategy::Trace { passes, axial_offset, chamfer, .. } => {
             let spec = trace::TraceSpec { axial_offset: *axial_offset, chamfer: chamfer.map(|c| (c.width, c.tip_offset)) };

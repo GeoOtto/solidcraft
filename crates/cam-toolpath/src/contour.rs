@@ -47,9 +47,9 @@ pub fn contour<K: Regions>(
                 }
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     path.segs_at(&segs, z);
-                    path.segs_at(&[lead_out], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
@@ -523,9 +523,9 @@ fn pass_round<K: Regions>(
             match (ramp, lead) {
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                    path.segs_at(&[lead_in], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     crate::tabs::follow(path, &segs, &prof);
-                    path.segs_at(&[lead_out], z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
                 (Some(_), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
@@ -546,9 +546,9 @@ fn pass_round<K: Regions>(
             }
             (None, Some((lead_in, lead_out))) => {
                 path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
-                path.segs_at(&[lead_in], z);
+                path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                 path.segs_at(&segs, z);
-                path.segs_at(&[lead_out], z);
+                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
             }
             _ => {
                 path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);

@@ -69,6 +69,10 @@ pub struct CalloutIn {
     /// callouts are sizes of the part.
     #[serde(default = "drawing")]
     pub place: String,
+    /// Read off a picture of the print (a scan): the feature list marks it so, and it waits for a
+    /// person whatever the match says.
+    #[serde(default)]
+    pub scan: bool,
 }
 
 fn drawing() -> String {
