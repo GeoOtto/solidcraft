@@ -12,6 +12,7 @@
 //! A picture never stops a post: one that can't be drawn is left off the sheet and said in
 //! [`Pictures::warnings`].
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -300,11 +301,11 @@ fn draw(scene: &mut Scene, view: &ViewSpec, [width, height]: [u32; 2], renderer:
 pub(crate) fn camera_for(view: &ViewSpec) -> Option<Camera> {
     let back = v(view.look) * -1.0;
     let mut camera = Camera { fov: 0.0, up: UpAxis::Z, frame: None, roll: 0.0, ..Camera::default() };
-    camera.pitch = back.z.clamp(-1.0, 1.0).asin();
-    camera.yaw = if back.x.hypot(back.y) > 1e-12 { (-back.x).atan2(-back.y) } else { 0.0 };
+    camera.pitch = back.z.clamp(-1.0, 1.0).det_asin();
+    camera.yaw = if back.x.det_hypot(back.y) > 1e-12 { (-back.x).det_atan2(-back.y) } else { 0.0 };
     let (right0, up0, _) = camera.basis();
     let right = v(view.right);
-    camera.roll = right.dot(up0).atan2(right.dot(right0));
+    camera.roll = right.dot(up0).det_atan2(right.dot(right0));
     camera.target = v(view.centre);
     // An orthographic camera's half height is its distance times 0.4 (`Camera::half_height`).
     camera.distance = view.half_height / 0.4;
@@ -376,10 +377,10 @@ fn round(scene: &mut Scene, profile: &[[f64; 2]], axes: &Axes, centre: [f64; 3],
     if mesh.triangles.is_empty() {
         return Err("nothing to draw".into());
     }
-    let at = |r: f64, a: f64, z: f64| v(axes.point([centre[0] + r * a.cos(), centre[1] + r * a.sin(), z]));
+    let at = |r: f64, a: f64, z: f64| v(axes.point([centre[0] + r * a.det_cos(), centre[1] + r * a.det_sin(), z]));
     for (i, p) in profile.iter().enumerate() {
         let (Some(before), Some(after)) = (i.checked_sub(1).and_then(|k| profile.get(k)), profile.get(i + 1)) else { continue };
-        let turn = (after[1] - p[1]).atan2(after[0] - p[0]) - (p[1] - before[1]).atan2(p[0] - before[0]);
+        let turn = (after[1] - p[1]).det_atan2(after[0] - p[0]) - (p[1] - before[1]).det_atan2(p[0] - before[0]);
         let turn = (turn + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
         if p[0] > 1e-9 && turn.abs() > RIM_TURN {
             let rim = (0..=ROUND_STEPS).map(|k| at(p[0], std::f64::consts::TAU * k as f64 / ROUND_STEPS as f64, p[1])).collect();
@@ -400,7 +401,7 @@ pub(crate) fn revolve(profile: &[[f64; 2]], centre: [f64; 3]) -> Mesh {
     for pair in profile.windows(2) {
         let ([r0, z0], [r1, z1]) = (pair[0], pair[1]);
         let (dr, dz) = (r1 - r0, z1 - z0);
-        let length = dr.hypot(dz);
+        let length = dr.det_hypot(dz);
         if !(length > 1e-12) {
             continue;
         }
@@ -409,7 +410,7 @@ pub(crate) fn revolve(profile: &[[f64; 2]], centre: [f64; 3]) -> Mesh {
         for k in 0..ROUND_STEPS {
             let Ok(base) = u32::try_from(mesh.positions.len()) else { return mesh };
             for (r, z, a) in [(r0, z0, angle(k)), (r0, z0, angle(k + 1)), (r1, z1, angle(k + 1)), (r1, z1, angle(k))] {
-                let (s, c) = a.sin_cos();
+                let (s, c) = a.det_sin_cos();
                 mesh.positions.push(Vec3::new(centre[0] + r * c, centre[1] + r * s, z));
                 mesh.normals.push(Vec3::new(nr * c, nr * s, nz));
             }
