@@ -2475,6 +2475,16 @@ pub(crate) fn library_fixture_hits(
     Ok((hits, more, keepout.unchecked.clone()))
 }
 
+/// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`
+/// (`fixture_keepout_key`: the setup's workholding, the library file and model files as they are
+/// now, the stock box, the operation's frame); `None` when it cannot be told.
+pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) -> Option<String> {
+    use super::manufacture_fixture_keepout::{fixture_keepout_key, wcs_to_operation};
+    let to_frame = wcs_to_operation(op)?;
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
+}
+
 /// The most fixture contacts [`library_fixture_hits`] names for one operation.
 const LIBRARY_HITS: usize = 200;
 

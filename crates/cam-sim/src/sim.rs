@@ -1051,7 +1051,7 @@ pub(crate) fn check_part_in_pieces(
 }
 
 /// A part check worked out before any pose is checked: the tool, the options and the poses.
-struct PartPlan {
+pub(crate) struct PartPlan {
     cutter: Cutter,
     by_part: Vec<(ToolPart, Vec<Surface>)>,
     tol: f64,
@@ -1070,7 +1070,7 @@ struct PartPlan {
     /// is open upward, `cam_surface::stack`), so it is left out with them.
     shank_in_flutes: bool,
     /// Each span with how many steps it is checked in (its poses are one more).
-    spans: Vec<(Span, usize)>,
+    pub(crate) spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
 }
 
@@ -1086,7 +1086,7 @@ struct Found {
 }
 
 impl PartPlan {
-    fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
+    pub(crate) fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
         let cutter = Cutter::from_tool(tool)?;
         let tol = crate::positive("tolerance", options.tolerance)?;
         let resolution = crate::positive("resolution", options.resolution)?;
@@ -1318,7 +1318,7 @@ impl PartPlan {
     }
 
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
-    fn pieces(&self, poses: usize) -> Vec<Vec<(usize, usize, usize)>> {
+    pub(crate) fn pieces(&self, poses: usize) -> Vec<Vec<(usize, usize, usize)>> {
         // A few long moves (a trace or a slot: ten moves, a thousand poses) are cut inside the
         // moves, so every core has some of them: at least [`MIN_PIECES`] pieces where there are
         // poses enough. The pieces depend on the poses alone, never on the machine.

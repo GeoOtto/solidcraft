@@ -977,3 +977,92 @@ fn golden_min(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
     }
     (a + b) / 2.0
 }
+
+/// [`DexelStock::cut_span`] as it was before columns out of the flutes' reach were passed over
+/// and cuts missing a column left it untouched: every column of the span's box cut in full. The
+/// tests hold the two to the same stock, column for column.
+#[cfg(test)]
+impl DexelStock {
+    pub(crate) fn cut_span_plain(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        fn plain(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
+            if col.is_empty() || cut.is_empty() {
+                return 0.0;
+            }
+            cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let before: f64 = col.iter().map(|(a, b)| b - a).sum();
+            let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
+            for &(a, b) in col.iter() {
+                let mut lo = a;
+                for &(c0, c1) in cut.iter() {
+                    if c1 <= lo || c0 >= b {
+                        continue;
+                    }
+                    if c0 > lo {
+                        out.push((lo, c0));
+                    }
+                    lo = lo.max(c1);
+                    if lo >= b {
+                        break;
+                    }
+                }
+                if lo < b {
+                    out.push((lo, b));
+                }
+            }
+            let after: f64 = out.iter().map(|(a, b)| b - a).sum();
+            *col = out;
+            (before - after).max(0.0)
+        }
+        let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
+        if !vertical {
+            return self.cut_span(cutter, span);
+        }
+        let g = self.layout();
+        let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let flute = cutter.flute_length();
+        let (a, b) = (span.from, span.to);
+        let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
+        let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
+        let Some((i0, i1, j0, j1)) = g.range(lo, hi, (0, self.ny)) else { return 0.0 };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let (x, y) = g.center(i, j);
+                let (ex, ey) = (a.x - x, a.y - y);
+                let (t0, t1) = if l2 < 1e-24 {
+                    if ex * ex + ey * ey > radius * radius {
+                        continue;
+                    }
+                    (0.0, 1.0)
+                } else {
+                    let bq = ex * dx + ey * dy;
+                    let cq = ex * ex + ey * ey - radius * radius;
+                    let disc = bq * bq - l2 * cq;
+                    if disc < 0.0 {
+                        continue;
+                    }
+                    let s = disc.sqrt();
+                    (((-bq - s) / l2).max(0.0), ((-bq + s) / l2).min(1.0))
+                };
+                if t0 > t1 {
+                    continue;
+                }
+                let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
+                let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                let t_best = if (b.z - a.z).abs() < 1e-12 {
+                    if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) }
+                } else {
+                    golden_min(low, t0, t1)
+                };
+                let z_low = low(t_best).min(low(t0)).min(low(t1));
+                let z_high = a.z.max(b.z) + flute;
+                if let Some(col) = self.columns.get_mut(j * self.nx + i) {
+                    removed += plain(col, &mut [(z_low, z_high)]);
+                }
+            }
+        }
+        removed * self.cell * self.cell
+    }
+}
