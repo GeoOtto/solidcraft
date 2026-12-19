@@ -394,8 +394,12 @@ fn check_inner(
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
-        let key = bare.as_ref().and_then(|bare| {
+        // The library fixtures as they are now (files on the shared drive change without the
+        // design changing): a setup with some whose key cannot be told is never kept.
+        let library = if su.workholding.is_empty() { Some(None) } else { super::manufacture_toolpath::library_fixture_key(s, su, op).map(Some) };
+        let key = bare.as_ref().zip(library).and_then(|(bare, library)| {
             Some(CheckKey {
+                library,
                 session: s.uid,
                 setup: bare.clone(),
                 operation: serde_json::to_string(op).ok()?,
@@ -565,10 +569,13 @@ impl OpFound {
 }
 
 /// Everything one operation's part check is made from: the setup whole (its operations aside),
-/// the operation and its tool as written, its toolpath move for move, the part and fixture bodies'
-/// shapes, and the check's options.
+/// the operation and its tool as the check reads them (the job's tool, holder and stick-out in it,
+/// as it is after any library update), its toolpath move for move, the part and fixture bodies'
+/// shapes, the library fixtures as they are on disk, and the check's options.
 struct CheckKey {
     session: u64,
+    /// The library fixtures' key (`library_fixture_key`), `None` with none in the setup.
+    library: Option<String>,
     setup: String,
     operation: String,
     tool: String,
@@ -580,6 +587,7 @@ struct CheckKey {
 impl CheckKey {
     fn same(&self, other: &CheckKey) -> bool {
         self.session == other.session
+            && self.library == other.library
             && self.setup == other.setup
             && self.operation == other.operation
             && self.tool == other.tool
