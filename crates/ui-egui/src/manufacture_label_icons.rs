@@ -354,5 +354,4 @@ mod tests {
         assert_ne!(german, "Machine", "the German catalog has its own word");
         assert_eq!(for_label(german), english);
     }
- }
 }
