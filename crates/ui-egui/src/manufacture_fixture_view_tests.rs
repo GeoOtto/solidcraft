@@ -80,12 +80,14 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(!sc.glass.is_empty() && sc.tris.is_empty(), "the vise is see-through in the scene");
     let shown_key = scene_key(&h.app);
     // At 100% it is an opaque solid, and the slider draws the scene again.
-    OPACITY.store(100, Ordering::Release);
+    // Kept in Preferences, so it comes back on the next start.
+    assert_eq!(h.app.preferences.cam_fixture_opacity, DEFAULT_OPACITY);
+    h.app.preferences.cam_fixture_opacity = 100;
     let mut opaque = GpuScene::default();
     add_to_scene(&h.app, &mut opaque);
     assert!(!opaque.tris.is_empty() && opaque.glass.is_empty(), "opaque at 100%");
     assert_ne!(scene_key(&h.app), shown_key, "the slider draws the scene again");
-    OPACITY.store(DEFAULT_OPACITY, Ordering::Release);
+    h.app.preferences.cam_fixture_opacity = DEFAULT_OPACITY;
     HIDDEN.store(true, Ordering::Release);
     let mut hidden = GpuScene::default();
     add_to_scene(&h.app, &mut hidden);
