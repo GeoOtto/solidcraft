@@ -102,13 +102,20 @@ pub fn open(app: &SolveApp) -> bool {
     CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id))
 }
 
-/// Whether `id`'s ribbon button shows pressed: Min Radius while its card is open, Accessibility
-/// while upstream's analysis is on.
-pub fn pressed(app: &SolveApp, id: &str) -> bool {
-    match id {
-        MIN_RADIUS => open(app),
-        ACCESSIBILITY => app.session.active_analysis() == Some(UPSTREAM_ACCESSIBILITY),
-        _ => false,
+/// Closes the Min Radius card (its ribbon button clicked again while open).
+pub fn close(_app: &mut SolveApp) {
+    CARD.with(|c| *c.borrow_mut() = None);
+}
+
+/// Whether upstream's Accessibility analysis, which the Accessibility button turns on, is on.
+pub fn accessibility_on(app: &SolveApp) -> bool {
+    app.session.active_analysis() == Some(UPSTREAM_ACCESSIBILITY)
+}
+
+/// Turns the Accessibility analysis off, as the button clicked again does.
+pub fn accessibility_off(app: &mut SolveApp) {
+    if let Err(e) = app.run(ACCESSIBILITY, json!({"clear": true})) {
+        app.set_status(e, true);
     }
 }
 

@@ -6896,6 +6896,7 @@ dependencies = [
 name = "solidcraft-cam-calc"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
 ]
@@ -6904,6 +6905,7 @@ dependencies = [
 name = "solidcraft-cam-edit"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde_json",
  "solidcraft-cam-model",
  "solidcraft-cam-sim",
@@ -6913,6 +6915,7 @@ dependencies = [
 name = "solidcraft-cam-engrave"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde_json",
  "solidcraft-cam-model",
  "thiserror 2.0.21",
@@ -6944,6 +6947,7 @@ dependencies = [
 name = "solidcraft-cam-kinematics"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde",
  "serde_json",
  "solidcraft-cam-model",
@@ -6963,6 +6967,7 @@ dependencies = [
 name = "solidcraft-cam-model"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde",
  "serde_json",
 ]
@@ -6975,6 +6980,7 @@ version = "0.67.1"
 name = "solidcraft-cam-part"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-cam-model",
  "solidcraft-cam-par",
  "solidcraft-cam-sim",
@@ -6986,6 +6992,7 @@ dependencies = [
 name = "solidcraft-cam-post"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "cad-values",
  "serde_json",
  "solidcraft-cam-engrave",
@@ -6999,6 +7006,7 @@ dependencies = [
 name = "solidcraft-cam-scribe"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-cam-model",
  "solidcraft-cam-surface",
  "solidcraft-kernel",
@@ -7010,6 +7018,7 @@ dependencies = [
 name = "solidcraft-cam-sheet"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde",
  "serde_json",
  "solidcraft-cam-model",
@@ -7019,6 +7028,7 @@ dependencies = [
 name = "solidcraft-cam-sim"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "serde",
  "serde_json",
  "solidcraft-cam-model",
@@ -7031,6 +7041,7 @@ dependencies = [
 name = "solidcraft-cam-smooth"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-cam-model",
 ]
 
@@ -7038,6 +7049,7 @@ dependencies = [
 name = "solidcraft-cam-surface"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-cam-model",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
@@ -7048,6 +7060,7 @@ dependencies = [
 name = "solidcraft-cam-toolpath"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "cad-values",
  "solidcraft-cam-model",
  "solidcraft-kernel",
