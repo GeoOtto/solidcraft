@@ -1,6 +1,7 @@
 //! Fixture solids from a STEP model, the obstacles made of them, the part check against what the
 //! jaws hold, and the dovetail blank's volume against the hand formula.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
@@ -10,6 +11,7 @@ use solidcraft_doc::manufacture::model::{
 use solidcraft_math::Vec3;
 
 use super::*;
+use crate::cmd::manufacture_fixture_view::shown_fixtures;
 use crate::Session;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -188,20 +190,20 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     // a trapezoid w wide at its top and w + 2 h tan a at its foot, so the slab beside it goes:
     // L · h · (across − w − h tan a).
     let (h, a) = (0.080 * 25.4, 45f64.to_radians());
-    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.tan());
+    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.det_tan());
     for (along, length, across, w) in [
         (StockAxis::X, 80.0, 60.0, 20.0),
         (StockAxis::Y, 60.0, 80.0, 20.0),
         // A foot as wide as the box: only the two flank wedges go, 2 · ½ · h · (h tan a) · L.
-        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.tan()),
+        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.det_tan()),
     ] {
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(Tenon { width: w, height: h, angle: a, along }) };
         let blank = box_stock_solid(&stock).unwrap().unwrap();
         let want = 80.0 * 60.0 * 30.0 - removed(length, across, w);
         let got = blank.volume_at(0.0).unwrap();
         assert!((got - want).abs() < 1e-6 * want, "{along:?} {w}: {got} vs {want}");
-        if (across - w - 2.0 * h * a.tan()).abs() < 1e-9 {
-            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.tan()) * length).abs() < 1e-9);
+        if (across - w - 2.0 * h * a.det_tan()).abs() < 1e-9 {
+            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.det_tan()) * length).abs() < 1e-9);
         }
         let b = blank.exact_bounds().unwrap();
         assert!(near(b.max, [80.0, 60.0, 0.0]) && (b.min.z + 30.0).abs() < 1e-6, "{b:?}");
@@ -283,4 +285,56 @@ fn kept_models_are_capped_by_count_and_by_size() {
     let mut huge = kept(&[MODELS_KEPT_BYTES + 1]);
     trim_kept(&mut huge);
     assert!(huge.is_empty(), "a model past the cap is not kept");
+}
+
+#[test]
+fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    // Zero 20 mm above the design's origin: the WCS's -80 is the design's -60.
+    st.wcs.origin = [0.0, 0.0, 20.0];
+    let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.cut_short, "the whole vise is drawn");
+    assert!(!shown.meshes.is_empty() && shown.meshes.iter().all(|(id, m)| id == "vise" && !m.triangles.is_empty() && !m.edges.is_empty()));
+    let (lo, hi) = shown.meshes.iter().flat_map(|(_, m)| m.positions.iter()).fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+        ([lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)], [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)])
+    });
+    assert!(near(Vec3::new(lo[0], lo[1], lo[2]), [-30.0, -40.0, -60.0]), "{lo:?}");
+    assert!(near(Vec3::new(hi[0], hi[1], hi[2]), [90.0, 90.0, 30.0]), "{hi:?}");
+    assert!(shown.boxes.is_empty(), "no parallels");
+    // Cancelled before the last body: some meshes, and it says it is a part drawing.
+    let calls = std::cell::Cell::new(0_usize);
+    let _ = shown_fixtures(&st, Some(dir.path()), None, &|| {
+        calls.set(calls.get() + 1);
+        false
+    });
+    let all = calls.get();
+    calls.set(0);
+    let part = shown_fixtures(&st, Some(dir.path()), None, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() >= all
+    })
+    .unwrap();
+    assert!(part.cut_short && part.meshes.len() < shown.meshes.len(), "{} of {}", part.meshes.len(), shown.meshes.len());
+    // Parallels come as their boxes.
+    let mut c = plain();
+    c.parallels = Some(Parallels { height: 20.0, fixed_thickness: 5.0, moving_thickness: 5.0, length: None });
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), c);
+    let with = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(with.boxes.len(), 2);
+    // No folder: nothing drawn, the vise named as unchecked.
+    let none = shown_fixtures(&st, None, None, &|| false).unwrap();
+    assert!(none.meshes.is_empty() && none.boxes.len() == 2, "only the parallels");
+    assert_eq!(none.unchecked.len(), 1);
+    // Drawn again with the file unchanged, the kept model is used; once the file changes (its
+    // size and time), it is read again and found changed, never drawn from the old copy.
+    assert!(!shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap().meshes.is_empty());
+    let file = dir.path().join("vise.step");
+    let mut text = std::fs::read(&file).unwrap();
+    text.extend_from_slice(b"\n");
+    std::fs::write(&file, text).unwrap();
+    let changed = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(changed.unchecked.iter().any(|u| u.reason.contains("changed")), "{:?}", changed.unchecked);
 }

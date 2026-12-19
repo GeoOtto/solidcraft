@@ -28,7 +28,7 @@ fn min_radius_opens_a_card_with_the_number_and_lights_faces_only_when_asked() {
     pocket(&mut h);
     let before = h.app.session.selection.clone();
     start(&mut h.app, MIN_RADIUS);
-    assert!(open(&h.app) && pressed(&h.app, MIN_RADIUS));
+    assert!(open(&h.app) && crate::toolbar::shows_pressed(&h.app, MIN_RADIUS));
     h.frames(1);
     settle();
     let minimum = CARD.with(|c| c.borrow().as_ref().and_then(|k| k.reply.as_ref().ok()).map(|r| r["minimum"]["radius_mm"].clone()));
@@ -60,10 +60,11 @@ fn accessibility_turns_the_analysis_on_and_off() {
     pocket(&mut h);
     start(&mut h.app, ACCESSIBILITY);
     assert_eq!(h.app.session.active_analysis(), Some("inspect.accessibility"));
-    assert!(pressed(&h.app, ACCESSIBILITY) && crate::toolbar::shows_pressed(&h.app, ACCESSIBILITY));
+    assert!(accessibility_on(&h.app) && crate::toolbar::shows_pressed(&h.app, ACCESSIBILITY));
     h.frames(2);
     start(&mut h.app, ACCESSIBILITY);
     assert_eq!(h.app.session.active_analysis(), None);
+    assert!(!crate::toolbar::shows_pressed(&h.app, ACCESSIBILITY));
 }
 
 #[test]

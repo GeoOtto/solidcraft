@@ -83,6 +83,7 @@
 //!   a block longer than 248 characters. The post's state goes back to how it stood before that
 //!   toolpath, so no half of it is left in the program.
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
 use solidcraft_math::Vec3Geom;
@@ -1087,15 +1088,15 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
 pub(crate) fn euler_angles(x: Vec3, y: Vec3, z: Vec3) -> Result<[f64; 3], String> {
     let cos_tilt = z.z.clamp(-1.0, 1.0);
     let (first, second, third) = if cos_tilt > 1.0 - 1.0e-12 {
-        (0.0, 0.0, x.y.atan2(x.x))
+        (0.0, 0.0, x.y.det_atan2(x.x))
     } else if cos_tilt < -1.0 + 1.0e-12 {
-        (0.0, std::f64::consts::PI, (-x.y).atan2(x.x))
+        (0.0, std::f64::consts::PI, (-x.y).det_atan2(x.x))
     } else {
-        (z.x.atan2(-z.y), cos_tilt.acos(), x.z.atan2(y.z))
+        (z.x.det_atan2(-z.y), cos_tilt.det_acos(), x.z.det_atan2(y.z))
     };
-    let (si, ci) = first.sin_cos();
-    let (sj, cj) = second.sin_cos();
-    let (sk, ck) = third.sin_cos();
+    let (si, ci) = first.det_sin_cos();
+    let (sj, cj) = second.det_sin_cos();
+    let (sk, ck) = third.det_sin_cos();
     let back = [
         Vec3::new(ci * ck - si * cj * sk, si * ck + ci * cj * sk, sj * sk),
         Vec3::new(-ci * sk - si * cj * ck, -si * sk + ci * cj * ck, sj * ck),

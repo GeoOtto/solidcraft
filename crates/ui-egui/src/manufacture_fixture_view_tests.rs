@@ -1,0 +1,123 @@
+//! The workholding view: which setup it draws, the library folder it reads, and the answer that
+//! comes back from its thread with the vise's edges.
+
+use serde_json::json;
+
+use super::*;
+use crate::scenario::Harness;
+
+/// A vise of three boxes exported to STEP in `dir` and added to the library there; its id.
+fn library_with_a_vise(dir: &Path) -> serde_json::Value {
+    let mut s = solidcraft_engine::Session::default();
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
+    {
+        let p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        s.execute("solid.box", &p).unwrap();
+    }
+    s.execute("file.export", &json!({"path": dir.join("vise.step").to_string_lossy()})).unwrap();
+    let def = json!({
+        "id": "vise", "name": "Test vise", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [
+            {"name": "base", "bodies": ["Body"], "role": "base"},
+            {"name": "fixed", "bodies": ["Fixed"], "role": "fixed_jaw"},
+            {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"}
+        ],
+        "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0},
+        "jaw_sets": [],
+        "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}, "jaw_height": 40.0},
+        "mounts": [], "stations": [], "configs": []
+    });
+    s.execute("cam.fixtures.add", &json!({"folder": dir.to_string_lossy(), "fixture": def})).unwrap();
+    let listed = s.execute("cam.fixtures.library", &json!({"folder": dir.to_string_lossy()})).unwrap();
+    listed["fixtures"][0].clone()
+}
+
+#[test]
+fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let def = library_with_a_vise(&root);
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    assert_eq!(library_folder(&h.app, false), root.to_string_lossy());
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let made = h
+        .app
+        .run(
+            "cam.setup.create",
+            json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [{"def": def, "config": {}}]}),
+        )
+        .unwrap();
+    let id = made["setup"].as_str().unwrap().to_string();
+    // Nothing picked: nothing drawn.
+    assert!(shown_setup(&h.app).is_none());
+    crate::manufacture_window::open(&mut h.app);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.pick = Some(Pick::Setup(id.clone()));
+    }
+    let setup = shown_setup(&h.app).unwrap();
+    assert_eq!(setup.id, id);
+    let ctx = egui::Context::default();
+    let mut got = None;
+    for _ in 0..600 {
+        got = answer(&ctx, setup.clone(), library_folder(&h.app, false));
+        if got.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let shown = got.expect("the thread answers");
+    let shown = shown.as_ref().as_ref().unwrap();
+    assert!(shown.unchecked.is_empty(), "{:?}", shown.unchecked);
+    assert!(!shown.meshes.is_empty());
+    // The model scene takes the vise as shaded triangles once it is in, and none while hidden.
+    let mut sc = GpuScene::default();
+    add_to_scene(&h.app, &mut sc);
+    assert!(!sc.glass.is_empty() && sc.tris.is_empty(), "the vise is see-through in the scene");
+    let shown_key = scene_key(&h.app);
+    // At 100% it is an opaque solid, and the slider draws the scene again.
+    OPACITY.store(100, Ordering::Release);
+    let mut opaque = GpuScene::default();
+    add_to_scene(&h.app, &mut opaque);
+    assert!(!opaque.tris.is_empty() && opaque.glass.is_empty(), "opaque at 100%");
+    assert_ne!(scene_key(&h.app), shown_key, "the slider draws the scene again");
+    OPACITY.store(DEFAULT_OPACITY, Ordering::Release);
+    HIDDEN.store(true, Ordering::Release);
+    let mut hidden = GpuScene::default();
+    add_to_scene(&h.app, &mut hidden);
+    assert!(hidden.tris.is_empty() && hidden.glass.is_empty(), "the eye hides it");
+    assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
+    HIDDEN.store(false, Ordering::Release);
+    // Asked again for the same setup, the kept answer comes straight back.
+    assert!(answer(&ctx, setup, library_folder(&h.app, false)).is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn what_is_not_drawn_is_said_in_words() {
+    use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
+    assert!(notes(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
+    let shown = ShownFixtures {
+        unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
+        cut_short: true,
+        ..ShownFixtures::default()
+    };
+    let said = notes(&shown);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
+    assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");
+}
+
+#[test]
+fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
+    const { assert!(DEFAULT_OPACITY < 100, "see-through at the start") };
+    let (face, edge) = alphas(DEFAULT_OPACITY);
+    assert!(face < 128 && edge > face, "{face} {edge}");
+    assert_eq!(alphas(100), (255, 255));
+    assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
+    assert!(alphas(LEAST_OPACITY).0 > 0);
+}

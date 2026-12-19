@@ -42,6 +42,7 @@
 //!   surface (p. 7-2), `P9812` web or pocket (p. 7-5), `P9814` boss or bore (p. 7-9), each with
 //!   `Q` overtravel and `S` naming the setup's work offset (p. 3-2), then `G65 P9833` (p. 9-23).
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
@@ -910,11 +911,11 @@ impl<'a> Haas<'a> {
                 ProbeAxis::Y => (at.x.abs(), "Y"),
                 ProbeAxis::Z => return None,
             },
-            ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } => (at.x.hypot(at.y), "X and Y"),
-            ProbeCycle::Corner { x, y, .. } => ((x + shift.x).hypot(y + shift.y), "X and Y"),
+            ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } => (at.x.det_hypot(at.y), "X and Y"),
+            ProbeCycle::Corner { x, y, .. } => ((x + shift.x).det_hypot(y + shift.y), "X and Y"),
             ProbeCycle::Angle { .. } => return None,
         };
-        let off = across * tol.to_radians().tan();
+        let off = across * tol.to_radians().det_tan();
         (off > TOUCH_OFF_LIMIT).then(|| {
             format!(
                 "touches {} from the zero: a part turned by up to {}° sets {sets} off by up to {}; touch near the zero",
@@ -2048,9 +2049,9 @@ impl<'a> Haas<'a> {
         // The baseline's direction once posted. Under DWO the table's turn about the tool axis
         // turns it too; the angle keeps the operation's own value plus that turn, within the
         // +-360 degrees G47 takes.
-        let along = Vec3::new(e.angle.cos(), e.angle.sin(), 0.0);
+        let along = Vec3::new(e.angle.det_cos(), e.angle.det_sin(), 0.0);
         let posted = self.map(frame, along, false);
-        let turn = (posted.y.atan2(posted.x) - along.y.atan2(along.x)).to_degrees();
+        let turn = (posted.y.det_atan2(posted.x) - along.y.det_atan2(along.x)).to_degrees();
         let turn = turn - 360.0 * (turn / 360.0).round();
         let mut i_deg = e.angle.to_degrees() + turn;
         if i_deg > 360.0 {
