@@ -241,6 +241,22 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_tool_kind_counter_bore", "hole"),
     ("ui.cam_tool_kind_probe", "cam_probe"),
     ("ui.cam_tool_kind_other", "cam_tool"),
+    // Check boxes.
+    ("ui.cam.colour_by_feed", "appearance"),
+    ("ui.cam.show_stock", "cam_stock"),
+    ("ui.cam.show_toolpaths", "eye"),
+    ("ui.cam.template_default", "cam_template"),
+    ("ui.cam.template_replace", "cam_template"),
+    ("ui.cam_op_colour_only", "appearance"),
+    ("ui.cam_op_hole_chamfer", "chamfer"),
+    ("ui.cam_op_probe_from_stock", "cam_stock"),
+    ("ui.cam_op_ramp", "plane_angle"),
+    ("ui.cam_op_rigid", "thread"),
+    ("ui.cam_op_sharp_corners", "corner_join"),
+    ("ui.cam_op_single_edges", "line"),
+    ("ui.cam_op_spring_pass", "offset"),
+    ("ui.cam_op_trace_chamfer", "chamfer"),
+    ("ui.cam_tool_manual_change", "cam_tool"),
 ];
 
 /// The table in the current language.
