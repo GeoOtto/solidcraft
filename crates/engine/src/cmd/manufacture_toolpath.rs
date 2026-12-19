@@ -2012,7 +2012,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("generate (whole)");
-    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
     clock.lap("heights read from the model");
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
@@ -2212,6 +2212,13 @@ fn strategy_toolpath(
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
     let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
+    // Stock given as a body or as an earlier setup's in-process stock: the strategies read
+    // heights and face areas from the box around it, said so (go-through rule).
+    let boxed = match strategy {
+        Strategy::Engrave(_) | Strategy::Scribe { .. } => None,
+        _ => super::manufacture::stock_as_box(s, setup).map(|(stock, note)| (Setup { stock, ..setup.clone() }, note)),
+    };
+    let cut_setup = boxed.as_ref().map_or(setup, |(su, _)| su);
     // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
     let made_3d = {
         let fixtures = match strategy {
@@ -2223,7 +2230,7 @@ fn strategy_toolpath(
         let made = super::manufacture_surface::generate_3d_with(
             st,
             &mfg.setups,
-            setup,
+            cut_setup,
             op,
             tool,
             rest_stock,
@@ -2270,12 +2277,12 @@ fn strategy_toolpath(
                             used.extend(bodies);
                             let stop = solidcraft_cam_toolpath::Stop::NEVER;
                             let mut t =
-                                solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, tool, &geometry, None, Some(&fixtures), stop)
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, None, Some(&fixtures), stop)
                                     .map_err(|e| e.to_string())?;
                             t.findings.extend(notes);
                             t
                         }
-                        None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                        None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, tool, &geometry).map_err(|e| e.to_string())?,
                     },
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
@@ -2283,6 +2290,9 @@ fn strategy_toolpath(
                 (raw, used)
             }
         };
+    if let Some((_, note)) = boxed {
+        raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) });
+    }
     let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
     raw.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.

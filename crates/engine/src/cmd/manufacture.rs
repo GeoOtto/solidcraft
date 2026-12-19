@@ -243,6 +243,27 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
     }
 }
 
+/// A setup's stock given as a body or as an earlier setup's in-process stock, as the box around
+/// it in the setup's WCS, with a note saying so: what the toolpath strategies read heights and
+/// face areas from. The box holds all the stock (saw cuts only take some away), so heights from
+/// it are never below the real stock. If the stock can't be measured, the box around the part
+/// bodies stands in, said so (George's go-through rule: make the toolpath, warn). `None` for a
+/// box, cylinder or tube, which the strategies read as they are, or when neither can be measured.
+pub(crate) fn stock_as_box(s: &Session, setup: &Setup) -> Option<(Stock, String)> {
+    let what = match &setup.stock {
+        Stock::Body { body } => format!("the stock body {body:?}"),
+        Stock::FromSetup { .. } => "the in-process stock from the earlier setup".to_string(),
+        _ => return None,
+    };
+    let boxed = |(min, max): ([f64; 3], [f64; 3])| Stock::Box { min, max, tenon: None };
+    match stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0) {
+        Ok(b) => Some((boxed(b), format!("Heights and the area to face are taken from the box around {what}, so the first pass may cut some air"))),
+        Err(_) => part_bounds("cam.operation.generate", s, &setup.wcs, &setup.part_bodies).ok().map(|b| {
+            (boxed(b), format!("{what} could not be measured, so heights and the area to face are taken from the box around the part: check the first pass's depth"))
+        }),
+    }
+}
+
 /// A picked vertex, the centre of a round edge, a straight edge's end nearer `near`, or a flat
 /// face's height (X and Y kept), in WCS coordinates.
 fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Option<[f64; 3]>) -> Result<[f64; 3]> {

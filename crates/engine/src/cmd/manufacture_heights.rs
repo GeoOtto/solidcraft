@@ -155,14 +155,23 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
     Ok(got)
 }
 
+/// `setup` with an earlier setup's in-process stock given as the box around it (which holds all
+/// of it), so stock top and bottom can be measured: George's go-through rule. Other stocks are
+/// measured as they are (a body exactly).
+pub(crate) fn measurable<'a>(s: &Session, setup: &'a Setup) -> std::borrow::Cow<'a, Setup> {
+    match (&setup.stock, super::manufacture::stock_as_box(s, setup)) {
+        (Stock::FromSetup { .. }, Some((stock, _))) => std::borrow::Cow::Owned(Setup { stock, ..setup.clone() }),
+        _ => std::borrow::Cow::Borrowed(setup),
+    }
+}
+
 fn why_unresolved(from: &HeightFrom, setup: &Setup) -> String {
     match from {
         HeightFrom::Absolute => "its offset is not a number".into(),
         HeightFrom::Top => "the top it is measured from could not be found".into(),
         HeightFrom::ModelTop | HeightFrom::ModelBottom => "the setup has no part body that can be measured".into(),
         HeightFrom::StockTop | HeightFrom::StockBottom => match setup.stock {
-            // Read from the conservative in-process stock once rest roughing's stock is in cam.
-            Stock::FromSetup { .. } => "the stock comes from an earlier setup, and its height can't be measured yet".into(),
+            Stock::FromSetup { .. } => "the stock comes from an earlier setup that can't be measured".into(),
             _ => "the stock can't be measured".into(),
         },
         HeightFrom::Face { face } => format!("the face `{face}` is not on the part any more"),
@@ -244,7 +253,7 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
             if r.operation.as_ref().is_some_and(|id| *id != op.id) {
                 continue;
             }
-            match resolve(&st, su, op) {
+            match resolve(&st, &measurable(s, su), op) {
                 None => {}
                 Some(Err(u)) => unresolved.push(UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why }),
                 Some(Ok(h)) => {
