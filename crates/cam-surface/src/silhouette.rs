@@ -12,6 +12,7 @@
 
 use crate::stack::{Part, Piece, Stack};
 use crate::{Part3d, Stop, SurfaceError};
+use cad_geom::det::DetMath;
 
 /// Most cells along the longer side of the part's box.
 const CELLS: f64 = 400.0;
@@ -70,7 +71,7 @@ fn thin(lp: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
         return lp.to_vec();
     }
     // Cut the loop at its first point and the point farthest from it.
-    let far = (1..n).map(|i| (i, (lp[i][0] - lp[0][0]).hypot(lp[i][1] - lp[0][1]))).fold((1, -1.0), |acc, x| if x.1 > acc.1 { x } else { acc }).0;
+    let far = (1..n).map(|i| (i, (lp[i][0] - lp[0][0]).det_hypot(lp[i][1] - lp[0][1]))).fold((1, -1.0), |acc, x| if x.1 > acc.1 { x } else { acc }).0;
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[far] = true;
@@ -81,10 +82,10 @@ fn thin(lp: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
         }
         let (p, q) = (lp[a], lp[b % n]);
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-        let len = dx.hypot(dy);
+        let len = dx.det_hypot(dy);
         let mut best = (a, 0.0);
         for (i, r) in lp.iter().enumerate().take(b).skip(a + 1) {
-            let d = if len > 0.0 { ((r[0] - p[0]) * dy - (r[1] - p[1]) * dx).abs() / len } else { (r[0] - p[0]).hypot(r[1] - p[1]) };
+            let d = if len > 0.0 { ((r[0] - p[0]) * dy - (r[1] - p[1]) * dx).abs() / len } else { (r[0] - p[0]).det_hypot(r[1] - p[1]) };
             if d > best.1 {
                 best = (i, d);
             }

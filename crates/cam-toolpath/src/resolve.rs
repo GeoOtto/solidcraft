@@ -3,6 +3,7 @@
 //! The Manufacture workspace names faces and edges by its own ids and owns that naming; it turns
 //! them into a body and face indices and asks here for the regions in the toolpath's frame.
 
+use cad_geom::det::DetMath;
 use cad_values::{Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
@@ -73,7 +74,7 @@ pub fn level_edge(points: &[[f64; 3]], circle: Option<([f64; 2], f64)>) -> Resul
         if (d.length() - r).abs() > 1e-6 * r.max(1.0) {
             return Err(ToolpathError::Parameter { name: "edge point off its circle by", value: d.length() - r });
         }
-        Ok(d.y.atan2(d.x))
+        Ok(d.y.det_atan2(d.x))
     };
     let turn = |from: f64, to: f64| (to - from).rem_euclid(std::f64::consts::TAU);
     let start = angle(first)?;
@@ -96,7 +97,7 @@ mod level_edge_tests {
     use super::*;
 
     fn on_circle(c: [f64; 2], r: f64, angles: &[f64], z: f64) -> Vec<[f64; 3]> {
-        angles.iter().map(|a| [c[0] + r * a.cos(), c[1] + r * a.sin(), z]).collect()
+        angles.iter().map(|a| [c[0] + r * a.det_cos(), c[1] + r * a.det_sin(), z]).collect()
     }
 
     #[test]

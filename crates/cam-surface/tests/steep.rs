@@ -2,6 +2,7 @@
 //! (2026-12-06).md`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
@@ -15,7 +16,7 @@ const TOL: f64 = 0.01;
 /// The finest resolution steep passes are proved at (the tool widened by half the tolerance,
 /// standing that times sin 45° off a 45° contact): the last check is asked at it.
 fn fine() -> f64 {
-    2.0 * 0.5 * TOL * 45f64.to_radians().sin()
+    2.0 * 0.5 * TOL * 45f64.to_radians().det_sin()
 }
 
 fn tool(kind: ToolKind, d: f64, corner: f64) -> Tool {
@@ -100,7 +101,7 @@ fn densely(moves: &[Move]) -> Vec<[f64; 3]> {
         }
         if let Some(p) = at {
             let q = m.to;
-            let n = ((q[0] - p[0]).hypot(q[1] - p[1]).max((q[2] - p[2]).abs()) / 0.005).ceil().max(1.0) as usize;
+            let n = ((q[0] - p[0]).det_hypot(q[1] - p[1]).max((q[2] - p[2]).abs()) / 0.005).ceil().max(1.0) as usize;
             for i in 0..=n {
                 let t = i as f64 / n as f64;
                 out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]);
@@ -119,7 +120,7 @@ fn level_moves(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
         if let Some(p) = at
             && m.kind == MoveKind::Linear
             && (m.to[2] - p[2]).abs() < 1e-12
-            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 0.0
+            && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 0.0
         {
             out.push((p, m.to));
         }
@@ -137,8 +138,8 @@ fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_
     let set = settings();
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     let truth = |x: f64, y: f64| {
-        let rho = x.hypot(y);
-        if rho < s + r { (((s + r).powi(2) - rho * rho).sqrt() - r).max(0.0) } else { 0.0 }
+        let rho = x.det_hypot(y);
+        if rho < s + r { (((s + r).det_powi(2) - rho * rho).sqrt() - r).max(0.0) } else { 0.0 }
     };
     for p in densely(&plan.moves) {
         assert!(p[2] >= truth(p[0], p[1]) - 1e-9, "below the sphere at {p:?}: {}", truth(p[0], p[1]));
@@ -149,15 +150,15 @@ fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_
     // Contours: level moves on the steep part (below where the tip-height slope passes 45°, at
     // z + r = (s + r) cos 45°), each end at the exact contour's distance from the axis, never
     // inside it and within the tolerance.
-    let steep_top = (s + r) * 45f64.to_radians().cos() - r;
+    let steep_top = (s + r) * 45f64.to_radians().det_cos() - r;
     let mut contour = 0;
     let mut shallow = 0;
     for (a, b) in level_moves(&plan.moves) {
         if a[2] < steep_top - 1e-6 && a[2] > 1e-9 {
             contour += 1;
             for p in [a, b] {
-                let want = ((s + r).powi(2) - (p[2] + r).powi(2)).sqrt();
-                let rho = p[0].hypot(p[1]);
+                let want = ((s + r).det_powi(2) - (p[2] + r).det_powi(2)).sqrt();
+                let rho = p[0].det_hypot(p[1]);
                 assert!(rho >= want - 1e-9 && rho <= want + TOL, "contour point {p:?} is {rho} from the axis, want {want}");
             }
         }
@@ -169,7 +170,7 @@ fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_
             && m.kind == MoveKind::Linear
             && p[2] > steep_top
             && m.to[2] > steep_top
-            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 0.0
+            && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 0.0
         {
             shallow += 1;
         }
@@ -182,7 +183,7 @@ fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_
     for (a, b) in level_moves(&plan.moves) {
         if a[2] <= 1e-9 {
             for p in [a, b] {
-                let gap = (p[0].hypot(p[1]).powi(2) + (p[2] + r).powi(2)).sqrt() - (s + r);
+                let gap = (p[0].det_hypot(p[1]).det_powi(2) + (p[2] + r).det_powi(2)).sqrt() - (s + r);
                 assert!(gap <= TOL, "{p:?} on the floor touches nothing (gap {gap})");
             }
         }
@@ -207,7 +208,7 @@ fn contours_round_an_upright_boss_stand_a_radius_off_its_wall() {
         // Beside the wall, above the plate's fillet zone and below the top's rounding.
         if a[2] > 3.0 && a[2] < 12.0 {
             for p in [a, b] {
-                let rho = p[0].hypot(p[1]);
+                let rho = p[0].det_hypot(p[1]);
                 assert!((13.0 - 1e-9..=13.0 + TOL).contains(&rho), "{p:?} is {rho} from the axis, want 13");
             }
             on_wall += 1;
@@ -237,7 +238,7 @@ fn in_a_work_plane_tilted_30_degrees_passes_stay_out_of_a_ball_on_a_plate() {
     let (s, r) = (12.0, 3.0);
     let ball_body = ok(solidcraft_kernel::sphere(Vec3::ZERO, s));
     let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 0.0)));
-    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let (sn, cs) = 30f64.to_radians().det_sin_cos();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, sn, cs]).unwrap();
     let part = Part3d::read(&[ball_body.record(), plate.record()], &frame).unwrap();
     // The plate's top (body Z up) seen in the frame: its unit normal.
@@ -267,7 +268,7 @@ fn in_a_work_plane_tilted_30_degrees_passes_stay_out_of_a_ball_on_a_plate() {
         if let Some(p) = at
             && m.kind == MoveKind::Linear
             && (m.to[2] - p[2]).abs() > 1e-9
-            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+            && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 1e-9
         {
             slanted += 1;
         }
@@ -368,11 +369,11 @@ fn the_edge_band_wraps_the_fillets_then_parallel_passes_finish_the_rest() {
         let (mut ccw, mut cw) = (0, 0);
         for (a, b) in plate_moves(moves) {
             let (ra, rb) = ([a[0] + 6.0, a[1]], [b[0] + 6.0, b[1]]);
-            let rho = ra[0].hypot(ra[1]);
+            let rho = ra[0].det_hypot(ra[1]);
             if !(15.0..20.0).contains(&rho) || ra[0] > 10.0 {
                 continue;
             }
-            let along = (rb[0] - ra[0]).hypot(rb[1] - ra[1]);
+            let along = (rb[0] - ra[0]).det_hypot(rb[1] - ra[1]);
             let radial = ((rb[0] - ra[0]) * ra[0] + (rb[1] - ra[1]) * ra[1]) / rho;
             if along > 0.0 && radial.abs() < 0.2 * along {
                 if ra[0] * rb[1] - ra[1] * rb[0] > 0.0 { ccw += 1 } else { cw += 1 }
@@ -390,7 +391,7 @@ fn the_edge_band_wraps_the_fillets_then_parallel_passes_finish_the_rest() {
         .filter(|(a, b)| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let open = |p: [f64; 3]| p[1] < -20.0 && p[0] < 10.0;
-            (open(*a) || open(*b)) && (dx - dy).abs() < 1e-6 * dx.hypot(dy).max(1.0)
+            (open(*a) || open(*b)) && (dx - dy).abs() < 1e-6 * dx.det_hypot(dy).max(1.0)
         })
         .count();
     // On the flat plate each pass is one straight move.
@@ -511,7 +512,7 @@ fn parallel_moves(moves: &[Move]) -> Vec<([f64; 3], [f64; 3])> {
         if let Some(p) = at
             && inside
             && m.kind == MoveKind::Linear
-            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+            && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 1e-9
         {
             out.push((p, m.to));
         }
@@ -533,7 +534,7 @@ fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
             .iter()
             .filter(|(a, b)| {
                 let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
-                let r = m[0].hypot(m[1]);
+                let r = m[0].det_hypot(m[1]);
                 r > 8.8 && r < 12.4 && m[2] > 0.5
             })
             .count()
@@ -547,8 +548,11 @@ fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
     assert_eq!(rolled(&moves), 0, "parallel moves rolling over the sharp edge");
     // The top is cut to its edge, and the plate up to the wall's foot.
     let ends = moves.iter().flat_map(|(a, b)| [*a, *b]).collect::<Vec<_>>();
-    assert!(ends.iter().any(|p| p[0].hypot(p[1]) > 7.0 && p[0].hypot(p[1]) < 8.5 && (p[2] - 8.0).abs() < 0.05), "the top's rim is not reached");
-    assert!(ends.iter().any(|p| p[0].hypot(p[1]) > 12.9 && p[0].hypot(p[1]) < 14.0 && p[2].abs() < 0.05), "the wall's foot is not reached");
+    assert!(
+        ends.iter().any(|p| p[0].det_hypot(p[1]) > 7.0 && p[0].det_hypot(p[1]) < 8.5 && (p[2] - 8.0).abs() < 0.05),
+        "the top's rim is not reached"
+    );
+    assert!(ends.iter().any(|p| p[0].det_hypot(p[1]) > 12.9 && p[0].det_hypot(p[1]) < 14.0 && p[2].abs() < 0.05), "the wall's foot is not reached");
 
     let filleted = boss_on_plate(0.5);
     let plan = steep_shallow(&filleted, &stack, &region, &set, Stop::NEVER).unwrap();

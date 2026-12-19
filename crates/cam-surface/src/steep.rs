@@ -33,6 +33,7 @@
 //! Each pass with its link is checked by [`crate::verify::verify`] before it is kept; one that
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
 use crate::band::{self, EdgeBand};
@@ -143,7 +144,7 @@ fn grow(marked: &[bool], n: usize, m: usize, cell: f64, reach: f64) -> Vec<bool>
             }
             for di in -k..=k {
                 for dj in -k..=k {
-                    let gap = cell * ((di.abs() - 1).max(0) as f64).hypot((dj.abs() - 1).max(0) as f64);
+                    let gap = cell * ((di.abs() - 1).max(0) as f64).det_hypot((dj.abs() - 1).max(0) as f64);
                     if gap > reach {
                         continue;
                     }
@@ -167,7 +168,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
     }
     let n = ((w / cell).ceil() as usize).max(1);
     let m = ((h / cell).ceil() as usize).max(1);
-    let tan = s.slope.tan();
+    let tan = s.slope.det_tan();
     // A height error of `dtol` at each end moves a slope over a cell by at most 2 dtol / cell.
     let dtol = (0.05 * cell * tan.min(1.0)).max(s.tolerance);
     // The height at every grid corner, a row of corners per piece of work: each is a drop that
@@ -411,7 +412,7 @@ fn keep_all(
         let from = from.unwrap_or([0.0, 0.0, link_z]);
         g.iter()
             .enumerate()
-            .map(|(i, p)| (i, (p[0][0] - from[0]).hypot(p[0][1] - from[1])))
+            .map(|(i, p)| (i, (p[0][0] - from[0]).det_hypot(p[0][1] - from[1])))
             .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc })
             .0
     };
@@ -590,12 +591,12 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
             let (a, b, c) = (lp[(i + k - 1) % k], lp[i], lp[(i + 1) % k]);
             let right = |u: [f64; 2], v: [f64; 2]| {
                 let (dx, dy) = (v[0] - u[0], v[1] - u[1]);
-                let l = dx.hypot(dy);
+                let l = dx.det_hypot(dy);
                 if l > 0.0 { [dy / l, -dx / l] } else { [0.0, 0.0] }
             };
             let (r1, r2) = (right(a, b), right(b, c));
             let s = [r1[0] + r2[0], r1[1] + r2[1]];
-            let l = s[0].hypot(s[1]);
+            let l = s[0].det_hypot(s[1]);
             if l > 0.0 { [s[0] / l, s[1] / l] } else { r1 }
         })
         .collect()
@@ -646,10 +647,10 @@ fn steep_passes(
     let room = 0.5 * s.tolerance;
     let step = 0.1 * s.tolerance;
     let sag = 0.2 * s.tolerance;
-    let fits_tol = step * s.slope.tan().min(1.0);
+    let fits_tol = step * s.slope.det_tan().min(1.0);
     // Widened by `room` across, the tool stands `room sin(φ)` off a contact whose normal is `φ`
     // from upright, and on the steep part φ is at least the slope: moves are proved to half that.
-    let resolve = 0.5 * room * s.slope.sin();
+    let resolve = 0.5 * room * s.slope.det_sin();
     // Pushed out with the tool widened by half the tolerance, so a move between neighbours has
     // room to be proved with the plain tool.
     let wide = widened(stack, room);
@@ -730,7 +731,7 @@ fn steep_passes(
         let mut work = vec![(w0, w1, 0u32)];
         while let Some((a, b, depth)) = work.pop() {
             let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
-            let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
+            let len = (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]);
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
             let ok = crate::region::holds(region, a.p, b.p, 1e-9)
@@ -759,7 +760,7 @@ fn steep_passes(
                     && len > s.tolerance
                     && stands_off()?
                     && let Some(m) = mid()?
-                    && (m.p[0] - 0.5 * (a.p[0] + b.p[0])).hypot(m.p[1] - 0.5 * (a.p[1] + b.p[1])) > sag
+                    && (m.p[0] - 0.5 * (a.p[0] + b.p[0])).det_hypot(m.p[1] - 0.5 * (a.p[1] + b.p[1])) > sag
                     && sp.steep_at(m.p)
                     && inside(m.p)
                 {
@@ -864,7 +865,7 @@ fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow,
     for w in piece.windows(2) {
         let (a, b) = (w[0], w[1]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let l = dx.hypot(dy);
+        let l = dx.det_hypot(dy);
         if l <= 0.0 {
             continue;
         }
@@ -901,7 +902,7 @@ fn shallow_passes(
     if !sp.shallow.iter().any(|&b| b) {
         return Ok(());
     }
-    let (cs, sn) = (s.shallow_angle.cos(), s.shallow_angle.sin());
+    let (cs, sn) = (s.shallow_angle.det_cos(), s.shallow_angle.det_sin());
     let turn = |p: [f64; 2]| [p[0] * cs + p[1] * sn, -p[0] * sn + p[1] * cs];
     let back = |q: [f64; 2]| [q[0] * cs - q[1] * sn, q[0] * sn + q[1] * cs];
     let turned: Vec<Vec<[f64; 2]>> = region.iter().map(|lp| lp.iter().map(|&p| turn(p)).collect()).collect();
@@ -923,7 +924,7 @@ fn shallow_passes(
     let climb = !matches!(s.direction, CutDirection::Conventional);
     // The tip height's slope at a point over the steep slope's, from four exact drops a small
     // step apart (central differences); nothing under the tool reads as the floor, as the split.
-    let tan = s.slope.tan();
+    let tan = s.slope.det_tan();
     let steepness = |p: [f64; 2], stop: Stop| -> Result<f64, SurfaceError> {
         let h = EDGE_STEP;
         let dtol = 0.05 * s.tolerance;
@@ -931,7 +932,7 @@ fn shallow_passes(
             |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(search::drop(part, stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
         let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
-        Ok(gx.hypot(gy) / tan)
+        Ok(gx.det_hypot(gy) / tan)
     };
     let edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, Some(&steepness), stop)? {
@@ -955,7 +956,7 @@ fn shallow_passes(
     // George (2026-12-06): judge each pass by where the tool touches, like a contact-point
     // boundary: for a ball the tip path's slope is the slope where it touches, so a pass is left
     // off where that is past the steep slope by more than the overlap angle.
-    let cut_tan = (s.slope + CONTACT_OVERLAP).min(89f64.to_radians()).tan();
+    let cut_tan = (s.slope + CONTACT_OVERLAP).min(89f64.to_radians()).det_tan();
     let trim_span = (0.25 * s.stepover).min(0.5 * sp.cell).max(s.tolerance);
     let roll = Roll::of(stack, s.tolerance);
     // The mask is read every quarter cell along a line: its runs end within that of the grown
@@ -1110,7 +1111,7 @@ fn shallow_passes(
             if !parallel::inside(region, c, c) || to_edge < 0.5 * s.stepover || all.near(c, reach, &|_| false).is_finite() {
                 continue;
             }
-            if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
+            if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).det_hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
@@ -1144,7 +1145,16 @@ fn named(out: &mut Planned, from: usize, name: &str) {
         return;
     }
     let to = if from > 0 { out.moves[from - 1].to } else { out.moves[from].to };
-    out.moves.insert(from, Move { kind: MoveKind::Section { name: name.to_owned(), finishing: true }, to, axis: AXIS, feed: 0.0, role: solidcraft_cam_model::MoveRole::Auto });
+    out.moves.insert(
+        from,
+        Move {
+            kind: MoveKind::Section { name: name.to_owned(), finishing: true },
+            to,
+            axis: AXIS,
+            feed: 0.0,
+            role: solidcraft_cam_model::MoveRole::Auto,
+        },
+    );
 }
 
 /// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
@@ -1173,7 +1183,7 @@ impl Roll {
         // an edge the tool rolls over turns them apart by up to 90°.
         let touch_tol = tolerance / 16.0;
         let angle = ROLL_ANGLE + 2.0 * (2.0 * touch_tol / p.corner).sqrt();
-        Some(Roll { corner: p.corner, flat: p.flat, tolerance, touch_tol, cos: angle.cos() })
+        Some(Roll { corner: p.corner, flat: p.flat, tolerance, touch_tol, cos: angle.det_cos() })
     }
 
     /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
@@ -1190,7 +1200,7 @@ impl Roll {
             return Ok(false);
         }
         let (dx, dy) = (q[0] - tip[0], q[1] - tip[1]);
-        let h = dx.hypot(dy);
+        let h = dx.det_hypot(dy);
         let c = if h > self.flat && h > 0.0 { [tip[0] + self.flat * dx / h, tip[1] + self.flat * dy / h] } else { [tip[0], tip[1]] };
         let v = [q[0] - c[0], q[1] - c[1], q[2] - (z + self.corner)];
         let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -1249,7 +1259,7 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
     let mut marks = vec![false; n - 1];
     let mut along = vec![0.0; n];
     for k in 1..n {
-        along[k] = along[k - 1] + (points[k][0] - points[k - 1][0]).hypot(points[k][1] - points[k - 1][1]);
+        along[k] = along[k - 1] + (points[k][0] - points[k - 1][0]).det_hypot(points[k][1] - points[k - 1][1]);
     }
     let mut j = 0;
     for i in 0..n {
@@ -1395,7 +1405,7 @@ fn without_micro_moves(
     w: f64,
     tol: f64,
 ) -> Vec<([f64; 2], [f64; 2])> {
-    let len = |l: &([f64; 2], [f64; 2])| (l.1[0] - l.0[0]).hypot(l.1[1] - l.0[1]);
+    let len = |l: &([f64; 2], [f64; 2])| (l.1[0] - l.0[0]).det_hypot(l.1[1] - l.0[1]);
     let mut short: Vec<usize> = (0..lines.len()).filter(|&k| len(&lines[k]) < b.min_run).collect();
     if short.is_empty() {
         return lines;
@@ -1551,7 +1561,7 @@ mod tests {
         }
         let top = points.len();
         points.extend((1..=30).map(|i| [x + 0.1 * i as f64, 0.0, z]));
-        let tan = 60f64.to_radians().tan();
+        let tan = 60f64.to_radians().det_tan();
         let marks = steep_marks(&points, tan, 0.1);
         // The flat start and the flat top stay (but for the span's reach at the wall).
         assert!(marks[..48].iter().all(|m| !m));

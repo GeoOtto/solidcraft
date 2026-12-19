@@ -10,6 +10,7 @@
 //! own part at most `s` apart along the surface (steep-and-shallow plan, Vera's plan check).
 //! A flat end mill has no round end, so no spacing gives a scallop height: none is given.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Tool, ToolKind};
 
 /// The surface spacing that leaves a ridge `cusp` high under a round end of radius `rho` (mm);
@@ -59,7 +60,7 @@ pub fn steep_shallow_steps(tool: &Tool, stock: f64, cusp: f64, slope: f64) -> Op
     if !(slope.is_finite() && slope > 0.0 && slope < std::f64::consts::FRAC_PI_2) {
         return None;
     }
-    let (sin, cos) = slope.sin_cos();
+    let (sin, cos) = slope.det_sin_cos();
     Some(Steps { stepdown: s * sin, stepover: s * cos, capped: cusp >= rho })
 }
 
@@ -73,7 +74,7 @@ mod tests {
         let s = spacing(5.0, 0.01).unwrap();
         assert!((s - 2.0 * (0.0999f64).sqrt()).abs() < 1e-12);
         // Back: the ridge between two circles of radius 5, s apart, is 5 - sqrt(25 - (s/2)²).
-        assert!((5.0 - (25.0 - (s / 2.0).powi(2)).sqrt() - 0.01).abs() < 1e-12);
+        assert!((5.0 - (25.0 - (s / 2.0).det_powi(2)).sqrt() - 0.01).abs() < 1e-12);
         assert_eq!(spacing(5.0, 9.0), Some(10.0), "a ridge taller than the end: the whole end");
         assert_eq!(spacing(0.0, 0.01), None);
         assert_eq!(spacing(5.0, f64::NAN), None);
@@ -94,14 +95,14 @@ mod tests {
         // A 10 mm ball with 0.1 mm stock rides as a ball of 5.1.
         let s = spacing(5.1, 0.005).unwrap();
         let got = steep_shallow_steps(&tool("ball_end_mill", 10.0, 5.0), 0.1, 0.005, 0.5).unwrap();
-        assert!((got.stepdown - s * 0.5f64.sin()).abs() < 1e-12 && (got.stepover - s * 0.5f64.cos()).abs() < 1e-12);
+        assert!((got.stepdown - s * 0.5f64.det_sin()).abs() < 1e-12 && (got.stepover - s * 0.5f64.det_cos()).abs() < 1e-12);
         assert!(!got.capped);
         // A bull nose's corner sets the ridge, not its diameter.
         let got = steep_shallow_steps(&tool("bull_nose_end_mill", 10.0, 1.0), 0.0, 0.005, 0.5).unwrap();
-        assert!((got.stepdown - spacing(1.0, 0.005).unwrap() * 0.5f64.sin()).abs() < 1e-12);
+        assert!((got.stepdown - spacing(1.0, 0.005).unwrap() * 0.5f64.det_sin()).abs() < 1e-12);
         // A ridge as tall as the corner: capped at the corner's width, and said.
         let tall = steep_shallow_steps(&tool("bull_nose_end_mill", 10.0, 1.0), 0.0, 1.0, 0.5).unwrap();
-        assert!(tall.capped && (tall.stepover - 2.0 * 0.5f64.cos()).abs() < 1e-12);
+        assert!(tall.capped && (tall.stepover - 2.0 * 0.5f64.det_cos()).abs() < 1e-12);
         // No round end, no spacing.
         assert_eq!(steep_shallow_steps(&tool("flat_end_mill", 10.0, 0.0), 0.0, 0.005, 0.5), None);
         assert_eq!(steep_shallow_steps(&tool("bull_nose_end_mill", 10.0, 0.0), 0.0, 0.005, 0.5), None);
