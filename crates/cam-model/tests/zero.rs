@@ -1,5 +1,6 @@
 //! A setup's zero from picks: how the picks are written and read, and where they put zero.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::zero::{solve, zero_moved};
 use solidcraft_cam_model::{
     DatumKind, FixtureDatum, Frame, MAX_ZERO_PICKS, Setup, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve,
@@ -106,19 +107,19 @@ fn two_parallel_faces_apart_clash_and_nearly_parallel_faces_are_refused() {
     assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0 + ZERO_AGREE_TOL * 0.5, 0.0], Y)]).unwrap(), ZeroSolve::Free(_)));
     // 0.3 degrees apart: the same direction, judged where the second face was picked.
     let a = 0.3_f64.to_radians();
-    let tilted = [0.0, a.cos(), a.sin()];
+    let tilted = [0.0, a.det_cos(), a.det_sin()];
     assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0, 0.0], tilted)]).unwrap(), ZeroSolve::Free(f) if f.len() == 2));
     assert!(matches!(solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.2, 0.0], tilted)]).unwrap(), ZeroSolve::Clash { .. }));
     // 2 degrees apart: together they would put zero far away.
     let a = 2.0_f64.to_radians();
-    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0, 0.0], [0.0, a.cos(), a.sin()]), plane([1.0, 0.0, 0.0], X)]).unwrap();
+    let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 5.0, 0.0], [0.0, a.det_cos(), a.det_sin()]), plane([1.0, 0.0, 0.0], X)]).unwrap();
     assert_eq!(got, ZeroSolve::NearlyParallel { first: 0, second: 1 });
     // A bore 2 degrees off a picked face's normal pins X and Y; its line never agrees with the
     // face, and is not treated as square to it by accident.
-    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 0.0], [a.sin(), 0.0, a.cos()])]).unwrap();
+    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 0.0], [a.det_sin(), 0.0, a.det_cos()])]).unwrap();
     assert!(matches!(got, ZeroSolve::Pinned(_)), "{got:?}");
     // An edge lying 2 degrees out of a picked face is nearly parallel to it.
-    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 9.0], [a.cos(), 0.0, a.sin()])]).unwrap();
+    let got = solve(&[plane([0.0, 0.0, 9.0], Z), line([1.0, 2.0, 9.0], [a.det_cos(), 0.0, a.det_sin()])]).unwrap();
     assert_eq!(got, ZeroSolve::NearlyParallel { first: 0, second: 1 });
 }
 
@@ -201,16 +202,16 @@ fn a_face_taken_as_agreeing_is_still_held_to_the_zero_far_along_it() {
     // zero pinned 150 mm along them, the second face is about 1 mm from it: that is named, not
     // passed over (Verify Vera, review of #277).
     let a = 0.4_f64.to_radians();
-    let tilted = plane([0.0, 5.0, 0.0], [0.0, a.cos(), a.sin()]);
+    let tilted = plane([0.0, 5.0, 0.0], [0.0, a.det_cos(), a.det_sin()]);
     let near = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 0.0], Z)];
     assert!(matches!(solve(&near).unwrap(), ZeroSolve::Pinned(p) if p == [0.0, 5.0, 0.0]));
     let far = [plane([0.0, 5.0, 0.0], Y), tilted, plane([0.0, 0.0, 0.0], X), plane([0.0, 0.0, 150.0], Z)];
     let got = solve(&far).unwrap();
     let ZeroSolve::Clash { first: 0, second: 1, by } = got else { panic!("{got:?}") };
-    assert!((by - 150.0 * a.sin()).abs() < 1e-9, "{by}");
+    assert!((by - 150.0 * a.det_sin()).abs() < 1e-9, "{by}");
     // An edge taken as lying in a pinned face, but leaving it by 0.3 degrees: the same.
     let b = 0.3_f64.to_radians();
-    let edge = ZeroRule::Line { point: [0.0, 5.0, 0.0], direction: [0.0, b.sin(), b.cos()] };
+    let edge = ZeroRule::Line { point: [0.0, 5.0, 0.0], direction: [0.0, b.det_sin(), b.det_cos()] };
     let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 0.0, 0.0], X), edge, plane([0.0, 0.0, 150.0], Z)]).unwrap();
     assert!(matches!(got, ZeroSolve::Clash { second: 2, by, .. } if by > 0.5), "{got:?}");
 }

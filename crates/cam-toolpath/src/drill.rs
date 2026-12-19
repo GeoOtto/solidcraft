@@ -1,6 +1,7 @@
 //! Drilling: one canned cycle per hole, holes visited nearest-first. The post expands or emits
 //! each cycle (G81, G83, G84, ...).
 
+use cad_geom::det::DetMath;
 use cad_values::Vec2;
 use solidcraft_cam_model::{DrillCycle, Finding, FindingKind, HoleChamfer, Move, MoveKind, Tool};
 use solidcraft_math::prelude::*;
@@ -99,7 +100,7 @@ pub fn chamfer_holes(holes: &[Hole], tool: &Tool, chamfer: HoleChamfer) -> Resul
         return Err(ToolpathError::Parameter { name: "chamfer size", value: size });
     }
     let flat = tool.tip_diameter.filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0);
-    let slope = (angle / 2.0).tan();
+    let slope = (angle / 2.0).det_tan();
     let mut kept = Vec::with_capacity(holes.len());
     let mut findings = Vec::new();
     // Holes cut narrower than asked: where their note goes, how many, the widest asked.

@@ -8,6 +8,7 @@
 //! 2D adaptive intersects every grown front with the piece it clears; on a big open level the
 //! kernel spent half the time on that, for fronts that cross the walls cleanly.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
@@ -186,7 +187,7 @@ const READ_AS_LINE: f64 = 1e-5;
 fn flat_as_line(s: Seg2) -> Seg2 {
     if let Seg2::Arc { radius, sweep, .. } = s {
         let half = sweep.abs() / 2.0;
-        if half < std::f64::consts::FRAC_PI_4 && radius * half.sin().powi(2) / half.cos() <= READ_AS_LINE {
+        if half < std::f64::consts::FRAC_PI_4 && radius * half.det_sin().det_powi(2) / half.det_cos() <= READ_AS_LINE {
             return Seg2::Line { a: s.start(), b: s.end() };
         }
     }
@@ -392,7 +393,7 @@ mod tests {
                 .map(|i| {
                     let a = std::f64::consts::TAU * (i as f64 + 0.4 * rnd()) / n as f64;
                     let r = size * (0.4 + 0.6 * rnd());
-                    v(cx + r * a.cos(), cy + r * a.sin())
+                    v(cx + r * a.det_cos(), cy + r * a.det_sin())
                 })
                 .collect();
             let mut star = Region2 { outer: Loop2::polygon(&pts), holes: vec![] };
