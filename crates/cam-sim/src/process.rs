@@ -440,6 +440,10 @@ impl Obstacle for Grown<'_> {
         Ok(self.0.signed_distance(p)? - self.1)
     }
 
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, crate::ObstacleError> {
+        Ok(self.0.signed_distance_over(p, want + self.1)? - self.1)
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         let (lo, hi) = self.0.bounds();
         let g = Vec3::new(self.1, self.1, self.1);
