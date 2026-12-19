@@ -354,8 +354,17 @@ fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
     assert_eq!(seen, vec![("op1", 2, true), ("op1", 4, false), ("op2", 0, true)], "no move, no mark");
     assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
+    // A folded line (the stock check's "may touch" lines, one per operation) marks every move.
+    let v = json!({"issues": [{"operation": "op1", "kind": "holder_hits_stock", "message": "S&S: may touch", "move_index": 9, "also_at": [12, 40]}]});
+    let seen: Vec<usize> = marks_of(&v).iter().map(|m| m.move_index).collect();
+    assert_eq!(seen, vec![9, 12, 40]);
+    assert_eq!(problems_of(&v), vec![("op1".to_string(), 1)], "one line, one problem");
     // Hostile answers never panic.
-    for v in [json!(null), json!({"issues": 3}), json!({"issues": [1, {"move_index": "x"}, {"operation": 4}]})] {
+    for v in [
+        json!(null),
+        json!({"issues": 3}),
+        json!({"issues": [1, {"move_index": "x"}, {"operation": 4}, {"move_index": 1, "also_at": 7}, {"also_at": [-1, "y", 2]}]}),
+    ] {
         let _ = (marks_of(&v), problems_of(&v));
     }
 }

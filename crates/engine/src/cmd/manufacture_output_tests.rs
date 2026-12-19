@@ -952,8 +952,24 @@ fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     // An imported toolpath that was not checked holds, named by its operation.
     let mut locked = hand_path(&op);
     locked.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::LockedHolderUnproved { reason: "no holder given".into() } }];
-    let found = finding_holds(&su, &[(op, Arc::new(locked))], DisplayUnits::Millimetres);
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(locked))], DisplayUnits::Millimetres);
     assert!(found.len() == 1 && found[0].contains("no holder given") && found[0].contains("imported"), "{found:?}");
+    // A probe cycle left out is said in the setup sheet's words, never as a finding this
+    // version does not know (Paul's 2-10865 look-alike, 2026-12-19).
+    use solidcraft_doc::manufacture::model::{ProbeKind, ProbeLeftOut};
+    let mut probe = hand_path(&op);
+    probe.findings = vec![Finding {
+        at: [0.0; 3],
+        kind: FindingKind::ProbeCycleLeftOut { cycle: ProbeKind::WebX, feature: "part::slot".into(), why: ProbeLeftOut::TooNarrow },
+    }];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(probe))], DisplayUnits::Millimetres);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("probe cycle not posted") && found[0].contains("part::slot") && found[0].contains("too narrow for the stylus"), "{found:?}");
+    assert!(!found[0].contains("does not know"), "{found:?}");
+    // Only a kind read from a newer file is "not known".
+    let mut newer = hand_path(&op);
+    newer.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::Other }];
+    assert!(finding_holds(&su, &[(op, Arc::new(newer))], DisplayUnits::Millimetres)[0].contains("does not know"));
 }
 
 #[test]
@@ -1139,6 +1155,33 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
 }
 
 #[test]
+fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
+    // Verify Vera, 2026-12-10: Bill's 102936 run listed a thousand "may touch" lines on one
+    // operation, which hid the real ones. One line per operation, every move still marked.
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let lines: Vec<_> = (0..1200)
+        .map(|k| {
+            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true };
+            issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches)
+        })
+        .collect();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, 0.21, DisplayUnits::Inches).unwrap();
+    assert_eq!(one.move_index, Some(10));
+    assert_eq!(one.also_at.len(), 1199);
+    assert_eq!(one.also_at.last(), Some(&1209));
+    assert!(one.message.contains("on 1200 moves, from move 11") && one.message.contains("only the stock check's own extra material"), "{}", one.message);
+    assert!((one.depth.unwrap() - (0.01 + 1199.0 * 1e-5)).abs() < 1e-12);
+    assert_eq!(one.kind, "holder_hits_stock");
+    // A lone one stays as it was.
+    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true };
+    let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
+    assert_eq!(crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![lone.clone()], 0.21, DisplayUnits::Inches), Some(lone));
+    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
+    // Every move is written to be marked.
+    assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
+}
+
+#[test]
 fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offset_in() {
     use crate::cmd::manufacture_machine_check::check_programs;
     let (mut s, setup, op) = session_with_setup("OP20");
@@ -1224,4 +1267,48 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert_eq!(before.1, after.1, "toolpath moves");
     assert_eq!(before.2, after.2, "G-code");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stretches_not_checked_on_the_machine_fold_into_one_line_for_each_operation() {
+    // Finn's UMC-750 3+2 run (2026-12-19): about 100 red "Lines a-b not checked on the machine:
+    // head positions under G254 ..." lines, one for each stretch. One line per operation and
+    // reason now, naming the first stretch and how many more.
+    use crate::cmd::manufacture_machine_check::not_checked_lines;
+    use solidcraft_cam_sim::machine::NotChecked;
+    use solidcraft_doc::manufacture::model::{NcAxes, NcMode, NcMotion, NcMotionKind, WorkOffset};
+    let at = |line: usize, section: &str| NcMotion {
+        line,
+        section: Some(section.to_string()),
+        kind: NcMotionKind::Rapid,
+        target: NcAxes::default(),
+        mode: NcMode::Work { offset: WorkOffset::Standard { number: 54 } },
+        h: None,
+        feed: 0.0,
+        spindle: 0.0,
+        spindle_on: false,
+        tool: None,
+        unknown: Vec::new(),
+    };
+    let motions: Vec<NcMotion> = (10..=40).map(|l| at(l, if l < 30 { "Drill 4" } else { "Chamfer 5" })).collect();
+    let why = "head positions under G254 or G234 (they need where the work offset sits on the machine)";
+    let gap = |from: usize, to: usize, why: &str| NotChecked { from, to, why: why.to_string() };
+    let stretches = vec![gap(12, 14, why), gap(16, 16, why), gap(20, 25, why), gap(31, 33, why), gap(18, 18, "an arc")];
+    let mut out = Vec::new();
+    not_checked_lines("", &stretches, &motions, &mut out);
+    assert_eq!(
+        out,
+        vec![
+            format!("Drill 4: lines 12-14 and 2 more stretches to line 25 (10 lines in all) not checked on the machine: {why}"),
+            format!("Lines 31-33 not checked on the machine: {why}"),
+            "Line 18 not checked on the machine: an arc".to_string(),
+        ]
+    );
+    // Nothing to say, nothing said; a line past every motion still lands somewhere.
+    let mut out = Vec::new();
+    not_checked_lines("O1: ", &[], &motions, &mut out);
+    assert!(out.is_empty());
+    not_checked_lines("O1: ", &[gap(900, 901, why), gap(950, 950, why)], &[], &mut out);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].starts_with("O1: Before the first operation: lines 900-901 and 1 more"), "{out:?}");
 }
