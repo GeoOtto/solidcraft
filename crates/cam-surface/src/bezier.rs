@@ -3,6 +3,7 @@
 //! homogeneous points. Every piece lies in the convex hull of its control points when its weights
 //! are positive, which is what makes the boxes here contain the surface.
 
+use cad_geom::det::DetMath;
 /// Homogeneous point: `[x w, y w, z w, w]` (3D) or `[u w, v w, w, 0]` (2D, last unused).
 pub type H = [f64; 4];
 
@@ -154,7 +155,7 @@ impl Patch {
         let p = |h: &H| if h[3] > 0.0 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] } else { [0.0; 3] };
         let d = |a: &H, b: &H| {
             let (a, b) = (p(a), p(b));
-            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (a[2] - b[2]).det_powi(2)).sqrt()
         };
         let mut du = 0.0f64;
         let mut dv = 0.0f64;

@@ -1,6 +1,7 @@
 //! 3+2 work planes: made from a face, X from an edge or the WCS, flipped, placed and checked
 //! against a machine's rotary limits. Expected planes worked out by hand on a 60 x 40 x 20 plate.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_kernel::FaceSurface;
@@ -315,7 +316,7 @@ fn a_boss_chamfer_of_flats_and_cone_corners_is_one_closed_ring() {
     let ends: Vec<Vec3> = ring.iter().flat_map(|e| [all[*e].1[0], *all[*e].1.last().unwrap()]).collect();
     for p in &ends {
         assert_eq!(
-            ends.iter().filter(|q| ((q.x - p.x).powi(2) + (q.y - p.y).powi(2) + (q.z - p.z).powi(2)).sqrt() < 1e-6).count(),
+            ends.iter().filter(|q| ((q.x - p.x).det_powi(2) + (q.y - p.y).det_powi(2) + (q.z - p.z).det_powi(2)).sqrt() < 1e-6).count(),
             2,
             "an open end at {p:?}"
         );
@@ -392,7 +393,7 @@ fn the_tool_axis_points_out_of_the_material_on_faces_made_by_cuts_and_chamfers()
     assert!((rotary_of(&r, "B") - 90.0).abs() < 1e-6, "{r}");
     let corner = flat_face_at(&s, [k, k, k], [54.0, 34.0, 14.0]);
     let r = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": corner}));
-    assert!((rotary_of(&r, "B") - k.acos().to_degrees()).abs() < 1e-3, "{r}");
+    assert!((rotary_of(&r, "B") - k.det_acos().to_degrees()).abs() < 1e-3, "{r}");
 }
 
 #[test]
@@ -445,7 +446,7 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
     let b_of = |line: &str| line.split_whitespace().find_map(|w| w.strip_prefix('B')).and_then(|v| v.parse::<f64>().ok()).unwrap_or(f64::NAN);
     // Signed: both faces come up on the B+ side (see the test above).
     let tips: Vec<f64> = dwo.iter().map(|&i| b_of(turn_before(i))).collect();
-    let lean = k.acos().to_degrees();
+    let lean = k.det_acos().to_degrees();
     assert!(tips.iter().any(|b| (b - lean).abs() < 1e-3) && tips.iter().any(|b| (b - 90.0).abs() < 1e-3), "{tips:?}\n{text}");
     // After G254 the plane's first point comes as X Y, then Z on its own block.
     for &i in &dwo {
