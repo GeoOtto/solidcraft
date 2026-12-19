@@ -40,6 +40,18 @@ pub trait Obstacle {
         points.iter().map(|&p| self.signed_distance(p)).collect()
     }
 
+    /// [`Obstacle::signed_distance`] at `p`, asked by a test that clears the tool when the
+    /// distance is above `want`. A solid whose answer may sit below the true one by a margin (a
+    /// part on facets) answers exactly where its own value is not above `want` but the true one
+    /// may be, so a tool running at the tolerance beside the part is still cleared at once. The
+    /// default asks [`Obstacle::signed_distance`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn signed_distance_over(&self, p: Vec3, _want: f64) -> Result<f64, ObstacleError> {
+        self.signed_distance(p)
+    }
+
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 
@@ -422,6 +434,16 @@ impl Obstacle for Union {
         }
         Ok(d)
     }
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
+        let mut d = f64::INFINITY;
+        for o in &self.0 {
+            if box_gap((p, p), o.bounds()) >= d {
+                continue;
+            }
+            d = d.min(o.signed_distance_over(p, want)?);
+        }
+        Ok(d)
+    }
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
         let mut d = vec![f64::INFINITY; points.len()];
         for o in &self.0 {
@@ -492,6 +514,9 @@ pub struct Difference(pub Box<dyn Obstacle>, pub Box<dyn Obstacle>);
 impl Obstacle for Difference {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         Ok(self.0.signed_distance(p)?.max(-self.1.signed_distance(p)?))
+    }
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
+        Ok(self.0.signed_distance_over(p, want)?.max(-self.1.signed_distance(p)?))
     }
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
         let a = self.0.signed_distances(points)?;
