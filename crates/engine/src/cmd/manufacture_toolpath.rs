@@ -17,6 +17,8 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use cad_geom::det::DetMath;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -46,18 +48,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
@@ -404,7 +409,7 @@ fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bo
     };
     let o = frame.point_in(arr(origin));
     let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
-    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+    (along && ((o[0] - at.x).det_powi(2) + (o[1] - at.y).det_powi(2)).sqrt() < 1e-6).then_some(cylinder)
 }
 
 /// The faces of `b` that share an edge with `face`, with that edge's points.
@@ -565,7 +570,7 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
     };
-    let boxes = b.body.face_boxes().map_err(|e| format!("body {:?}: {e}", b.name))?;
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
     // each one's box in the frame, as a rectangle over its heights.
@@ -1029,7 +1034,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
 /// in design coordinates; `None` when the edge can't be read exactly.
 fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
     let e = b.body.edge_exact(index)?;
-    let c = solidcraft_geom::brep::eval::CurveEval::new(e.parameters()).ok()?;
+    let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
     let [t0, t1] = e.interval;
     (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
 }
@@ -1050,7 +1055,7 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     let short = match tool.kind {
         ToolKind::Drill | ToolKind::Reamer => {
             let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
-            r / half.tan()
+            r / half.det_tan()
         }
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
