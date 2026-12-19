@@ -497,6 +497,16 @@ pub fn rigid(f: &Frame, what: &str) -> Result<Rigid3, PlaceError> {
     Ok(Rigid3 { x, y: z.cross(x), z, shift: o })
 }
 
+/// Where use `use_id`'s mount stands in the WCS in `placement` (made from `workholding`): the
+/// `at` that puts a fixture of the same kind standing on the table just where this one is.
+/// `None` when it is not in the workholding or not placed.
+pub fn mount_place(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<Frame> {
+    let u = workholding.iter().find(|u| u.use_id() == use_id)?;
+    let f = placement.fixtures.iter().find(|f| f.id == use_id)?;
+    let m = rigid(first_mount(&u.def), "mount").ok()?;
+    Some(frame_of(&m.then(&rigid(&f.frame, "fixture").ok()?)))
+}
+
 /// A rigid motion as a frame: the image of the origin and the X and Z axes.
 pub fn frame_of(r: &Rigid3) -> Frame {
     Frame { origin: [r.shift.x, r.shift.y, r.shift.z], x_axis: [r.x.x, r.x.y, r.x.z], z_axis: [r.z.x, r.z.y, r.z.z] }
