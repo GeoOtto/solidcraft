@@ -13,6 +13,7 @@
 use crate::Box3;
 use crate::bezier::Patch;
 use crate::stack::Piece;
+use cad_geom::det::DetMath;
 
 /// Steepest plane kept: past this the box bound is the tighter one anyway (a near-vertical wall).
 const MAX_GRADIENT: f64 = 20.0;
@@ -56,7 +57,7 @@ impl Slab {
         }
         let a = (sxz * syy - syz * sxy) / det;
         let b = (syz * sxx - sxz * sxy) / det;
-        if !(a.is_finite() && b.is_finite()) || a.hypot(b) > MAX_GRADIENT {
+        if !(a.is_finite() && b.is_finite()) || a.det_hypot(b) > MAX_GRADIENT {
             return None;
         }
         let c = m[2] - a * m[0] - b * m[1];
@@ -86,10 +87,10 @@ impl Slab {
         let r = piece.radius;
         let dx = (self.min[0] - x).max(0.0).max(x - self.max[0]);
         let dy = (self.min[1] - y).max(0.0).max(y - self.max[1]);
-        if !(dx.hypot(dy) <= r) {
+        if !(dx.det_hypot(dy) <= r) {
             return None;
         }
-        let s = self.a.hypot(self.b);
+        let s = self.a.det_hypot(self.b);
         // Where the unconstrained maximum is, at distance d along the gradient.
         let d = if s == 0.0 {
             0.0
@@ -103,7 +104,7 @@ impl Slab {
         let d = d.min(r);
         let (px, py) = if s == 0.0 { (x, y) } else { (x + d * self.a / s, y + d * self.b / s) };
         // (The point found lies within the radius; rounding may put it an ulp past.)
-        let value = |qx: f64, qy: f64| -> Option<f64> { piece.height((qx - x).hypot(qy - y).min(r)).map(|h| self.top(qx, qy) - h) };
+        let value = |qx: f64, qy: f64| -> Option<f64> { piece.height((qx - x).det_hypot(qy - y).min(r)).map(|h| self.top(qx, qy) - h) };
         if self.inside(px, py) {
             return value(px, py);
         }
@@ -137,7 +138,7 @@ impl Slab {
         let f = |t: f64| -> Option<(f64, f64)> {
             let (qx, qy) = (p[0] + ux * t, p[1] + uy * t);
             let (ex, ey) = (qx - x, qy - y);
-            let d = ex.hypot(ey).min(piece.radius);
+            let d = ex.det_hypot(ey).min(piece.radius);
             let h = piece.height(d)?;
             let dd = if d > 0.0 { (ex * ux + ey * uy) / d } else { 0.0 };
             let slope = if dd == 0.0 { 0.0 } else { piece.rate(d) * dd };
@@ -306,10 +307,10 @@ impl Strip {
         }
         // The direction of least spread: the eigenvector of the smaller eigenvalue. Any unit
         // vector gives a true band; this one gives the narrowest.
-        let lambda = 0.5 * (sxx + syy) - (0.25 * (sxx - syy).powi(2) + sxy * sxy).sqrt();
+        let lambda = 0.5 * (sxx + syy) - (0.25 * (sxx - syy).det_powi(2) + sxy * sxy).sqrt();
         let (u, v) = ([lambda - syy, sxy], [sxy, lambda - sxx]);
-        let w = if u[0].hypot(u[1]) >= v[0].hypot(v[1]) { u } else { v };
-        let l = w[0].hypot(w[1]);
+        let w = if u[0].det_hypot(u[1]) >= v[0].det_hypot(v[1]) { u } else { v };
+        let l = w[0].det_hypot(w[1]);
         let n = if l > 0.0 && l.is_finite() {
             [w[0] / l, w[1] / l]
         } else if sxx <= syy {

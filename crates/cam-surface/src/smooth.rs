@@ -8,6 +8,7 @@
 //! checked with the tool grown by `d` - widened by `d` across its axis and the chord lowered by
 //! `d` (every piece is open upward, so that holds the tool swept by a ball of radius `d`).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_smooth::{Arc, Guard, P};
 
 use crate::path::widened;
@@ -132,7 +133,7 @@ fn arc_in_region(loops: &[Vec<[f64; 2]>], from: P, arc: &Arc, r: f64, sweep: f64
     }
     // The plane's axes (u, v) with u x v = +out, as the fitter uses them.
     let (u, v) = if c == 0 { (1, 2) } else { (2, 0) };
-    let a0 = (from[v] - arc.center[v]).atan2(from[u] - arc.center[u]);
+    let a0 = (from[v] - arc.center[v]).det_atan2(from[u] - arc.center[u]);
     let along = if c == 0 { 1 } else { 0 }; // the XY coordinate that moves: Y for YZ, X for XZ
     let mut lo = from[along].min(arc.to[along]);
     let mut hi = from[along].max(arc.to[along]);
@@ -143,8 +144,8 @@ fn arc_in_region(loops: &[Vec<[f64; 2]>], from: P, arc: &Arc, r: f64, sweep: f64
     while k * quarter <= s1 {
         let t = k * quarter;
         let mut p = from;
-        p[u] = arc.center[u] + r * t.cos();
-        p[v] = arc.center[v] + r * t.sin();
+        p[u] = arc.center[u] + r * t.det_cos();
+        p[v] = arc.center[v] + r * t.det_sin();
         lo = lo.min(p[along]);
         hi = hi.max(p[along]);
         k += 1.0;
