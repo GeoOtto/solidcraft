@@ -1,6 +1,7 @@
 //! Axis-aligned boxes in the toolpath frame, and the exact contact of a tool piece with one.
 
 use crate::stack::Piece;
+use cad_geom::det::DetMath;
 
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +55,7 @@ impl Box3 {
     pub fn xy_distance(&self, x: f64, y: f64) -> f64 {
         let dx = (self.min[0] - x).max(0.0).max(x - self.max[0]);
         let dy = (self.min[1] - y).max(0.0).max(y - self.max[1]);
-        dx.hypot(dy)
+        dx.det_hypot(dy)
     }
 
     /// The highest tip height at `(x, y)` at which `piece` touches the box (lowered along Z), or

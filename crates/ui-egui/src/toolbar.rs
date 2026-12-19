@@ -122,6 +122,16 @@ const OPEN_WINDOWS: &[OpenWindow] = &[
             let _ = app.run("view.shots_strip", json!({"visible": false}));
         },
     },
+    OpenWindow {
+        commands: &[crate::manufacture_inspect::MIN_RADIUS],
+        open: crate::manufacture_inspect::open,
+        close: crate::manufacture_inspect::close,
+    },
+    OpenWindow {
+        commands: &[crate::manufacture_inspect::ACCESSIBILITY],
+        open: crate::manufacture_inspect::accessibility_on,
+        close: crate::manufacture_inspect::accessibility_off,
+    },
 ];
 
 /// The window of [`OPEN_WINDOWS`] that command `id` opened and that is open now.
@@ -139,7 +149,7 @@ pub(crate) fn state_overlay(app: &SolveApp) -> StateOverlay {
 /// Query the engine with the same live facts supplied to the ribbon.
 #[cfg(test)]
 pub(crate) fn shows_pressed(app: &SolveApp, id: &str) -> bool {
-    command_state(&app.session, &state_overlay(app), id).pressed || crate::manufacture_inspect::pressed(app, id)
+    command_state(&app.session, &state_overlay(app), id).pressed
 }
 
 /// An application-bar chip for something on offer (Update) at the right of `span` (the bar's free

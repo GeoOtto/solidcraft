@@ -5,6 +5,7 @@
 //! 2026-12-06), and by steep and shallow's edge band; cam-toolpath re-exports it as
 //! `cam_toolpath::outline`.
 
+use cad_geom::det::DetMath;
 use solidcraft_math::prelude::*;
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
@@ -37,11 +38,11 @@ fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let len2 = dx * dx + dy * dy;
     let raw = if len2 > 0.0 { ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2 } else { 0.0 };
     let t = raw.clamp(0.0, 1.0);
-    ((p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy), raw)
+    ((p[0] - a[0] - t * dx).det_hypot(p[1] - a[1] - t * dy), raw)
 }
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    (a[0] - b[0]).det_hypot(a[1] - b[1])
 }
 
 /// Smallest and largest radius an outline arc is given; outside them a line is used, or the
@@ -123,7 +124,7 @@ fn arc_through(lp: &[[f64; 2]], i: usize, mid: usize, j: usize, e: f64, inner: f
         return None;
     }
     let ccw = (m[0] - a[0]) * (b[1] - m[1]) - (m[1] - a[1]) * (b[0] - m[0]) > 0.0;
-    let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+    let ang = |p: [f64; 2]| (p[1] - c[1]).det_atan2(p[0] - c[0]);
     let start = ang(a);
     // Angle from the start, along the arc's direction, in [0, 2pi).
     let along = |p: [f64; 2]| {
@@ -153,7 +154,7 @@ fn arc_through(lp: &[[f64; 2]], i: usize, mid: usize, j: usize, e: f64, inner: f
             return None;
         }
         // The arc between the two corners' places on it bulges from the side by at most its sagitta.
-        if r * (1.0 - (0.5 * (t - last)).cos()) > e {
+        if r * (1.0 - (0.5 * (t - last)).det_cos()) > e {
             return None;
         }
         last = t;
@@ -188,7 +189,7 @@ pub fn fit_band(lp: &[[f64; 2]], take_in: f64, leave_out: f64) -> Loop2 {
     let turn = |k: usize| {
         let (a, b, c) = (lp[(k + n - 1) % n], lp[k], lp[(k + 1) % n]);
         let (u, w) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
-        (u[0] * w[1] - u[1] * w[0]).atan2(u[0] * w[0] + u[1] * w[1]).abs()
+        (u[0] * w[1] - u[1] * w[0]).det_atan2(u[0] * w[0] + u[1] * w[1]).abs()
     };
     let first = (0..n).max_by(|&x, &y| turn(x).total_cmp(&turn(y))).unwrap_or(0);
     let mut segs = Vec::new();
@@ -464,7 +465,7 @@ mod tests {
         let mut lp: Vec<[f64; 2]> = Vec::new();
         for k in 0..2000 {
             let t = std::f64::consts::TAU * k as f64 / 2000.0;
-            let p = [(10.0 * t.cos() / c).round() * c, (10.0 * t.sin() / c).round() * c];
+            let p = [(10.0 * t.det_cos() / c).round() * c, (10.0 * t.det_sin() / c).round() * c];
             if lp.last() != Some(&p) {
                 lp.push(p);
             }
@@ -495,7 +496,7 @@ mod tests {
         let fit = fit_band(&stairs(), 0.1, 0.1);
         for k in 0..fit.segs.len() {
             let (a, b) = (fit.segs[k].end(), fit.segs[(k + 1) % fit.segs.len()].start());
-            assert!((a.x - b.x).hypot(a.y - b.y) < 1e-6);
+            assert!((a.x - b.x).det_hypot(a.y - b.y) < 1e-6);
         }
     }
 

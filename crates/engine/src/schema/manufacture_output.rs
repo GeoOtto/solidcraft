@@ -12,6 +12,11 @@ use serde_json::Value;
 pub struct SimulateParams {
     /// The setup's id.
     pub setup: String,
+    /// Check the cutting edges of every operation against the part, also those whose strategy
+    /// made the toolpath against the part itself (3D roughing and finishing), which are otherwise
+    /// left out as they cannot cut into it (George, 2026-12-10). Slow on a big 3D finish.
+    #[serde(default)]
+    pub check_every_operation: bool,
 }
 
 /// One operation's share of a simulation.
@@ -109,6 +114,9 @@ pub struct PostParams {
     /// they find is in `alerts`. Kept so older callers are still read.
     #[serde(default)]
     pub anyway: bool,
+    /// As `cam.simulate`'s `check_every_operation`.
+    #[serde(default)]
+    pub check_every_operation: bool,
 }
 
 /// The result of `cam.post`.
