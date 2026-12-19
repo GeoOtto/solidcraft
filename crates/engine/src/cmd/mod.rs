@@ -311,6 +311,7 @@ pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
+mod manufacture_formulas;
 mod manufacture_heights;
 mod manufacture_import_compare;
 pub mod manufacture_inspect;
