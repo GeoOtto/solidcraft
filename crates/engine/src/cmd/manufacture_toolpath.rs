@@ -673,6 +673,27 @@ fn geometry(
                     Err(why) => leave_out(reference, why),
                 }
             }
+            // From outside also keeps off the whole part, not only the picks: below a picked top
+            // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
+            // floor under a slot across the top was cleared 0.95 mm into the part). Each part
+            // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
+            // its levels reach.
+            if from_outside && !faces.is_empty() {
+                for name in bodies {
+                    let Some(b) = st.body(name) else { continue };
+                    if b.body.is_mesh() {
+                        read_notes.push(Finding {
+                            at: [0.0; 3],
+                            kind: FindingKind::note(
+                                format!("{name} is a mesh, so only the picked faces are kept as the part when clearing from outside: check the cut in Simulate"),
+                                &[],
+                            ),
+                        });
+                        continue;
+                    }
+                    g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                }
+            }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
