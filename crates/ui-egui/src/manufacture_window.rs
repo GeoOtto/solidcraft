@@ -676,6 +676,12 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             open(app);
         }
     }
+    // A design opened (or switched to) while the MANUFACTURE tab is up gets the workspace at once,
+    // so its toolpaths are generated on open as when the tab is entered (Bill 2026-12-19: a job
+    // opened with none drawn until Generate was pressed).
+    if app.ui.tab == TAB && app.manufacture.as_ref().is_some_and(|w| w.document != app.session.document_id) {
+        open(app);
+    }
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
