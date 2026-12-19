@@ -205,6 +205,24 @@ fn one_operations_stop_stops_it_alone() {
 }
 
 #[test]
+fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
+    // Opening a file starts Generate and the in-process stock view together, and both asked
+    // for every toolpath (Bill, 102936, 2026-12-19: the whole setup made twice at once). The
+    // second waits for the first and takes the toolpath it keeps.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let jobs = [begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap(), begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap()];
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let running: Vec<_> = jobs.into_iter().map(|job| scope.spawn(move || job.run(&AtomicBool::new(false), &|_, _| {}).answer.unwrap())).collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let reused: Vec<bool> = answers.iter().map(|a| a["generated"][0]["reused"].as_bool().unwrap()).collect();
+    assert_eq!(reused.iter().filter(|r| !**r).count(), 1, "made once, taken once: {answers:?}");
+    assert_eq!(answers[0]["generated"][0]["stats"], answers[1]["generated"][0]["stats"]);
+}
+
+#[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
