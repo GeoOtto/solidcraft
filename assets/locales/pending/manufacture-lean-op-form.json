@@ -1,0 +1,58 @@
+{
+  "en": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (10% of the tool)",
+    "ui.cam_op_not_shop_default": "Not the shop default ({value})",
+    "ui.cam_op_one_pass_is": "One pass, {value} deep",
+    "ui.cam_op_shop_off": "off",
+    "ui.cam_op_shop_on": "on"
+  },
+  "ar": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (10% من الأداة)",
+    "ui.cam_op_not_shop_default": "ليست قيمة الورشة الافتراضية ({value})",
+    "ui.cam_op_one_pass_is": "تمريرة واحدة، بعمق {value}",
+    "ui.cam_op_shop_off": "إيقاف",
+    "ui.cam_op_shop_on": "تشغيل"
+  },
+  "de": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (10 % des Werkzeugs)",
+    "ui.cam_op_not_shop_default": "Nicht der Werkstatt-Standard ({value})",
+    "ui.cam_op_one_pass_is": "Ein Durchgang, {value} tief",
+    "ui.cam_op_shop_off": "aus",
+    "ui.cam_op_shop_on": "ein"
+  },
+  "he": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (10% מהכלי)",
+    "ui.cam_op_not_shop_default": "לא ברירת המחדל של הסדנה ({value})",
+    "ui.cam_op_one_pass_is": "מעבר אחד, בעומק {value}",
+    "ui.cam_op_shop_off": "כבוי",
+    "ui.cam_op_shop_on": "פועל"
+  },
+  "ja": {
+    "ui.cam_op_bore_pitch_auto_is": "{value}（工具の10%）",
+    "ui.cam_op_not_shop_default": "工場の既定値ではありません（{value}）",
+    "ui.cam_op_one_pass_is": "1パス、深さ {value}",
+    "ui.cam_op_shop_off": "オフ",
+    "ui.cam_op_shop_on": "オン"
+  },
+  "ko": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (공구의 10%)",
+    "ui.cam_op_not_shop_default": "공장 기본값이 아닙니다 ({value})",
+    "ui.cam_op_one_pass_is": "한 번에, 깊이 {value}",
+    "ui.cam_op_shop_off": "끔",
+    "ui.cam_op_shop_on": "켬"
+  },
+  "vi": {
+    "ui.cam_op_bore_pitch_auto_is": "{value} (10% của dao)",
+    "ui.cam_op_not_shop_default": "Không phải mặc định của xưởng ({value})",
+    "ui.cam_op_one_pass_is": "Một lượt, sâu {value}",
+    "ui.cam_op_shop_off": "tắt",
+    "ui.cam_op_shop_on": "bật"
+  },
+  "zh": {
+    "ui.cam_op_bore_pitch_auto_is": "{value}（刀具的 10%）",
+    "ui.cam_op_not_shop_default": "不是车间默认值（{value}）",
+    "ui.cam_op_one_pass_is": "一次加工，深 {value}",
+    "ui.cam_op_shop_off": "关",
+    "ui.cam_op_shop_on": "开"
+  }
+}
