@@ -15,7 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Mount, Opening, Parallels, QuarterTurn};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Mount, Opening, Parallels, QuarterTurn, Seat};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -44,10 +44,14 @@ pub struct UseFields {
     pub parallel_height: String,
     pub parallel_fixed: String,
     pub parallel_moving: String,
-    /// Blank: the jaws' width.
+    /// Blank: the jaws' width. Left alone, it shows that width and follows it.
     pub parallel_length: String,
-    /// Blank: the seat's full jaw height.
+    /// Blank: the seat's full jaw height. Left alone, it shows that height and follows it.
     pub grip: String,
+    /// The jaw width and jaw height last shown in the boxes above: a box still showing them is
+    /// sent blank (the contract's "the jaws' own"), so it keeps following the jaws.
+    pub length_shown: String,
+    pub grip_shown: String,
     /// The fixture it stands on, by id; `None` for the table.
     pub on: Option<String>,
     pub station: String,
@@ -84,6 +88,9 @@ pub struct WorkholdingFields {
     /// The shop's parallels height as shown, filled in when parallels are ticked with no height
     /// yet; empty: left for the person to type.
     pub parallels_height: String,
+    /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
+    /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
+    pub stock_height: Option<f64>,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -117,6 +124,8 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
         parallel_moving: p.map(|p| len(p.moving_thickness)).unwrap_or_default(),
         parallel_length: p.and_then(|p| p.length).map(len).unwrap_or_default(),
         grip: config.grip.map(len).unwrap_or_default(),
+        length_shown: String::new(),
+        grip_shown: String::new(),
         on: config.on.as_ref().map(|m| m.fixture.clone()),
         station: config.on.as_ref().map(|m| m.station.to_string()).unwrap_or_else(|| "1".into()),
         on_turn: config.on.as_ref().map_or(0, |m| turn_index(m.turn)),
@@ -135,13 +144,15 @@ fn fresh_use(doc: &Document, def: &FixtureDef) -> UseFields {
 fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
     let opt = |v: &str| if v.trim().is_empty() { Ok(None) } else { mm(v).map(Some) };
+    // A box still showing the jaws' own size is the jaws' own: sent blank.
+    let own = |v: &str, shown: &str| if v.trim() == shown.trim() { Ok(None) } else { opt(v) };
     let seat = u.def.seat.is_some() || !u.def.jaw_sets.is_empty();
     let parallels = if seat && u.parallels {
         Some(Parallels {
             height: mm(&u.parallel_height)?,
             fixed_thickness: mm(&u.parallel_fixed)?,
             moving_thickness: mm(&u.parallel_moving)?,
-            length: opt(&u.parallel_length)?,
+            length: own(&u.parallel_length, &u.length_shown)?,
         })
     } else {
         None
@@ -157,7 +168,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         name: String::new(),
         jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
         opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
-        grip: if seat && parallels.is_none() { opt(&u.grip)? } else { None },
+        grip: if seat && parallels.is_none() { own(&u.grip, &u.grip_shown)? } else { None },
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
         on,
         parallels,
@@ -358,13 +369,61 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
     }
 }
 
-/// Parallels ticked on or off; ticked on with no height yet, the shop's height is filled in
-/// (`shop`, as shown; empty: left for the person to type).
-pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
+/// How far the stock stands above the jaws on parallels nobody sized, mm (George, 2026-12-19).
+pub(crate) const PARALLEL_SHOWS: f64 = 0.25 * 25.4;
+/// A parallel's thickness nobody typed, mm: 1/8 in (George, 2026-12-19).
+pub(crate) const PARALLEL_THICKNESS: f64 = 0.125 * 25.4;
+
+/// Parallels ticked on or off. Ticked on, an empty box starts filled (George, 2026-12-17: nothing
+/// blank): the height is the shop's (`shop`, as shown), else tall enough that the stock
+/// (`stock_height`, mm) stands [`PARALLEL_SHOWS`] above the jaws, kept between 1/8 in and 1/8 in
+/// under the jaw tops; each thickness is [`PARALLEL_THICKNESS`].
+pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stock_height: Option<f64>) {
     u.parallels = !u.parallels;
-    if u.parallels && u.parallel_height.trim().is_empty() {
-        u.parallel_height = shop.to_string();
+    if !u.parallels {
+        return;
     }
+    let len = |mm: f64| length_input::shown(doc, mm);
+    if u.parallel_height.trim().is_empty() {
+        u.parallel_height = if shop.trim().is_empty() {
+            match (seat_of(u).map(|s| s.jaw_height), stock_height) {
+                (Some(jaw), Some(h)) if jaw > 2.0 * PARALLEL_THICKNESS => {
+                    len((jaw + PARALLEL_SHOWS - h).clamp(PARALLEL_THICKNESS, jaw - PARALLEL_THICKNESS))
+                }
+                _ => String::new(),
+            }
+        } else {
+            shop.to_string()
+        };
+    }
+    for t in [&mut u.parallel_fixed, &mut u.parallel_moving] {
+        if t.trim().is_empty() {
+            *t = len(PARALLEL_THICKNESS);
+        }
+    }
+}
+
+/// The seat the stock stands in: the picked jaw set's, else the fixture's own.
+fn seat_of(u: &UseFields) -> Option<&Seat> {
+    u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).and_then(|j| j.seat.as_ref()).or(u.def.seat.as_ref())
+}
+
+/// A box left to its source shows the source's value and follows it when the source changes;
+/// one typed over (or cleared) is the person's (George, 2026-12-17: nothing defaults to blank).
+pub(crate) fn follow(text: &mut String, shown: &mut String, now: Option<String>) {
+    let now = now.unwrap_or_default();
+    if *text == *shown {
+        text.clone_from(&now);
+    }
+    *shown = now;
+}
+
+/// The grip and parallels' length boxes show the jaws' own height and width until typed over.
+pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields) {
+    let len = |mm: f64| length_input::shown(doc, mm);
+    let (height, width) = seat_of(u).map_or((None, None), |s| (Some(len(s.jaw_height)), s.jaw_width.map(len)));
+    follow(&mut u.grip, &mut u.grip_shown, height);
+    follow(&mut u.parallel_length, &mut u.length_shown, width);
 }
 
 /// One fixture's rows. True when it is to be removed.
@@ -379,6 +438,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         .collect();
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
     let Some(u) = f.uses.get_mut(i) else { return false };
+    follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
     if let Some(lib) = &library_def
         && without_configs(lib) != without_configs(&u.def)
@@ -416,7 +476,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
         if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-            tick_parallels(u, &f.parallels_height);
+            tick_parallels(doc, u, &f.parallels_height, f.stock_height);
         }
         if u.parallels {
             ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));

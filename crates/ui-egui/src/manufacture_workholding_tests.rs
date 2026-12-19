@@ -202,16 +202,75 @@ fn ticking_parallels_fills_in_the_shops_height() {
     let mut u = fresh_use(&doc, &vise());
     u.parallels = false;
     u.parallel_height.clear();
-    tick_parallels(&mut u, "1.5");
+    tick_parallels(&doc, &mut u, "1.5", None);
     assert!(u.parallels);
     assert_eq!(u.parallel_height, "1.5");
     u.parallel_height = "2".into();
-    tick_parallels(&mut u, "1.5");
-    tick_parallels(&mut u, "1.5");
+    tick_parallels(&doc, &mut u, "1.5", None);
+    tick_parallels(&doc, &mut u, "1.5", None);
     assert_eq!(u.parallel_height, "2");
-    let mut none = fresh_use(&doc, &vise());
-    none.parallels = false;
-    none.parallel_height.clear();
-    tick_parallels(&mut none, "");
-    assert!(none.parallels && none.parallel_height.is_empty());
+}
+
+/// George (2026-12-19, "I like the parallel presets"): with no shop height, ticked parallels
+/// start 1/8 in thick and tall enough that the stock stands 1/4 in above the jaws.
+#[test]
+fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise());
+    u.parallels = false;
+    u.parallel_height.clear();
+    u.parallel_fixed.clear();
+    u.parallel_moving.clear();
+    // Jaws 40 mm tall, stock 30 mm: 40 + 6.35 - 30 = 16.35 mm of parallels.
+    tick_parallels(&doc, &mut u, "", Some(30.0));
+    assert_eq!(u.parallel_height, length_input::shown(&doc, 16.35));
+    assert_eq!(u.parallel_fixed, length_input::shown(&doc, 3.175));
+    assert_eq!(u.parallel_moving, length_input::shown(&doc, 3.175));
+    // Stock taller than the jaws: the thinnest; very thin stock: just under the jaw tops.
+    for (stock, height) in [(60.0, 3.175), (2.0, 40.0 - 3.175)] {
+        let mut v = fresh_use(&doc, &vise());
+        v.parallels = false;
+        v.parallel_height.clear();
+        tick_parallels(&doc, &mut v, "", Some(stock));
+        assert_eq!(v.parallel_height, length_input::shown(&doc, height), "{stock} mm stock");
+    }
+}
+
+/// George (2026-12-17): nothing starts blank. The grip box shows the jaws' full height and the
+/// parallels' length box the jaws' width; left alone they are sent blank (the jaws' own, so a jaw
+/// set change follows), and a typed value is the person's.
+#[test]
+fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
+    let doc = inch_doc();
+    let mut def = vise();
+    if let Some(seat) = def.seat.as_mut() {
+        seat.jaw_width = Some(152.4);
+    }
+    let mut u = fresh_use(&doc, &def);
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, length_input::shown(&doc, 40.0), "the full jaw height");
+    assert_eq!(u.parallel_length, length_input::shown(&doc, 152.4), "the jaws' width");
+    assert_eq!(config_of(&doc, &u).unwrap().grip, None, "still the jaws' own: sent blank");
+
+    // Taller jaws: a box left alone follows them.
+    if let Some(seat) = u.def.seat.as_mut() {
+        seat.jaw_height = 50.0;
+    }
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, length_input::shown(&doc, 50.0));
+
+    // Typed over: kept, sent, and no longer follows.
+    u.grip = "1".into();
+    follow_jaws(&doc, &mut u);
+    assert_eq!(config_of(&doc, &u).unwrap().grip, Some(25.4));
+    if let Some(seat) = u.def.seat.as_mut() {
+        seat.jaw_height = 45.0;
+    }
+    follow_jaws(&doc, &mut u);
+    assert_eq!(u.grip, "1");
+    u.parallels = true;
+    u.parallel_height = "1".into();
+    u.parallel_fixed = "0.125".into();
+    u.parallel_moving = "0.125".into();
+    assert_eq!(config_of(&doc, &u).unwrap().parallels.unwrap().length, None, "the jaws' width, sent blank");
 }
