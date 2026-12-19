@@ -59,7 +59,7 @@ pub struct Planned {
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: AXIS, feed }
+    Move { kind, to, axis: AXIS, feed, role: solidcraft_cam_model::MoveRole::Auto }
 }
 
 /// The stretches of the line `y′ = c` (in the turned frame) inside `region` (loops of the tool
