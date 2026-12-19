@@ -400,3 +400,99 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
     }
     assert!(place(&[uses(v, c)], &short, None).is_err());
 }
+
+fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
+    FixtureUse { id: id.into(), def, config, at }
+}
+
+#[test]
+fn three_of_one_vise_stand_in_a_setup_each_by_its_own_id() {
+    // The job sits in the first; the second and third stand idle on the table 200 and 400 mm
+    // along X, the third with its jaws set to 120 mm.
+    let idle = |x: f64| Some(f([x, 0.0, -100.0], X, Z));
+    let wide = FixtureConfig { opening: Opening::Value { mm: 120.0 }, ..config(QuarterTurn::R0, None) };
+    let three = [
+        used_as("vise", vise(), config(QuarterTurn::R0, Some(20.0)), None),
+        used_as("vise-2", vise(), config(QuarterTurn::R0, None), idle(240.0)),
+        used_as("vise-3", vise(), wide, idle(440.0)),
+    ];
+    let p = place(&three, &stock(), None).unwrap();
+    assert_eq!(p.fixtures.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["vise", "vise-2", "vise-3"]);
+    // The first is where one vise alone would be.
+    let alone = place(&three[..1], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0], alone.fixtures[0]);
+    // The idle ones stand where their place says, hold nothing, and are drawn as the model is
+    // (50 mm open) unless an opening is given.
+    assert_frame(&p.fixtures[1].frame, [240.0, 0.0, -100.0], X);
+    assert_eq!((p.fixtures[1].opening, p.fixtures[1].grip), (Some(50.0), None));
+    assert_frame(&p.fixtures[2].frame, [440.0, 0.0, -100.0], X);
+    assert_eq!((p.fixtures[2].opening, p.fixtures[2].grip), (Some(120.0), None));
+    let of =
+        |id: &str, name: &str| p.bodies.iter().find(|b| b.fixture == id && b.body == name).map(|b| b.frame).unwrap_or_else(|| panic!("{id} {name}"));
+    assert_frame(&of("vise-2", "Moving"), [240.0, 0.0, -100.0], X);
+    assert_frame(&of("vise-3", "Fixed"), [440.0, 0.0, -100.0], X);
+    assert_frame(&of("vise-3", "Moving"), [440.0, 70.0, -100.0], X);
+    assert_eq!(p.bodies.iter().filter(|b| b.body == "Body").count(), 3, "every vise's bodies are placed, to draw and to check");
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+
+    // The second without a place of its own would hold the same stock: it is named, not stacked
+    // in silence, and a finding of its own names it too.
+    let mut stacked = three.clone();
+    stacked[1].at = None;
+    stacked[1].config.grip = Some(1.0);
+    let p = place(&stacked, &stock(), None).unwrap();
+    assert!(p.findings.contains(&SetupFinding::StockHeldTwice { fixture: "vise-2".into(), first: "vise".into() }), "{:?}", p.findings);
+    assert!(p.findings.contains(&SetupFinding::GripTooShallow { fixture: "vise-2".into(), grip: 1.0, min: 5.0 }), "{:?}", p.findings);
+    assert!(!p.findings.iter().any(|x| matches!(x, SetupFinding::GripTooShallow { fixture, .. } if fixture != "vise-2")));
+
+    // Two uses with one id are refused; a use with no id is known by its fixture's.
+    let mut doubled = three.clone();
+    doubled[2].id = "vise-2".into();
+    assert!(place(&doubled, &stock(), None).unwrap_err().0.contains("`vise-2` is in the workholding twice"));
+    let mut old = three.clone();
+    old[1].id = String::new();
+    assert!(place(&old, &stock(), None).unwrap_err().0.contains("`vise` is in the workholding twice"));
+}
+
+#[test]
+fn what_a_fixture_stands_on_is_named_by_its_use() {
+    // Two of one plate: the vise stands on the second, which follows it; the first stands where
+    // its place says.
+    let on_second =
+        FixtureConfig { on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, Some(20.0)) };
+    let set = [
+        used_as("plate", plate(), config(QuarterTurn::R0, None), Some(f([500.0, 0.0, -200.0], X, Z))),
+        used_as("plate-2", plate(), config(QuarterTurn::R0, None), None),
+        used_as("vise", vise(), on_second.clone(), None),
+    ];
+    let p = place(&set, &stock(), None).unwrap();
+    let one =
+        place(&[used_as("plate-2", plate(), config(QuarterTurn::R0, None), None), used_as("vise", vise(), on_second, None)], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[1].frame, one.fixtures[0].frame, "the second plate is under the vise");
+    assert_frame(&p.fixtures[0].frame, [500.0, 0.0, -200.0], X);
+    // An idle vise on a plate carries the plate with it.
+    let idle = [
+        used_as("plate", plate(), config(QuarterTurn::R0, None), None),
+        used_as(
+            "vise",
+            vise(),
+            FixtureConfig { on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, None) },
+            Some(f([300.0, 0.0, -100.0], X, Z)),
+        ),
+    ];
+    let p = place(&idle, &stock(), None).unwrap();
+    assert_frame(&p.fixtures[1].frame, [300.0, 0.0, -100.0], X);
+    assert!(p.fixtures[0].frame.origin[0] > 100.0, "the plate went with the idle vise: {:?}", p.fixtures[0].frame);
+}
+
+#[test]
+fn another_use_of_a_fixture_gets_the_next_id_never_one_given_before() {
+    let next_use_id = FixtureUse::next_id;
+    assert_eq!(next_use_id("kurt", &[]), "kurt");
+    assert_eq!(next_use_id("kurt", &["plate", "kurt-dx"]), "kurt");
+    assert_eq!(next_use_id("kurt", &["kurt"]), "kurt-2");
+    // The second was taken out: the next is still the fourth.
+    assert_eq!(next_use_id("kurt", &["kurt", "kurt-3"]), "kurt-4");
+    assert_eq!(next_use_id("kurt", &["kurt-2"]), "kurt-3");
+    assert_eq!(next_use_id("kurt", &["kurt-x", "kurt-1", "kurt-02x"]), "kurt");
+}

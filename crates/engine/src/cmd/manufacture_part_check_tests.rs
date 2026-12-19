@@ -209,6 +209,32 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
 }
 
 #[test]
+fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
+    use solidcraft_doc::manufacture::model::{SetupFinding, Stock};
+    let def = crate::cmd::manufacture_fixture_solids::tests::vise(&"0".repeat(64));
+    let plain = crate::cmd::manufacture_fixture_solids::tests::plain();
+    let mut su = crate::cmd::manufacture_fixture_solids::tests::setup(
+        Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None },
+        def.clone(),
+        plain.clone(),
+    );
+    assert!(super::workholding_notes(&su).is_empty());
+    // Two Kurt vises, neither with a place on the table: the second is named.
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None });
+    let notes = super::workholding_notes(&su);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
+    // Given its place: no note.
+    su.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    assert!(super::workholding_notes(&su).is_empty());
+    // A template that named a fixture twice: said until cleared.
+    su.workholding.truncate(1);
+    su.findings = vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }];
+    let notes = super::workholding_notes(&su);
+    assert!(notes.len() == 1 && notes[0].contains("named fixture vise twice"), "{notes:?}");
+}
+
+#[test]
 fn moves_the_check_left_out_are_named_one_by_one_counted_from_one_then_counted() {
     use solidcraft_cam_sim::MoveLeftOut;
     let left: Vec<MoveLeftOut> = (0..12).map(|i| MoveLeftOut { move_index: i, why: format!("why {i}") }).collect();

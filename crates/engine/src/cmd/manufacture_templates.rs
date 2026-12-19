@@ -76,6 +76,9 @@ fn one() -> u32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TemplateFixture {
     pub fixture: String,
+    /// The use's own id in the setup, when it is not the fixture's (a second vise of one kind).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub config: FixtureConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Frame>,
@@ -217,9 +220,14 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
 /// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
-fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Vec<String>) {
+/// The fixtures a template's fill leaves out: those the library lacks (or that stand on one it
+/// lacks), and use ids the template names a second time.
+type LeftOut = (Vec<String>, Vec<String>);
+
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, LeftOut) {
     let mut findings = Vec::new();
     let mut missing = Vec::new();
+    let mut twice = Vec::new();
     let mut params = Map::new();
     let machine = match &t.machine {
         Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
@@ -258,13 +266,19 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             continue;
         };
         if let Some(on) = &w.config.on
-            && !uses.iter().any(|u| u.def.id == on.fixture)
+            && !uses.iter().any(|u| u.use_id() == on.fixture)
         {
             findings.push(format!("fixture {:?} stands on {:?}, which is not there: the setup is made without it", w.fixture, on.fixture));
             missing.push(w.fixture.clone());
             continue;
         }
-        uses.push(FixtureUse { id: String::new(), def: def.clone(), config: w.config.clone(), at: w.at });
+        let known_as = if w.id.is_empty() { w.fixture.as_str() } else { w.id.as_str() };
+        if uses.iter().any(|u| u.use_id() == known_as) {
+            findings.push(format!("fixture {known_as:?} is in the template twice: the setup is made with the first"));
+            twice.push(known_as.to_string());
+            continue;
+        }
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at });
     }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
@@ -276,7 +290,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "wcs": Value::Object(wcs),
         "workholding": uses,
     });
-    (params, preview, findings, missing)
+    (params, preview, findings, (missing, twice))
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized
@@ -342,7 +356,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.from_template";
     let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (mut params, _, mut findings, missing) = fill_of(s, &r.folder, &t);
+    let (mut params, _, mut findings, (missing, twice)) = fill_of(s, &r.folder, &t);
     match r.setup {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => {
@@ -386,8 +400,8 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = made["setup"].as_str()
         && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
     {
-        for fixture in missing {
-            let f = SetupFinding::FixtureMissing { fixture };
+        let left_out = missing.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture });
+        for f in left_out.chain(twice.into_iter().map(|fixture| SetupFinding::FixtureTwiceInTemplate { fixture })) {
             if !setup.findings.contains(&f) {
                 setup.findings.push(f);
             }
@@ -418,7 +432,7 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
         workholding: setup
             .workholding
             .iter()
-            .map(|u| TemplateFixture { fixture: u.def.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
+            .map(|u| TemplateFixture { fixture: u.def.id.clone(), id: u.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
             .collect(),
         operations: Vec::new(),
         extra: Map::new(),

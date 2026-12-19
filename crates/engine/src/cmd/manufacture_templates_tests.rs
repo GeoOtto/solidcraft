@@ -235,3 +235,20 @@ fn hostile_template_calls_never_reach_a_path() {
     run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "../../escape"}));
     assert!(dir.path().join("templates/escape.json").is_file());
 }
+
+#[test]
+fn a_fixture_named_twice_in_a_template_is_made_once_and_stays_a_finding() {
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    let dir = library();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    let template = json!({
+        "id": "vf-2ss-a", "name": "VF-2SS A",
+        "workholding": [{"fixture": "vise", "config": {}}, {"fixture": "vise", "config": {}}],
+    });
+    std::fs::write(dir.path().join("templates/vf-2ss-a.json"), template.to_string()).unwrap();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-a"}));
+    assert!(made["findings"].to_string().contains("twice"), "{made}");
+    assert_eq!(only_setup(&s).workholding.len(), 1);
+    assert_eq!(only_setup(&s).findings, vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }]);
+}
