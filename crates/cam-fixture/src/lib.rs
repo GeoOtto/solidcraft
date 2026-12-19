@@ -365,8 +365,8 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let solidcraft_cam_model::Opening::Value { mm } = c.opening {
             length("opening", mm)?;
-            if mm < 0.0 {
-                return Err("`opening` must not be negative".into());
+            if mm < 0.0 && !def.slide.is_some_and(|s| s.centering) {
+                return Err("`opening` below 0 (jaws flipped past closed) is only for a centering vise".into());
             }
         }
     }

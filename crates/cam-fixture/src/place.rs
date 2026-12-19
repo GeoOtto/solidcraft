@@ -18,7 +18,8 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis,
+    Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -146,10 +147,8 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         // parallels typed are for the plain jaws.
         let plain_config;
         let held = if picked {
-            plain_config = FixtureUse {
-                config: solidcraft_cam_model::FixtureConfig { grip: None, parallels: None, ..u.config.clone() },
-                ..u.clone()
-            };
+            plain_config =
+                FixtureUse { config: solidcraft_cam_model::FixtureConfig { grip: None, parallels: None, ..u.config.clone() }, ..u.clone() };
             &plain_config
         } else {
             u
@@ -178,10 +177,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             check_slide(u, &sl)?;
             let used = match u.config.opening {
                 Opening::ToStock => sl.model_opening,
-                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
-                Opening::Value { .. } => {
-                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", u.use_id(), crate::MAX_LENGTH));
-                }
+                Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
             };
             let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
             moving[i] = Some(mv);
@@ -278,7 +274,14 @@ struct ByStock {
 }
 
 /// A fixture with a seat placed by the stock.
-fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b: &StockBox, findings: &mut Vec<SetupFinding>) -> Result<ByStock, PlaceError> {
+fn by_stock(
+    u: &FixtureUse,
+    seat: &Seat,
+    set: Option<&JawSet>,
+    stock: &Stock,
+    b: &StockBox,
+    findings: &mut Vec<SetupFinding>,
+) -> Result<ByStock, PlaceError> {
     let def = &u.def;
     let id = u.use_id();
     let s_local = rigid(&seat.frame, "seat")?;
@@ -373,14 +376,14 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
             check_slide(u, &sl)?;
             let needed = match u.config.opening {
                 Opening::ToStock => hi - lo,
-                Opening::Value { mm } if mm.is_finite() && (0.0..=crate::MAX_LENGTH).contains(&mm) => mm,
-                Opening::Value { .. } => {
-                    return bad(format!("`{}`: the opening must be a length from 0 to {} mm", id, crate::MAX_LENGTH));
-                }
+                Opening::Value { mm } => typed_opening(id, &sl, mm)?,
             };
             // A typed opening must hold the stock: never narrower (the jaws inside it), never
-            // wider by more than the clamp margin (nothing grips it).
-            if let Opening::Value { mm } = u.config.opening {
+            // wider by more than the clamp margin (nothing grips it). Below 0 the jaws are flipped
+            // past closed: their grip is the programmer's, so nothing is said.
+            if let Opening::Value { mm } = u.config.opening
+                && mm >= 0.0
+            {
                 let width = hi - lo;
                 if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
                     findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
@@ -399,7 +402,8 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
     // Parallels: on the jaw floor, one against each jaw, as long as the stock along the jaws.
     let mut parallels = Vec::new();
     if let Some(p) = &u.config.parallels {
-        let gap = opening.unwrap_or(hi - lo);
+        // Flipped jaws (an opening below 0) leave the stock's own width between the parallels.
+        let gap = opening.filter(|o| *o >= 0.0).unwrap_or(hi - lo);
         // The fixed jaw's face along the slide.
         let face = if centering { mid - gap / 2.0 } else { lo };
         if p.fixed_thickness + p.moving_thickness > gap {
@@ -423,6 +427,20 @@ fn by_stock(u: &FixtureUse, seat: &Seat, set: Option<&JawSet>, stock: &Stock, b:
         }
     }
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
+}
+
+/// A typed opening on slide `sl`: a length from 0 up, or on a centering vise from below 0 (the
+/// jaws flipped past closed, George 2026-12-09) up.
+fn typed_opening(id: &str, sl: &solidcraft_cam_model::Slide, mm: f64) -> Result<f64, PlaceError> {
+    let least = if sl.centering { -crate::MAX_LENGTH } else { 0.0 };
+    if mm.is_finite() && (least..=crate::MAX_LENGTH).contains(&mm) {
+        return Ok(mm);
+    }
+    if sl.centering {
+        bad(format!("`{id}`: the opening must be a length of at most {} mm either way", crate::MAX_LENGTH))
+    } else {
+        bad(format!("`{id}`: the opening must be a length from 0 to {} mm (only a centering vise's jaws go past closed)", crate::MAX_LENGTH))
+    }
 }
 
 /// Where the moving jaw's bodies go at opening `used` on a fixture placed at `fixture`, and the
