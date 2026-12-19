@@ -1135,6 +1135,33 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
 }
 
 #[test]
+fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
+    // Verify Vera, 2026-12-10: Bill's 102936 run listed a thousand "may touch" lines on one
+    // operation, which hid the real ones. One line per operation, every move still marked.
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let lines: Vec<_> = (0..1200)
+        .map(|k| {
+            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true };
+            issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches)
+        })
+        .collect();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, 0.21, DisplayUnits::Inches).unwrap();
+    assert_eq!(one.move_index, Some(10));
+    assert_eq!(one.also_at.len(), 1199);
+    assert_eq!(one.also_at.last(), Some(&1209));
+    assert!(one.message.contains("on 1200 moves, from move 11") && one.message.contains("only the stock check's own extra material"), "{}", one.message);
+    assert!((one.depth.unwrap() - (0.01 + 1199.0 * 1e-5)).abs() < 1e-12);
+    assert_eq!(one.kind, "holder_hits_stock");
+    // A lone one stays as it was.
+    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true };
+    let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
+    assert_eq!(crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![lone.clone()], 0.21, DisplayUnits::Inches), Some(lone));
+    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
+    // Every move is written to be marked.
+    assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
+}
+
+#[test]
 fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offset_in() {
     use crate::cmd::manufacture_machine_check::check_programs;
     let (mut s, setup, op) = session_with_setup("OP20");

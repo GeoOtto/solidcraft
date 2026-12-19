@@ -1672,6 +1672,57 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     // 4. Moved 0.01 across while climbing: not straight up, checked whole.
     let r = cut_then(vec![rapid([50.01, 20.0, 60.0])], 20.0);
     assert_eq!(rapids_into_stock(&r), vec![3], "{:?}", r.events);
+    // 5. A section name between the cut and the climb (2D Contour names its next depth before
+    // it lifts): the tool does not move, so it is still a retract out of its own cut.
+    let named = mv(MoveKind::Section { name: "depth 2".into(), finishing: false }, [50.0, 20.0, 10.0], 0.0);
+    let r = cut_then(vec![named.clone(), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A rapid between them still makes the climb checked whole.
+    let r = cut_then(vec![named, rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![5], "{:?}", r.events);
+}
+
+/// Two passes along y 20 with a flat 10 of 4 mm flutes and a shank `shaft` across, on
+/// Conservative stock (eroded 0.6, cell 0.5): at Z16, then at Z13, where the shank rides up the
+/// slot the first pass cut (the stock is 18 tall: the first pass's flutes reach past its top).
+/// `before`: the first pass is a run of its own, before this one.
+fn step_down(shaft: f64, before: bool) -> SimReport {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 18.0], tenon: None }, 0.5).unwrap();
+    let t = tool(ToolKind::FlatEndMill, 10.0, 0.0, 4.0, 30.0, shaft);
+    let first = vec![rapid([-10.0, 20.0, 60.0]), rapid([-10.0, 20.0, 16.0]), line([50.0, 20.0, 16.0]), rapid([50.0, 20.0, 60.0])];
+    let second = vec![rapid([-10.0, 20.0, 60.0]), rapid([-10.0, 20.0, 13.0]), line([50.0, 20.0, 13.0]), rapid([50.0, 20.0, 60.0])];
+    let erode = crate::sim::Erosion::round(0.6);
+    let run = |stock: &mut DexelStock, moves: Vec<Move>| crate::sim::simulate_eroded(&path(moves), &t, stock, &SimOptions::default(), erode).unwrap();
+    if before {
+        run(&mut stock, first);
+        run(&mut stock, second)
+    } else {
+        run(&mut stock, [first, second].concat())
+    }
+}
+
+#[test]
+fn a_shank_no_wider_than_the_cut_brushing_its_own_skin_is_counted_not_red() {
+    // Verify Vera's rule (2026-12-10, Bill's thousand 0.0009 in "the shank rubs material" lines on
+    // 102936): a feed move whose shank is no wider than the cut, within the erosion, in the skin
+    // this run's own cut left, is a brush: counted, not an event.
+    let shank_hits = |r: &SimReport| -> Vec<usize> {
+        r.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Shank })).map(|e| e.move_index).collect()
+    };
+    let r = step_down(10.0, false);
+    assert!(shank_hits(&r).is_empty(), "{:?}", r.events);
+    assert!(r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })), "{:?}", r.skin_brushes);
+    assert!(r.skin_brushes.iter().all(|b| b.within_erosion && b.depth <= 1.2 + 1e-9));
+    // A shank 0.1 wider than the cut reaches past what its own flutes took: red.
+    let r = step_down(10.1, false);
+    assert!(shank_hits(&r).contains(&6), "{:?}", r.events);
+    assert!(r.skin_brushes.is_empty(), "{:?}", r.skin_brushes);
+    // The skin an earlier run left (another operation's cut): red, as before.
+    let r = step_down(10.0, true);
+    assert!(shank_hits(&r).contains(&2), "{:?}", r.events);
+    assert!(r.skin_brushes.is_empty(), "{:?}", r.skin_brushes);
+    // A brush is written only when there is one.
+    assert!(!serde_json::to_string(&step_down(10.1, false)).unwrap().contains("skin_brushes"));
 }
 
 /// A slot 10 deep along X at y 20, then a rapid back along it at `z`.

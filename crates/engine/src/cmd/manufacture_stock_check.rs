@@ -183,6 +183,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         };
         let edge = margin(record.after.dexels.cell());
         let units = display_units(s);
+        // "May touch" lines (only the stock check's own extra material) are folded into one line
+        // per operation, each move still marked: a thousand of them hid the real ones (Verify
+        // Vera, 2026-12-10, on Bill's 102936 run).
+        let mut may_touch: Vec<SimulationIssue> = Vec::new();
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion {
@@ -195,19 +199,61 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                     "{head} (may touch: it only reaches the thin layer (about {}) that the stock check keeps along cuts already made)",
                     length_words(edge, units)
                 );
+                may_touch.push(issue);
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
+                may_touch.push(issue);
+            } else {
+                out.issues.push(issue);
             }
-            out.issues.push(issue);
+        }
+        if let Some(folded) = fold_may_touch(&name, may_touch, edge, units) {
+            out.issues.push(folded);
+        }
+        // A shank no wider than the cut brushing the skin this operation's own cuts left: counted
+        // in a plain note, not a problem (Verify Vera, 2026-12-10).
+        if !report.skin_brushes.is_empty() {
+            let n = report.skin_brushes.len();
+            let deepest = report.skin_brushes.iter().map(|b| b.depth).fold(0.0, f64::max);
+            out.notes.push(format!(
+                "{name}: the shank brushes the in-process stock's safety skin on {n} feed move{} (at most {} deep), not counted",
+                if n == 1 { "" } else { "s" },
+                length_words(deepest, units)
+            ));
         }
         if report.truncated {
-            out.notes.push(format!("{name} has more problems than are listed"));
+            out.notes.push(format!(
+                "{name}: past {} problems, the rest are not listed (the check went on to the end of the operation)",
+                report.events.len()
+            ));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
     out
+}
+
+/// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
+/// with how many there are and the deepest, and every other move kept to be marked.
+pub(crate) fn fold_may_touch(name: &str, lines: Vec<SimulationIssue>, edge: f64, units: solidcraft_cam_sheet::DisplayUnits) -> Option<SimulationIssue> {
+    let mut lines = lines.into_iter();
+    let mut first = lines.next()?;
+    let rest: Vec<SimulationIssue> = lines.collect();
+    if rest.is_empty() {
+        return Some(first);
+    }
+    let n = rest.len() + 1;
+    let deepest = rest.iter().chain(std::iter::once(&first)).filter_map(|i| i.depth).fold(0.0, f64::max);
+    let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
+    first.message = format!(
+        "{name}: the tool may touch the stock check's thin layer (about {}) on {n} moves{from}, at most {} deep: only the stock check's own extra material",
+        length_words(edge, units),
+        length_words(deepest, units)
+    );
+    first.depth = Some(deepest);
+    first.also_at = rest.iter().filter_map(|i| i.move_index).collect();
+    Some(first)
 }
 
 fn name_of(setup: &Setup, op: &str) -> String {
