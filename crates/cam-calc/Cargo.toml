@@ -13,4 +13,4 @@ solidcraft-kernel-api = { workspace = true }
 
 [dev-dependencies]
 # solidcore's adapter, whose thread service the tests read
-solidcraft-kernel = { workspace = true }
+solidcraft-kernel = { workspace = true, features = ["solidcore"] }

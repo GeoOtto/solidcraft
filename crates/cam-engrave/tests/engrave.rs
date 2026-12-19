@@ -246,6 +246,8 @@ fn operation(kind: OperationKind) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
     }
 }
 
