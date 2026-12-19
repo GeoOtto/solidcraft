@@ -14,7 +14,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::DisplayUnits;
 use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -100,7 +100,7 @@ pub(crate) fn check_programs(
                         ));
                     }
                 }
-                not_checked_lines(&of, &fit.not_checked, &mut out.unchecked);
+                not_checked_lines(&of, &fit.not_checked, &read.motions, &mut out.unchecked);
             }
             PostedCheck::Full { check, not_checked } => {
                 for f in &check.findings {
@@ -120,7 +120,7 @@ pub(crate) fn check_programs(
                     }
                 }
                 out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
-                not_checked_lines(&of, not_checked, &mut out.unchecked);
+                not_checked_lines(&of, not_checked, &read.motions, &mut out.unchecked);
             }
         }
         for n in report.notes {
@@ -132,11 +132,40 @@ pub(crate) fn check_programs(
     out
 }
 
-/// "Lines 80-95 not checked: <why>".
-fn not_checked_lines(of: &str, stretches: &[NotChecked], out: &mut Vec<String>) {
+/// "Lines 80-95 not checked: <why>", one line for each operation and reason: the stretches of
+/// one operation with one reason fold into one line, which names the first stretch and how many
+/// more there are (Finn's UMC-750 3+2 run, 2026-12-19: about 100 red lines "not checked ...
+/// under G254" for want of the work offset's place on the machine). `motions` say which
+/// operation a line is in.
+pub(crate) fn not_checked_lines(of: &str, stretches: &[NotChecked], motions: &[NcMotion], out: &mut Vec<String>) {
+    let op_of = |line: usize| -> Option<&str> {
+        let at = motions.partition_point(|m| m.line < line);
+        let here = motions.get(at).filter(|m| m.line == line).or_else(|| at.checked_sub(1).and_then(|i| motions.get(i)));
+        here.and_then(|m| m.section.as_deref())
+    };
+    let mut groups: Vec<(Option<&str>, &str, Vec<&NotChecked>)> = Vec::new();
     for n in stretches {
-        let lines = if n.from == n.to { format!("Line {}", n.from) } else { format!("Lines {}-{}", n.from, n.to) };
-        out.push(format!("{of}{lines} not checked on the machine: {}", n.why));
+        let op = op_of(n.from);
+        match groups.iter_mut().find(|(o, why, _)| *o == op && *why == n.why) {
+            Some((_, _, list)) => list.push(n),
+            None => groups.push((op, n.why.as_str(), vec![n])),
+        }
+    }
+    let span = |n: &NotChecked| if n.from == n.to { format!("Line {}", n.from) } else { format!("Lines {}-{}", n.from, n.to) };
+    for (op, why, list) in groups {
+        let Some(first) = list.first() else { continue };
+        if list.len() == 1 {
+            out.push(format!("{of}{} not checked on the machine: {why}", span(first)));
+            continue;
+        }
+        let lines: usize = list.iter().map(|n| n.to.saturating_sub(n.from) + 1).sum();
+        let last = list.iter().map(|n| n.to).max().unwrap_or(first.to);
+        let op = op.map_or_else(|| "Before the first operation".to_string(), str::to_string);
+        out.push(format!(
+            "{of}{op}: {} and {} more stretches to line {last} ({lines} lines in all) not checked on the machine: {why}",
+            span(first).to_lowercase(),
+            list.len() - 1
+        ));
     }
 }
 

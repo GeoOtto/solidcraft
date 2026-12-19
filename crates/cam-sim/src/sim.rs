@@ -279,8 +279,8 @@ pub(crate) fn simulate_eroded(
                 removed += strip.cut_span(c, span);
             }
             if let Some(Some(column)) = columns.get(k) {
-                let top = span.from + Vec3::Z * cutter.length();
-                if let Some((depth, _)) = strip.overlap(column, top, Vec3::Z, |_| true, None) {
+                let top = span.from + span.axis_from * cutter.length();
+                if let Some((depth, _)) = strip.overlap(column, top, span.axis_from, |_| true, None) {
                     let p = PARTS.iter().position(|&q| q == ToolPart::Holder).unwrap_or(PARTS.len() - 1);
                     found.entry((span.move_index, true, p)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(Hit {
                         first: (k, 0),
@@ -368,8 +368,8 @@ const RETRACT_ACROSS: f64 = 1e-6;
 /// How far the tool axis may turn over a retract, radians, and still be unchanged.
 const RETRACT_TURN: f64 = 1e-9;
 
-/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up (same XY, a
-/// vertical axis that does not turn, Z rising) that starts where the feed move just before it
+/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up its own axis
+/// (an axis that does not turn, no move across it, rising along it) that starts where the feed move just before it
 /// ended (not a rapid; only section names between, or the same move's own feed span, as an
 /// engraving's strokes are): a cylinder as wide as the tool's widest piece, as
 /// long as the climb, to stand on the tool's top at the start. `None` for any other span, which
@@ -377,7 +377,6 @@ const RETRACT_TURN: f64 = 1e-9;
 fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> Option<Cutter> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
-    let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
     // Only section names may stand between the cut and the climb: they name a part of the
     // program and the tool does not move (2D Contour names its next depth before it lifts:
     // Theo, 2026-12-19, its straight-up retracts flagged against the thin layer).
@@ -389,16 +388,22 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
             && moves
                 .get(before.move_index + 1..span.move_index)
                 .is_some_and(|between| between.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))));
+    // Up its own axis: a drill cycle's way back out of the hole in a tilted work plane runs
+    // along the plane's axis, not world Z (Finn's UMC-750 3+2 run, 2026-12-19: the side drills'
+    // retracts read "rapid into stock").
+    let axis = span.axis_from;
+    let climb = span.to - span.from;
+    let rise = climb.dot(axis);
     let straight_up = span.rapid
         && !before.rapid
         && next
         && span.fixed_axis()
-        && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
-        && (before.axis_to - span.axis_from).len() <= RETRACT_TURN
+        && (axis.len() - 1.0).abs() <= RETRACT_TURN
+        && (before.axis_to - axis).len() <= RETRACT_TURN
         && (before.to - span.from).len() <= RETRACT_ACROSS
-        && across(span.from, span.to) <= RETRACT_ACROSS
-        && span.to.z > span.from.z;
-    straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), span.to.z - span.from.z))
+        && (climb - axis * rise).len() <= RETRACT_ACROSS
+        && rise > 0.0;
+    straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), rise))
 }
 
 /// Each span with its number of samples; a move with any span that cannot be sampled is dropped
