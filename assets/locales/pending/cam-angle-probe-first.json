@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.angle_probe_not_first": "Angle probe not first in its setup: {before} runs before it, on the part before its angle is corrected."
+  }
+}

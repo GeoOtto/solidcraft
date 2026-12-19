@@ -373,8 +373,10 @@
     "ui.cam_op_tools_suited": "Suited to this operation",
     "ui.cam_op_top": "Top height",
     "ui.cam_op_trace_chamfer": "Chamfer along it",
+    "ui.cam_op_why_floor_for_walls": "That's a floor: click a wall or an edge of what to cut.",
     "ui.cam_op_why_not_flat": "That face isn't flat: pick flat faces.",
     "ui.cam_op_why_tilted": "That face is turned {angle}° from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
+    "ui.cam_op_why_tilted_tiny": "That face is turned less than 0.01° from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
     "ui.cam_op_why_underneath": "That face points away from the tool. Pick faces the tool looks straight down on, or change Tool orientation."
   },
   "ar": {
@@ -751,8 +753,10 @@
     "ui.cam_op_tools_suited": "مناسبة لهذه العملية",
     "ui.cam_op_top": "الارتفاع العلوي",
     "ui.cam_op_trace_chamfer": "شطف على طوله",
+    "ui.cam_op_why_floor_for_walls": "هذه أرضية: انقر جدارًا أو حافة لما تريد قطعه.",
     "ui.cam_op_why_not_flat": "هذا الوجه ليس مستويًا: اختر أوجهًا مستوية.",
     "ui.cam_op_why_tilted": "هذا الوجه مائل بزاوية {angle}° عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
+    "ui.cam_op_why_tilted_tiny": "هذا الوجه مائل بأقل من 0.01° عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
     "ui.cam_op_why_underneath": "هذا الوجه متجه بعيدًا عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة."
   },
   "de": {
@@ -1129,8 +1133,10 @@
     "ui.cam_op_tools_suited": "Passend für diese Bearbeitung",
     "ui.cam_op_top": "Obere Höhe",
     "ui.cam_op_trace_chamfer": "Entlang anfasen",
+    "ui.cam_op_why_floor_for_walls": "Das ist ein Boden: Klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
     "ui.cam_op_why_not_flat": "Diese Fläche ist nicht eben: wählen Sie ebene Flächen.",
     "ui.cam_op_why_tilted": "Diese Fläche ist um {angle}° zum Werkzeug gedreht. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
+    "ui.cam_op_why_tilted_tiny": "Diese Fläche ist um weniger als 0,01° zum Werkzeug gedreht. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
     "ui.cam_op_why_underneath": "Diese Fläche zeigt vom Werkzeug weg. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung."
   },
   "he": {
@@ -1507,8 +1513,10 @@
     "ui.cam_op_tools_suited": "מתאימים לפעולה הזו",
     "ui.cam_op_top": "גובה עליון",
     "ui.cam_op_trace_chamfer": "שיפוע לאורכו",
+    "ui.cam_op_why_floor_for_walls": "זו רצפה: לחצו על דופן או על קצה של מה שיש לחתוך.",
     "ui.cam_op_why_not_flat": "הפאה הזו אינה שטוחה: בחרו פאות שטוחות.",
     "ui.cam_op_why_tilted": "הפאה הזו מוטה ב-{angle}° מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
+    "ui.cam_op_why_tilted_tiny": "הפאה הזו מוטה בפחות מ-0.01° מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
     "ui.cam_op_why_underneath": "הפאה הזו פונה הרחק מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי."
   },
   "ja": {
@@ -1885,8 +1893,10 @@
     "ui.cam_op_tools_suited": "この加工に向く工具",
     "ui.cam_op_top": "上端の高さ",
     "ui.cam_op_trace_chamfer": "沿って面取り",
+    "ui.cam_op_why_floor_for_walls": "それは底面です。削るものの壁かエッジをクリックしてください。",
     "ui.cam_op_why_not_flat": "その面は平面ではありません。平らな面を選んでください。",
     "ui.cam_op_why_tilted": "その面は工具から {angle}° 傾いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
+    "ui.cam_op_why_tilted_tiny": "その面は工具から 0.01° 未満傾いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
     "ui.cam_op_why_underneath": "その面は工具と反対を向いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。"
   },
   "ko": {
@@ -2263,8 +2273,10 @@
     "ui.cam_op_tools_suited": "이 가공에 맞는 공구",
     "ui.cam_op_top": "위 높이",
     "ui.cam_op_trace_chamfer": "따라 모따기",
+    "ui.cam_op_why_floor_for_walls": "그것은 바닥입니다. 가공할 부분의 벽이나 모서리를 클릭하세요.",
     "ui.cam_op_why_not_flat": "그 면은 평면이 아닙니다. 평평한 면을 고르세요.",
     "ui.cam_op_why_tilted": "그 면은 공구에서 {angle}° 기울어져 있습니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
+    "ui.cam_op_why_tilted_tiny": "그 면은 공구에서 0.01° 미만 기울어져 있습니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
     "ui.cam_op_why_underneath": "그 면은 공구 반대쪽을 향합니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요."
   },
   "vi": {
@@ -2641,8 +2653,10 @@
     "ui.cam_op_tools_suited": "Hợp với nguyên công này",
     "ui.cam_op_top": "Chiều cao đỉnh",
     "ui.cam_op_trace_chamfer": "Vát mép dọc theo",
+    "ui.cam_op_why_floor_for_walls": "Đó là mặt đáy: hãy bấm vào một thành hoặc một cạnh của phần cần cắt.",
     "ui.cam_op_why_not_flat": "Mặt đó không phẳng: hãy chọn các mặt phẳng.",
     "ui.cam_op_why_tilted": "Mặt đó lệch {angle}° so với dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
+    "ui.cam_op_why_tilted_tiny": "Mặt đó lệch dưới 0,01° so với dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
     "ui.cam_op_why_underneath": "Mặt đó quay ra xa dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao."
   },
   "zh": {
@@ -3019,8 +3033,10 @@
     "ui.cam_op_tools_suited": "适合此工序",
     "ui.cam_op_top": "顶部高度",
     "ui.cam_op_trace_chamfer": "沿线倒角",
+    "ui.cam_op_why_floor_for_walls": "那是底面：请点击要切削部分的侧壁或边。",
     "ui.cam_op_why_not_flat": "该面不是平面：请选择平面。",
     "ui.cam_op_why_tilted": "该面与刀具偏转 {angle}°。请选择刀具正对俯视的面，或更改刀具方向。",
+    "ui.cam_op_why_tilted_tiny": "该面与刀具偏转不到 0.01°。请选择刀具正对俯视的面，或更改刀具方向。",
     "ui.cam_op_why_underneath": "该面背向刀具。请选择刀具正对俯视的面，或更改刀具方向。"
   }
 }

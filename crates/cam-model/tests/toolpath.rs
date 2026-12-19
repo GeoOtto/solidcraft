@@ -17,7 +17,7 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 } },
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
@@ -111,6 +111,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // Ops before it measure or cut the part unturned (Verify Vera on #330).
+        FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
         FindingKind::Other,
     ];
     for k in &holds {
@@ -118,7 +120,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
-        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },
@@ -162,4 +164,55 @@ fn a_finding_saved_as_not_generated_reads_as_not_made() {
             .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(f.kind, FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() });
     assert_eq!(serde_json::to_value(&f).unwrap_or_default()["kind"], "not_made");
+}
+
+#[test]
+fn a_move_without_a_role_loads_as_auto_and_is_saved_without_one() {
+    // A file from before the role field.
+    let old = r#"{"kind":{"kind":"linear"},"to":[1.0,2.0,3.0],"axis":[0.0,0.0,1.0],"feed":500.0}"#;
+    let m: solidcraft_cam_model::Move = serde_json::from_str(old).unwrap();
+    assert_eq!(m.role, solidcraft_cam_model::MoveRole::Auto);
+    let back = serde_json::to_string(&m).unwrap();
+    assert!(!back.contains("role"), "{back}");
+    // A tagged move keeps its role, written in snake case.
+    let tagged = m.clone().with_role(solidcraft_cam_model::MoveRole::LeadIn);
+    let text = serde_json::to_string(&tagged).unwrap();
+    assert!(text.contains(r#""role":"lead_in""#), "{text}");
+    let again: solidcraft_cam_model::Move = serde_json::from_str(&text).unwrap();
+    assert_eq!(again, tagged);
+}
+
+#[test]
+fn an_untagged_move_is_shown_by_what_it_does_and_a_tag_wins() {
+    use solidcraft_cam_model::{Move, MoveRole, ShownMove};
+    let from = [0.0, 0.0, 5.0];
+    assert_eq!(Move::rapid([10.0, 0.0, 5.0]).shown_role(from), ShownMove::Rapid);
+    // A rapid stays a rapid whatever its tag.
+    assert_eq!(Move::rapid([10.0, 0.0, 5.0]).with_role(MoveRole::Cut).shown_role(from), ShownMove::Rapid);
+    assert_eq!(Move::linear([0.0, 0.0, -2.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Plunge);
+    assert_eq!(Move::linear([0.0, 0.0, 9.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Retract);
+    assert_eq!(Move::linear([4.0, 0.0, 5.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+    // A slope untagged is a cut (3D finishing moves slope too); the strategy tags its ramps.
+    assert_eq!(Move::linear([4.0, 0.0, 4.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+    assert_eq!(Move::linear([4.0, 0.0, 4.0], 300.0, MoveRole::Ramp).shown_role(from), ShownMove::Ramp);
+    assert_eq!(Move::linear([4.0, 0.0, 5.0], 300.0, MoveRole::Link).shown_role(from), ShownMove::Link);
+    let arc = Move::arc([0.0, 4.0, 5.0], [0.0, 2.0, 5.0], [0.0, 0.0, 1.0], true, 300.0, MoveRole::LeadOut);
+    assert_eq!(arc.shown_role([0.0, 0.0, 5.0]), ShownMove::LeadOut);
+    // Hostile values never panic.
+    for x in [f64::NAN, f64::INFINITY] {
+        let _ = Move::linear([x, x, x], x, MoveRole::Auto).shown_role([x, 0.0, x]);
+    }
+    // A move that goes nowhere is a cut (nothing to tell it by).
+    assert_eq!(Move::linear(from, 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+}
+
+#[test]
+fn an_overload_finding_from_an_older_file_is_one_stretch() {
+    let f: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,-3.0],"kind":"engagement_over_limit","angle":1.2,"limit":0.6,"length":4.0}"#).unwrap();
+    assert_eq!(f.kind, FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 });
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(!text.contains("spots") && !text.contains("longest"), "{text}");
+    let many = FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 };
+    let back: FindingKind = serde_json::from_value(serde_json::to_value(&many).unwrap()).unwrap();
+    assert_eq!(back, many);
 }

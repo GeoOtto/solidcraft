@@ -147,6 +147,35 @@ pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     }
 }
 
+/// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
+/// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
+/// these as well as round walls.
+pub fn is_flat_wall(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> bool {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
+    let Some(f) = frame_of(su, plane) else { return false };
+    flat_wall(&b.body, face, f.z)
+}
+
+/// How far (the sine of the lean) a flat wall's normal may lean off square to the tool axis and
+/// still be a wall: 1e-6, a tenth of a micron over a 100 mm wall. An imported part's walls come
+/// within it, where the exactness of a modelled one (`LEVEL`) is too tight to ask of them.
+pub const WALL_LEAN: f64 = 1e-6;
+
+/// Whether face `face` of `body` is flat with its normal square to `z` (within [`WALL_LEAN`]
+/// and the kernel's proved bound). A plane is read as such; a face whose surface is not a plane
+/// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
+/// straight wall on 2-10865 picked nothing) by the kernel's own flatness test and normal.
+pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bool {
+    match solidcraft_kernel::face_surface(body, face) {
+        Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), z).abs() < WALL_LEAN,
+        Some(_) => false,
+        None => match body.face_plane_normal(face) {
+            Ok(Some(n)) => dot(n.value, z).abs() < WALL_LEAN + n.bound,
+            _ => false,
+        },
+    }
+}
+
 /// Whether edge `edge` of `body` lies at one height along `plane`'s tool axis (a contour's or a
 /// slot's edge must).
 pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {

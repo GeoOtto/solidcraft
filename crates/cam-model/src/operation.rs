@@ -22,6 +22,15 @@ pub struct Operation {
     pub compensation: Compensation,
     pub kind: OperationKind,
     pub suppressed: bool,
+    /// How far this toolpath keeps off the setup's fixtures, when it differs from the setup's
+    /// (`None`: the setup's). Readers read [`crate::FixtureAvoid::of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_avoid: Option<crate::FixtureAvoid>,
+    /// The setup's fixtures this toolpath treats as not there (Fusion's Ignore: a clamp or screw
+    /// gone by this operation), by the `FixtureUse` id or fixture body name. Each one is said in a
+    /// note, never silent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_ignored: Vec<String>,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
