@@ -796,8 +796,9 @@ impl Reader {
     /// `G10 L2|L20 P<n> G91 C#v`: the post adds the angle probed at the machine to the work
     /// offset's C, after a check that alarms when `#v` is over the tolerance (angle plan step 6).
     /// The moves after it are read with C as written, not turned by that angle, and said so with
-    /// how far it may be. `G91` stays in force, as at the control (the post writes `G90` next).
-    /// Any other `G10` changes an offset the reader doesn't follow: unread.
+    /// how far it may be. `G10 ... G91 C-#v` takes it back off after the setup's last operation.
+    /// `G91` stays in force, as at the control (the post writes `G90` next). Any other `G10`
+    /// changes an offset the reader doesn't follow: unread.
     fn offset_c(&mut self, raw: &str, ws: &[Word]) {
         self.text = raw.to_string();
         let is = |w: &Word, l: char, n: f64| w.letter == l && w.number == Some(n);
@@ -806,7 +807,16 @@ impl Reader {
         });
         let limit = c_variable(raw).and_then(|v| self.guards.iter().find(|(g, _)| *g == v).map(|(_, b)| *b));
         let incremental = ws.iter().any(|w| is(w, 'G', 91.0));
+        // `C-#v`: the post taking the angle back off after the setup's last operation.
+        let back_off = raw.contains("C-#") && c_variable(raw).is_some();
         match (known && incremental, limit) {
+            (true, _) if back_off => {
+                self.absolute = false;
+                self.out.findings.push(NcFinding::NotFollowed {
+                    line: self.line,
+                    what: "G10 takes the angle probed at the machine back off the work offset's C".into(),
+                });
+            }
             (true, Some(b)) => {
                 self.absolute = false;
                 self.out.findings.push(NcFinding::NotFollowed {
@@ -939,7 +949,8 @@ fn r_variable(raw: &str) -> Option<u32> {
 
 /// The variable of a `C#v` word.
 fn c_variable(raw: &str) -> Option<u32> {
-    let rest = &raw[raw.find("C#")? + 2..];
+    let at = raw.find("C#").map(|i| i + 2).or_else(|| raw.find("C-#").map(|i| i + 3))?;
+    let rest = &raw[at..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
