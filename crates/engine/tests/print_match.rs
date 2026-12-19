@@ -323,7 +323,9 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
 
     assert_eq!(rows[3]["kind"], "note");
     assert_eq!(rows[4]["status"], "unmatched");
-    assert_eq!(reply["unmatched"], 1);
+    // The 1/8" chamfer callout is a chamfer now, and the block has none.
+    assert_eq!(rows[7]["status"], "unmatched", "{}", rows[7]);
+    assert_eq!(reply["unmatched"], 2);
     assert!(reply["needs_review"].as_u64().is_some_and(|n| n >= 1), "{reply}");
     let warnings = list["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("page 2 "))), "{list}");
@@ -394,6 +396,9 @@ fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
     let r = row(&reply, 1);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("edge_distance")), "{r}");
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 95.0).abs() < 1e-6, "{r}");
+    // It says where it starts: the taper's round edge, on the axis at its level.
+    let at = r["candidates"][0]["at"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert!(at.iter().any(|p| (p[2].as_f64().unwrap_or(0.0) - 95.0).abs() < 1e-6), "{r}");
     let r = row(&reply, 2);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("distance")), "{r}");
 }
@@ -406,7 +411,7 @@ fn chamfers_are_matched_by_leg_and_angle() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
     run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 2}));
-    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 45.0), chamfer(2, 2.0, 30.0), chamfer(3, 3.0, 45.0)], "units": "mm"}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 45.0), chamfer(2, 2.0, 30.0), chamfer(3, 2.5, 45.0)], "units": "mm"}));
     assert!(reply["measured"]["chamfers"].as_u64().is_some_and(|n| n >= 1), "{reply}");
     let r = row(&reply, 1);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");

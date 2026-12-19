@@ -475,18 +475,12 @@ fn rim_sizes(directions: &[Direction], rims: &[([f64; 3], [f64; 3])], sizes: &mu
                         if s.faces.len() < 16 {
                             s.faces.extend(faces);
                         }
+                        if s.at.len() < 16 {
+                            s.at.extend(at);
+                        }
                     }
                     None => {
-                        sizes.push(Size {
-                            what: "edge_distance",
-                            size: d,
-                            count: None,
-                            faces,
-                            at: Vec::new(),
-                            depth: None,
-                            through: None,
-                            degrees: None,
-                        });
+                        sizes.push(Size { what: "edge_distance", size: d, count: None, faces, at, depth: None, through: None, degrees: None });
                         made += 1;
                     }
                 }
