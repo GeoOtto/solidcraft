@@ -17,6 +17,7 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -405,7 +406,7 @@ fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bo
     };
     let o = frame.point_in(arr(origin));
     let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
-    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+    (along && ((o[0] - at.x).det_powi(2) + (o[1] - at.y).det_powi(2)).sqrt() < 1e-6).then_some(cylinder)
 }
 
 /// The faces of `b` that share an edge with `face`, with that edge's points.
@@ -1051,7 +1052,7 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     let short = match tool.kind {
         ToolKind::Drill | ToolKind::Reamer => {
             let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
-            r / half.tan()
+            r / half.det_tan()
         }
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
