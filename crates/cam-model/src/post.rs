@@ -16,7 +16,8 @@ pub enum Units {
 }
 
 /// The control's contour smoothing (Haas G187): a level for roughing and one for finishing,
-/// chosen per toolpath section by `MoveKind::Section { finishing }`. Not the same as
+/// chosen per toolpath section by `MoveKind::Section { finishing }`, and optionally one for
+/// facing operations. Not the same as
 /// [`crate::Smoothing`] where that exists, which smooths the toolpath itself.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControlSmoothing {
@@ -27,6 +28,11 @@ pub struct ControlSmoothing {
     /// Optional corner tolerance (G187 E), mm.
     #[serde(default)]
     pub tolerance: Option<f64>,
+    /// G187 P level for a whole facing operation (`Strategy::Face`, also on a 3+2 plane), its
+    /// finishing sections included: the shop's programs face at P1 (trial part 2-10865, OP50).
+    /// `None`: a facing operation is smoothed like any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<u8>,
 }
 
 /// Where the table is left at the end of a program.
@@ -205,7 +211,7 @@ impl PostOptions {
     /// every post and wherever a machine is taken in.
     /// - `sequence_numbers`: a step of 1 to [`MAX_SEQUENCE_STEP`] (0 would number every block N0).
     /// - `sequence_start`: 1 to [`MAX_SEQUENCE_NUMBER`].
-    /// - `smoothing`: Haas G187 has levels P1 (rough) to P3 (finish) only; a corner tolerance
+    /// - `smoothing`: Haas G187 has levels P1 (rough) to P3 (finish) only, for all three levels; a corner tolerance
     ///   (G187 E) above 0 and finite.
     /// - `max_arc_sweep`: above 0 and at most a full turn (2 pi radians).
     /// - `chord_tolerance`: above 0 and at most [`MAX_CHORD_TOLERANCE`] mm.
@@ -221,7 +227,8 @@ impl PostOptions {
             return Err(format!("`sequence_start` must be 1 to {MAX_SEQUENCE_NUMBER}, not {start}"));
         }
         if let Some(s) = &self.smoothing {
-            for (name, level) in [("smoothing.rough", s.rough), ("smoothing.finish", s.finish)] {
+            let face = s.face.map(|f| ("smoothing.face", f));
+            for (name, level) in [("smoothing.rough", s.rough), ("smoothing.finish", s.finish)].into_iter().chain(face) {
                 if !(1..=3).contains(&level) {
                     return Err(format!("`{name}` must be a G187 level 1 to 3, not {level}"));
                 }

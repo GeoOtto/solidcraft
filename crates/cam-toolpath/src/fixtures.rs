@@ -7,10 +7,11 @@
 //! shank, then each holder segment), each with its own radius; at depth `z` its centre must stay
 //! out of
 //!
-//! `K(z) = ⋃ᵢ section(z + aᵢ, R + bᵢ) ⊕ (ρᵢ + FIXTURE_CLEARANCE)`
+//! `K(z) = ⋃ᵢ section(z + aᵢ, R + bᵢ) ⊕ (ρᵢ + radial)`
 //!
-//! where `R` is the retract height, and the band at the tip starts [`FIXTURE_CLEARANCE`] below
-//! it, so a fixture just under a floor is kept off too. The band reaches up to `R`, not only to `z`: a point outside
+//! where `R` is the retract height, and the band at the tip starts `axial` below it, so a fixture
+//! just under a floor is kept off too. `radial` and `axial` are the operation's fixture avoid
+//! distances ([`Fixtures::avoid`]: the operation's, else the setup's, else the shop's .100"). The band reaches up to `R`, not only to `z`: a point outside
 //! `K(z)` is clear for the cutting at `z` and for every height the tool passes coming down to it
 //! from the retract height (Verify Vera: every descent checked down the whole column). The
 //! retract and clearance heights are raised above the tallest fixture plus the clearance
@@ -25,7 +26,7 @@
 use std::collections::BTreeSet;
 
 use cad_values::Region2;
-use solidcraft_cam_model::{Finding, FindingKind, Passes, Tool};
+use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
@@ -34,9 +35,10 @@ use solidcraft_math::prelude::*;
 use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 
-/// How far the tool is kept from a fixture's material, beyond each part's own radius (mm; about
-/// 0.04 in). On the safe side until the shop names its usual value.
-pub const FIXTURE_CLEARANCE: f64 = 1.0;
+/// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
+/// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
+/// .1in"). It was a fixed 1.0 mm before the setting.
+pub const FIXTURE_CLEARANCE: f64 = FixtureAvoid::DEFAULT.radial;
 
 /// How much wider than the true fixture material a section may be read (mm).
 pub const FIXTURE_SECTION_TOL: f64 = 0.05;
@@ -57,6 +59,20 @@ pub trait Fixtures {
     fn unchecked(&self) -> Vec<(String, String)>;
     /// Every checked fixture's name.
     fn names(&self) -> Vec<String>;
+    /// How far the operation keeps off these fixtures: sideways from each tool band (`radial`)
+    /// and under the tool's tip and over the tallest fixture (`axial`). The engine gives
+    /// [`FixtureAvoid::of`] the setup's and the operation's; fixtures the operation ignores are
+    /// left out of [`Fixtures::section`] and [`Fixtures::names`] altogether.
+    fn avoid(&self) -> FixtureAvoid {
+        FixtureAvoid::DEFAULT
+    }
+}
+
+/// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
+/// shop's default, never as no clearance).
+fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
+    let a = fixtures.avoid();
+    if a.is_valid() { a } else { FixtureAvoid::DEFAULT }
 }
 
 /// One band of the tool column: heights `low..high` above the tip, radius `radius`.
@@ -113,9 +129,11 @@ pub struct KeepOut<'a> {
     fixtures: &'a dyn Fixtures,
     column: Column,
     retract: f64,
-    /// How far past each band's radius the keep-out reaches: [`FIXTURE_CLEARANCE`], or the
+    /// How far past each band's radius the keep-out reaches: the radial avoid distance, or the
     /// radial stock where that is more ([`KeepOut::with_stock`]).
     margin: f64,
+    /// How far under the tool's tip the keep-out reads: the axial avoid distance.
+    axial: f64,
     /// Fixtures already named in a [`FindingKind::FixtureBlocked`] finding (one per fixture).
     named: BTreeSet<String>,
 }
@@ -124,22 +142,24 @@ impl<'a> KeepOut<'a> {
     /// The keep-out of `tool` among `fixtures`, for `passes` as [`KeepOut::lift`] raises them.
     pub fn new(fixtures: &'a dyn Fixtures, tool: &Tool, passes: &Passes) -> KeepOut<'a> {
         let lifted = Self::lift(fixtures, passes);
-        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: FIXTURE_CLEARANCE, named: BTreeSet::new() }
+        let avoid = avoid_of(fixtures);
+        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
     }
 
     /// The keep-out of `tool` among `fixtures` for a hole cycle whose links run at `clearance`:
-    /// the bands reach up to `clearance` raised above the tallest fixture plus
-    /// [`FIXTURE_CLEARANCE`] ([`KeepOut::clearance_over`]), so a point outside `K(z)` is clear
-    /// all the way down from the links to `z`.
+    /// the bands reach up to `clearance` raised above the tallest fixture plus the axial avoid
+    /// distance ([`KeepOut::clearance_over`]), so a point outside `K(z)` is clear all the way
+    /// down from the links to `z`.
     pub fn for_holes(fixtures: &'a dyn Fixtures, tool: &Tool, clearance: f64) -> KeepOut<'a> {
         let retract = Self::clearance_over(fixtures, clearance);
-        KeepOut { fixtures, column: Column::of(tool), retract, margin: FIXTURE_CLEARANCE, named: BTreeSet::new() }
+        let avoid = avoid_of(fixtures);
+        KeepOut { fixtures, column: Column::of(tool), retract, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
     }
 
-    /// `clearance` raised, where needed, above the tallest fixture plus [`FIXTURE_CLEARANCE`].
+    /// `clearance` raised, where needed, above the tallest fixture plus the axial avoid distance.
     pub fn clearance_over(fixtures: &dyn Fixtures, clearance: f64) -> f64 {
         match fixtures.top().filter(|t| t.is_finite()) {
-            Some(top) => clearance.max(top + FIXTURE_CLEARANCE),
+            Some(top) => clearance.max(top + avoid_of(fixtures).axial),
             None => clearance,
         }
     }
@@ -161,25 +181,25 @@ impl<'a> KeepOut<'a> {
 
     /// The keep-out for a path that runs on the tool centres' region closed by the tool radius
     /// plus `stock` (pocket rings: the floor offset in by `d` = r + stock, out again, then in):
-    /// each band's region grown by its radius plus the larger of [`FIXTURE_CLEARANCE`] and
+    /// each band's region grown by its radius plus the larger of the radial avoid distance and
     /// `stock`. Then the closing (a disc of radius `d` rolled round the outside of the keep-out)
     /// never fills a narrow notch or rounds a corner back into the fixture grown by its band
     /// radius and the clearance: a region grown by at least `d` is unchanged by opening by `d`
     /// (Bench Ben, #209).
     pub fn with_stock(mut self, stock: f64) -> KeepOut<'a> {
         if stock.is_finite() {
-            self.margin = FIXTURE_CLEARANCE.max(stock);
+            self.margin = avoid_of(self.fixtures).radial.max(stock);
         }
         self
     }
 
     /// `passes` with the retract and clearance heights raised, where needed, above the tallest
-    /// fixture plus [`FIXTURE_CLEARANCE`]: the tool's tip is then above every fixture through
+    /// fixture plus the axial avoid distance: the tool's tip is then above every fixture through
     /// every link and rapid. Raising a move is safe and gives no finding.
     pub fn lift(fixtures: &dyn Fixtures, passes: &Passes) -> Passes {
         let mut p = passes.clone();
         if let Some(top) = fixtures.top().filter(|t| t.is_finite()) {
-            let above = top + FIXTURE_CLEARANCE;
+            let above = top + avoid_of(fixtures).axial;
             p.retract_height = p.retract_height.max(above);
             p.clearance_height = p.clearance_height.max(p.retract_height);
         }
@@ -202,7 +222,7 @@ impl<'a> KeepOut<'a> {
             // The band at the tip reads down to the clearance below it too: a fixture top just
             // under a floor is kept the same distance off as one beside the tool (Verify Vera,
             // #209).
-            let below = if band.low <= 0.0 { FIXTURE_CLEARANCE } else { 0.0 };
+            let below = if band.low <= 0.0 { self.axial } else { 0.0 };
             let (low, high) = (z + band.low - below, self.retract.max(z) + band.high);
             if !(low.is_finite() && high.is_finite()) {
                 return Err(ToolpathError::Parameter { name: "fixture band", value: low });

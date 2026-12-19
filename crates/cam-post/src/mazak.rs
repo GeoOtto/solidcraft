@@ -466,7 +466,7 @@ impl<'a> Mazak<'a> {
                 index += 1;
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
-                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(tp)),
+                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(crate::op_name(&job.setups, &tp.operation))),
                     // Needs a Mazak manual page for each code first: left out, and a stop says the
                     // program does not stop there.
                     _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
@@ -480,7 +480,8 @@ impl<'a> Mazak<'a> {
                 };
                 if let Err(why) = posted {
                     let w = PostWarning::left_out(&tp.operation, why);
-                    self.w.long_comment(&w.comment());
+                    let shown = PostWarning { operation: Some(crate::op_name(&job.setups, &tp.operation).to_string()), ..w.clone() };
+                    self.w.long_comment(&shown.comment());
                     self.warnings.push(w);
                 }
             }
@@ -570,7 +571,7 @@ impl<'a> Mazak<'a> {
         }
         coolant_codes(tp.coolant).map_err(err)?;
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
-            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            self.w.comment(&format!("{} - NO MOVES", crate::op_name(&self.job.setups, &tp.operation)));
             return Ok(());
         };
         let frame = self.classify(tp)?;
@@ -580,7 +581,7 @@ impl<'a> Mazak<'a> {
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);
         }
-        self.w.comment(&tp.operation);
+        self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
