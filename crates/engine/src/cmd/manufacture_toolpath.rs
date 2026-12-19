@@ -1614,9 +1614,9 @@ fn strategy_toolpath(
             // read heights and face areas from the box around it, said so (go-through rule).
             let boxed = match strategy {
                 Strategy::Engrave(_) | Strategy::ManualNc(_) | Strategy::DovetailFlanks { .. } | Strategy::Scribe { .. } => None,
-                _ => super::manufacture::stock_as_box(s, setup).map(|(stock, note)| (Setup { stock, ..setup.clone() }, note)),
+                _ => super::manufacture::stock_as_box(s, setup).map(|b| (Setup { stock: b.stock, ..setup.clone() }, b.note, b.part_box)),
             };
-            let cut_setup = boxed.as_ref().map_or(setup, |(su, _)| su);
+            let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -1648,8 +1648,13 @@ fn strategy_toolpath(
                     None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
                 },
             };
-            if let Some((_, note)) = boxed {
-                raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) });
+            match boxed {
+                // The part's top standing in for the stock's: red, held at Post.
+                Some((_, why, true)) => {
+                    raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::HeightUnresolved { height: "stock top".into(), why } })
+                }
+                Some((_, note, false)) => raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) }),
+                None => {}
             }
             raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
