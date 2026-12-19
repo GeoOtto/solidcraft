@@ -115,8 +115,137 @@ pub fn engagement_after<K: Regions>(
     };
     let circle = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
     let mut cuts: Vec<f64> = Vec::new();
-    for s in material.curves() {
+    // A curve further than the radius from the centre never meets the tool's circle.
+    for s in material.curves().into_iter().filter(|s| s.distance_to(centre) <= radius + 1e-6) {
         for q in arc_meets_seg(&circle, &s) {
+            cuts.push((q - centre).angle().rem_euclid(TAU));
+        }
+    }
+    cuts.push((front - FRAC_PI_2).rem_euclid(TAU));
+    cuts.push((front + FRAC_PI_2).rem_euclid(TAU));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    let mut total = 0.0;
+    for (i, &a0) in cuts.iter().enumerate() {
+        let a1 = cuts.get(i + 1).copied().unwrap_or(cuts[0] + TAU);
+        let span = a1 - a0;
+        if span <= 1e-12 {
+            continue;
+        }
+        let mid = a0 + span / 2.0;
+        if angle_gap(mid, front) > FRAC_PI_2 {
+            continue;
+        }
+        if material.holds(centre + Vec2::from_angle(mid) * radius)? {
+            total += span;
+        }
+    }
+    Ok(total)
+}
+
+/// Segments in square buckets, for finding those near a point quickly.
+pub(crate) struct SegGrid {
+    size: f64,
+    buckets: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    pub(crate) segs: Vec<Seg2>,
+}
+
+impl SegGrid {
+    pub(crate) fn new(size: f64) -> SegGrid {
+        SegGrid { size: size.max(1e-6), buckets: Default::default(), segs: Vec::new() }
+    }
+
+    fn key(&self, p: Vec2) -> (i64, i64) {
+        ((p.x / self.size).floor() as i64, (p.y / self.size).floor() as i64)
+    }
+
+    pub(crate) fn push(&mut self, sg: Seg2) {
+        let i = self.segs.len();
+        let b = sg.bounds();
+        let (i0, j0) = self.key(b.min);
+        let (i1, j1) = self.key(b.max);
+        self.segs.push(sg);
+        if (i1 - i0 + 1).saturating_mul(j1 - j0 + 1) > 1_000_000 {
+            self.buckets.entry((i64::MIN, i64::MIN)).or_default().push(i);
+            return;
+        }
+        for x in i0..=i1 {
+            for y in j0..=j1 {
+                self.buckets.entry((x, y)).or_default().push(i);
+            }
+        }
+    }
+
+    pub(crate) fn pop(&mut self) {
+        let Some(sg) = self.segs.pop() else { return };
+        let i = self.segs.len();
+        let b = sg.bounds();
+        let (i0, j0) = self.key(b.min);
+        let (i1, j1) = self.key(b.max);
+        let mut keys: Vec<(i64, i64)> = vec![(i64::MIN, i64::MIN)];
+        if (i1 - i0 + 1).saturating_mul(j1 - j0 + 1) <= 1_000_000 {
+            for x in i0..=i1 {
+                for y in j0..=j1 {
+                    keys.push((x, y));
+                }
+            }
+        }
+        for k in keys {
+            if let Some(v) = self.buckets.get_mut(&k)
+                && v.last() == Some(&i)
+            {
+                v.pop();
+            }
+        }
+    }
+
+    /// Every segment within `d` of `p` (`d` no more than the bucket size), each once.
+    pub(crate) fn near(&self, p: Vec2, d: f64) -> Vec<Seg2> {
+        let (kx, ky) = self.key(p);
+        let mut ids: Vec<usize> = Vec::new();
+        for x in kx - 1..=kx + 1 {
+            for y in ky - 1..=ky + 1 {
+                if let Some(v) = self.buckets.get(&(x, y)) {
+                    ids.extend(v.iter().copied());
+                }
+            }
+        }
+        if let Some(v) = self.buckets.get(&(i64::MIN, i64::MIN)) {
+            ids.extend(v.iter().copied());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
+    }
+}
+
+/// [`engagement_after`] with the curves looked up in grids: `walls` holds the loops of `floor`
+/// and `removed` (in buckets at least the radius wide) and `swept` the sweep so far (buckets at
+/// least twice the radius wide). The same answer, without scanning every segment per sample.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn engagement_in_grids<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    walls: &SegGrid,
+    swept: &SegGrid,
+    centre: Vec2,
+    radius: f64,
+    direction: Vec2,
+) -> Result<f64, ToolpathError> {
+    let near_swept = swept.near(centre, 2.0 * radius);
+    let material = Material::new(kernel, floor, removed, &near_swept, centre, radius)?;
+    let Some(front) = direction.normalized().map(|u| u.angle()) else {
+        return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
+    };
+    let circle = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
+    let mut cuts: Vec<f64> = Vec::new();
+    let mut curves = walls.near(centre, radius + 1e-6);
+    for sg in &material.near {
+        curves.extend(sweep_boundary(sg, radius));
+    }
+    for s in curves.iter().filter(|s| s.distance_to(centre) <= radius + 1e-6) {
+        for q in arc_meets_seg(&circle, s) {
             cuts.push((q - centre).angle().rem_euclid(TAU));
         }
     }
