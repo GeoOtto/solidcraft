@@ -181,7 +181,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
     };
     let config = FixtureConfig {
         name: "as is".into(),
-        jaw_set: None,
+        jaw_set: None, plain_jaws: false,
         gripper: false,
         opening: Opening::ToStock,
         grip: None,
