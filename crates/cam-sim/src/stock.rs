@@ -7,6 +7,7 @@
 //! column (the lowest point the flutes reach over the span is found by convex minimisation); any
 //! other span is cut pose by pose at half a cell apart.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -125,7 +126,7 @@ impl DexelStock {
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
-                let r = (x - center[0]).hypot(y - center[1]);
+                let r = (x - center[0]).det_hypot(y - center[1]);
                 if r <= radius + pad
                     && (inner <= 0.0 || r > inner - pad)
                     && let Some(c) = s.columns.get_mut(j * s.nx + i)
@@ -542,7 +543,7 @@ impl Strip<'_> {
                 if t0 > t1 {
                     continue;
                 }
-                let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
+                let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
                 let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
                 // linear height); flat moves have their minimum at the nearest point.

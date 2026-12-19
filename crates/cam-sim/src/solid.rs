@@ -10,6 +10,7 @@
 //! same bounds); what it means for the real stock is the caller's to say (a grown copy,
 //! [`crate::snapshot_growth`], holds the real stock with room to spare).
 
+use cad_geom::det::DetMath;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -361,7 +362,7 @@ impl DexelStock {
             // farthest from it, the opposite corner.
             let a = place(o[0]);
             let far = o.iter().map(|&p| place(p)).fold(a, |best, p| {
-                let d = |q: [f64; 3]| (q[0] - a[0]).powi(2) + (q[1] - a[1]).powi(2) + (q[2] - a[2]).powi(2);
+                let d = |q: [f64; 3]| (q[0] - a[0]).det_powi(2) + (q[1] - a[1]).det_powi(2) + (q[2] - a[2]).det_powi(2);
                 if d(p) > d(best) { p } else { best }
             });
             let centre = [(a[0] + far[0]) / 2.0, (a[1] + far[1]) / 2.0, (a[2] + far[2]) / 2.0];
