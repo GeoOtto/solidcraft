@@ -262,7 +262,8 @@ const LABELS: &[(&str, &str)] = &[
 /// The table in the current language.
 #[derive(Default)]
 struct Shown {
-    /// The first key's words: the table is built again when they change (a new language).
+    /// The language it was built in (and whether labels are given back unchanged): built again
+    /// when that changes. Not one key's words: "Name" is the same in English and German (Vera).
     first: String,
     /// Plain labels: words -> icon.
     words: HashMap<String, &'static str>,
@@ -280,9 +281,9 @@ thread_local! {
 pub(crate) fn for_label(text: &str) -> Option<&'static str> {
     SHOWN.with(|shown| {
         let mut shown = shown.borrow_mut();
-        let first = solidcraft_ui_text::tr_by_id(LABELS[0].0);
+        let first = format!("{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved());
         if shown.first != first || shown.words.is_empty() {
-            let mut fresh = Shown { first: first.to_string(), ..Shown::default() };
+            let mut fresh = Shown { first, ..Shown::default() };
             for (key, icon) in LABELS {
                 let words = solidcraft_ui_text::tr_by_id(key).trim();
                 match (words.find('{'), words.rfind('}')) {
@@ -341,5 +342,16 @@ mod tests {
         // A label with a value filled in is found by the words around the value.
         let feed = solidcraft_ui_text::tr_by_id("ui.cam_op_cutting_feed_unit").replace("{unit}", "in");
         assert_eq!(for_label(&feed), Some("drive"));
+    }
+
+    /// Switching language between two that share the first key's words ("Name" in English and
+    /// German) still builds the table again.
+    #[test]
+    fn a_language_change_finds_the_labels_in_the_new_language() {
+        let english = for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine"));
+        let _de = solidcraft_ui_text::scope("de");
+        let german = solidcraft_ui_text::tr_by_id("ui.cam.machine");
+        assert_ne!(german, "Machine", "the German catalog has its own word");
+        assert_eq!(for_label(german), english);
     }
 }
