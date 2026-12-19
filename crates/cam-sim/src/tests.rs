@@ -3546,3 +3546,39 @@ fn a_drill_cycles_way_back_out_of_its_own_hole_is_not_a_rapid_into_stock() {
     let r = run(&side);
     assert!(rapids_into_stock(&r).contains(&3), "{:?}", r.events);
 }
+
+#[test]
+fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
+    // Verify Vera (2026-12-19): within the erosion says only that the shrunk tool clears the
+    // Conservative stock; a rapid less than the erosion into stock no cut has touched is within
+    // it too and must stay a problem. Only where every column it meets lies in the skin a cut
+    // left is it the stock check's own extra material.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+    let erode = crate::sim::Erosion::round(0.6);
+    let run = |moves: Vec<Move>, origin: Option<&DexelStock>| {
+        let mut stock = first.clone();
+        crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin).unwrap()
+    };
+    let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
+        r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })).map(|e| (e.move_index, e.within_erosion, e.in_cut_skin)).collect()
+    };
+    // A rapid 0.1 mm into the top no cut has touched: within the erosion, not a cut's skin.
+    let uncut = vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 19.9])];
+    assert_eq!(rapid_hits(&run(uncut.clone(), Some(&first))), vec![(1, true, false)]);
+    // A slot cut 5 deep, then a rapid back along it at the slot's floor: only the skin the cut
+    // left (its floor and walls).
+    let slot = vec![rapid([-10.0, 20.0, 30.0]), rapid([-10.0, 20.0, 15.0]), line([60.0, 20.0, 15.0]), rapid([-10.0, 20.0, 15.0])];
+    assert_eq!(rapid_hits(&run(slot.clone(), Some(&first))), vec![(3, true, true)]);
+    // The same rapid pushed 0.1 mm across into the wall's uncut side still meets only the
+    // skin band beside the cut.
+    let mut beside = slot.clone();
+    beside[3] = rapid([-10.0, 20.1, 15.0]);
+    assert!(rapid_hits(&run(beside, Some(&first))).iter().all(|&(_, w, s)| !w || s));
+    // Running on past the slot's end into stock no cut has touched: not a cut's skin.
+    let mut past = slot.clone();
+    past.push(rapid([80.0, 20.0, 15.0]));
+    let hits = rapid_hits(&run(past, Some(&first)));
+    assert!(hits.iter().any(|&(m, _, s)| m == 4 && !s), "{hits:?}");
+    // Without the setup's first stock nothing is said to be a cut's skin.
+    assert!(rapid_hits(&run(slot, None)).iter().all(|&(_, _, s)| !s));
+}

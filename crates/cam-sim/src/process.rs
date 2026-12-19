@@ -17,7 +17,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded};
+use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded_from};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -682,7 +682,10 @@ fn run_core(
                     // a column's cell is square to the tool and its Z is exact.
                     let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
                     let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
-                    simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
+                    // The setup's first stock, where this run began it (not when going on from an
+                    // earlier run's end: then nothing is said to be a cut's skin).
+                    let origin = if within.is_some() && i == first { None } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
