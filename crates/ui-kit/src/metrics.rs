@@ -130,7 +130,11 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
     let column = |widest: f32| {
         let needed = widest + t.space_4;
-        if grow.is_some() { needed.max(base).min(row_width * 0.7) } else { needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room) }
+        if grow.is_some() {
+            needed.max(base).min(row_width * 0.7)
+        } else {
+            needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room)
+        }
     };
     // #32529: this label widens the column, but the rows above it are already laid out with
     // the narrower one (a new window's first frame: Move's Object, Selection and Move Type
