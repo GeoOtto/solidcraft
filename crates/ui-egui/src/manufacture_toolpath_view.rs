@@ -592,6 +592,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         // The strategy's own sentence for an operation that cut nothing.
         FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
+        FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
