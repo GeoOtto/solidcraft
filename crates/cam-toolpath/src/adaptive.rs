@@ -751,10 +751,17 @@ fn piece_plan<K: Regions>(
     };
     if style == FrontStyle::Sharp {
         let walls = boundary_segs(std::slice::from_ref(&planned.region));
+        // The centre region cleared before each front: the first front's start, then the front
+        // before (as `measure` reads it).
+        let mut prev = planned.first_swept();
         for front in &mut planned.fronts {
+            let mut cut_before: Option<Vec<Region2>> = None;
             for chain in &mut front.chains {
                 chain.segs = filleted(std::mem::take(&mut chain.segs), CORNER_ROUND * r, &walls);
-                chain.segs = looped(std::mem::take(&mut chain.segs), CORNER_ROUND * r, &planned.region, &walls);
+                chain.segs = looped(kernel, std::mem::take(&mut chain.segs), CORNER_ROUND * r, r, &prev, &mut cut_before)?;
+            }
+            if !front.chains.is_empty() {
+                prev = front.region.clone();
             }
         }
     }
@@ -798,17 +805,26 @@ fn filleted(segs: Vec<Seg2>, rho: f64, walls: &[Seg2]) -> Vec<Seg2> {
 /// backwards in the cut", drawn as a loop out to the side): from where the pass stopped, round
 /// over the top (radius `c` plus half the step across) out past where the next pass starts,
 /// down, round the bottom (radius `c`) back, and up into the next pass, crossing the top: an
-/// alpha loop, never stopping to turn back. Kept as it was where the loop would leave the tool
-/// centres' `region` (its edge `walls`).
-fn looped(segs: Vec<Seg2>, c: f64, region: &Region2, walls: &[Seg2]) -> Vec<Seg2> {
-    if !(c > 0.0) || segs.len() < 2 {
-        return segs;
+/// alpha loop, never stopping to turn back.
+///
+/// Only where the loop is proved to cut nothing new (Verify Vera on #532): the tool (radius `r`)
+/// along the loop stays inside what is cut before it, the centre region `prev` cleared before
+/// this front grown by `r` (kept in `cut_before` once made) plus the sweep of the moves just
+/// before and of the U itself; and nothing the U would cut is left uncut. Both by exact region
+/// booleans. Otherwise the U is kept. The feed along the loop is not set here: the engagement
+/// along the planned chains (loops included) is measured afterwards ([`measure_spread`], read by
+/// the slowdown in `cut_plan_spread`), so the loop gets the feed its own engagement asks.
+fn looped<K: Regions>(
+    kernel: &K,
+    segs: Vec<Seg2>,
+    c: f64,
+    r: f64,
+    prev: &[Region2],
+    cut_before: &mut Option<Vec<Region2>>,
+) -> Result<Vec<Seg2>, ToolpathError> {
+    if !(c > 0.0 && r > 0.0) || segs.len() < 2 {
+        return Ok(segs);
     }
-    // In the region or on its edge (a pass along a wall runs on it).
-    let inside = |p: Vec2| {
-        walls.iter().any(|w| w.distance_to(p) <= 1e-6)
-            || (crate::grow::winding(&region.outer, p) != 0 && region.holes.iter().all(|h| crate::grow::winding(h, p) == 0))
-    };
     let mut out: Vec<Seg2> = Vec::with_capacity(segs.len() + 8);
     let mut i = 0;
     while i < segs.len() {
@@ -837,17 +853,74 @@ fn looped(segs: Vec<Seg2>, c: f64, region: &Region2, walls: &[Seg2]) -> Vec<Seg2
             && f64::abs(turned) > std::f64::consts::FRAC_PI_2
             && u_radius <= 2.0 * c
             && let Some(loop_segs) = alpha_loop(s.end(), last.end(), h, c)
-            && loop_segs.iter().all(|l| (0..=8).all(|k| inside(l.point_at(f64::from(k) / 8.0))))
         {
-            out.push(s);
-            out.extend(loop_segs);
-            i = j;
-            continue;
+            if cut_before.is_none() {
+                *cut_before = Some(crate::offset::offset_regions(kernel, prev, r)?);
+            }
+            let before = cut_before.as_deref().unwrap_or_default();
+            // The moves just before the U, this one included.
+            let back = out.len().saturating_sub(LOOP_LOOKBACK);
+            let behind: Vec<Seg2> = out[back..].iter().copied().chain(std::iter::once(s)).collect();
+            if loop_cuts_nothing_new(kernel, before, &behind, &segs[i + 1..j], &loop_segs, r)? {
+                out.push(s);
+                out.extend(loop_segs);
+                i = j;
+                continue;
+            }
         }
         out.push(s);
         i += 1;
     }
-    out
+    Ok(out)
+}
+
+/// How many moves before a U [`looped`] counts as already swept (with the move into the U).
+const LOOP_LOOKBACK: usize = 8;
+
+/// The most area (mm²) a region difference in [`loop_cuts_nothing_new`] may leave and still be
+/// read as empty: the kernel's slivers along shared edges (its 1e-6 mm tolerance times about a
+/// millimetre). A loop overreaching by 0.001 mm over a 2 mm radius leaves about 8e-5 mm².
+const LOOP_SLIVER_AREA: f64 = 1e-6;
+
+/// Whether the tool of radius `r` along `loop_segs` stays inside `before` plus the sweep of
+/// `behind` and of `u`, and the sweep of `u` inside `before` plus the sweep of `behind` and of
+/// the loop: the loop cuts nothing the U and the moves before it had not, and leaves nothing
+/// the U would have cut.
+fn loop_cuts_nothing_new<K: Regions>(
+    kernel: &K,
+    before: &[Region2],
+    behind: &[Seg2],
+    u: &[Seg2],
+    loop_segs: &[Seg2],
+    r: f64,
+) -> Result<bool, ToolpathError> {
+    let bands = |segs: &[Seg2]| -> Result<Vec<Region2>, ToolpathError> {
+        let mut out = Vec::new();
+        for sg in segs {
+            out.extend(segment_band(sg, r)?);
+        }
+        // One region set with no overlaps, as the booleans below take it.
+        union_all(kernel, out, Stop::NEVER)
+    };
+    let union = |a: Vec<Region2>, b: Vec<Region2>| -> Result<Vec<Region2>, ToolpathError> {
+        match (a.is_empty(), b.is_empty()) {
+            (true, _) => Ok(b),
+            (_, true) => Ok(a),
+            _ => kernel.region_boolean(&a, &b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel),
+        }
+    };
+    let area = |regions: &[Region2]| {
+        regions.iter().map(|g| g.outer.signed_area().abs() - g.holes.iter().map(|h| h.signed_area().abs()).sum::<f64>()).sum::<f64>()
+    };
+    let swept_behind = union(before.to_vec(), bands(behind)?)?;
+    let u_band = bands(u)?;
+    let loop_band = bands(loop_segs)?;
+    let have = union(swept_behind.clone(), u_band.clone())?;
+    if area(&cut(kernel, &loop_band, &have)?) > LOOP_SLIVER_AREA {
+        return Ok(false);
+    }
+    let with_loop = union(swept_behind, loop_band)?;
+    Ok(area(&cut(kernel, &u_band, &with_loop)?) <= LOOP_SLIVER_AREA)
 }
 
 /// How far back a pass must turn to be a hairpin for [`looped`]: the cosine of the turn (150°).
@@ -4017,33 +4090,62 @@ mod tests {
     /// George (2026-12-17, "the rad is backwards in the cut"): a pass that stops, turns back on
     /// itself and runs round a small U into the next pass beside it is made one smooth loop out
     /// to the side, with no reversal anywhere, ending where the next pass starts, heading the same
-    /// way; left as it was where the loop would leave the tool centres' region.
+    /// way; left as it was unless the loop is proved to cut nothing new (Verify Vera on #532).
     #[test]
     fn a_hairpin_at_a_pass_end_becomes_one_smooth_loop_into_the_next_pass() {
+        use solidcraft_kernel::backend::Solidcore;
+        let k = Solidcore;
+        let pi = std::f64::consts::PI;
         // The pass runs +x to (10, 0), reverses into a U of radius 0.5 round (10, 0.5) and runs on
-        // +x from (10, 1).
+        // +x from (10, 1). Tool radius 1, loop radius c 0.5.
         let pass = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
-        let u = Seg2::Arc { center: Vec2::new(10.0, 0.5), radius: 0.5, start: -std::f64::consts::FRAC_PI_2, sweep: -std::f64::consts::PI };
+        let u = Seg2::Arc { center: Vec2::new(10.0, 0.5), radius: 0.5, start: -std::f64::consts::FRAC_PI_2, sweep: -pi };
         let next = Seg2::Line { a: Vec2::new(10.0, 1.0), b: Vec2::new(20.0, 1.0) };
-        let roomy = Region2 { outer: rect(-5.0, -5.0, 25.0, 6.0), holes: Vec::new() };
-        let got = looped(vec![pass, u, next], 0.5, &roomy, &roomy.outer.segs);
+        let cleared = |x1: f64, y0: f64, y1: f64| vec![Region2 { outer: rect(-5.0, y0, x1, y1), holes: Vec::new() }];
+        let run = |segs: Vec<Seg2>, c: f64, prev: Vec<Region2>| looped(&k, segs, c, 1.0, &prev, &mut None).unwrap();
+        let smooth = |got: &[Seg2]| {
+            for w in got.windows(2) {
+                assert!(w[0].end().dist(w[1].start()) < 1e-9, "{got:?}");
+                let (Some(t0), Some(t1)) = (w[0].end_tangent().normalized(), w[1].start_tangent().normalized()) else { panic!("{got:?}") };
+                assert!(t0.dot(t1) > 1.0 - 1e-9, "a corner or reversal between {:?} and {:?}", w[0], w[1]);
+            }
+        };
+        let extreme = |got: &[Seg2], f: &dyn Fn(Vec2) -> f64| {
+            got.iter().flat_map(|g| (0..=64).map(move |k| g.point_at(f64::from(k) / 64.0))).map(f).fold(f64::NEG_INFINITY, f64::max)
+        };
+        // Everything round the pass end already cleared (centres up to x 25, y -5 to 6): the loop.
+        let got = run(vec![pass, u, next], 0.5, cleared(25.0, -6.0, 6.0));
         assert!(got.len() > 3, "{got:?}");
         assert_eq!(got.first().copied(), Some(pass));
         assert_eq!(got.last().copied(), Some(next));
         assert!(!got.contains(&u), "{got:?}");
-        for w in got.windows(2) {
-            assert!(w[0].end().dist(w[1].start()) < 1e-9, "{got:?}");
-            let (Some(t0), Some(t1)) = (w[0].end_tangent().normalized(), w[1].start_tangent().normalized()) else { panic!("{got:?}") };
-            assert!(t0.dot(t1) > 1.0 - 1e-9, "a corner or reversal between {:?} and {:?}", w[0], w[1]);
-        }
-        // Out to the side away from the U: the loop reaches y 2 (radius c plus half the step).
-        let top = got.iter().flat_map(|g| (0..=16).map(move |k| g.point_at(f64::from(k) / 16.0).y)).fold(f64::NEG_INFINITY, f64::max);
-        assert!((top - 2.0).abs() < 1e-6, "{top}");
-        // No room for the loop above y 1.5: left as it was.
-        let tight = Region2 { outer: rect(-5.0, -5.0, 25.0, 1.5), holes: Vec::new() };
-        assert_eq!(looped(vec![pass, u, next], 0.5, &tight, &tight.outer.segs), vec![pass, u, next]);
+        smooth(&got);
+        // Out to the side away from the U: the loop reaches y 2 (radius c plus half the step), and
+        // x 11 ahead of the stop.
+        assert!((extreme(&got, &|p| p.y) - 2.0).abs() < 1e-3, "{got:?}");
+        let ahead = extreme(&got[1..got.len() - 1], &|p| p.x);
+        assert!((ahead - 11.0).abs() < 1e-3, "{ahead}");
+        // Material ahead of the stop (cleared only up to x 10): the loop would cut it: the U is kept.
+        assert_eq!(run(vec![pass, u, next], 0.5, cleared(10.0, -6.0, 6.0)), vec![pass, u, next]);
+        // Cut (centres cleared grown by the radius) to just short of where the loop's tool reaches
+        // at its one furthest point (x 12, where the top arc turns): a few samples along the arc
+        // would miss it, the exact check does not, and the U is kept.
+        assert_eq!(run(vec![pass, u, next], 0.5, cleared(10.999, -6.0, 6.0)), vec![pass, u, next]);
+        assert_ne!(run(vec![pass, u, next], 0.5, cleared(11.001, -6.0, 6.0)), vec![pass, u, next]);
         // A U wider than twice the rounding is a pass change, not a hairpin: left.
-        assert_eq!(looped(vec![pass, u, next], 0.2, &roomy, &roomy.outer.segs), vec![pass, u, next]);
+        assert_eq!(run(vec![pass, u, next], 0.2, cleared(25.0, -6.0, 6.0)), vec![pass, u, next]);
+        // Mirrored: the next pass below (the U turning the other way, the loop out to -y).
+        let mirror = |sg: Seg2| match sg {
+            Seg2::Line { a, b } => Seg2::Line { a: Vec2::new(a.x, -a.y), b: Vec2::new(b.x, -b.y) },
+            Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: Vec2::new(center.x, -center.y), radius, start: -start, sweep: -sweep },
+            other => panic!("not in this test: {other:?}"),
+        };
+        let (mp, mu, mn) = (mirror(pass), mirror(u), mirror(next));
+        let got = run(vec![mp, mu, mn], 0.5, cleared(25.0, -6.0, 6.0));
+        assert!(!got.contains(&mu) && got.len() > 3, "{got:?}");
+        smooth(&got);
+        assert!((extreme(&got, &|p| -p.y) - 2.0).abs() < 1e-3, "{got:?}");
+        assert_eq!(run(vec![mp, mu, mn], 0.5, cleared(10.0, -6.0, 6.0)), vec![mp, mu, mn]);
     }
 
     #[test]
