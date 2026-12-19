@@ -200,17 +200,29 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let edge = margin(done.map_or(0.0, |d| d.end.dexels.cell()));
         let units = display_units(s);
         // The tool reaching only the thin layer the stock check keeps along cuts already made
-        // (the eroded tool cleared everything): that layer is the check's own extra material,
-        // not stock left by the cuts, so it is said in one plain note per operation, not a
-        // warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed 1000 moves at about
-        // 0.333 mm). Within the margin of the check's cells, "may touch" lines are folded into
-        // one line per operation, each move still marked (Verify Vera, 2026-12-10).
+        // (the eroded tool cleared everything, and every column it met is in a cut's skin):
+        // that layer is the check's own extra material, so it is said in one plain note per
+        // operation, not a warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed
+        // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
+        // within the margin of the check's cells, "may touch" lines are folded into one line per
+        // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
         let mut thin: Vec<(usize, f64)> = Vec::new();
         let mut may_touch: Vec<SimulationIssue> = Vec::new();
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion {
+            if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
                 thin.push((e.move_index, e.depth));
+            } else if holds(&issue.kind) && e.within_erosion {
+                // The depth is how much of the kept skin the tool runs through (up a wall it cut,
+                // the wall's height), not how far into real material: Bill read "3.000 mm deep
+                // (... 0.407 mm margin)" as a contradiction. Say what it is instead.
+                let deep = format!(", {} deep", length_words(e.depth, units));
+                let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
+                issue.message = format!(
+                    "{head} (may touch: it reaches no deeper than the stock check's thin layer (about {}), but in stock no cut has reached)",
+                    length_words(edge, units)
+                );
+                may_touch.push(issue);
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
                 may_touch.push(issue);

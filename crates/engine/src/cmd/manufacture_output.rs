@@ -178,6 +178,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 depth: h.depth,
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
+                in_cut_skin: false,
             };
             let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
