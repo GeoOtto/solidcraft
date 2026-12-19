@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.tenon_width_blank": "Left blank, the tenon is 2/3 of the stock across it."
+  },
+  "ar": {
+    "ui.cam.tenon_width_blank": "إذا تُرك فارغًا، يكون عرض اللسان ثلثي عرض الخامة المقابل له."
+  },
+  "de": {
+    "ui.cam.tenon_width_blank": "Leer gelassen ist der Zapfen 2/3 so breit wie das Rohteil quer dazu."
+  },
+  "he": {
+    "ui.cam.tenon_width_blank": "אם נשאר ריק, רוחב הזיז הוא 2/3 מרוחב הגלם לרוחבו."
+  },
+  "ja": {
+    "ui.cam.tenon_width_blank": "空欄の場合、ほぞの幅は直交方向の素材幅の 2/3 になります。"
+  },
+  "ko": {
+    "ui.cam.tenon_width_blank": "비워 두면 장부 폭은 가로 방향 소재 폭의 2/3가 됩니다."
+  },
+  "vi": {
+    "ui.cam.tenon_width_blank": "Để trống thì mộng rộng bằng 2/3 phôi theo chiều ngang mộng."
+  },
+  "zh": {
+    "ui.cam.tenon_width_blank": "留空时，榫宽为横向毛坯宽度的 2/3。"
+  }
+}

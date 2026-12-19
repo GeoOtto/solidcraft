@@ -100,8 +100,8 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
     for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
-        let spec = registry.get(&solidcraft_panel_layout::PanelKind::new(kind).unwrap()).unwrap();
-        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_panel_layout::Zone::Window), "{kind}");
+        let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
+        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
     // A form opens in its own docked panel, and closing that panel cancels it.
     h.app.start("cam.setup.create");
@@ -225,7 +225,10 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     assert_eq!(k, "stock_around");
     assert!(p["tenon"].is_object() && p["shape"] == "box", "{p}");
     assert!(stock_param(&doc, &f(StockType::FixedBox)).unwrap().unwrap().1.get("tenon").is_none());
-    assert!(stock_param(&doc, &StockFields { tenon_width: "".into(), ..dove(StockType::FixedDovetail) }).is_err());
+    // A blank width is left out: the engine makes it 2/3 of the stock across the tenon.
+    let (_, p) = stock_param(&doc, &StockFields { tenon_width: "".into(), ..dove(StockType::FixedDovetail) }).unwrap().unwrap();
+    assert!(p["tenon"].get("width").is_none() && p["tenon"]["height"].is_number(), "{p}");
+    assert!(stock_param(&doc, &StockFields { tenon_width: "x".into(), ..dove(StockType::FixedDovetail) }).is_err());
     let blank = json!({"id": "s", "stock": {"kind": "box", "min": [0, 0, 0], "max": [50.8, 25.4, 25.4],
         "tenon": {"width": 12.7, "height": 6.35, "angle": 10f64.to_radians(), "along": "y"}}});
     let e = edit_fields(&doc, &blank, vec![], vec![]);
