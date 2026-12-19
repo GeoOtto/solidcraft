@@ -100,8 +100,8 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
     for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
-        let spec = registry.get(&solidcraft_panel_layout::PanelKind::new(kind).unwrap()).unwrap();
-        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_panel_layout::Zone::Window), "{kind}");
+        let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
+        assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
     // A form opens in its own docked panel, and closing that panel cancels it.
     h.app.start("cam.setup.create");
@@ -257,6 +257,21 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     // A switch between two dovetails, or two plain boxes, leaves the sizes alone.
     room_for_tenon(&doc, &mut g, StockType::RelativeDovetail);
     assert!((mm(&g.size[2]) - 27.432).abs() < 1e-6, "{}", g.size[2]);
+    // A fixed dovetail's tenon opens at 2/3 of the box across it and follows the box until typed
+    // over (George, 2026-12-09 and 2026-12-17).
+    use crate::manufacture_stock::drive_tenon_width;
+    g.size[0] = "60 mm".into();
+    g.size[1] = "30 mm".into();
+    g.tenon_width.clear();
+    drive_tenon_width(&doc, &mut g);
+    assert!((mm(&g.tenon_width) - 20.0).abs() < 1e-3, "along X: 2/3 of Y, {}", g.tenon_width);
+    g.tenon_along = 1;
+    drive_tenon_width(&doc, &mut g);
+    assert!((mm(&g.tenon_width) - 40.0).abs() < 1e-3, "along Y: 2/3 of X, {}", g.tenon_width);
+    g.tenon_width = "25 mm".into();
+    g.size[0] = "90 mm".into();
+    drive_tenon_width(&doc, &mut g);
+    assert!((mm(&g.tenon_width) - 25.0).abs() < 1e-3, "typed stays, {}", g.tenon_width);
 }
 
 /// A saw cut typed in the earlier setup's WCS goes to the model as a plane in design

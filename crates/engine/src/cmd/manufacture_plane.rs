@@ -211,6 +211,118 @@ pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     vec![edge]
 }
 
+/// How far a wall clicked for its loop may lean off the tool axis: 30 degrees, so it stands at
+/// least 60 degrees from flat (Verify Vera on the picking plan). A face leaning further is a slope.
+pub const WALL_DRAFT_MAX: f64 = std::f64::consts::FRAC_PI_6;
+
+/// How far (radians) a wall's normal may lean either way off square to the tool axis and still
+/// count as straight up and down, so either of its level edges is safe to follow.
+const WALL_SQUARE: f64 = 1e-6;
+
+/// Why a face clicked where an operation cuts along walls stands for no loop of edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAWall {
+    /// A floor the tool looks straight down on.
+    Floor,
+    /// A face looking away from the tool.
+    Underside,
+    /// Leaning more than [`WALL_DRAFT_MAX`] off the tool axis, or both ways at once.
+    Slope,
+    /// The edge to follow (lowest for a contour, highest for a chamfer) is not level.
+    EdgeNotLevel,
+    /// Level edges at that height lead round more than one loop: which one is meant is the
+    /// person's to say by clicking an edge.
+    TwoLoops,
+}
+
+/// The range `[lo, hi]` of angles (radians) between face `face`'s outward normal and `z`: proved
+/// over the whole face when the kernel can, else from its exact surface (a plane, or a cylinder
+/// along `z`), else from the kernel's flatness test.
+fn normal_range(b: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> Option<[f64; 2]> {
+    if let Ok(Some(r)) = b.face_normal_angle_interval(face, Vec3::new(z[0], z[1], z[2])) {
+        return Some(r);
+    }
+    let at = |n: [f64; 3]| {
+        let a = dot(n, z).clamp(-1.0, 1.0).acos();
+        Some([a, a])
+    };
+    match solidcraft_kernel::face_surface(b, face) {
+        Some(FaceSurface::Plane { normal, .. }) => at(arr(normal.vec())),
+        Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), z).abs() > 1.0 - LEVEL => {
+            Some([std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2])
+        }
+        Some(_) => None,
+        None => match b.face_plane_normal(face) {
+            Ok(Some(n)) => at(n.value),
+            _ => None,
+        },
+    }
+}
+
+/// The loop of edges one click on wall `face` of `body` stands for (George, 2026-12-19: one wall
+/// gives the whole loop), in `plane`'s frame (in `setup`; `None` = its WCS). A wall is a face
+/// whose normal is sideways to the tool axis, leaning at most [`WALL_DRAFT_MAX`]. The edge taken
+/// never lets the tool gouge the wall (Verify Vera): a chamfer (`chamfer`) and an overhanging
+/// wall take the highest level edge, a straight or drafted-open wall the lowest; then that edge's
+/// whole level loop as [`edge_loop`] goes round it. Why not, otherwise.
+pub fn wall_click(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: usize,
+    chamfer: bool,
+) -> std::result::Result<Vec<usize>, NotAWall> {
+    use std::f64::consts::FRAC_PI_2;
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Err(NotAWall::Slope) };
+    let Some(f) = frame_of(su, plane) else { return Err(NotAWall::Slope) };
+    let [lo, hi] = normal_range(&b.body, face, f.z).ok_or(NotAWall::Slope)?;
+    if hi < FRAC_PI_2 - WALL_DRAFT_MAX {
+        return Err(if hi < WALL_SQUARE { NotAWall::Floor } else { NotAWall::Slope });
+    }
+    if lo > FRAC_PI_2 + WALL_DRAFT_MAX {
+        return Err(NotAWall::Underside);
+    }
+    let open = hi <= FRAC_PI_2 + WALL_SQUARE;
+    let overhang = lo >= FRAC_PI_2 - WALL_SQUARE;
+    if lo < FRAC_PI_2 - WALL_DRAFT_MAX || hi > FRAC_PI_2 + WALL_DRAFT_MAX || !(open || overhang) {
+        return Err(NotAWall::Slope);
+    }
+    let top = chamfer || !open;
+    let all = b.body.edge_faces_and_points();
+    let edges: Vec<usize> = b.body.topology().face_edge_loops(face).unwrap_or_default().iter().flatten().map(|(e, _)| *e as usize).collect();
+    let height = |e: usize| -> Vec<f64> { all.get(e).map(|(_, pts)| pts.iter().map(|p| f.point_in(arr(*p))[2]).collect()).unwrap_or_default() };
+    let heights = edges.iter().flat_map(|e| height(*e));
+    let Some(extreme) = (if top { heights.reduce(f64::max) } else { heights.reduce(f64::min) }) else { return Err(NotAWall::EdgeNotLevel) };
+    let at_extreme: Vec<usize> = edges
+        .iter()
+        .copied()
+        .filter(|e| edge_is_level(st, s, setup, plane, body, *e) && height(*e).first().is_some_and(|h| (h - extreme).abs() < LEVEL_MM))
+        .collect();
+    let mut loops: Vec<Vec<usize>> = Vec::new();
+    for e in at_extreme {
+        let mut lp = edge_loop(st, s, setup, plane, body, e);
+        let key = {
+            let mut k = lp.clone();
+            k.sort_unstable();
+            k
+        };
+        if !loops.iter().any(|l| {
+            let mut k = l.clone();
+            k.sort_unstable();
+            k == key
+        }) {
+            loops.push(std::mem::take(&mut lp));
+        }
+    }
+    match loops.len() {
+        0 => Err(NotAWall::EdgeNotLevel),
+        1 => Ok(loops.remove(0)),
+        _ => Err(NotAWall::TwoLoops),
+    }
+}
+
 /// A chamfer already modelled on the part, as a 2D chamfer would cut it: `width` across the top,
 /// `height` down the wall (mm), and `angle` the face's slope from the tool axis (radians), which a
 /// chamfer mill's half angle must match.
