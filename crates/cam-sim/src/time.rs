@@ -5,6 +5,7 @@
 //! directions the linear axes move in. Acceleration, tool changes and rotary-axis
 //! rapids are not counted.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{DrillCycle, MoveKind, Toolpath};
 use solidcraft_math::Vec3;
@@ -173,12 +174,12 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
                 }
                 let x = [ps[0] / r, ps[1] / r, ps[2] / r];
                 let y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
-                let end = dot(pe, y).atan2(dot(pe, x));
+                let end = dot(pe, y).det_atan2(dot(pe, x));
                 let mut sweep = if *ccw { end.rem_euclid(std::f64::consts::TAU) } else { (-end).rem_euclid(std::f64::consts::TAU) };
                 if sweep < 1e-12 {
                     sweep = std::f64::consts::TAU;
                 }
-                let l = (r * sweep).hypot(he - hs);
+                let l = (r * sweep).det_hypot(he - hs);
                 t.feed_length += l;
                 t.feed_s += l / feed()? * 60.0;
             }
