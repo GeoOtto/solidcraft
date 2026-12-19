@@ -454,6 +454,9 @@ pub struct OperationForm {
     pub contour_entry: Option<[f64; 3]>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
+    /// 3D Adaptive's rest roughing: on for a new operation (the shop rest-roughs almost every
+    /// 3D job), kept as the operation has it (no control for it yet).
+    pub rest_3d: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -750,6 +753,7 @@ impl OperationForm {
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
+            rest_3d: true,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -1037,8 +1041,9 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest } => {
                 self.optimal_load = len(*optimal_load);
+                self.rest_3d = *rest;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
             Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
@@ -1437,7 +1442,7 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
                 let passes = Passes { stepover: optimal_load, ..passes()? };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces }
+                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: self.rest_3d }
             }
             StrategyChoice::Parallel => {
                 let angle = self
