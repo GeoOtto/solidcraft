@@ -4,6 +4,7 @@
 //! Read from the body's record (`kernel-api::record`), which every kernel exports: plain data,
 //! no kernel calls, so the reading is the same whichever kernel made the body.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel_api::record::brep::{Brep, Curve2, Face, Loop, Surface};
 
 use crate::bezier::{self, H, Patch};
@@ -233,7 +234,7 @@ fn analytic_bounds(face: &Face, frame: &Frame) -> Option<Box3> {
         }
         Surface::Cone { frame: f, radius_at_origin, half_angle } if v0.is_finite() && v1.is_finite() => {
             let (o, x, y, z) = axes(f);
-            let r = (radius_at_origin + v0 * half_angle.tan()).abs().max((radius_at_origin + v1 * half_angle.tan()).abs());
+            let r = (radius_at_origin + v0 * half_angle.det_tan()).abs().max((radius_at_origin + v1 * half_angle.det_tan()).abs());
             corners(o, x, y, z, r, v0, v1)
         }
         Surface::Sphere { frame: f, radius } => {

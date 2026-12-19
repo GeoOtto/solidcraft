@@ -15,6 +15,7 @@
 //! surely (its middle within a hair of the distance from another side) or the kept pieces do not
 //! close into loops that nest as regions: never a doubtful region.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
@@ -175,7 +176,7 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
         }
         let next = &lp.segs[(i + 1) % n];
         let (t0, t1) = (s.end_tangent(), next.start_tangent());
-        let turn = t0.cross(t1).atan2(t0.dot(t1));
+        let turn = t0.cross(t1).det_atan2(t0.dot(t1));
         if !turn.is_finite() || turn.abs() > std::f64::consts::PI - 1e-6 {
             return None;
         }
