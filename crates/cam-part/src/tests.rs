@@ -849,6 +849,44 @@ fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_th
 }
 
 #[test]
+fn a_shank_corner_touching_a_round_past_the_tolerance_is_found_and_within_it_is_cleared() {
+    // Verify Vera on #547: the shank's bottom outer corner meeting a round of the part (its
+    // axis through the corner, so the corner is its deepest point) at 1.2 × the tolerance must
+    // be found; shrunk by the whole tolerance it was cleared (the shrunk corner stands √2 × the
+    // tolerance off). At 0.9 × it is within the tolerance and cleared.
+    use solidcraft_cam_sim::{Cutter, EventKind, ToolPart};
+    let opts = PartCheckOptions { tolerance: 0.2, resolution: 0.02, clearance_limit: 0.2, ..PartCheckOptions::default() };
+    let tool = Tool { diameter: 6.0, shaft_diameter: 10.0, flute_length: 10.0, shoulder_length: 10.0, body_length: 30.0, ..flat(6.0) };
+    let cutter = Cutter::from_tool(&tool).unwrap();
+    let (h, r) = cutter.pieces().iter().filter(|(k, _)| *k == ToolPart::Shank).map(|(_, p)| (p.h_range().0, p.max_radius())).fold(
+        (f64::INFINITY, 0.0),
+        |(h, r), (h0, pr)| {
+            if h0 < h - 1e-9 {
+                (h0, pr)
+            } else if h0 <= h + 1e-9 {
+                (h, r.max(pr))
+            } else {
+                (h, r)
+            }
+        },
+    );
+    assert!((h - 10.0).abs() < 1e-9 && (r - 5.0).abs() < 1e-9, "shank from {h} at radius {r}");
+    let m = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis: [0.0, 0.0, 1.0], feed: 0.0 };
+    let t = Toolpath { moves: vec![m([0.0, -1.0, 0.0]), m([0.0, 1.0, 0.0])], ..wall_pass(0.0) };
+    for (share, found) in [(1.2, true), (0.9, false)] {
+        let round = cylinder(Vec3::new(r, -5.0, h), Vec3::new(0.0, 1.0, 0.0), share * opts.tolerance, 10.0).unwrap();
+        let exact = || PartSolid::new(vec![round.clone()]).unwrap();
+        let facets = crate::FacetSolid::from_part(exact(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+        let on = check_part(&t, &tool, Some(&facets), None, &opts).unwrap();
+        let want = check_part(&t, &tool, Some(&exact()), None, &opts).unwrap();
+        let shank =
+            |r: &solidcraft_cam_sim::PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }));
+        assert_eq!(shank(&on), found, "{share}: {:?}", on.events);
+        assert_eq!(shank(&want), found, "{share} on the exact part: {:?}", want.events);
+    }
+}
+
+#[test]
 fn a_shank_beside_a_wall_of_an_imported_part_is_cleared_whole_and_one_into_it_still_collides() {
     // The shank and the holder are never grown, and only whether they reach past the tolerance
     // into the part is asked: on 102936 read from STEP they fell to the facets' slack band along
