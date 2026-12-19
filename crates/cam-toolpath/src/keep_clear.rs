@@ -381,7 +381,8 @@ pub fn keep_moves_clear<K: Regions>(
                 // Tilted: its chords against the keep-out grown by their sag; any touch drops
                 // the whole arc (it stands within the sag of a chord).
                 let points = arc_points(from, &m, center, normal, ccw);
-                let low = points.iter().map(|p| p[2]).fold(low, f64::min);
+                // The chords stand up to the sag off the arc, below it too.
+                let low = points.iter().map(|p| p[2]).fold(low, f64::min) - TILTED_SAG;
                 let mut hit = None;
                 if points.len() > MAX_CHORDS {
                     hit = levels.at(kernel, low)?.and_then(|f| f.first()).map(|f| (f.name.clone(), from));
