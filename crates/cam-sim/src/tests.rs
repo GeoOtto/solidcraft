@@ -368,7 +368,7 @@ fn passing_over_columns_out_of_reach_leaves_the_same_stock() {
     for pass in 0..2 {
         for k in 0..16 {
             let y = 2.0 + 2.4 * k as f64;
-            let z = |x: f64| 14.0 + 3.0 * (0.11 * x + 0.3 * k as f64).sin() + 0.5 * pass as f64;
+            let z = |x: f64| 14.0 + 3.0 * (0.11 * x + 0.3 * k as f64).det_sin() + 0.5 * pass as f64;
             for i in 0..20 {
                 let (x0, x1) = (5.0 * i as f64, 5.0 * (i + 1) as f64);
                 spans.push(Span {
@@ -3429,7 +3429,7 @@ impl Obstacle for SaysMisses {
         let apart_z = base.z + h1 < lo.z || base.z + h0 > hi.z;
         let dx = (lo.x - base.x).max(base.x - hi.x).max(0.0);
         let dy = (lo.y - base.y).max(base.y - hi.y).max(0.0);
-        Some(Ok(apart_z || dx.hypot(dy) > radius))
+        Some(Ok(apart_z || dx.det_hypot(dy) > radius))
     }
 }
 
