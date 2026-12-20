@@ -609,3 +609,87 @@ fn a_dragged_height_snaps_to_the_floors_and_tops_the_tool_faces() {
     assert!(near(side.clone(), &[-8.0, 0.0]), "{side:?}");
     assert!(facing_heights(&st, &s, "no such setup", None).is_empty());
 }
+
+/// A straight piece for [`walk_chain`]: from `a` to `b`.
+fn piece(a: [f64; 3], b: [f64; 3]) -> Option<ChainEnds> {
+    Some(ChainEnds { at: [a, b], out: [sub(b, a), sub(a, b)] })
+}
+
+/// A chain runs on through smooth joins (whichever way round each piece is held) and stops at
+/// a corner, at a fork, at a free end and where `ok` refuses; a closed chain comes back round.
+#[test]
+fn a_chain_follows_smooth_joins_and_stops_at_corners_forks_and_ends() {
+    let mut edges =
+        vec![piece([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [20.0, 10.0, 0.0])];
+    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1], "on through the turned piece, then a corner");
+    assert_eq!(walk_chain(&edges, 1, |_| true), vec![0, 1]);
+    assert_eq!(walk_chain(&edges, 0, |e| e != 1), vec![0], "refused");
+    edges.push(piece([20.0, 0.0, 0.0], [30.0, 0.0, 0.0]));
+    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1, 3], "on past the corner");
+    edges.push(Some(ChainEnds { at: [[20.0, 0.0, 0.0], [30.0, 2.0, 0.0]], out: [[1.0, 0.0, 0.0], [-1.0, -0.4, 0.0]] }));
+    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1], "two smooth ways on: a fork stops it");
+    // Four quarter circles: closed, so the walk comes back round to the first.
+    let quarter = |k: f64| {
+        let (a, b) = (k * std::f64::consts::FRAC_PI_2, (k + 1.0) * std::f64::consts::FRAC_PI_2);
+        let p = |t: f64| [10.0 * t.det_cos(), 10.0 * t.det_sin(), 0.0];
+        let tan = |t: f64| [-t.det_sin(), t.det_cos(), 0.0];
+        Some(ChainEnds { at: [p(a), p(b)], out: [tan(a), scale(tan(b), -1.0)] })
+    };
+    let ring: Vec<_> = (0..4).map(|k| quarter(f64::from(k))).collect();
+    let mut round = walk_chain(&ring, 2, |_| true);
+    round.sort_unstable();
+    assert_eq!(round, vec![0, 1, 2, 3]);
+}
+
+/// A 60 x 40 x 20 block with a slot 10 wide and 5 deep cut in from its right side (x = 60), its
+/// closed end's corners rounded r 4, and the slot's top edges chamfered 1 mm. The chamfer's
+/// lower edge (z 19, where it meets the slot wall) lies on no level face loop: one click on it
+/// runs round the slot's end and stops where the slot comes out at the side.
+#[test]
+fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 21, "width": 10, "height": 5, "corner": [40, 15, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.fillet", json!({"edges": [[40, 15, 17], [40, 25, 17]], "radius": 4, "body": "Part"}));
+    let tops = json!([[50, 15, 20], [41.172, 16.172, 20], [40, 20, 20], [41.172, 23.828, 20], [50, 25, 20]]);
+    run(&mut s, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let (_, edge) = edge_where(&s, |p| (p.y - 15.0).abs() < 1e-6 && (p.z - 19.0).abs() < 1e-6 && p.x > 45.0);
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let pts = b.body.edge_faces_and_points();
+    assert_eq!(edge_loop(&st, &s, &setup, None, "Part", edge), vec![edge], "no level face loop through it");
+    let chain = edge_chain(&st, &s, &setup, None, "Part", edge, true);
+    let all: Vec<Vec3> = chain.iter().flat_map(|e| pts[*e].1.clone()).collect();
+    assert!(chain.len() >= 3, "{chain:?}");
+    assert!(all.iter().all(|p| (p.z - 19.0).abs() < 1e-6), "level at z 19");
+    assert!(all.iter().any(|p| (p.x - 40.0).abs() < 1e-6), "round the slot's end");
+    assert!(all.iter().all(|p| p.x <= 60.0 + 1e-6), "stops at the side");
+    let near = |x: f64, y: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6);
+    assert!(near(60.0, 15.0) && near(60.0, 25.0), "both ends at the side");
+    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", edge, false).len(), chain.len(), "the side's edges turn a corner");
+}
+
+/// A 60 x 40 x 20 block whose top right edge is chamfered 10 into a slope down to x 60 at z 10,
+/// and the slope's top edge rounded r 5. Along the front face, the top line, the round and the
+/// slope join smoothly: a trace (`level` off) clicked on the slope climbs over the round to the
+/// top line and stops at the block's corners; a contour (`level` on) takes the slope alone.
+#[test]
+fn a_trace_chain_climbs_over_a_round() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[60, 20, 20]], "distance": 10, "body": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[50, 20, 20]], "radius": 5, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let (_, slope) = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.x + p.z - 70.0).abs() < 1e-6);
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let pts = b.body.edge_faces_and_points();
+    let chain = edge_chain(&st, &s, &setup, None, "Part", slope, false);
+    let all: Vec<Vec3> = chain.iter().flat_map(|e| pts[*e].1.clone()).collect();
+    assert!(chain.len() >= 3, "slope, round, top: {chain:?}");
+    assert!(all.iter().all(|p| p.y.abs() < 1e-6), "along the front");
+    let near = |x: f64, z: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.z - z).abs() < 1e-6);
+    assert!(near(0.0, 20.0) && near(60.0, 10.0), "from corner to corner");
+    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", slope, true), vec![slope], "a level chain can't climb");
+}
