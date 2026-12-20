@@ -44,6 +44,9 @@ struct Tri {
     hi: [f64; 2],
     zmax: f64,
     group: u32,
+    /// The index cell (i, j) its box starts in: a triangle in several cells is taken only in
+    /// the first of them a scan meets (worked out once here, not on every look).
+    first: [u32; 2],
 }
 
 /// A body's faces as facets, indexed by a grid in the toolpath frame's XY.
@@ -115,7 +118,9 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
         let (ux, uy) = (s1[0] - s0[0], s1[1] - s0[1]);
         let l = ux * ux + uy * uy;
         let t = if l > 0.0 { (((q[0] - s0[0]) * ux + (q[1] - s0[1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
-        (q[0] - s0[0] - t * ux).hypot(q[1] - s0[1] - t * uy)
+        let (dx, dy) = (q[0] - s0[0] - t * ux, q[1] - s0[1] - t * uy);
+        // Plain square root, not `hypot`: no overflow at part sizes, and this is the hot path.
+        (dx * dx + dy * dy).sqrt()
     };
     let mut best = f64::INFINITY;
     for k in 0..3 {
@@ -129,6 +134,47 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
     }
     best
 }
+
+/// Where the falling `slope` crosses zero between `lo` (slope `slo` > 0) and `hi` (`shi` < 0):
+/// the highest point of a concave height along an edge `len` long (in XY). Regula falsi with the
+/// Illinois step, the root kept bracketed, so it settles in a handful of looks where halving took
+/// 48; it stops once the bracket is under [`PEAK_SPAN`] mm along the edge (the height there is
+/// flat to second order: well inside a nanometre), or after 48 looks.
+fn peak_on_edge(slope: &dyn Fn(f64) -> f64, lo: f64, hi: f64, slo: f64, shi: f64, len: f64) -> f64 {
+    let (mut lo, mut hi, mut slo, mut shi) = (lo, hi, slo, shi);
+    let span = if len > 0.0 { PEAK_SPAN / len } else { 0.0 };
+    let mut side = 0i8;
+    for _ in 0..48 {
+        if hi - lo <= span {
+            break;
+        }
+        let mut m = (lo * shi - hi * slo) / (shi - slo);
+        if !(m > lo && m < hi) {
+            m = 0.5 * (lo + hi);
+        }
+        let sm = slope(m);
+        if sm > 0.0 {
+            lo = m;
+            slo = sm;
+            if side == 1 {
+                shi *= 0.5;
+            }
+            side = 1;
+        } else {
+            hi = m;
+            shi = sm;
+            if side == -1 {
+                slo *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// How short (mm along the edge) the bracket round an edge's highest point gets before
+/// [`peak_on_edge`] stops.
+const PEAK_SPAN: f64 = 1e-9;
 
 /// Whether no placement of `pc` with its tip on the segment from `a` to `b` (XY) can stand on
 /// triangle `t` higher than `z`: the triangle is out of the piece's reach, or its highest point
@@ -153,7 +199,7 @@ fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
 fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)> {
     // The one place in the triangle's plane where the profile's slope is the plane's.
     if n[2] > 1e-12 {
-        let nxy = n[0].hypot(n[1]);
+        let nxy = (n[0] * n[0] + n[1] * n[1]).sqrt();
         let rho = touch_radius(pc, nxy / n[2]);
         let (qx, qy) = if rho > 0.0 && nxy > 0.0 { (x - rho * n[0] / nxy, y - rho * n[1] / nxy) } else { (x, y) };
         if inside_xy(p, qx, qy) {
@@ -187,7 +233,10 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
         if !(t0 <= t1) {
             continue;
         }
-        let rho_at = |t: f64| (wx + t * u[0]).hypot(wy + t * u[1]);
+        let rho_at = |t: f64| {
+            let (dx, dy) = (wx + t * u[0], wy + t * u[1]);
+            (dx * dx + dy * dy).sqrt()
+        };
         let t = if pc.corner > 0.0 && pc.flat == 0.0 && qa > 1e-24 {
             // A ball: where the sphere touches the edge's line, kept to the stretch. With the
             // sphere's centre at height s above `a`: |w|² - (w·u)²/|u|² = c², w = (wx, wy, -s).
@@ -215,17 +264,13 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
                 let v = u[2] - pull;
                 if v.is_nan() { 0.0 } else { v }
             };
-            if slope(t0) <= 0.0 {
+            let (s0, s1) = (slope(t0), slope(t1));
+            if s0 <= 0.0 {
                 t0
-            } else if slope(t1) >= 0.0 {
+            } else if s1 >= 0.0 {
                 t1
             } else {
-                let (mut lo, mut hi) = (t0, t1);
-                for _ in 0..48 {
-                    let m = 0.5 * (lo + hi);
-                    if slope(m) > 0.0 { lo = m } else { hi = m }
-                }
-                0.5 * (lo + hi)
+                peak_on_edge(&slope, t0, t1, s0, s1, qa.sqrt())
             }
         };
         let Some(h) = pc.height(rho_at(t).min(r)) else { continue };
@@ -270,7 +315,7 @@ impl Facets {
             let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
             let b = Box3 { min: [lo[0], lo[1], zmin], max: [hi[0], hi[1], zmax] };
             bounds = Some(bounds.map_or(b, |o| o.union(&b)));
-            tris.push(Tri { p, n, lo, hi, zmax, group: u32::try_from(group).unwrap_or(0) });
+            tris.push(Tri { p, n, lo, hi, zmax, group: u32::try_from(group).unwrap_or(0), first: [0, 0] });
         }
         if tris.len() > u32::MAX as usize / 2 {
             return Err(SurfaceError::Parameter { name: "facet count", value: tris.len() as f64 });
@@ -285,6 +330,9 @@ impl Facets {
         let nx = ((w / cell).floor() as usize + 1).max(1);
         let ny = ((h / cell).floor() as usize + 1).max(1);
         let ix = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
+        for t in &mut tris {
+            t.first = [ix(t.lo[0], origin[0], nx) as u32, ix(t.lo[1], origin[1], ny) as u32];
+        }
         let mut counts = vec![0u32; nx * ny + 1];
         let span = |t: &Tri| (ix(t.lo[0], origin[0], nx), ix(t.hi[0], origin[0], nx), ix(t.lo[1], origin[1], ny), ix(t.hi[1], origin[1], ny));
         for t in &tris {
@@ -366,7 +414,6 @@ impl Facets {
     /// few looks, however wide it is.
     fn scan(&self, lo: [f64; 2], hi: [f64; 2], skip: &dyn Fn(f64) -> bool, f: &mut dyn FnMut(&Tri) -> bool) -> bool {
         let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return true };
-        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
         let by = self.ny.div_ceil(BLOCK);
         for bi in i0 / BLOCK..=i1 / BLOCK {
             for bj in j0 / BLOCK..=j1 / BLOCK {
@@ -383,7 +430,7 @@ impl Facets {
                             let t = &self.tris[k as usize];
                             // A triangle in several cells is taken in the first of them asked
                             // about (a cell passed over is no higher than its triangles).
-                            if ix(t.lo[0], self.origin[0], self.nx).max(i0) != i || ix(t.lo[1], self.origin[1], self.ny).max(j0) != j {
+                            if (t.first[0] as usize).max(i0) != i || (t.first[1] as usize).max(j0) != j {
                                 continue;
                             }
                             if t.hi[0] < lo[0] || t.hi[1] < lo[1] || t.lo[0] > hi[0] || t.lo[1] > hi[1] {
@@ -611,7 +658,7 @@ mod tests {
             let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1])];
             let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])];
             let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
-            let t = Tri { p, n, lo, hi, zmax, group: 0 };
+            let t = Tri { p, n, lo, hi, zmax, group: 0, first: [0, 0] };
             let a = [12.0 * next() - 6.0, 12.0 * next() - 6.0];
             let b = if case % 3 == 0 { a } else { [12.0 * next() - 6.0, 12.0 * next() - 6.0] };
             let z = 4.0 * next() - 2.0;
