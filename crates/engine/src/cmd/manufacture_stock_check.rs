@@ -217,8 +217,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         if let Some(note) = thin_layer_note(&name, &thin, edge, units) {
             out.notes.push(note);
         }
-        if let Some(folded) = fold_may_touch(&name, may_touch, edge, units) {
-            out.issues.push(folded);
+        // Each kind in its own line: stock no cut has reached, then within the cells' margin
+        // (Verify Vera, 2026-12-20: a mixed line took the margin lines' depths as a length).
+        let (uncut, margin_only): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(_, u)| *u);
+        for lines in [uncut, margin_only] {
+            if let Some(folded) = fold_may_touch(&name, lines, edge, units) {
+                out.issues.push(folded);
+            }
         }
         // A shank no wider than the cut brushing the skin this operation's own cuts left: counted
         // in a plain note, not a problem (Verify Vera, 2026-12-10).
@@ -265,7 +270,7 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, uni
 /// with how many there are and the deepest, and every other move kept to be marked. Each line
 /// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
 /// layer, its depth how far it runs through that layer, not how far into the stock), else within
-/// the margin of the check's cells. Lines in stock no cut has reached are never called the check's
+/// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
 /// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
 /// Shallow rapids as a real depth).
 pub(crate) fn fold_may_touch(
@@ -275,6 +280,9 @@ pub(crate) fn fold_may_touch(
     units: solidcraft_cam_sheet::DisplayUnits,
 ) -> Option<SimulationIssue> {
     let uncut = lines.iter().any(|(_, u)| *u);
+    // Said of the kind the line names only: a length along the move for stock no cut has
+    // reached, a depth for the margin.
+    let deepest = lines.iter().filter(|(_, u)| *u == uncut).filter_map(|(i, _)| i.depth).fold(0.0, f64::max);
     let mut lines = lines.into_iter().map(|(i, _)| i);
     let mut first = lines.next()?;
     let rest: Vec<SimulationIssue> = lines.collect();
@@ -282,7 +290,6 @@ pub(crate) fn fold_may_touch(
         return Some(first);
     }
     let n = rest.len() + 1;
-    let deepest = rest.iter().chain(std::iter::once(&first)).filter_map(|i| i.depth).fold(0.0, f64::max);
     let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
     first.message = if uncut {
         format!(
