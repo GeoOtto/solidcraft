@@ -47,12 +47,17 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     use solidcraft_io::print_callouts::print_callouts;
     use solidcraft_io::print_read::read_print_text;
 
+    use std::io::Read;
+
     let path = std::path::Path::new(&request.path);
-    let size = std::fs::metadata(path).map_err(|e| bad(CMD, format!("{}: {e}", request.path)))?.len();
-    if size > MAX_PRINT_BYTES {
+    // Read at most one byte past the cap, so a file that grows while it is read is still refused.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_PRINT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| bad(CMD, format!("{}: {e}", request.path)))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
         return Err(bad(CMD, format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20)));
     }
-    let bytes = std::fs::read(path).map_err(|e| bad(CMD, format!("{}: {e}", request.path)))?;
     let text = read_print_text(&bytes).map_err(|e| bad(CMD, format!("the print could not be read: {e}")))?;
     let scan_pages: Vec<u32> = text.pages.iter().filter(|p| p.spans.is_empty() && p.images > 0).map(|p| p.number).collect();
     let callouts = print_callouts(&text.pages);
@@ -60,10 +65,12 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     if callouts.is_empty() {
         return Err(bad(
             CMD,
-            if scan_pages.is_empty() {
-                "no callouts were found on the print".to_owned()
-            } else {
+            if !scan_pages.is_empty() {
                 "the print is a scanned picture with no text in it, so it can't be read here yet".to_owned()
+            } else if text.pages.iter().all(|p| p.spans.is_empty()) {
+                "the print has no text layer (its words are drawn as lines), so it can't be read here".to_owned()
+            } else {
+                "no callouts were found on the print".to_owned()
             },
         ));
     }

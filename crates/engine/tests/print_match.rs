@@ -820,7 +820,38 @@ fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
     let blank = folder.path().join("blank.pdf");
     std::fs::write(&blank, synthetic_print(&[])).unwrap();
     let err = s.execute("print.read", &json!({"path": blank.to_string_lossy()})).unwrap_err().to_string();
-    assert!(err.contains("no callouts"), "{err}");
+    assert!(err.contains("no text layer"), "{err}");
     assert!(s.execute("print.read", &json!({"path": folder.path().join("none.pdf").to_string_lossy()})).is_err());
     assert!(s.doc.manufacture.prints.is_empty());
+}
+
+#[test]
+fn a_size_picked_outside_the_limits_is_taken_only_alone() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996", "revision": "A"},
+        "print": {"file": "2-99996_Rev_A.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    // F2 (1.5752 +.0001/-0): the 40.000 mm block is outside. Made a several-fit row whose first
+    // size is that outside one, as a print with two near sizes would give.
+    {
+        let row = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0].rows.iter_mut().find(|r| r.number == 2).unwrap();
+        row.size.as_mut().unwrap().status = "several".into();
+    }
+    let batch = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2, "pick": 0, "outside_ok": true}]}));
+    let numbers: Vec<u64> = batch["accepted"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, [1], "{batch}");
+    assert!(batch["left"][0]["why"].as_str().unwrap().contains("by itself"), "{batch}");
+    let quiet = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": 0}]}));
+    assert!(quiet["accepted"].as_array().unwrap().is_empty(), "{quiet}");
+    let alone = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": 0, "outside_ok": true}]}));
+    assert_eq!(alone["accepted"][0]["number"], 2, "{alone}");
 }
