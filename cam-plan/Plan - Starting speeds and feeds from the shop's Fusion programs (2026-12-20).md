@@ -76,6 +76,6 @@ Cost: opening a design is the slow step, about 10-30 s each, so a few thousand d
 ## Questions for George
 
 1. Is the material group list right, or should some be split (for example 6061 vs 7075, or 304 vs 17-4)?
-2. Should all machines count the same, or should the UMCs' numbers be kept apart from the verticals'?
+2. ~~UMCs apart from the verticals?~~ Answered 12-20: "mix the machines", so all machines count together.
 3. ~~Should older jobs count less?~~ Answered 12-20: last two years count double.
 4. May the shop's speeds and feeds ever be public, for example committed in the repo? Until George says yes, they stay on K: (Vera 1).
