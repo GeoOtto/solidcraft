@@ -23,7 +23,6 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
-use solidcraft_engine::doc::manufacture::model::defaults;
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
@@ -1471,8 +1470,11 @@ impl OperationForm {
                     .ok()
                     .filter(|n| *n > 0)
                     .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
-                let pitch =
-                    if auto(&self.bore_pitch, &self.filled.bore_pitch) { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                let pitch = if auto(&self.bore_pitch, &self.filled.bore_pitch) {
+                    None
+                } else {
+                    Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?)
+                };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -1669,8 +1671,11 @@ impl OperationForm {
                 major,
             ),
         };
-        let teeth_per_step =
-            if auto(&self.teeth_per_step, &self.filled.teeth_per_step) { None } else { Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?) };
+        let teeth_per_step = if auto(&self.teeth_per_step, &self.filled.teeth_per_step) {
+            None
+        } else {
+            Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?)
+        };
         Ok(Strategy::ThreadMill {
             holes,
             internal: self.internal,
