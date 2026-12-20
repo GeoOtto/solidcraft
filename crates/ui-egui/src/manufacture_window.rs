@@ -894,6 +894,30 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag())
 }
 
+/// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
+/// dot once checked as it is now (clear, or problems), a ring while it is checked or until it is;
+/// what it means on hover.
+fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, key: &str) {
+    use crate::manufacture_actions::OpCheck;
+    const R: f32 = 3.5;
+    let t = solidcraft_theme::Tokens::get();
+    let at = egui::pos2(row.rect.right() - 3.0 * R, row.rect.center().y);
+    let (colour, filled, words) = match check {
+        OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
+        OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
+        OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
+        OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
+    };
+    if filled {
+        ui.painter().circle_filled(at, R, colour);
+    } else {
+        ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
+    }
+    let spot = egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R));
+    crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
+    ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
+}
+
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
 /// list `ops` that is not itself being moved, else at the end of the setup.
 pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Option<String> {
@@ -1102,6 +1126,9 @@ fn program_view(
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0);
+            if !suppressed {
+                check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
+            }
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
