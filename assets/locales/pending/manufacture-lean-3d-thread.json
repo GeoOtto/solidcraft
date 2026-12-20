@@ -1,0 +1,66 @@
+{
+  "en": {
+    "prefs.manufacture.finish_tolerance": "3D finishing tolerance",
+    "prefs.manufacture.finish_tolerance_help": "How closely a new 3D finishing operation follows the part's surfaces. Smaller is smoother and slower to make.",
+    "prefs.manufacture.rough_tolerance": "3D roughing tolerance",
+    "prefs.manufacture.rough_tolerance_help": "How closely a new 3D adaptive follows the part's surfaces. Roughing leaves stock, so it can be looser than finishing.",
+    "prefs.manufacture.thread_radial_passes": "Thread mill passes",
+    "prefs.manufacture.thread_radial_passes_help": "How many passes a new thread mill takes to reach the full thread depth."
+  },
+  "ar": {
+    "prefs.manufacture.finish_tolerance": "تفاوت التشطيب ثلاثي الأبعاد",
+    "prefs.manufacture.finish_tolerance_help": "مدى دقة اتباع عملية التشطيب ثلاثية الأبعاد الجديدة لأسطح القطعة. الأصغر أنعم وأبطأ في الإنشاء.",
+    "prefs.manufacture.rough_tolerance": "تفاوت التخشين ثلاثي الأبعاد",
+    "prefs.manufacture.rough_tolerance_help": "مدى دقة اتباع عملية التخشين التكيفية ثلاثية الأبعاد الجديدة لأسطح القطعة. التخشين يترك مادة، لذا يمكن أن يكون أوسع من التشطيب.",
+    "prefs.manufacture.thread_radial_passes": "مرات تفريز السن",
+    "prefs.manufacture.thread_radial_passes_help": "عدد المرات التي يحتاجها تفريز السن الجديد للوصول إلى العمق الكامل للسن."
+  },
+  "de": {
+    "prefs.manufacture.finish_tolerance": "3D-Schlichttoleranz",
+    "prefs.manufacture.finish_tolerance_help": "Wie genau eine neue 3D-Schlichtbearbeitung den Flächen des Teils folgt. Kleiner ist glatter und dauert länger zu erzeugen.",
+    "prefs.manufacture.rough_tolerance": "3D-Schrupptoleranz",
+    "prefs.manufacture.rough_tolerance_help": "Wie genau ein neues 3D-adaptives Schruppen den Flächen des Teils folgt. Schruppen lässt Aufmaß, darf also gröber sein als Schlichten.",
+    "prefs.manufacture.thread_radial_passes": "Gewindefräsdurchgänge",
+    "prefs.manufacture.thread_radial_passes_help": "Wie viele Durchgänge ein neues Gewindefräsen bis zur vollen Gewindetiefe braucht."
+  },
+  "he": {
+    "prefs.manufacture.finish_tolerance": "סבולת גימור תלת-ממדי",
+    "prefs.manufacture.finish_tolerance_help": "עד כמה פעולת גימור תלת-ממדית חדשה עוקבת אחר משטחי החלק. קטן יותר חלק יותר ואיטי יותר ליצירה.",
+    "prefs.manufacture.rough_tolerance": "סבולת חספוס תלת-ממדי",
+    "prefs.manufacture.rough_tolerance_help": "עד כמה חספוס אדפטיבי תלת-ממדי חדש עוקב אחר משטחי החלק. חספוס משאיר חומר, ולכן יכול להיות רופף יותר מגימור.",
+    "prefs.manufacture.thread_radial_passes": "מעברי כרסום הברגה",
+    "prefs.manufacture.thread_radial_passes_help": "כמה מעברים כרסום הברגה חדש עושה כדי להגיע לעומק ההברגה המלא."
+  },
+  "ja": {
+    "prefs.manufacture.finish_tolerance": "3D仕上げ公差",
+    "prefs.manufacture.finish_tolerance_help": "新しい3D仕上げ加工が部品の面にどれだけ正確に沿うか。小さいほど滑らかで、作成に時間がかかります。",
+    "prefs.manufacture.rough_tolerance": "3D荒取り公差",
+    "prefs.manufacture.rough_tolerance_help": "新しい3Dアダプティブが部品の面にどれだけ正確に沿うか。荒取りは取り代を残すので、仕上げより粗くできます。",
+    "prefs.manufacture.thread_radial_passes": "ねじフライスのパス数",
+    "prefs.manufacture.thread_radial_passes_help": "新しいねじフライスがねじの全深さに達するまでのパス数。"
+  },
+  "ko": {
+    "prefs.manufacture.finish_tolerance": "3D 정삭 공차",
+    "prefs.manufacture.finish_tolerance_help": "새 3D 정삭 작업이 부품 표면을 얼마나 정확히 따라가는지. 작을수록 매끄럽고 생성이 느립니다.",
+    "prefs.manufacture.rough_tolerance": "3D 황삭 공차",
+    "prefs.manufacture.rough_tolerance_help": "새 3D 어댑티브가 부품 표면을 얼마나 정확히 따라가는지. 황삭은 여유를 남기므로 정삭보다 느슨해도 됩니다.",
+    "prefs.manufacture.thread_radial_passes": "나사 밀링 패스 수",
+    "prefs.manufacture.thread_radial_passes_help": "새 나사 밀링이 전체 나사 깊이에 도달하기까지의 패스 수."
+  },
+  "vi": {
+    "prefs.manufacture.finish_tolerance": "Dung sai gia công tinh 3D",
+    "prefs.manufacture.finish_tolerance_help": "Mức độ một nguyên công gia công tinh 3D mới bám theo bề mặt chi tiết. Nhỏ hơn thì mịn hơn và tạo chậm hơn.",
+    "prefs.manufacture.rough_tolerance": "Dung sai gia công thô 3D",
+    "prefs.manufacture.rough_tolerance_help": "Mức độ một nguyên công thô thích ứng 3D mới bám theo bề mặt chi tiết. Gia công thô để lại lượng dư nên có thể lỏng hơn gia công tinh.",
+    "prefs.manufacture.thread_radial_passes": "Số lượt phay ren",
+    "prefs.manufacture.thread_radial_passes_help": "Số lượt một nguyên công phay ren mới cần để đạt hết chiều sâu ren."
+  },
+  "zh": {
+    "prefs.manufacture.finish_tolerance": "3D 精加工公差",
+    "prefs.manufacture.finish_tolerance_help": "新的 3D 精加工贴合零件曲面的精确程度。越小越光滑，生成越慢。",
+    "prefs.manufacture.rough_tolerance": "3D 粗加工公差",
+    "prefs.manufacture.rough_tolerance_help": "新的 3D 自适应粗加工贴合零件曲面的精确程度。粗加工留有余量，因此可以比精加工宽松。",
+    "prefs.manufacture.thread_radial_passes": "螺纹铣削次数",
+    "prefs.manufacture.thread_radial_passes_help": "新的螺纹铣削达到完整螺纹深度所需的走刀次数。"
+  }
+}

@@ -1662,7 +1662,7 @@ fn a_cusp_height_follows_the_stepover_and_typing_one_sets_it() {
     let want = solidcraft_cam_library::cusp::height(3.175, 1.0).unwrap_or_default();
     assert!((mm(&cusp) - want).abs() < 1e-6, "{cusp} for a 1 mm stepover");
 
-    cusp = length_input::shown(doc, 0.01);
+    cusp = crate::length_input::shown(doc, 0.01);
     typed = true;
     frame(ball, &mut spacing, &mut cusp, &mut typed);
     let want = solidcraft_cam_library::cusp::spacing(3.175, 0.01).unwrap_or_default();
@@ -1869,4 +1869,33 @@ fn a_saved_drilling_with_a_dwell_off_the_shop_default_opens_the_more_fold() {
 
 fn length_input_eval(doc: &solidcraft_engine::doc::Document, text: &str) -> f64 {
     crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+}
+
+/// A new 3D operation starts at the shop's roughing or finishing tolerance and a new thread mill
+/// at its radial passes; a saved one off them says so in the More fold.
+#[test]
+fn the_3d_tolerance_and_thread_passes_start_from_the_shop_and_say_when_off() {
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        rough_tolerance: 0.05,
+        finish_tolerance: 0.005,
+        thread_radial_passes: 3,
+        ..Default::default()
+    };
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let seed = |s| OperationForm::new(doc, &p, &setup, s).seeded(doc, &p, Some(shop.clone()));
+    let rough = seed(StrategyChoice::Adaptive3d);
+    assert_eq!(rough.tolerance, crate::length_input::shown(doc, 0.05));
+    let mut finish = seed(StrategyChoice::Parallel);
+    assert_eq!(finish.tolerance, crate::length_input::shown(doc, 0.005));
+    let mut thread = seed(StrategyChoice::ThreadMill);
+    assert_eq!(thread.radial_passes, "3");
+    for form in [&rough, &finish, &thread] {
+        assert!(off_shop(doc, form).is_empty(), "{:?}", form.strategy);
+    }
+    finish.tolerance = crate::length_input::shown(doc, 0.05);
+    assert_eq!(off_shop(doc, &finish), [(Rare::Tolerance, crate::length_input::shown(doc, 0.005))]);
+    thread.radial_passes = "1".into();
+    assert_eq!(off_shop(doc, &thread), [(Rare::RadialPasses, "3".to_string())]);
 }

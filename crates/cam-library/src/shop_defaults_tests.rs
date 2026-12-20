@@ -11,6 +11,7 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
     assert_eq!(d.lead_radius_of_diameter, 0.25);
+    assert_eq!((d.rough_tolerance, d.finish_tolerance, d.thread_radial_passes), (0.004 * 25.4, 0.0004 * 25.4, 1));
     assert!(d.problems().is_empty(), "{:?}", d.problems());
 }
 
@@ -42,6 +43,9 @@ fn values_outside_their_limits_are_never_written_or_seeded() {
         ShopDefaults { parallels_height: 300.0, ..ShopDefaults::default() },
         ShopDefaults { lead_radius_of_diameter: 0.01, ..ShopDefaults::default() },
         ShopDefaults { lead_radius_of_diameter: 1.5, ..ShopDefaults::default() },
+        ShopDefaults { rough_tolerance: 0.0, ..ShopDefaults::default() },
+        ShopDefaults { finish_tolerance: 2.0, ..ShopDefaults::default() },
+        ShopDefaults { thread_radial_passes: 0, ..ShopDefaults::default() },
     ] {
         assert!(write(&bad).is_err(), "{bad:?}");
     }

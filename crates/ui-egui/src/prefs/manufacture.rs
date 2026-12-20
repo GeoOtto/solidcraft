@@ -166,6 +166,15 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                             crate::scenario::publish_target("prefs:cam_bore_finish_turns", response.rect);
                         },
                     );
+                    ui_kit::settings_row_help(
+                        ui,
+                        tr!(app, "prefs.manufacture.thread_radial_passes"),
+                        tr!(app, "prefs.manufacture.thread_radial_passes_help"),
+                        |ui| {
+                            let response = ui_kit::settings_whole_number(ui, &mut app.prefs_window.cam_defaults.edit.thread_radial_passes, 1..=20);
+                            crate::scenario::publish_target("prefs:cam_thread_radial_passes", response.rect);
+                        },
+                    );
                 });
                 check_row(ui, app, "prefs.manufacture.rigid_tap", "cam_rigid_tap", |d| &mut d.rigid_tap);
                 check_row(ui, app, "prefs.manufacture.spring_pass", "cam_spring_pass", |d| &mut d.spring_pass);
@@ -173,6 +182,8 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_section(ui, "cam_3d", tr!(app, "prefs.manufacture.surfaces"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
                     number_row(ui, app, "prefs.manufacture.steep_angle", "cam_steep_angle", |d| &mut d.steep_angle, ("deg", 1.0..=89.0));
+                    length_row_by(ui, app, "prefs.manufacture.rough_tolerance", "cam_rough_tolerance", |d| &mut d.rough_tolerance, 0.001);
+                    length_row_by(ui, app, "prefs.manufacture.finish_tolerance", "cam_finish_tolerance", |d| &mut d.finish_tolerance, 0.0001);
                 });
             });
             ui_kit::settings_section(ui, "cam_probe_engrave", tr!(app, "prefs.manufacture.probing_engraving"), |ui| {
@@ -231,13 +242,19 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
 
 /// A length kept in mm, shown and typed in the shop's unit.
 fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
+    length_row_by(ui, app, label, key, field, 0.1);
+}
+
+/// [`length_row`] whose drag moves about `step` mm a step: a tolerance's 0.0004 in needs finer
+/// steps, and the box shows as many places as its step has.
+fn length_row_by(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64, step: f64) {
     let (suffix, k) = unit(app);
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
         let mut shown = *field(&mut app.prefs_window.cam_defaults.edit) / k;
-        // A drag moves about 0.1 mm a step in any unit.
-        let speed = 0.1 / k;
+        // A drag moves about `step` mm a step in any unit.
+        let speed = step / k;
         let response = ui_kit::settings_number(ui, &mut shown, 0.0..=254.0 / k, speed);
         if response.changed() && shown.is_finite() {
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
