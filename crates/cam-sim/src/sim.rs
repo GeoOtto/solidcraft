@@ -978,7 +978,8 @@ pub fn check_part_cancellable(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
     let plan = PartPlan::new(toolpath, tool, options)?;
-    let found = plan.check(&plan.spans, part, fixtures, cancel);
+    let all: Vec<(usize, usize, usize)> = plan.spans.iter().enumerate().map(|(k, (_, n))| (k, 0, *n)).collect();
+    let found = plan.check(&all, part, fixtures, cancel);
     Ok(plan.report(toolpath, vec![found]))
 }
 
@@ -987,6 +988,10 @@ pub fn check_part_cancellable(
 /// rapid above it, so pieces of equal length are not of equal work), large enough that handing
 /// one out costs nothing next to it.
 const POSES_PER_PIECE: usize = 256;
+/// A toolpath with poses enough is cut in at least this many pieces ([`PartPlan::pieces`]).
+const MIN_PIECES: usize = 64;
+/// No piece is cut smaller than this many poses to make [`MIN_PIECES`].
+const MIN_PIECE_POSES: usize = 16;
 
 /// [`check_part_cancellable`] spread over the machine's cores (`solidcraft_cam_par`): the poses are
 /// cut into pieces in path order, each piece is checked on its own, and what they found is put
@@ -1028,8 +1033,8 @@ pub(crate) fn check_part_in_pieces(
     let found = solidcraft_cam_par::try_map_polled(
         pieces.len(),
         |k| {
-            let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
-            Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
+            let poses = pieces.get(k).map_or(&[][..], Vec::as_slice);
+            Ok::<Found, std::convert::Infallible>(plan.check(poses, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
         &mut || {
             if !stopped() && cancel() {
@@ -1045,7 +1050,7 @@ pub(crate) fn check_part_in_pieces(
 }
 
 /// A part check worked out before any pose is checked: the tool, the options and the poses.
-struct PartPlan {
+pub(crate) struct PartPlan {
     cutter: Cutter,
     by_part: Vec<(ToolPart, Vec<Surface>)>,
     tol: f64,
@@ -1056,7 +1061,7 @@ struct PartPlan {
     cap: usize,
     flutes_on_feeds: bool,
     /// Each span with how many steps it is checked in (its poses are one more).
-    spans: Vec<(Span, usize)>,
+    pub(crate) spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
 }
 
@@ -1072,7 +1077,7 @@ struct Found {
 }
 
 impl PartPlan {
-    fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
+    pub(crate) fn new(toolpath: &Toolpath, tool: &Tool, options: &PartCheckOptions) -> Result<PartPlan, SimError> {
         let cutter = Cutter::from_tool(tool)?;
         let tol = crate::positive("tolerance", options.tolerance)?;
         let resolution = crate::positive("resolution", options.resolution)?;
@@ -1288,33 +1293,51 @@ impl PartPlan {
     }
 
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
-    fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
+    pub(crate) fn pieces(&self, poses: usize) -> Vec<Vec<(usize, usize, usize)>> {
+        // A few long moves (a trace or a slot: ten moves, a thousand poses) are cut inside the
+        // moves, so every core has some of them: at least [`MIN_PIECES`] pieces where there are
+        // poses enough. The pieces depend on the poses alone, never on the machine.
+        let total: usize = self.spans.iter().map(|(_, n)| n.saturating_add(1)).fold(0, usize::saturating_add);
+        let poses = total.div_ceil(MIN_PIECES).max(MIN_PIECE_POSES).min(poses.max(1));
         let mut out = Vec::new();
-        let (mut from, mut held) = (0, 0usize);
+        let mut piece: Vec<(usize, usize, usize)> = Vec::new();
+        let mut held = 0usize;
         for (k, (_, n)) in self.spans.iter().enumerate() {
-            held = held.saturating_add(n.saturating_add(1));
-            if held >= poses {
-                out.push(from..k + 1);
-                from = k + 1;
-                held = 0;
+            let mut i = 0usize;
+            while i <= *n {
+                let take = (poses - held).min(n - i + 1);
+                piece.push((k, i, i + take - 1));
+                held += take;
+                i += take;
+                if held >= poses {
+                    out.push(std::mem::take(&mut piece));
+                    held = 0;
+                }
             }
         }
-        if from < self.spans.len() {
-            out.push(from..self.spans.len());
+        if !piece.is_empty() {
+            out.push(piece);
         }
         out
     }
 
     /// Checks every pose of `spans`, asking `cancel` before the first and every
     /// [`CANCEL_EVERY_POSES`] after it.
-    fn check(&self, spans: &[(Span, usize)], part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
+    fn check(
+        &self,
+        poses: &[(usize, usize, usize)],
+        part: Option<&dyn Obstacle>,
+        fixtures: Option<&dyn Obstacle>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
         let mut found = Found { events: Events { cap: self.cap, ..Events::default() }, ..Found::default() };
         let mut posed = 0usize;
-        for (span, n) in spans {
+        for &(k, first, last) in poses {
+            let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
-            for i in 0..=n {
+            for i in first..=last.min(n) {
                 if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                     found.cancelled = true;
                     return found;

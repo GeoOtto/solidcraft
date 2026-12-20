@@ -333,6 +333,74 @@ fn block() -> DexelStock {
     DexelStock::boxed([0.0, 0.0, 0.0], [100.0, 40.0, 20.0], 0.5).unwrap()
 }
 
+/// Columns the flutes cannot reach are passed over and cuts that miss a column leave it as it
+/// is: the stock is the one cutting every column in full gives, column for column, and so is
+/// every overlap read from it afterwards (the holder's included). A finishing raster over a
+/// block already roughed lower in places, a second raster half a millimetre above the first (every
+/// column out of reach), then a pose with the holder down in the material.
+#[test]
+fn passing_over_columns_out_of_reach_leaves_the_same_stock() {
+    use crate::motion::Span;
+    let mut ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
+    ball.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    let cutter = Cutter::from_tool(&ball).unwrap();
+    let mut quick = block();
+    // Roughed: a 30 wide pocket 8 deep in the middle, so columns there are out of reach of the
+    // first raster's high passes.
+    for y in [12.5, 17.5, 22.5, 27.5] {
+        let span = Span {
+            move_index: 0,
+            from: Vec3::new(30.0, y, 12.0),
+            to: Vec3::new(70.0, y, 12.0),
+            axis_from: Vec3::Z,
+            axis_to: Vec3::Z,
+            rapid: false,
+            feed: 1000.0,
+        };
+        quick.cut_span(&cutter, &span);
+    }
+    let mut plain = quick.clone();
+    let mut spans = Vec::new();
+    for pass in 0..2 {
+        for k in 0..16 {
+            let y = 2.0 + 2.4 * k as f64;
+            let z = |x: f64| 14.0 + 3.0 * (0.11 * x + 0.3 * k as f64).det_sin() + 0.5 * pass as f64;
+            for i in 0..20 {
+                let (x0, x1) = (5.0 * i as f64, 5.0 * (i + 1) as f64);
+                spans.push(Span {
+                    move_index: spans.len(),
+                    from: Vec3::new(x0, y, z(x0)),
+                    to: Vec3::new(x1, y + 0.3, z(x1)),
+                    axis_from: Vec3::Z,
+                    axis_to: Vec3::Z,
+                    rapid: false,
+                    feed: 1000.0,
+                });
+            }
+        }
+    }
+    let mut untouched = 0;
+    for span in &spans {
+        let a = quick.cut_span(&cutter, span);
+        let b = plain.cut_span_plain(&cutter, span);
+        assert_eq!(a.to_bits(), b.to_bits(), "{span:?}");
+        untouched += usize::from(a == 0.0);
+    }
+    assert_eq!(quick, plain);
+    assert!(untouched >= 320, "the second raster, above the first, takes nothing: {untouched} spans removed nothing");
+    // The holder (above 30 mm stick-out) held down into the block: the same overlap from both.
+    let holder = |k: ToolPart| k == ToolPart::Holder;
+    for (x, y, z) in [(50.0, 20.0, -25.0), (10.0, 5.0, -25.0), (90.0, 35.0, -22.0)] {
+        let (q, p) = (quick.overlap(&cutter, Vec3::new(x, y, z), Vec3::Z, holder), plain.overlap(&cutter, Vec3::new(x, y, z), Vec3::Z, holder));
+        assert!(q.is_some(), "the holder is in the material at {x} {y} {z}");
+        assert_eq!(q, p);
+    }
+}
+
 #[test]
 fn a_flat_slot_removes_its_box() {
     let mut s = block();
@@ -609,6 +677,30 @@ fn a_stop_reaches_every_core_while_their_pieces_run() {
     .unwrap();
     assert!(stopped.cancelled, "{stopped:?}");
     assert!(full.cells_searched > 10 * stopped.cells_searched, "{} vs {}", full.cells_searched, stopped.cells_searched);
+}
+
+/// The part check's pieces hold every pose of every move once, in path order, ends included,
+/// cut inside long moves, and none longer than asked: a long trace and many short moves.
+#[test]
+fn the_part_checks_pieces_hold_every_pose_once_in_order() {
+    let mut moves = vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([300.0, -5.0, 10.0])];
+    moves.extend((0..300).map(|i| line([300.0 - 0.7 * i as f64, -5.0 + (i % 2) as f64, 10.0])));
+    moves.push(rapid([0.0, 0.0, 30.0]));
+    let tp = path(moves);
+    let plan = crate::sim::PartPlan::new(&tp, &flat(10.0), &PartCheckOptions::default()).unwrap();
+    let all: Vec<(usize, usize)> = plan.spans.iter().enumerate().flat_map(|(k, (_, n))| (0..=*n).map(move |i| (k, i))).collect();
+    assert!(plan.spans.iter().any(|(_, n)| *n > 100), "a long move to cut inside");
+    for per_piece in [1, 3, 7, 40, 256, 100_000] {
+        let pieces = plan.pieces(per_piece);
+        assert!(pieces.len() >= 64.min(all.len() / 16), "{per_piece}: {} pieces", pieces.len());
+        let mut walked = Vec::new();
+        for piece in &pieces {
+            let poses: usize = piece.iter().map(|&(_, a, b)| b + 1 - a).sum();
+            assert!(poses <= per_piece.max(1), "{per_piece}: a piece of {poses}");
+            walked.extend(piece.iter().flat_map(|&(k, a, b)| (a..=b).map(move |i| (k, i))));
+        }
+        assert_eq!(walked, all, "{per_piece}");
+    }
 }
 
 #[test]

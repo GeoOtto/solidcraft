@@ -466,31 +466,46 @@ fn across(axis: Vec3) -> (Vec3, Vec3) {
 /// The least distance from the axis of the part of a triangle between heights `h0` and `h1`,
 /// its corners given as (height, across, across); infinite when none of it is between them.
 fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
-    // Cut the triangle by h ≥ h0, then by h ≤ h1 (Sutherland–Hodgman): at most five corners.
-    let cut = |poly: &[[f64; 3]], keep: &dyn Fn(f64) -> f64| -> Vec<[f64; 3]> {
-        let mut out = Vec::with_capacity(poly.len() + 2);
+    // Wholly below or above the slab: nothing of it is between (what the cut below finds too,
+    // without cutting: most triangles a cylinder's box meets are of this kind).
+    if corners.iter().all(|c| c[0] < h0) || corners.iter().all(|c| c[0] > h1) {
+        return f64::INFINITY;
+    }
+    // Cut the triangle by h ≥ h0, then by h ≤ h1 (Sutherland–Hodgman): at most five corners,
+    // kept on the stack (this runs for every triangle near every pose checked).
+    fn cut(poly: &[[f64; 3]], keep: impl Fn(f64) -> f64, out: &mut [[f64; 3]; 5]) -> usize {
+        let mut n = 0;
+        let mut put = |q: [f64; 3]| {
+            if let Some(slot) = out.get_mut(n) {
+                *slot = q;
+                n += 1;
+            }
+        };
         for (i, &a) in poly.iter().enumerate() {
             let b = poly.get((i + 1) % poly.len()).copied().unwrap_or(a);
             let (ka, kb) = (keep(a[0]), keep(b[0]));
             if ka >= 0.0 {
-                out.push(a);
+                put(a);
             }
             if (ka >= 0.0) != (kb >= 0.0) {
                 let s = ka / (ka - kb);
-                out.push([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]);
+                put([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]);
             }
         }
-        out
-    };
-    let poly = cut(corners, &|h| h - h0);
-    let poly = cut(&poly, &|h| h1 - h);
+        n
+    }
+    let mut once = [[0.0; 3]; 5];
+    let n1 = cut(corners, |h| h - h0, &mut once);
+    let mut twice = [[0.0; 3]; 5];
+    let n2 = cut(once.get(..n1).unwrap_or(&[]), |h| h1 - h, &mut twice);
+    let poly = twice.get(..n2).unwrap_or(&[]);
     if poly.is_empty() {
         return f64::INFINITY;
     }
     // Seen down the axis: a convex polygon; 0 when it holds the axis, else its nearest edge.
-    let pts: Vec<(f64, f64)> = poly.iter().map(|q| (q[1], q[2])).collect();
-    let n = pts.len();
-    let edge = |i: usize| (pts.get(i).copied().unwrap_or((0.0, 0.0)), pts.get((i + 1) % n).copied().unwrap_or((0.0, 0.0)));
+    let n = poly.len();
+    let at = |i: usize| poly.get(i % n).map_or((0.0, 0.0), |q| (q[1], q[2]));
+    let edge = |i: usize| (at(i), at(i + 1));
     let (mut pos, mut neg) = (false, false);
     let mut best = f64::INFINITY;
     for i in 0..n {
