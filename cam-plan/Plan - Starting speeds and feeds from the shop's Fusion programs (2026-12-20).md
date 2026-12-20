@@ -33,6 +33,8 @@ A read-only Fusion script walks each `has-design` part from the list. For each d
    - **Context:** the Fusion machine/post if set, and the setup's stock material if Fusion has one.
 3. **Joins the line to the ProShop row** by part number, which gives the material, grade, and job date.
 
+Ops whose toolpath was out of date or never generated are skipped, as well as suppressed ones (Vera 8): their numbers may never have run. The script never calls Save. Every document is closed unsaved, including after an error (`finally`).
+
 Fusion's expression trap: a value can be an expression in Fusion. Read each value through its evaluated number in the document's units, then convert to mm and mm/min, so it never depends on what the operator typed (the same rule as the migration's tool export).
 
 What leaves the shop PC is only the **grouped table** below, not the per-part lines. The per-part file stays on K: under the migration staging folder, so the read can be re-run and checked against it. Part numbers stay off GitHub.
@@ -46,17 +48,23 @@ Cost: opening a design is the slow step, about 10-30 s each, so a few thousand d
    - **Material group.** The ProShop material maps to a short list: aluminum, mild steel, alloy steel, stainless, tool steel / hardened, cast iron, titanium, copper / brass / bronze, plastics. George checks the map once.
    - **Tool type.** Flat end mill, bull nose, ball, drill, spot / chamfer, tap, thread mill, face mill, boring bar, dovetail, engraving.
    - **Diameter band.** Fixed steps: up to 1/8, 1/8-1/4, 1/4-1/2, 1/2-3/4, 3/4-1, over 1 in.
-   - **Kind of cut.** Roughing (adaptive / pocket / face), finishing (contour / parallel / scallop / bore finish), or hole making.
+   - **Kind of cut.** There are four kinds (Vera 4):
+     - light-radial roughing (adaptive)
+     - full-width roughing (pocket, slot, face)
+     - finishing (contour, parallel, scallop, bore finish)
+     - hole making
 3. **Drop the outliers** in each group, separately for SFM and for chip load: anything outside 1.5 × the middle half's spread (Tukey's fences on the quartiles). A line whose SFM or chip load is 0 or blank, or comes from a suppressed op, is dropped before counting.
-4. **Pick the number:** the median of what is left. Jobs from the last two years count double, so the current way of running wins over old habits.
-5. **Thin groups:** with fewer than 5 lines left, the group borrows from the next diameter band of the same material and tool type and says so. If it still has fewer than 5, it gets no starting number, and the form uses the tool type's general rule (today's fallback), with a note.
+4. **Count parts, not lines** (Vera 2). Each part's lines in a group first collapse to that part's own median, so one part with 40 ops counts once. Then take the median over parts. Parts from jobs in the last two years count double (George, 12-20: "Let's do the double"). It is a plain median, with ties broken by sorting, so it gives the same answer on any machine (Vera 7).
+5. **Thin groups:** a group needs at least 5 lines from at least 3 different parts. Otherwise it borrows from the next diameter band of the same material and tool type, and says so. If it still falls short, it gets no starting number: the form uses the tool type's general rule (today's fallback) plus a note. A box never stays blank (Vera 3).
+6. **Taps** keep only rpm. The feed is always pitch × rpm (Vera 6).
 
 ## Where the numbers live in Millmold
 
-- A small, read-only data file in the repo is versioned with the app: `starting-feeds.json`, one row per group, with medians, counts, and the date range. It holds no part numbers. The file is built from the grouped table by a script that anyone can re-run.
-- **Contract** (Vera): `cam_model::defaults::starting_feeds(material_group, tool, kind) -> Option<StartingFeeds { sfm, chip_load, stepdown_share, stepover_share, from_lines, borrowed }>`.
+- **The shop's numbers are not committed** (Vera 1: the repo is public). `starting-feeds.json` (one row per group: medians, parts and lines counted, date range, no part numbers) lives on K: beside the tool libraries. Millmold reads it at runtime from a preference path. The repo gets only the contract, the loader, and a small made-up test file. A missing or unreadable file falls back to the general rule plus a note.
+- **Contract** (Vera; metric inside, shown in inches, no unit words in field names): `cam_model::defaults::starting_feeds(table, material_group, tool, kind) -> Option<StartingFeeds { surface_speed (m/min), chip_load (mm/tooth, or mm/rev for drills), stepdown_share, stepover_share, parts, lines, borrowed }>`.
+- **Spindle limit** (Vera 5): rpm is clamped to the setup machine's maximum spindle speed. When it clamps, the feed is worked out again from the chip load at the clamped rpm, with a note.
 - **Form** (Fern, with #573's `auto()` boxes): when the tool has no preset values, rpm and feed fill from it for the job's material. The box shows them in the "worked out" style, so the programmer can see they weren't typed. A hover line says "From N shop programs in <material>, <tool type> <band>."
-- **Job material:** Millmold needs the job's material on the setup. It comes from the ProShop link when the job opens from a Work Order, or is picked from the same short list. Until a material is set, no starting number shows, plus one note.
+- **Job material:** Millmold needs the job's material on the setup. It comes from the ProShop link when the job opens from a Work Order, or is picked from the same short list. Until a material is set, the tool type's general rule fills the boxes, plus one note (Vera 3).
 
 ## Steps
 
@@ -69,4 +77,5 @@ Cost: opening a design is the slow step, about 10-30 s each, so a few thousand d
 
 1. Is the material group list right, or should some be split (for example 6061 vs 7075, or 304 vs 17-4)?
 2. Should all machines count the same, or should the UMCs' numbers be kept apart from the verticals'?
-3. Should older jobs count less, as planned (last two years double)?
+3. ~~Should older jobs count less?~~ Answered 12-20: last two years count double.
+4. May the shop's speeds and feeds ever be public, for example committed in the repo? Until George says yes, they stay on K: (Vera 1).
