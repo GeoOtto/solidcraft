@@ -4669,10 +4669,29 @@ mod open_chains {
     }
 
     fn run(oc: &[OpenChain], lead: f64, part: &[&Obstacle]) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
+        run_passes(oc, lead, part, 1)
+    }
+
+    fn run_passes(oc: &[OpenChain], lead: f64, part: &[&Obstacle], stepovers: u32) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
         let mut p = passes(0.0, -10.0, 10.0, 1.0);
         p.lead_radius = lead;
         let run = RunOut { stock: stock_box(), part, floor: -10.0 };
-        open_chain_passes(&K, oc, Cutter { radius: 5.0, centre_cutting: None }, &p, 1, 0, 0.0, &run, None, &feeds(), Stop::NEVER).unwrap()
+        open_chain_passes(&K, oc, Cutter { radius: 5.0, centre_cutting: None }, &p, stepovers, 0, 0.0, &run, None, &feeds(), Stop::NEVER).unwrap()
+    }
+
+    /// A part wall standing just past the chain's right end (where the climbing pass starts).
+    fn wall_past_start() -> Obstacle {
+        Obstacle {
+            kind: ObstacleKind::Part,
+            name: "part".into(),
+            regions: vec![region(rect(112.0, -20.0, 114.0, 10.0), vec![])],
+            bottom: -10.0,
+            top: 0.0,
+        }
+    }
+
+    fn note_texts(findings: &[solidcraft_cam_model::Finding]) -> Vec<String> {
+        findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).collect()
     }
 
     fn near(a: [f64; 2], b: [f64; 2]) -> bool {
@@ -4737,5 +4756,45 @@ mod open_chains {
         assert!(near(c[c.len() - 1].1, [0.0, -5.0]), "{c:?}");
         assert!(near(c[0].0, [111.0, -5.0]), "{c:?}");
         assert_eq!(findings.len(), 1, "{findings:?}");
+    }
+
+    #[test]
+    fn a_pass_whose_start_the_part_stops_names_its_plunge_into_stock() {
+        let wall = wall_past_start();
+        let (moves, findings) = run(&[front(true, false)], 0.0, &[&wall]);
+        let c = cuts(&moves, -10.0);
+        assert!(near(c[0].0, [100.0, -5.0]), "{c:?}");
+        let plunge: Vec<_> =
+            findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("straight down into stock"))).collect();
+        assert_eq!(plunge.len(), 1, "{findings:?}");
+        assert!(
+            (plunge[0].at[0] - 100.0).abs() < 1e-6 && (plunge[0].at[1] + 5.0).abs() < 1e-6 && (plunge[0].at[2] + 10.0).abs() < 1e-6,
+            "{plunge:?}"
+        );
+        // A stopped end where the pass lifts off is not a plunge.
+        let wall_end = Obstacle { regions: vec![region(rect(-14.0, -20.0, -12.0, 10.0), vec![])], ..wall_past_start() };
+        let (_, findings) = run(&[front(true, false)], 0.0, &[&wall_end]);
+        assert!(!note_texts(&findings).iter().any(|t| t.contains("straight down")), "{findings:?}");
+    }
+
+    #[test]
+    fn a_lead_arc_that_would_meet_the_part_is_left_out_and_named() {
+        // The wall 1 mm off the tool at the chain end: the quarter arc swings 2 mm toward it.
+        let wall = Obstacle { regions: vec![region(rect(106.0, -20.0, 108.0, 10.0), vec![])], ..wall_past_start() };
+        let (moves, findings) = run(&[front(true, false)], 2.0, &[&wall]);
+        let c = cuts(&moves, -10.0);
+        // No lead in at the stopped start: the pass starts on the chain end; the far end keeps its arc.
+        assert!(!c[0].2 && near(c[0].0, [100.0, -5.0]), "{c:?}");
+        assert!(c[c.len() - 1].2, "{c:?}");
+        assert!(note_texts(&findings).iter().any(|t| t.contains("Lead arc left out")), "{findings:?}");
+    }
+
+    #[test]
+    fn several_passes_on_the_edge_cut_one_pass_and_say_so() {
+        let (moves, findings) = run_passes(&[front(true, true)], 0.0, &[], 3);
+        let c = cuts(&moves, -10.0);
+        assert!(c.iter().all(|s| s.0[1].abs() < 1e-6 && s.1[1].abs() < 1e-6), "{c:?}");
+        assert_eq!(c.len(), 3, "one pass: run-in, edge, run-out {c:?}");
+        assert!(note_texts(&findings).iter().any(|t| t.contains("One pass on the edge")), "{findings:?}");
     }
 }

@@ -77,7 +77,7 @@ pub fn chain_path<K: Regions>(
     run: &RunOut<'_>,
     stop: Stop,
     notes: &mut Vec<Finding>,
-) -> Result<Vec<Seg2>, ToolpathError> {
+) -> Result<ChainPath, ToolpathError> {
     let (Some(first), Some(last)) = (oc.chain.first(), oc.chain.last()) else {
         return Err(ToolpathError::NoGeometry);
     };
@@ -128,10 +128,21 @@ pub fn chain_path<K: Regions>(
     // be on the left: the side normal at the start is the left of travel for the chain's
     // direction when the area is the metal (outside_area), so turn the path round then.
     let metal_on_left = if oc.on { false } else { oc.outside_area };
+    let mut stopped = [before.is_none(), after.is_none()];
     if metal_on_left {
         segs = segs.iter().rev().map(|s| s.reversed()).collect();
+        stopped.reverse();
     }
-    Ok(split_full_circles(segs))
+    Ok(ChainPath { segs: split_full_circles(segs), stopped })
+}
+
+/// One pass's tool-centre path along an open chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainPath {
+    pub segs: Vec<Seg2>,
+    /// Whether the path's start and its end stop at the chain (the part stands in the way of the
+    /// run-out) rather than out past the stock.
+    pub stopped: [bool; 2],
 }
 
 /// The stretch of `lp` from its point nearest `s` to its point nearest `e`, the way that passes
@@ -251,6 +262,20 @@ fn run_out<K: Regions>(
     Ok(Some(q))
 }
 
+/// Whether the tool sweeping along `seg` stays off every part prism above the floor.
+fn clear_of_part<K: Regions>(kernel: &K, seg: &Seg2, tool_radius: f64, run: &RunOut<'_>) -> Result<bool, ToolpathError> {
+    let band = offset::segment_band(seg, (tool_radius - 10.0 * offset::BOOLEAN_TOLERANCE).max(TOL))?;
+    for o in run.part.iter().filter(|o| o.top > run.floor + TOL) {
+        let met = kernel
+            .region_boolean(&band, &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
+            .map_err(ToolpathError::kernel)?;
+        if !met.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The lead arcs on the air side (the left of travel) into the start and out of the end of
 /// `segs`, radius `rho`.
 fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
@@ -306,10 +331,24 @@ pub fn open_chain_passes<K: Regions>(
     let mut rough_paths = Vec::new();
     let mut finish_paths = Vec::new();
     for oc in chains {
-        if oc.on && (stepovers > 1 || finish_passes > 0) {
-            return Err(ToolpathError::Unsupported("several passes on a contour run on the edge (no side to step toward)"));
-        }
         let mut first_notes = Vec::new();
+        if oc.on {
+            // No side to step toward: one pass on the edge (Verify Vera on #577).
+            if (stepovers > 1 || finish_passes > 0)
+                && let Some(p) = oc.chain.first().map(|s| s.start())
+            {
+                notes.push(Finding {
+                    at: [p.x, p.y, passes.bottom],
+                    kind: FindingKind::note(
+                        "One pass on the edge: the extra roughing and finishing passes have no side to step toward and were left out",
+                        &[],
+                    ),
+                });
+            }
+            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut first_notes)?);
+            notes.extend(first_notes);
+            continue;
+        }
         for (k, &left) in rough.iter().enumerate() {
             // The run-out notes are the same on every pass: kept from the first.
             let into = if k == 0 { &mut first_notes } else { &mut Vec::new() };
@@ -325,8 +364,13 @@ pub fn open_chain_passes<K: Regions>(
     let mut findings = notes;
     let last = levels.len();
     let lead = passes.lead_radius;
-    let mut cut = |path: &mut Path, segs: &[Seg2], z: f64, fence: Option<&Vec<(String, Vec<Region2>)>>, record: bool| -> Result<(), ToolpathError> {
+    // Where a pass comes straight down into stock beside the part (its start was stopped), and
+    // lead arcs left out because they would meet the part: each named once.
+    let mut plunged: Vec<(Vec2, f64)> = Vec::new();
+    let mut leads_dropped: Vec<Vec2> = Vec::new();
+    let mut cut = |path: &mut Path, cp: &ChainPath, z: f64, fence: Option<&Vec<(String, Vec<Region2>)>>, record: bool| -> Result<(), ToolpathError> {
         stop.check()?;
+        let segs = &cp.segs[..];
         let runs: Vec<clip::Run> = match fence {
             Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None }],
@@ -340,15 +384,34 @@ pub fn open_chain_passes<K: Regions>(
                 }
                 None => {
                     let arcs = if lead > MIN_LEAD { leads(&r.segs, lead) } else { None };
+                    // A lead arc beside the part (where a run-out was stopped) is left out.
+                    let mut keep_arc = |arc: Seg2| -> Result<Option<Seg2>, ToolpathError> {
+                        if clear_of_part(kernel, &arc, cutter.radius, run)? {
+                            return Ok(Some(arc));
+                        }
+                        let p = arc.start();
+                        if !leads_dropped.iter().any(|q| q.dist(p) < 1e-6) {
+                            leads_dropped.push(p);
+                        }
+                        Ok(None)
+                    };
+                    let (lead_in, lead_out) = match arcs {
+                        Some((a, b)) => (keep_arc(a)?, keep_arc(b)?),
+                        None => (None, None),
+                    };
                     let mut all = Vec::with_capacity(r.segs.len() + 2);
-                    if let Some((lead_in, _)) = arcs {
-                        all.push(lead_in);
-                    }
+                    all.extend(lead_in);
                     all.extend(r.segs.iter().copied());
-                    if let Some((_, lead_out)) = arcs {
-                        all.push(lead_out);
-                    }
+                    all.extend(lead_out);
                     let Some(start) = all.first().map(|s| s.start()) else { continue };
+                    // Straight down into stock no pass has cleared: named at its point and depth.
+                    if cp.stopped[0]
+                        && lead_in.is_none()
+                        && segs.first().is_some_and(|s| s.start().dist(start) < 1e-6)
+                        && !plunged.iter().any(|(q, _)| q.dist(start) < 1e-6)
+                    {
+                        plunged.push((start, z));
+                    }
                     path.retract_and_enter(start, passes.top, passes.retract_height, passes.clearance_height);
                     path.line([start.x, start.y, z], feeds.plunge);
                     path.segs_at(&all, z);
@@ -359,17 +422,28 @@ pub fn open_chain_passes<K: Regions>(
     };
     for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == last && finish_paths.is_empty());
-        for segs in &rough_paths {
-            cut(&mut path, segs, z, fence.as_ref(), i + 1 == last)?;
+        for cp in &rough_paths {
+            cut(&mut path, cp, z, fence.as_ref(), i + 1 == last)?;
         }
     }
     if let (Some(&z), Some(fence)) = (levels.last(), fences.last())
         && !finish_paths.is_empty()
     {
         path.section("finish", true);
-        for segs in &finish_paths {
-            cut(&mut path, segs, z, fence.as_ref(), true)?;
+        for cp in &finish_paths {
+            cut(&mut path, cp, z, fence.as_ref(), true)?;
         }
+    }
+    for (p, z) in plunged {
+        let text = if cutter.centre_cutting == Some(false) {
+            "Goes straight down into stock at this end of the open contour, beside the part that stops its run-out, with a tool that does not cut at its centre: check the entry"
+        } else {
+            "Goes straight down into stock at this end of the open contour: the part stands past it, so there is no room to come in from the air"
+        };
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
+    }
+    for p in leads_dropped {
+        findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note("Lead arc left out here: it would meet the part", &[]) });
     }
     Ok((path.finish(passes.clearance_height), findings))
 }
