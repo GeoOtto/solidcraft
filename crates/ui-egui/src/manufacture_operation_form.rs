@@ -2841,7 +2841,7 @@ fn expand_click(
         Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
             // A trace may climb; every other edge operation cuts at one height.
             let level = form.strategy != StrategyChoice::Trace;
-            (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level), *point), None, None)
+            (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level).edges, *point), None, None)
         }
         Sel::Face { body, index, point } if walls => match wall_click(st, session, setup, plane, body, *index, chamfering) {
             Ok(edges) => (edges_of(body, edges, *point), None, None),
@@ -3109,10 +3109,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             } else {
                 let level = form.strategy != StrategyChoice::Trace;
                 let ch = edge_chain(st, &app.session, &form.setup, form.plane(), body, *index, level);
-                let in_chain = found(&ch);
-                if ch.len() > 1 && in_chain.len() == ch.len() {
+                let in_chain = found(&ch.edges);
+                if ch.edges.len() > 1 && in_chain.len() == ch.edges.len() {
                     members = in_chain;
-                    chain = true;
+                    // A smooth chain that closes keeps the loop meaning and reads as a loop.
+                    chain = !ch.closed;
                 }
             }
         }
