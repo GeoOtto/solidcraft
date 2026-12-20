@@ -706,6 +706,14 @@ fn gripper_lips_set_back_from_the_jaw_faces_close_on_the_stock() {
     assert!((r.fixtures[0].opening.unwrap() - 67.4).abs() < EPS);
     assert_frame(&r.fixtures[0].frame, [40.0, 30.0, -75.0], X);
     assert_frame(body(&r, "GripFixed"), [40.0, 30.0 - 8.7, -75.0], X);
+    let mut far = lipped(true);
+    if let Some(g) = far.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-80.0);
+    }
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let w = place(&[uses(far, c)], &stock(), None).unwrap();
+    assert!(w.findings.iter().any(|f| matches!(f, SetupFinding::OpeningOutOfRange { .. })), "{:?}", w.findings);
     // A set-back that is not a number, or past any jaw, is refused in the library.
     for bad in [f64::NAN, 1.0e9] {
         let mut v = lipped(false);
