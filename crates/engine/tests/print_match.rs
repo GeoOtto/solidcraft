@@ -748,3 +748,65 @@ fn an_accept_that_fails_late_leaves_no_dimension_behind() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A one-sheet 17 x 11 print with a text layer: each `(x pt, y pt, text)` in 10 pt Helvetica.
+fn synthetic_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
+    use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
+    let (catalog, tree, page, font, content) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4), Ref::new(5));
+    let mut doc = Pdf::new();
+    doc.catalog(catalog).pages(tree);
+    doc.pages(tree).kids([page]).count(1);
+    let mut p = doc.page(page);
+    p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
+    p.resources().fonts().pair(Name(b"F1"), font);
+    p.finish();
+    let mut f = doc.type1_font(font);
+    f.base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding"));
+    f.first_char(32);
+    f.widths(vec![500.0; 224]);
+    f.finish();
+    let text: String = lines.iter().map(|(x, y, t)| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ")).collect();
+    doc.stream(content, text.as_bytes());
+    doc.finish()
+}
+
+#[test]
+fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    // "2X Ø.394 THRU" (Ø is WinAnsi 0xD8) and "2.362" in the drawing area.
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    std::fs::write(&print, synthetic_print(&[(300.0, 500.0, "2X \\330.394 THRU"), (600.0, 300.0, "2.362")])).unwrap();
+    let read = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert_eq!(
+        (read["part"].as_str(), read["revision"].as_str(), read["file"].as_str()),
+        (Some("2-99997"), Some("C"), Some("2-99997_Rev_C.pdf")),
+        "{read}"
+    );
+    assert!(read["callouts_read"].as_u64().unwrap() >= 2, "{read}");
+    assert!(read["notes"].as_u64().unwrap() >= 2, "both sizes are on the model: {read}");
+    assert_eq!(read["plane_name"], "Print 2-99997 Rev C", "{read}");
+    assert!(read["scan_pages"].as_array().unwrap().is_empty(), "{read}");
+
+    // The design keeps the file name and the PDF's SHA-256, never the PDF; every row waits.
+    let record = s.doc.manufacture.prints[0].clone();
+    assert_eq!(record.file, "2-99997_Rev_C.pdf");
+    assert_eq!(record.sha256.as_deref().map(str::len), Some(64));
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))), "{listed}");
+    assert!(rows.iter().all(|r| r["state"] != "accepted"), "{listed}");
+
+    // One undo takes the whole read off.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.manufacture.prints.is_empty());
+    assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
+
+    // A PDF with nothing to read, and no file: refused with a plain reason, nothing changed.
+    let blank = folder.path().join("blank.pdf");
+    std::fs::write(&blank, synthetic_print(&[])).unwrap();
+    let err = s.execute("print.read", &json!({"path": blank.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("no callouts"), "{err}");
+    assert!(s.execute("print.read", &json!({"path": folder.path().join("none.pdf").to_string_lossy()})).is_err());
+    assert!(s.doc.manufacture.prints.is_empty());
+}

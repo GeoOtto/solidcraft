@@ -7208,6 +7208,7 @@ dependencies = [
  "flate2",
  "image",
  "log",
+ "pdf-writer",
  "png",
  "quick-xml",
  "resvg",

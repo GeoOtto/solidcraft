@@ -9,6 +9,8 @@
 //! - Accept all takes only the rows that fit inside their limits with one size.
 //! - Leave off takes the row's note away and keeps it off (`print.leave_off`).
 //! - Hovering a row lights the faces it was matched to.
+//! - **Read print** picks the part's print PDF and reads it onto the model (`print.read`): every
+//!   row comes on waiting for a person.
 //!
 //! The list is read again (`print.rows`, read only) whenever the design changes.
 
@@ -26,6 +28,7 @@ use crate::{SolveApp, ui_kit};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+const READ: &str = "print.read";
 /// Decimal places sizes are shown to, in the shop's unit.
 const PLACES: u8 = 4;
 
@@ -136,6 +139,7 @@ enum Ask {
     Accept { plane: u64, row: Value },
     AcceptAll { plane: u64 },
     LeaveOff { plane: u64, number: u64 },
+    ReadPrint,
 }
 
 /// The card; `false` once it is closed.
@@ -153,6 +157,9 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
+            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(true)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
+                ask = Some(Ask::ReadPrint);
+            }
             let reply = match &card.reply {
                 Ok(v) => v,
                 Err(e) => {
@@ -297,6 +304,14 @@ fn row_actions(
 
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
+        Ask::ReadPrint => {
+            app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
+                if let Some(path) = path {
+                    read_print(app, &path);
+                }
+            });
+            return;
+        }
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
@@ -313,6 +328,29 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     }
     card.read = u64::MAX;
     refresh(app, card);
+}
+
+/// Reads the print at `path` onto the model and says what came of it in the status line; the
+/// card reads the list again on the next frame (the design changed).
+fn read_print(app: &mut SolveApp, path: &str) {
+    match app.run(READ, json!({ "path": path })) {
+        Err(e) => app.set_status(e, true),
+        Ok(v) => {
+            let mut text = tr!(
+                "ui.print_rows.read_done",
+                file = v["file"].as_str().unwrap_or_default(),
+                count = &v["callouts_read"].to_string(),
+                waiting = &v["notes"].to_string()
+            )
+            .to_string();
+            if v["scan_pages"].as_array().is_some_and(|p| !p.is_empty()) {
+                text.push(' ');
+                text.push_str(&tr!("ui.print_rows.read_scan"));
+            }
+            // The text carries the file's name: shown as built.
+            app.set_localized_status(text, false);
+        }
+    }
 }
 
 #[cfg(test)]

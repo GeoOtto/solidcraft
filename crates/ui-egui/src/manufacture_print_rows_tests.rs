@@ -102,3 +102,19 @@ fn with_no_print_on_the_model_the_card_says_so() {
     assert_eq!(prints, Some(json!([])));
     close(&mut h.app);
 }
+
+#[test]
+fn a_file_that_is_not_a_print_is_refused_in_the_status_line_and_changes_nothing() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    let path = std::env::temp_dir().join(format!("not-a-print-{}.pdf", std::process::id()));
+    std::fs::write(&path, b"not a pdf").unwrap();
+    let revision = h.app.session.revision;
+    read_print(&mut h.app, &path.to_string_lossy());
+    let _ = std::fs::remove_file(&path);
+    assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| *error), "{:?}", h.app.status);
+    assert_eq!(h.app.session.revision, revision);
+    assert!(h.app.session.doc.manufacture.prints.is_empty());
+}
