@@ -3520,3 +3520,65 @@ fn time_a_plate_section_the_quick_way_and_the_plain_way() {
     let top = v.top();
     eprintln!("top {top:?}: {:.3} s", t.elapsed().as_secs_f64());
 }
+
+/// A box that also says, exactly, whether a cylinder standing along Z misses it (as the facets
+/// do), and nothing for any other axis.
+struct SaysMisses(BoxSolid);
+
+impl Obstacle for SaysMisses {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        self.0.min_over_disc(center, normal, radius)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        if (axis - Vec3::Z).len() > 1e-12 {
+            return None;
+        }
+        let (lo, hi) = (self.0.min, self.0.max);
+        let apart_z = base.z + h1 < lo.z || base.z + h0 > hi.z;
+        let dx = (lo.x - base.x).max(base.x - hi.x).max(0.0);
+        let dy = (lo.y - base.y).max(base.y - hi.y).max(0.0);
+        Some(Ok(apart_z || dx.hypot(dy) > radius))
+    }
+}
+
+#[test]
+fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool() {
+    // A flat 10 along the block's y = 0 wall at Z10, touching it, then straight up 20: the climb
+    // below the tool's top at the start (Z40) is inside the pose the cut ended in.
+    let p = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
+    let opts = PartCheckOptions::default();
+    let block = || BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) };
+    let plain = check_part(&p, &flat(10.0), Some(&block()), None, &opts).unwrap();
+    let said = check_part(&p, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert!(plain.events.is_empty() && said.events.is_empty(), "{:?} {:?}", plain.events, said.events);
+    assert!(said.cells_searched < plain.cells_searched, "{} vs {}", said.cells_searched, plain.cells_searched);
+    assert!(plain.min_clearance[3].is_some() && said.min_clearance[3].is_none());
+    assert_eq!(said.min_clearance[2], plain.min_clearance[2]);
+    // A shelf over the wall from Z45: the column the tool's top sweeps (Z40 to 60) meets it, so the
+    // climb is checked whole and the collision is found as before.
+    let shelf = || BoxSolid { min: Vec3::new(35.0, -12.0, 45.0), max: Vec3::new(45.0, 2.0, 50.0) };
+    let plain = check_part(&p, &flat(10.0), Some(&shelf()), None, &opts).unwrap();
+    let said = check_part(&p, &flat(10.0), Some(&SaysMisses(shelf())), None, &opts).unwrap();
+    assert!(plain.events.iter().any(|e| e.move_index == 3 && matches!(e.kind, EventKind::PartCollision { .. })), "{:?}", plain.events);
+    assert_eq!(said.events, plain.events);
+    // A tool necked above its flutes (a 6 shank on a 10 cutter) climbing straight up passes its
+    // flutes through where its shank stood: never left out.
+    let necked = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 6.0);
+    let plain = check_part(&p, &necked, Some(&block()), None, &opts).unwrap();
+    let said = check_part(&p, &necked, Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+    // After a rapid (not out of a cut) the climb is checked whole too.
+    let q = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
+    let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
+    let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert_eq!(said.min_clearance, plain.min_clearance);
+}
