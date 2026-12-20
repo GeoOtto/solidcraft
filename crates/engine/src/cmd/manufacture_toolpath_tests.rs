@@ -154,6 +154,133 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
+fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
+    // contoured inside by its walls' floor edges. The floor's two ends are the part's open edge:
+    // the passes run each wall out past the stock (2 round the plate), not round the floor.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let wall = |x: f64| move |p: &Vec3| (p.x - x).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6;
+    let edges = [edge_where(&s, wall(20.0)), edge_where(&s, wall(40.0))];
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(20.0, 15.0), "side": "inside"}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.open_sides.len(), 2, "{:?}", g.open_sides);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let frame = Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+    // Design y of every cut at the floor.
+    let ys: Vec<f64> = moves_of(&mut s, &op)
+        .iter()
+        .filter(|m| matches!(m.kind, MoveKind::Linear))
+        .map(|m| frame.point_out(m.to))
+        .filter(|p| (p[2] - 15.0).abs() < 1e-6)
+        .map(|p| p[1])
+        .collect();
+    let (lo, hi) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    assert!(lo < -2.0 && hi > 42.0, "the floor cuts run y {lo} to {hi}");
+}
+
+#[test]
+fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the top splits the top face in two;
+    // From outside on those two faces cleared the floor under the slot, 0.95 mm into the part,
+    // with no warning. The whole part is kept: no cut below the slot floor comes within the
+    // tool's radius of the plate's outline.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let tops: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len())
+            .filter(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9))
+            .map(|i| format_geometry_ref("Part", &names[i]))
+            .collect()
+    };
+    assert_eq!(tops.len(), 2, "the slot splits the top in two");
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": tops, "passes": passes(20.0, 2.0), "optimal_load": 1.0, "from_outside": true}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let r = 5.0 - 1e-3;
+    let mut low = 0;
+    let mut at = [f64::NAN; 3];
+    for m in moves_of(&mut s, &op) {
+        if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 15.0 - 1e-6 {
+            low += 1;
+            for p in [at, m.to].into_iter().filter(|p| p[0].is_finite()) {
+                let inside = p[0] > -r && p[0] < 60.0 + r && p[1] > -r && p[1] < 40.0 + r;
+                assert!(!inside, "a cut below the slot floor at {p:?} comes into the part");
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(low > 0, "the levels below the slot floor are cut round the part");
+}
+
+#[test]
+fn adaptive_from_outside_names_a_mesh_part_body_it_cannot_keep_off_in_red() {
+    // Verify Vera on #539: a part body whose shape can't be read (a mesh) is named red, holding
+    // Post, and the rest is still cut; Simulate does not re-check our own cuts for the part.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let dir = std::env::temp_dir().join(format!("solidcraft-outside-mesh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("block.stl");
+    let mut block = Session::default();
+    run(&mut block, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [80, 0, 0], "body_name": "Block"}));
+    run(&mut block, "file.export", json!({"path": stl.to_string_lossy()}));
+    run(&mut s, "file.insert_mesh", json!({"path": stl.to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mesh = s.world_state().unwrap().bodies.iter().find(|b| b.body.is_mesh()).map(|b| b.name.clone()).expect("the mesh body");
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part", mesh.clone()], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [top], "passes": passes(20.0, 15.0), "optimal_load": 1.0, "from_outside": true}),
+    );
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let findings = made["generated"][0]["findings"].as_array().cloned().unwrap_or_default();
+    let red: Vec<_> = findings.iter().filter(|f| f["kind"] == "part_not_kept").collect();
+    assert_eq!(red.len(), 1, "{made}");
+    assert_eq!(red[0]["body"].as_str(), Some(mesh.as_str()), "{made}");
+    assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap_or(0.0) > 0.0, "the rest is cut: {made}");
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

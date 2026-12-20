@@ -1623,6 +1623,52 @@ fn facing_rows_cover_the_area_and_run_past_it() {
     assert!((cut_length_at(&moves, 0.0) - (2.0 * row + 30.0)).abs() < 1e-9);
 }
 
+#[test]
+fn facing_steps_down_where_each_level_ends_and_runs_back() {
+    // Paul's 2-10865 look-alike (2026-12-19): ten .010 steps on a face one row wide. The shop
+    // zigzags down at the row's ends; we used to rapid back and come down at the start each step.
+    let p = passes(0.0, -2.5, 0.25, 30.0);
+    let moves = face::face(([0.0, 0.0], [100.0, 20.0]), Cutter { radius: 25.0, centre_cutting: None }, &p, &feeds()).unwrap();
+    let first_cut = moves.iter().position(|m| m.kind == MoveKind::Linear).unwrap();
+    let last_cut = moves.iter().rposition(|m| m.kind == MoveKind::Linear).unwrap();
+    assert!(moves[first_cut..=last_cut].iter().all(|m| m.kind != MoveKind::Rapid), "no rapid between the levels");
+    // Each level's row runs the other way from the one above.
+    let ends: Vec<f64> = (1..=10)
+        .map(|k| {
+            let z = -0.25 * f64::from(k);
+            moves.iter().rev().find(|m| m.kind == MoveKind::Linear && (m.to[2] - z).abs() < 1e-9).unwrap().to[0]
+        })
+        .collect();
+    assert!(ends.windows(2).all(|w| (w[0] - w[1]).abs() > 100.0), "{ends:?}");
+    // Every level is cut the whole row, past both ends.
+    let row = 100.0 + 2.0 * (25.0 + face::RUN_OUT);
+    for k in 1..=10 {
+        assert!((cut_length_at(&moves, -0.25 * f64::from(k)) - row).abs() < 1e-9, "level {k}");
+    }
+}
+
+#[test]
+fn facing_in_steps_with_no_workholding_names_the_step_downs_red_once() {
+    // Verify Vera on #542: the step-downs past the stock's end are not checked against a vise
+    // when none is modelled: one red warning, at the first one. One level has none.
+    let face_op = |bottom: f64| {
+        let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0) };
+        generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
+    };
+    let unchecked = |tp: &Toolpath| {
+        tp.findings
+            .iter()
+            .filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"))
+            .map(|f| f.at)
+            .collect::<Vec<_>>()
+    };
+    let tp = face_op(-1.0);
+    let at = unchecked(&tp);
+    assert_eq!(at.len(), 1, "{:?}", tp.findings);
+    assert!((at[0][2] + 0.5).abs() < 1e-9 && (at[0][0] < 0.0 || at[0][0] > 100.0), "at the first step down past the stock: {:?}", at[0]);
+    assert!(unchecked(&face_op(-0.25)).is_empty());
+}
+
 // ---- slot ----------------------------------------------------------------------------------
 
 #[test]
@@ -3053,6 +3099,90 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
             }
         }
     }
+}
+
+#[test]
+fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part, 30 wide, contoured by its
+    // walls. Its floor runs y 0 to 40 and is open at both ends; the stock reaches y 0 to 50. The
+    // passes run each wall off both ends, out past the stock, never round the floor's ends.
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let floor = rect(20.0, 0.0, 50.0, 40.0);
+    let open = vec![floor.segs[0], floor.segs[2]];
+    // The part beside the slot, from its floor (z -5) to the top (0).
+    let part = |extra: Vec<Region2>| Obstacle {
+        kind: ObstacleKind::Part,
+        name: "Part".into(),
+        regions: [region(rect(0.0, 0.0, 20.0, 40.0), vec![]), region(rect(50.0, 0.0, 70.0, 40.0), vec![])].into_iter().chain(extra).collect(),
+        bottom: -5.0,
+        top: 0.0,
+    };
+    let contour = |open: Vec<Seg2>, obstacles: Vec<Obstacle>| {
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![])], open_sides: open, obstacles, ..Default::default() };
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, 2.0),
+            side: Side::Inside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let span = |tp: &Toolpath, x: f64| {
+        let ys: Vec<f64> =
+            tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0 && (m.to[0] - x).abs() < 1e-6).map(|m| m.to[1]).collect();
+        (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+    };
+    let tp = contour(open.clone(), vec![part(Vec::new())]);
+    for x in [20.0 + r, 50.0 - r] {
+        let (lo, hi) = span(&tp, x);
+        assert!(lo < 0.0 - r && hi > 50.0 + r, "the wall at x {x} runs y {lo} to {hi}");
+    }
+    // Nothing cut inside the walls' own width but the two wall passes and the crossings past
+    // the stock: no cut across the floor between y 0 and 50.
+    for m in tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0) {
+        let across = m.to[0] > 20.0 + r + 1e-6 && m.to[0] < 50.0 - r - 1e-6;
+        assert!(!across || m.to[1] < 0.0 || m.to[1] > 50.0, "a cut across the floor at {:?}", m.to);
+    }
+    // It comes down out on a run-out, in the air past the stock (Verify Vera on #541).
+    let down = tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0).unwrap();
+    assert!(down.to[1] < 0.0 || down.to[1] > 50.0, "first cut down at {:?}", down.to);
+    // No workholding modelled: the run-outs beside the stock are named red, once.
+    let unchecked =
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
+    assert_eq!(unchecked, 1, "{:?}", tp.findings);
+    // Without the open sides, the loop runs round the floor's ends, short of them by r.
+    let (lo, hi) = span(&contour(Vec::new(), Vec::new()), 20.0 + r);
+    assert!(lo >= r - 1e-6 && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
+    // A boss in the run-out past the high end (y 44 to 47, inside the stock): that end stays a
+    // wall, with a note, and nothing cuts into the boss; the low end still runs out.
+    let boss = rect(30.0, 44.0, 38.0, 47.0);
+    let tp = contour(open, vec![part(vec![region(boss, vec![])])]);
+    let (lo, hi) = span(&tp, 20.0 + r);
+    assert!(lo < 0.0 - r && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
+    for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 0.0) {
+        let (x, y) = (m.to[0], m.to[1]);
+        let dx = (30.0 - x).max(x - 38.0).max(0.0);
+        let dy = (44.0 - y).max(y - 47.0).max(0.0);
+        assert!(dx.det_hypot(dy) >= r - 1e-6 || y < 40.0, "the tool at {:?} reaches the boss", m.to);
+    }
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("cut as a wall"))), "{:?}", tp.findings);
+    // Part standing over the run-out only above the contour's top (z 0 to 10, where the shank
+    // and holder pass): that end stays a wall too (Verify Vera on #541).
+    let over = Obstacle {
+        kind: ObstacleKind::Part,
+        name: "Part".into(),
+        regions: vec![region(rect(30.0, 44.0, 38.0, 47.0), vec![])],
+        bottom: 0.0,
+        top: 10.0,
+    };
+    let tp = contour(vec![floor.segs[0], floor.segs[2]], vec![part(Vec::new()), over]);
+    let (lo, hi) = span(&tp, 20.0 + r);
+    assert!(lo < 0.0 - r && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
 }
 
 #[test]
@@ -4629,6 +4759,35 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
         tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
     assert_eq!(red.len(), 1, "{:?}", tp.findings);
     assert!(red[0].kind.holds_post());
+}
+
+#[test]
+fn adaptive_from_outside_keeps_off_the_part_below_its_picked_faces() {
+    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part's top splits the picked top
+    // in two (x 30..45 and 55..70); below the slot floor the part is whole (x 30..70). The part's
+    // own prisms (the engine reads them) are kept as well as the picks: no cut at the bottom
+    // level comes within the tool's radius of the whole part, and with the prisms left out
+    // the slot's floor is cut (so the test tells the two apart).
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let picks = vec![region(rect(30.0, 10.0, 45.0, 40.0), vec![]), region(rect(55.0, 10.0, 70.0, 40.0), vec![])];
+    let whole = Obstacle {
+        kind: ObstacleKind::Part,
+        name: "Part".into(),
+        regions: vec![region(rect(30.0, 10.0, 70.0, 40.0), vec![])],
+        bottom: -20.0,
+        top: -3.0,
+    };
+    let top = Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions: picks.clone(), bottom: -3.0, top: 0.0 };
+    let geo = Geometry { regions: picks.clone(), obstacles: vec![whole, top], ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &geo).unwrap();
+    let bottom = cuts_at(&tp, -6.0);
+    assert!(!bottom.is_empty());
+    for p in &bottom {
+        assert!(outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) >= 5.0 - 1e-6, "into the part below the slot at {p:?}");
+    }
+    let picks_only = Geometry { regions: picks, ..Default::default() };
+    let tp = generate(&K, &setup(), &outside_op(passes(0.0, -6.0, 3.0, 4.0)), &tool(), &picks_only).unwrap();
+    assert!(cuts_at(&tp, -6.0).iter().any(|p| outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) < 5.0 - 1e-6), "the picks alone open the slot");
 }
 
 #[test]

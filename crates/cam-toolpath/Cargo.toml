@@ -18,4 +18,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 # solidcore's adapter, the kernel the tests run the strategies on
-solidcraft-kernel = { workspace = true }
+solidcraft-kernel = { workspace = true, features = ["solidcore"] }
