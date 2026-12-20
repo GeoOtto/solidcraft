@@ -345,7 +345,7 @@ fn read_print(app: &mut SolveApp, path: &str) {
             .to_string();
             if v["scan_pages"].as_array().is_some_and(|p| !p.is_empty()) {
                 text.push(' ');
-                text.push_str(&tr!("ui.print_rows.read_scan"));
+                text.push_str(tr!("ui.print_rows.read_scan"));
             }
             // The text carries the file's name: shown as built.
             app.set_localized_status(text, false);
