@@ -102,6 +102,7 @@ mod living_hinge;
 mod loft_handles;
 mod print_features;
 mod print_match;
+mod print_to_model;
 mod tab_slot;
 mod thread_engagement;
 pub use annotation::PlaneNow;
@@ -997,6 +998,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(holes::COMMANDS.iter());
     v.extend(print_features::COMMANDS.iter());
     v.extend(print_match::COMMANDS.iter());
+    v.extend(print_to_model::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
     v.extend(intended_contacts::COMMANDS.iter());

@@ -66,11 +66,17 @@ struct Row {
     notes: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct Cand {
-    what: String,
-    size: f64,
-    within: bool,
+#[derive(Debug, Default, Clone, Deserialize)]
+pub(super) struct Cand {
+    pub(super) what: String,
+    pub(super) size: f64,
+    pub(super) within: bool,
+    /// The model faces it was measured on, `{body, index, name?}`.
+    #[serde(default)]
+    pub(super) faces: Vec<Value>,
+    /// Where a position or a length starts, model mm.
+    #[serde(default)]
+    pub(super) at: Vec<[f64; 3]>,
 }
 
 /// A note whose every word is a tag ("A1", "X0 Y0") names a place; it is not a balloon.
@@ -124,7 +130,22 @@ fn tidy(v: f64) -> f64 {
 }
 
 fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "print.features";
+    let (list, _) = feature_list(s, p, "print.features")?;
+    let part = list.part.clone();
+    let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
+    let reply = PrintFeatures {
+        file_name: fl::file_name(&part),
+        rows: list.features.len(),
+        needs_review: count(FeatureStatus::NeedsReview),
+        unmatched: count(FeatureStatus::Unmatched),
+        list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
+    };
+    serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// The numbered feature list from `print.features`' parameters, and beside each row the
+/// model size it was matched to (the first candidate of a matched, several or outside row).
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Cand>>)> {
     let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.part.number.trim().is_empty() {
         return Err(bad(cmd, "`part.number` is empty"));
@@ -158,6 +179,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let letters = view_letters(&params.callouts);
     let mut number = 0u32;
+    let mut chosen_sizes = Vec::new();
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
@@ -267,17 +289,9 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             operation: None,
             picture: None,
         });
+        chosen_sizes.push(chosen.filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside")).cloned());
     }
-    let list = fl::checked(list);
-    let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
-    let reply = PrintFeatures {
-        file_name: fl::file_name(&part),
-        rows: list.features.len(),
-        needs_review: count(FeatureStatus::NeedsReview),
-        unmatched: count(FeatureStatus::Unmatched),
-        list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
-    };
-    serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+    Ok((fl::checked(list), chosen_sizes))
 }
 
 /// The callout's lines as one line of print text, spaces tidied inside brackets.

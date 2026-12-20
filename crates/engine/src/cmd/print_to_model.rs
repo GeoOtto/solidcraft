@@ -1,0 +1,175 @@
+//! `print.to_model`: the print's numbered feature list put on the 3D model, each row as a note
+//! beside the face it was matched to, on one annotation plane for the print, every one read
+//! "from print, not OK'd" (cam-plan "Print callouts onto the model", piece 1). A note is never
+//! semantic PMI, so no unaccepted row reaches an exported STEP; accepting a row (piece 2) turns its
+//! note into a dimension, frame or datum.
+
+use serde_json::Value;
+use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureStatus};
+use solidcraft_doc::PlaneRef;
+use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
+use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
+use solidcraft_kernel::api::record::Vec3;
+
+use super::CommandSpec;
+use super::print_features::{Cand, feature_list};
+use crate::params::bad;
+use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const CMD: &str = "print.to_model";
+const CONTRACT: TypedContract<PrintFeaturesParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to Model", crate::checked!("print.to_model", print_to_model))
+    .icon("measure")
+    .contract(&CONTRACT)
+    .output(output_schema_for::<PrintToModel>)
+    .params(
+        "as print.features (callouts, pages?, part, print, bodies?, units?) → plane, plane_name, notes: [{number, note, text}], replaced, \
+         left_off: [{number, why}]. Each matched row becomes a note on the annotation plane `Print <part> Rev <rev>` (made the first \
+         time, facing front), anchored on the face it was matched to and reading `F<n>  <callout>  ... (from print, not OK'd)`; \
+         a second run on the same print replaces that plane's notes. Notes are not semantic PMI: nothing reaches an exported \
+         STEP until a row is accepted. One undo step.",
+    )];
+
+/// What every note says until a person accepts its row.
+pub(crate) const NOT_OKD: &str = "(from print, not OK'd)";
+
+fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let (list, sizes) = feature_list(s, p, CMD)?;
+    let plane_name = plane_name(&list);
+    check_name(&plane_name).map_err(|e| bad(CMD, e.to_string()))?;
+
+    // Where each row goes, before anything changes.
+    let mut wanted: Vec<(u32, Vec3, String)> = Vec::new();
+    let mut left_off = Vec::new();
+    for (feature, size) in list.features.iter().zip(&sizes) {
+        let why = match (feature.kind, size) {
+            (FeatureKind::Note, _) => Some("a note on the print, not a size"),
+            (FeatureKind::Gdt, _) => Some("a GD&T frame: which face it controls is not read yet"),
+            (_, None) => Some("nothing on the model matched it"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            left_off.push(PrintLeftOff { number: feature.number, why: why.to_owned() });
+            continue;
+        }
+        let Some(size) = size else { continue };
+        match anchor(s, size)? {
+            Some(at) => wanted.push((feature.number, at, note_text(feature, list.units == solidcraft_cam_sheet::features::PrintUnits::Inches))),
+            None => left_off.push(PrintLeftOff { number: feature.number, why: "its face gave no point to put the note on".to_owned() }),
+        }
+    }
+
+    // The print's plane: found by name in the design's root, else made facing front.
+    let plane = match s.doc.annotations.planes.iter().find(|pl| pl.component == 0 && pl.name == plane_name) {
+        Some(pl) => pl.id,
+        None => {
+            let id = s.doc_mut().allocate_id()?;
+            let plane = super::annotation::view_plane("front").ok_or_else(|| EngineError::Other("no front view plane".into()))?;
+            let plane = AnnotationPlane {
+                id,
+                component: 0,
+                name: plane_name.clone(),
+                on: PlaneSource::Plane { plane: PlaneRef::Custom { plane } },
+                sketch: solidcraft_sketch::Sketch::new(),
+                frames: Vec::new(),
+                datums: Vec::new(),
+                hidden: false,
+            };
+            let mut probe = s.doc.annotations.clone();
+            probe.planes.push(plane.clone());
+            probe.validate().map_err(|e| bad(CMD, e.to_string()))?;
+            s.doc_mut().annotations.planes.push(plane);
+            id
+        }
+    };
+    let before = s.doc.notes.len();
+    s.doc_mut().notes.retain(|n| n.plane != Some(plane));
+    let replaced = before - s.doc.notes.len();
+    if s.doc.notes.len() + wanted.len() > super::notes::MAX_NOTES {
+        return Err(bad(CMD, "too many notes"));
+    }
+    let mut notes = Vec::new();
+    for (number, anchor, text) in wanted {
+        let id = s.doc_mut().allocate_id()?;
+        s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
+        notes.push(PrintNote { number, note: id, text });
+    }
+    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off };
+    serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// `Print <part> Rev <rev>`, or `Print <part>` with no revision.
+fn plane_name(list: &FeatureList) -> String {
+    match list.part.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(rev) => format!("Print {} Rev {rev}", list.part.number),
+        None => format!("Print {}", list.part.number),
+    }
+}
+
+/// A row's note: `F<n>  <callout as printed>`, then what a person must look at, then
+/// [`NOT_OKD`]. Values in the print's units.
+fn note_text(f: &Feature, inch: bool) -> String {
+    let mut text = format!("F{}  {}", f.number, f.nominal_text);
+    if f.default_applied
+        && let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
+    {
+        text.push_str(&format!("  title block +{}/{}", number(u, inch), number(l, inch)));
+    }
+    match f.status {
+        FeatureStatus::NeedsReview if f.in_tolerance == Some(false) => {
+            if let Some(v) = f.model_value {
+                text.push_str(&format!("  model {}, outside", number(v, inch)));
+            }
+        }
+        FeatureStatus::NeedsReview => text.push_str("  check which face"),
+        _ => {}
+    }
+    text.push_str("  ");
+    text.push_str(NOT_OKD);
+    if text.chars().count() > MAX_NOTE_CHARS {
+        let keep = MAX_NOTE_CHARS - NOT_OKD.chars().count() - 4;
+        text = format!("{} .. {NOT_OKD}", text.chars().take(keep).collect::<String>());
+    }
+    text
+}
+
+/// A value as a print writes it: 4 places in inch with no leading zero (.3946), 3 in mm, trailing
+/// zeros dropped.
+fn number(v: f64, inch: bool) -> String {
+    let fixed = if inch { format!("{v:.4}") } else { format!("{v:.3}") };
+    let s = fixed.trim_end_matches('0').trim_end_matches('.');
+    let s = if s.is_empty() || s == "-0" { "0" } else { s };
+    if !inch {
+        return s.to_owned();
+    }
+    match s.strip_prefix("-0.") {
+        Some(rest) => format!("-.{rest}"),
+        None => s.strip_prefix("0.").map_or_else(|| s.to_owned(), |rest| format!(".{rest}")),
+    }
+}
+
+/// Where a matched size's note goes: where a position starts, else the middle of the first
+/// edge of its first face, on the model's exact geometry.
+fn anchor(s: &Session, size: &Cand) -> Result<Option<Vec3>> {
+    if let Some([x, y, z]) = size.at.first() {
+        return Ok(Some(Vec3::new(*x, *y, *z)));
+    }
+    let Some(face) = size.faces.first() else { return Ok(None) };
+    let (Some(body), Some(index)) = (face["body"].as_str(), face["index"].as_u64()) else { return Ok(None) };
+    let st = s.world_state()?;
+    let Some(body) = st.body(body) else { return Ok(None) };
+    let Ok(index) = usize::try_from(index) else { return Ok(None) };
+    let topo = body.body.topology();
+    let Some(loops) = topo.face_edge_loops(index) else { return Ok(None) };
+    for (edge, _) in loops.iter().flatten() {
+        let Some(curve) = usize::try_from(*edge).ok().and_then(|e| body.body.edge_curve(e)) else { continue };
+        let [t0, t1] = curve.interval();
+        if let Some(p) = curve.point(0.5 * (t0 + t1)) {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
+}
