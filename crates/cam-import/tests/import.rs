@@ -360,6 +360,22 @@ fn a_drill_rebuild_keeps_its_cycle_in_mm_and_left_out_fields_stay_unset() {
 }
 
 #[test]
+fn a_chamfer_rebuild_reads_its_width_and_tip_offset_in_mm() {
+    use solidcraft_cam_import::RebuildKind;
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.008, "tip_offset": 0.03,
+                           "picks": { "edges": [{ "kind": "line", "from": [0, 0, 0.75], "to": [1, 0, 0.75] }] } });
+    let r = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap();
+    assert_eq!(r.kind, RebuildKind::Chamfer2d);
+    assert!((r.chamfer_width.unwrap() - 0.2032).abs() < 1e-9 && (r.tip_offset.unwrap() - 0.762).abs() < 1e-9);
+    // Left out, the tip offset stays unset for Millmold's default.
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "chamfer2d", "chamfer_width": 0.01 });
+    let r = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap();
+    assert_eq!(r.tip_offset, None);
+}
+
+#[test]
 fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
     let bad: Vec<(&str, Value)> = vec![
         ("an unknown kind", json!({ "kind": "swarf" })),
@@ -378,6 +394,9 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         ("a point out of reach", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [[1e9, 0, 0]] }] } })),
         ("an empty gap line", json!({ "kind": "face", "gaps": [" "] })),
         ("a negative peck", json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": -1 } })),
+        ("a chamfer with no width", json!({ "kind": "chamfer2d", "tip_offset": 0.03 })),
+        ("a chamfer width of 0", json!({ "kind": "chamfer2d", "chamfer_width": 0.0 })),
+        ("a negative tip offset", json!({ "kind": "chamfer2d", "chamfer_width": 0.01, "tip_offset": -0.01 })),
     ];
     for (what, block) in bad {
         let mut o = op("o1", "em", "moves/o1.json");

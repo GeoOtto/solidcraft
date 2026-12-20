@@ -25,6 +25,8 @@ const CURVE_SAMPLES: usize = 9;
 /// Clearance and retract above the top when the job gave none, mm (as a new operation's form).
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
+/// A chamfer's tip offset when the job gave none, mm (as a new chamfer's form).
+const TIP_OFFSET: f64 = 0.5;
 /// How far a drill's diameter may be from its hole's before it is named, mm (0.001 in).
 const DRILL_FIT: f64 = 0.0254;
 /// How far the original's tool centre may be from a tool radius (plus wall stock) off the picked
@@ -427,6 +429,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     if !(low.is_finite() && high.is_finite()) {
         return Err("its original toolpath has no cutting moves to rebuild from".into());
     }
+    if r.kind == RebuildKind::Chamfer2d {
+        return chamfer(st, setup, original, tool, r, gaps);
+    }
     let top = r.heights.top.unwrap_or_else(|| {
         defaults.push("top");
         high
@@ -511,6 +516,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             defaults.push("leads");
             Strategy::Pocket2d { faces, passes, rest: false }
         }
+        RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, r, gaps),
         RebuildKind::Drill => {
             if r.holes.is_empty() {
                 return Err("the job gave no holes for its drilling".into());
@@ -562,6 +568,11 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             Strategy::Drill { holes, cycle, chamfer: None }
         }
     };
+    finish(original, strategy, gaps, &defaults)
+}
+
+/// The rebuilt operation in `original`'s frame, with the defaults it took named once.
+fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defaults: &[&str]) -> Result<Rebuilt, String> {
     if !defaults.is_empty() {
         gaps.push(format!("Millmold's default was used for: {}", defaults.join(", ")));
     }
@@ -571,4 +582,34 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
+}
+
+/// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip
+/// offset and the tool's tip angle, from the top of the edges it is on, so the job's heights
+/// and step-downs don't apply. The cut is compared with the original's like any other.
+fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r: &Rebuild, mut gaps: Vec<String>) -> Result<Rebuilt, String> {
+    let Some(width) = r.chamfer_width else {
+        return Err("the job gave no chamfer width".into());
+    };
+    // Only a pointed tool cuts a chamfer of a known width.
+    if !tool.tip_angle.is_some_and(|a| a > 0.0 && a < std::f64::consts::PI) {
+        return Err("its tool has no tip angle, so it can't cut a chamfer".into());
+    }
+    if r.edges.is_empty() {
+        return Err("the job gave no picked edges for its chamfer".into());
+    }
+    let (edges, unmatched) = match_edges(st, &setup.part_bodies, &r.edges);
+    if edges.is_empty() {
+        return Err("none of its picked edges are on this model".into());
+    }
+    if unmatched > 0 {
+        gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
+    }
+    let mut defaults = vec!["leads"];
+    let tip_offset = r.tip_offset.unwrap_or_else(|| {
+        defaults.push("tip offset");
+        TIP_OFFSET
+    });
+    let strategy = Strategy::Chamfer2d { edges, width, tip_offset, leads: Some(Leads::for_tool(tool.diameter)) };
+    finish(original, strategy, gaps, &defaults)
 }
