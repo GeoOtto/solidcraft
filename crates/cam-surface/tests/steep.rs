@@ -940,4 +940,7 @@ impl solidcraft_cam_surface::search::Surface for Counted<'_> {
     fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
         self.inner.bounds()
     }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
+        self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
+    }
 }

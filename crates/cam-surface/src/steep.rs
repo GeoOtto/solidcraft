@@ -330,7 +330,7 @@ fn prove(
 /// One pass and its link, proved and kept (or left out and named) in turn.
 #[allow(clippy::too_many_arguments)]
 fn keep(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -929,7 +929,7 @@ fn shallow_passes(
         let h = EDGE_STEP;
         let dtol = 0.05 * s.tolerance;
         let z =
-            |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(search::drop(part, stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
+            |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(part.drop(stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
         let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
         Ok(gx.det_hypot(gy) / tan)
@@ -1112,7 +1112,7 @@ fn shallow_passes(
                 continue;
             }
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).det_hypot(m[1] - c[1]) > 2.0 * s.stepover) {
-                let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
+                let d = part.drop(stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
@@ -1189,10 +1189,10 @@ impl Roll {
     /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
     /// face's normal where it touches is not the tool's own there. Unsure answers say no (the
     /// point is kept).
-    fn rolls(&self, part: &Part3d, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
+    fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
         // The tool lowered at the point: where it comes to rest, and on what. A tip below where
         // the tool rests touches with the tool's side (a contour on a wall): not a roll.
-        let t = search::drop_touching(part, stack, tip[0], tip[1], self.touch_tol, stop)?;
+        let t = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
         let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return Ok(false) };
         // A tip above where the tool comes to rest is a bridge over a stretch `follow` could not
         // prove: it is judged where the tool would rest.
@@ -1214,7 +1214,7 @@ impl Roll {
     /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
     /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
     /// Empty when every point rolls.
-    fn without_rolling_ends(&self, part: &Part3d, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
+    fn without_rolling_ends(&self, part: &dyn Surface, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
         let mut last = points.len();
         while last > 0 && self.rolls(part, stack, points[last - 1], stop)? {
             last -= 1;
@@ -1286,7 +1286,7 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     f: crate::path::Followed,
     roll: Option<Roll>,
@@ -1353,7 +1353,7 @@ fn touching_pieces(
 }
 
 fn cut_followed(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -1463,7 +1463,7 @@ mod tests {
     fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
         #![allow(clippy::unwrap_used, clippy::expect_used)]
         let body = solidcraft_kernel::sphere(solidcraft_kernel_api::record::Vec3::ZERO, 10.0).expect("sphere");
-        let part = Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
+        let part = crate::Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
         let tool = solidcraft_cam_model::Tool {
             id: "t".into(),
             number: 1,

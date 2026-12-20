@@ -526,6 +526,8 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError>;
     /// A box the whole part lies in.
     fn bounds(&self) -> Option<Box3>;
+    /// See [`drop_touching`].
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError>;
 }
 
 impl Surface for Part3d {
@@ -540,6 +542,9 @@ impl Surface for Part3d {
     }
     fn bounds(&self) -> Option<Box3> {
         Part3d::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        drop_touching(self, stack, x, y, tolerance, stop)
     }
 }
 
@@ -558,5 +563,9 @@ impl Surface for crate::facets::Facets {
     }
     fn bounds(&self) -> Option<Box3> {
         crate::facets::Facets::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        stop.check()?;
+        self.touching(stack, x, y)
     }
 }
