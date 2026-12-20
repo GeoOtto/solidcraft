@@ -133,6 +133,11 @@ pub struct ImportCompare {
     /// difference was then counted in `deeper` and `leaves`, air or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
 }
 
 /// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.

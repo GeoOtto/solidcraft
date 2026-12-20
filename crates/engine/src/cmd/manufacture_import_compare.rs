@@ -19,13 +19,14 @@
 //! the note says why. Rapids and links are still checked against the part and the fixtures by
 //! the part check: the compare only judges whether the cut matches.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
 use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame};
 use solidcraft_cam_sim::sim::{SimOptions, simulate};
 use solidcraft_cam_sim::stock::{DexelStock, MAX_COLUMNS};
+use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, ImportCompare, ImportInAir, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
@@ -107,8 +108,10 @@ pub(super) fn findings(c: &ImportCompare) -> Vec<Finding> {
     out
 }
 
-/// The most nodes an [`AirMap`] samples.
+/// The most nodes an [`AirMap`] keeps.
 const MAX_AIR_NODES: usize = 250_000;
+/// The most points an [`AirMap`] reads the stock at; past this the stock is not known.
+const MAX_AIR_SAMPLES: usize = 16_000_000;
 
 /// Where there is stock before an operation, read on a grid of nodes over the compare's area:
 /// each node holds the highest material within `grow` of it (and of anything its node stands
@@ -123,9 +126,13 @@ pub(super) struct AirMap {
 }
 
 impl AirMap {
-    /// Samples `top` (the highest material over a point, `None` for none) on nodes `step` apart
-    /// over `lo..hi` (coarser when that would be past [`MAX_AIR_NODES`]), each grown by `grow`
-    /// across.
+    /// Reads `top` (the highest material over a point, `None` for none) at points `step` apart
+    /// over `lo..hi`, and keeps it on nodes as far apart (further when that would be past
+    /// [`MAX_AIR_NODES`]: each node then keeps the highest of every point in its square, so a
+    /// wall thinner than the nodes' spacing is never lost between them), each grown by `grow`
+    /// across. `step` must be no coarser than what `top` reads (a dexel stock's cell, whose
+    /// [`top_at`](solidcraft_cam_sim::process::StockView::top_at) holds each column's whole
+    /// square), so that no column falls between two points.
     ///
     /// # Errors
     /// What `top` says, or an area that can't be sampled.
@@ -140,25 +147,33 @@ impl AirMap {
         if !(w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0 && step > 0.0 && step.is_finite() && grow >= 0.0 && grow.is_finite()) {
             return Err("the area to compare can't be sampled".into());
         }
+        let (fx, fy) = ((w / step).ceil() as usize + 1, (h / step).ceil() as usize + 1);
+        if fx.saturating_mul(fy) > MAX_AIR_SAMPLES {
+            return Err("the area to compare is too large to read the stock over".into());
+        }
+        let fine = step;
         let step = step.max((w * h / MAX_AIR_NODES as f64).sqrt());
         let nx = (w / step).ceil() as usize + 1;
         let ny = (h / step).ceil() as usize + 1;
-        if nx.saturating_mul(ny) > 4 * MAX_AIR_NODES {
-            return Err("the area to compare is too large to sample".into());
-        }
-        let mut raw = Vec::with_capacity(nx * ny);
-        for j in 0..ny {
-            for i in 0..nx {
-                raw.push(top(lo[0] + i as f64 * step, lo[1] + j as f64 * step)?);
-            }
-        }
-        // A column is read at its nearest node, up to step/√2 away: grow by a whole step more.
-        let k = ((grow + step) / step).ceil() as usize;
         let max_of = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, None) => a,
             (None, b) => b,
         };
+        // Every point folded into its nearest node by the highest top.
+        let mut raw: Vec<Option<f64>> = vec![None; nx * ny];
+        for fj in 0..fy {
+            let y = lo[1] + fj as f64 * fine;
+            let j = (((y - lo[1]) / step).round() as usize).min(ny - 1);
+            for fi in 0..fx {
+                let x = lo[0] + fi as f64 * fine;
+                let i = (((x - lo[0]) / step).round() as usize).min(nx - 1);
+                raw[j * nx + i] = max_of(raw[j * nx + i], top(x, y)?);
+            }
+        }
+        // A column is read at its nearest node, and a node holds what is up to half a step from
+        // it each way: grow by a whole step more.
+        let k = ((grow + step) / step).ceil() as usize;
         let mut rows = vec![None; nx * ny];
         for j in 0..ny {
             for i in 0..nx {
@@ -207,6 +222,91 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
         z_hi = z_hi.max(m.to[2]);
     }
     (z_lo.is_finite() && z_hi.is_finite()).then_some((lo, hi, z_lo, z_hi))
+}
+
+/// The toolpaths the stock before `op` comes from, each setup's (id and its operations' ids and
+/// toolpaths) in the order they run: every operation of the setups its stock comes from, then
+/// those before it in its own setup. Suppressed operations cut nothing. `Err` says why.
+type Chain = Vec<(String, Vec<(String, Arc<Toolpath>)>)>;
+
+fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
+    let m = &s.doc.manufacture;
+    let si = m.setups.iter().position(|x| x.id == setup.id).ok_or("its setup is not in the program")?;
+    let mut chain = Vec::new();
+    for k in super::manufacture_stock_check::stock_chain(m, si)? {
+        let su = m.setups.get(k).ok_or("its setup is not in the program")?;
+        let own = k == si;
+        let mut paths = Vec::new();
+        for o in su.operations.iter().take_while(|o| !own || o.id != op.id).filter(|o| !o.suppressed) {
+            let (t, _, _) = super::manufacture_toolpath::toolpath_of(s, st, &o.id).map_err(|e| format!("{}: {e}", o.name))?;
+            paths.push((o.id.clone(), t));
+        }
+        chain.push((su.id.clone(), paths));
+    }
+    Ok(chain)
+}
+
+/// Kept digests of toolpaths' moves, by the toolpath kept (so a pointer is never reused).
+static MOVES_DIGESTS: Mutex<Vec<(Arc<Toolpath>, String)>> = Mutex::new(Vec::new());
+const MOVES_DIGESTS_KEPT: usize = 256;
+
+fn moves_digest(t: &Arc<Toolpath>) -> String {
+    let mut kept = MOVES_DIGESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, d)) = kept.iter().find(|(k, _)| Arc::ptr_eq(k, t)) {
+        return d.clone();
+    }
+    let d = locked::sha256_hex(&serde_json::to_vec(&(&t.tool, &t.work_plane, &t.moves)).unwrap_or_default());
+    if kept.len() >= MOVES_DIGESTS_KEPT {
+        kept.remove(0);
+    }
+    kept.push((t.clone(), d.clone()));
+    d
+}
+
+/// The key of the stock before an operation, as `chain` makes it: each setup's id, stock and zero,
+/// and each operation's id, tool and moves (Verify Vera on #574: a toolpath made again after a
+/// model or tool change leaves its operation the same).
+fn stock_key(m: &Manufacture, chain: &Chain) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (id, paths) in chain {
+        let su = m.setup(id);
+        parts.push(serde_json::to_string(&(id, su.map(|x| &x.stock), su.map(|x| &x.wcs))).unwrap_or_default());
+        for (op, t) in paths {
+            parts.push(serde_json::to_string(&(op, m.tool(&t.tool))).unwrap_or_default());
+            parts.push(moves_digest(t));
+        }
+    }
+    locked::sha256_hex(parts.join("\n").as_bytes())
+}
+
+/// `toolpath` (of operation `op_id`) as handed out, with its kept compare's findings taken back
+/// and "not yet compared" in their place when the stock it read air from has changed since: a
+/// toolpath before it made again, or a setup its stock comes from changed. Asked every time a
+/// toolpath is handed out, since none of that is in this operation's own toolpath key.
+pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let m = &s.doc.manufacture;
+    let Some((si, oi)) = m.find_operation(op_id) else { return toolpath };
+    let Some(setup) = m.setups.get(si) else { return toolpath };
+    let Some(op) = setup.operations.get(oi) else { return toolpath };
+    let Some(c) = op.imported.as_ref().and_then(|i| i.compared.as_ref()) else { return toolpath };
+    let Some(kept) = &c.stock_key else { return toolpath };
+    let shown = findings(c);
+    if !shown.iter().all(|f| toolpath.findings.contains(f)) {
+        return toolpath;
+    }
+    let now = chain_toolpaths(s, st, setup, op).map(|chain| stock_key(m, &chain));
+    if now.as_ref() == Ok(kept) {
+        return toolpath;
+    }
+    let mut t = (*toolpath).clone();
+    for f in &shown {
+        if let Some(k) = t.findings.iter().position(|x| x == f) {
+            t.findings.remove(k);
+        }
+    }
+    let at = t.moves.first().map_or([0.0; 3], |m| m.to);
+    t.findings.push(Finding { at, kind: FindingKind::ImportNotCompared });
+    Arc::new(t)
 }
 
 /// The XY area a compare of the two toolpaths covers: both cuts' reach, and the larger tool's
@@ -313,6 +413,7 @@ pub(super) fn compare(
         leaves_at_least: leaves.2,
         in_air,
         air_not_known: None,
+        stock_key: None,
     })
 }
 
@@ -371,9 +472,14 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
-    let air = air_map(s, &setup, &op, &tool, &original_tool, &rebuilt, &theirs);
+    let chain = chain_toolpaths(s, &st, &setup, &op);
+    let air = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs));
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
-    result.air_not_known = air.err();
+    match (air, &chain) {
+        (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),
+        (Err(why), _) => result.air_not_known = Some(format!("the stock before it could not be worked out ({why})")),
+        (Ok(_), Err(_)) => {}
+    }
     result.key = key(&setup, &op, &tool, &original_tool, &rebuilt).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?;
     let tol = ImportedFrom::COMPARE_TOLERANCE;
     let out = ImportCompared {
@@ -391,64 +497,57 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }
 
-/// Where there is stock before `op`, as an [`AirMap`] over the compare's area in `rebuilt`'s
-/// frame: the Conservative in-process stock that the setups its stock comes from and the
-/// operations before it in its own setup leave (suppressed ones cut nothing), grown by the larger
-/// tool's radius and the tolerance. `Err` says, in shop words, why it could not be made.
+/// Where there is stock before an operation, as an [`AirMap`] over the compare's area in
+/// `rebuilt`'s frame: the Conservative in-process stock that `chain` ([`chain_toolpaths`]) leaves,
+/// grown by the larger tool's radius and the tolerance. `Err` says, in shop words, why it could
+/// not be made.
+#[allow(clippy::too_many_arguments)]
 fn air_map(
-    s: &mut Session,
+    s: &Session,
+    st: &ModelState,
+    chain: &Chain,
     setup: &Setup,
-    op: &Operation,
     tool: &Tool,
     original_tool: &Tool,
     rebuilt: &Toolpath,
     original: &Toolpath,
 ) -> std::result::Result<AirMap, String> {
-    const WHY: &str = "the stock before it could not be worked out";
-    let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or(WHY)?;
-    let mut chain = super::manufacture_stock_check::earlier_toolpaths(s, &setup.id).map_err(|e| format!("{WHY} ({e})"))?;
-    let st = s.world_state().map_err(|e| format!("{WHY} ({e})"))?;
-    let mut own = Vec::new();
-    for o in setup.operations.iter().take_while(|o| o.id != op.id).filter(|o| !o.suppressed) {
-        let (t, _, _) = super::manufacture_toolpath::toolpath_of(s, &st, &o.id).map_err(|e| format!("{WHY} ({}: {e})", o.name))?;
-        own.push((o.id.clone(), t));
-    }
-    chain.push((setup.id.clone(), own));
+    let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
     let m = &s.doc.manufacture;
     // Body stocks are read as exact solids, as the stock check reads them.
     let mut solids = Vec::new();
-    for (id, _) in &chain {
+    for (id, _) in chain {
         if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
-            let b = st.body(body).ok_or_else(|| format!("{WHY} (the stock body {body:?} is not in the design)"))?;
-            let p = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| format!("{WHY} ({e})"))?;
+            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
+            let p = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
             solids.push((body.clone(), p));
         }
     }
     let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
     let mut runs = Vec::new();
-    for (id, paths) in &chain {
-        let su = m.setup(id).ok_or(WHY)?;
+    for (id, paths) in chain {
+        let su = m.setup(id).ok_or("a setup its stock comes from is not in the program")?;
         let mut ops = Vec::new();
         for (_, t) in paths {
-            let tool = m.tool(&t.tool).ok_or_else(|| format!("{WHY} (tool {:?} is not in the program)", t.tool))?;
+            let tool = m.tool(&t.tool).ok_or_else(|| format!("tool {:?} is not in the program", t.tool))?;
             ops.push(OperationRun { toolpath: t, tool });
         }
         runs.push(SetupRun { setup: su, operations: ops });
     }
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = solidcraft_cam_sim::process::run(&runs, &bodies, &options, &|| false).map_err(|e| format!("{WHY} ({e})"))?;
+    let stock = solidcraft_cam_sim::process::run(&runs, &bodies, &options, &|| false).map_err(|e| e.to_string())?;
     if let Some(n) = stock.not_run.first() {
-        return Err(format!("{WHY} ({})", n.why));
+        return Err(n.why.clone());
     }
-    let done = stock.setups.iter().find(|x| x.setup == setup.id).ok_or(WHY)?;
+    let done = stock.setups.iter().find(|x| x.setup == setup.id).ok_or("its setup was not simulated")?;
     if done.operations.iter().any(|o| o.report.is_err()) {
-        return Err(format!("{WHY} (an operation before it could not be simulated)"));
+        return Err("an operation before it could not be simulated".into());
     }
     let end = done.end();
-    let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| format!("{WHY} ({e})"))?;
+    let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| e.to_string())?;
     let view = end.view(&frame);
     let grow = tool.diameter.max(original_tool.diameter) / 2.0 + ImportedFrom::COMPARE_TOLERANCE;
-    AirMap::sample(lo, hi, end.dexels.cell(), grow, |x, y| view.top_at(x, y).map_err(|e| format!("{WHY} ({e})")))
+    AirMap::sample(lo, hi, end.dexels.cell(), grow, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))
 }
 
 #[cfg(test)]

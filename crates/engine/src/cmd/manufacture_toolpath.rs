@@ -4212,7 +4212,8 @@ fn kernel_hears<R>(_: Stop<'_>, f: impl FnOnce() -> R) -> R {
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_findings_now(s, op_id, toolpath), stats, reused))
+    let toolpath = with_findings_now(s, op_id, toolpath);
+    Ok((super::manufacture_import_compare::with_stock_check(s, st, op_id, toolpath), stats, reused))
 }
 
 /// `toolpath` with the findings asked afresh every time one is handed out, which are never kept
