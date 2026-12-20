@@ -102,7 +102,15 @@ pub(crate) fn generate_3d(
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named)) => {
+        Ok((mixed, bare, named, gap)) => {
+            // Faces that meet apart (a loose import): said, as the facets keep that much further off.
+            if *gap > FACET_SHARE * tolerance {
+                asked.push(format!(
+                    "Faces of the part meet up to {:.4} mm ({:.5} in) apart; the toolpath keeps that much further off them",
+                    gap,
+                    gap / 25.4
+                ));
+            }
             if *bare > 0 {
                 asked.push(format!(
                     "{bare} face(s) of the part got no facets and were read the slower exact way ({named}); the rest ({} facets) ran fast",
@@ -259,7 +267,7 @@ fn read_part(
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
-) -> Result<(Part3d, Result<(Mixed, usize, String), String>, Vec<String>), String> {
+) -> Result<(Part3d, Result<(Mixed, usize, String, f64), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -312,7 +320,7 @@ fn read_part(
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
     // The faces with no facets stay exact beside the facets: only they cost the slow search.
-    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare)| {
+    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare, gap)| {
         let mut rest = part.clone();
         rest.patches.retain(|p| bare.contains(&p.face));
         rest.unread.retain(|u| bare.contains(&u.face));
@@ -334,7 +342,7 @@ fn read_part(
                 format!("face {f} ({kind}{size})")
             })
             .collect();
-        (Mixed { facets, rest }, bare.len(), named.join("; "))
+        (Mixed { facets, rest }, bare.len(), named.join("; "), gap)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
@@ -346,7 +354,7 @@ const FACET_SHARE: f64 = 0.125;
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
 /// when a body could not be meshed at all.
-fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>), String> {
+fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>, f64), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -355,9 +363,15 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
     let mut base = 0;
     // What the facets really stand within: the chord asked, or the mesher's floor on a long body.
     let mut stands_within = bound;
+    let mut edge_gap: f64 = 0.0;
     for (body, groups) in bodies {
         let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
-        stands_within = stands_within.max(solidcraft_cam_surface::facets::meshed_bound(bound, body.size()));
+        // The mesher puts a face's edge nodes on the edge's own curve, which on an imported body
+        // may stand off the face's own edge by up to the edge's tolerance: measured, never
+        // assumed (Verify Vera on #582), and added on top of the facets' own bound.
+        let gap = edges_off_faces(body);
+        edge_gap = edge_gap.max(gap);
+        stands_within = stands_within.max(solidcraft_cam_surface::facets::meshed_bound(bound, body.size()) + gap);
         if mesh.triangles.len() != mesh.tri_face.len() {
             return Err("the mesher did not say which face each triangle is on".into());
         }
@@ -379,7 +393,88 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare))
+    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare, edge_gap))
+}
+
+/// A tolerance stated so small that the B-rep's own promise (an edge and its vertices lie within
+/// their tolerance of the faces they bound) is taken as it stands instead of measured: a body
+/// made here. Anything larger (an imported body) is measured.
+const STATED_NEGLIGIBLE: f64 = 1e-6;
+
+/// Bodies whose edges were measured against their faces: once a session, not per Generate.
+static EDGE_GAPS: std::sync::Mutex<Vec<(solidcraft_kernel::Body, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Most bodies kept in [`EDGE_GAPS`].
+const MAX_EDGE_GAPS: usize = 8;
+
+/// How far the body's edges stand off the faces they bound: the largest distance, over every use
+/// of an edge by a face, from the edge's own curve (where the mesher puts the edge's nodes) to the
+/// face's boundary there (the face's surface at the edge's pcurve, at the same parameter): the
+/// gap between the facets' edge and the true face's edge, its corner with the next face included.
+/// Measured where the edge or one of its vertices states more than [`STATED_NEGLIGIBLE`] (an
+/// imported body: up to its edges' tolerance); elsewhere that stated tolerance (a body made here).
+/// A use that cannot be evaluated counts as its stated tolerance, doubled.
+fn edges_off_faces(body: &solidcraft_kernel::Body) -> f64 {
+    if let Ok(kept) = EDGE_GAPS.lock()
+        && let Some((_, gap)) = kept.iter().find(|(b, _)| b.same_shape(body))
+    {
+        return *gap;
+    }
+    let rec = body.record();
+    let stated: Vec<f64> = rec
+        .edges
+        .iter()
+        .map(|e| e.vertices.iter().filter_map(|&v| rec.vertices.get(v as usize)).map(|v| v.tolerance).fold(e.tolerance, f64::max))
+        .map(|t| if t.is_finite() { t } else { f64::INFINITY })
+        .collect();
+    let mut worst: f64 = 0.0;
+    for face in &rec.faces {
+        let mut surface = None;
+        for lp in &face.loops {
+            let solidcraft_kernel_api::record::brep::Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let Some(edge) = rec.edges.get(oe.edge as usize) else { continue };
+                let said = stated.get(oe.edge as usize).copied().unwrap_or(f64::INFINITY);
+                if said <= STATED_NEGLIGIBLE {
+                    worst = worst.max(said);
+                    continue;
+                }
+                let s = surface.get_or_insert_with(|| solidcraft_kernel::probe::surface_eval(face.parameters()));
+                let off = s.as_ref().and_then(|s| use_off_face(s, edge, &oe.pcurve)).filter(|d| d.is_finite());
+                worst = worst.max(off.unwrap_or(2.0 * said));
+            }
+        }
+    }
+    if let Ok(mut kept) = EDGE_GAPS.lock() {
+        if kept.len() >= MAX_EDGE_GAPS {
+            kept.remove(0);
+        }
+        kept.push((body.clone(), worst));
+    }
+    worst
+}
+
+/// Points along an edge use where it is measured, ends included.
+const USE_SAMPLES: usize = 32;
+
+/// The farthest the edge's curve stands from the face's surface at the use's pcurve, at the same
+/// parameter; `None` where either does not evaluate.
+fn use_off_face(
+    surface: &solidcraft_kernel::probe::SurfaceEval,
+    edge: &solidcraft_kernel_api::record::brep::Edge,
+    pcurve: &solidcraft_kernel_api::record::brep::Curve2,
+) -> Option<f64> {
+    let [t0, t1] = edge.interval;
+    let mut worst: f64 = 0.0;
+    for k in 0..=USE_SAMPLES {
+        let t = if k == USE_SAMPLES { t1 } else { t0 + (t1 - t0) * k as f64 / USE_SAMPLES as f64 };
+        let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t)?;
+        let [u, v] = solidcraft_kernel::curves::pcurve_eval(pcurve, t)?;
+        let (q, _, _) = solidcraft_kernel::probe::surface_derivs(surface, u, v)?;
+        let d = [q[0] - c.x, q[1] - c.y, q[2] - c.z];
+        worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+    }
+    Some(worst)
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.

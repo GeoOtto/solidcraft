@@ -1013,6 +1013,23 @@ fn true_points_within_the_bound(body: &solidcraft_kernel::Body, asked: f64, what
             }
         }
     }
+    // On the trim lines too: the true edge's point nearest the middle of each piece of the
+    // mesh's edge polylines (where a chord sags furthest from the curve it stands for).
+    let all_edges: Vec<usize> = (0..body.record().edges.len()).collect();
+    let mut on_edges = (0, 0.0_f64);
+    for line in &m.edges {
+        for w in line.windows(2) {
+            let mid = Vec3::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y), 0.5 * (w[0].z + w[1].z));
+            let Some(c) = ok(solidcraft_kernel::point_closest(mid, body, solidcraft_kernel::Members::Edges(&all_edges))) else { continue };
+            let p = [c.to.x, c.to.y, c.to.z];
+            let near = bins.get(&[key(p[0]), key(p[1]), key(p[2])]).map_or(&[][..], Vec::as_slice);
+            let d = near.iter().map(|&k| to_triangle(p, tris[k])).fold(f64::INFINITY, f64::min);
+            assert!(d <= bound * (1.0 + 1e-9), "{what}: a point of an edge at {p:?} is {d:e} from the facets, past the bound {bound:e}");
+            on_edges = (on_edges.0 + 1, on_edges.1.max(d));
+        }
+    }
+    assert!(on_edges.0 > 0, "{what}: points on the edges sampled");
+    by_kind.push(("Edge".into(), on_edges.0, on_edges.1));
     for (k, count, worst) in &by_kind {
         eprintln!("  {what}: {k}: {count} points, farthest {:.3} of the bound", worst / bound);
     }
@@ -1097,3 +1114,127 @@ fn on_a_long_body_the_facets_bound_is_the_meshers_floor() {
     assert_eq!(meshed_bound(asked, 100.0), asked);
     true_points_within_the_bound(&rod, asked, "1.5 m rod");
 }
+
+/// How far the body's edges stand off the faces they bound (the engine's `edges_off_faces`, as
+/// the test sees it): over every use of an edge by a face, the farthest the edge's curve (where
+/// the mesher puts its nodes) is from the face's surface at the use's pcurve, at the same
+/// parameter; and how many uses were measured.
+fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
+    use solidcraft_kernel_api::record::brep::Loop;
+    let rec = body.record();
+    let mut worst: f64 = 0.0;
+    let mut n = 0;
+    for face in &rec.faces {
+        let s = solidcraft_kernel::probe::surface_eval(face.parameters()).unwrap();
+        for lp in &face.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let edge = &rec.edges[oe.edge as usize];
+                let [t0, t1] = edge.interval;
+                n += 1;
+                for k in 0..=32 {
+                    let t = t0 + (t1 - t0) * f64::from(k) / 32.0;
+                    let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t).unwrap();
+                    let [u, v] = solidcraft_kernel::curves::pcurve_eval(&oe.pcurve, t).unwrap();
+                    let (q, _, _) = solidcraft_kernel::probe::surface_derivs(&s, u, v).unwrap();
+                    let d = [q[0] - c.x, q[1] - c.y, q[2] - c.z];
+                    worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+                }
+            }
+        }
+    }
+    (worst, n)
+}
+
+/// `body` written to STEP with a stated uncertainty and read back (an imported part).
+fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str, edit: impl Fn(String) -> String) -> solidcraft_kernel::Body {
+    let text = ok(solidcraft_kernel::step_export(&[body], "test"));
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let i = text.find(key).unwrap() + key.len();
+    let j = i + text[i..].find(')').unwrap();
+    let loose = edit(format!("{}{uncertainty}{}", &text[..i], &text[j..]));
+    let mut read = ok(solidcraft_kernel::step_import(&loose));
+    assert_eq!(read.bodies.len(), 1);
+    read.bodies.remove(0).body
+}
+
+#[test]
+#[ignore = "timing (scratch)"]
+fn edge_node_timing() {
+    let body = through_step(&george_plate(), "0.01", |t| t);
+    let t = std::time::Instant::now();
+    let (worst, n) = edges_off_faces(&body);
+    #[allow(clippy::print_stderr)]
+    {
+        eprintln!("plate via STEP 0.01: {n} edge uses, farthest {worst:e} mm, {:.3} s", t.elapsed().as_secs_f64());
+    }
+}
+
+/// A round boss (radius 8, 10 high) read from STEP with a stated uncertainty of 0.01 mm, the
+/// circle of its top rim moved `off` into the material across both faces it bounds (down from the
+/// top and in from the side), with the vertex on it: an imported part whose edge does not lie on
+/// its faces, inside what the file allows.
+fn boss_with_its_rim_off(off: f64) -> solidcraft_kernel::Body {
+    let c = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 8.0, 10.0));
+    through_step(&c, "0.01", |t| {
+        let rim = "#56=CIRCLE('',#55,8.0);";
+        assert!(t.contains(rim), "the top rim is #56 on #55");
+        let moved = t.replacen(rim, &format!("#56=CIRCLE('',#9998,{});", 8.0 - off), 1);
+        // The rim's vertex (where the seam meets it) moves with it, so the face's loop closes.
+        let vertex = "#26=CARTESIAN_POINT('',(6.5429455452638186,4.603244898081391,10.0));";
+        assert!(moved.contains(vertex), "the rim's vertex is #26");
+        let (dx, dy) = (0.817_868_193_157_977_3, 0.575_405_612_260_173_8);
+        let moved = moved.replacen(vertex, &format!("#26=CARTESIAN_POINT('',({},{},{}));", dx * (8.0 - off), dy * (8.0 - off), 10.0 - off), 1);
+        let end = moved.rfind("ENDSEC;").unwrap();
+        format!("{}#9998=AXIS2_PLACEMENT_3D('',#9999,#21,#20);\n#9999=CARTESIAN_POINT('',(0.0,0.0,{}));\n{}", &moved[..end], 10.0 - off, &moved[end..])
+    })
+}
+
+/// The mesher puts an edge's nodes on the edge's own curve: on an imported part whose edge stands
+/// off its faces, the facets beside it stand that far inside. Measured, the gap is added to the
+/// facets' bound, and drops over the edge stay above the exact ones (Verify Vera on #582).
+#[test]
+fn an_edge_off_its_faces_is_measured_and_the_facets_keep_that_much_further_off() {
+    use solidcraft_cam_surface::facets::{Facets, meshed_bound};
+    use solidcraft_cam_surface::search::drop;
+    let off = 0.004;
+    let body = boss_with_its_rim_off(off);
+    let asked = 0.00127;
+    let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(asked)));
+    let (gap, uses) = edges_off_faces(&body);
+    assert!(uses > 0, "edge uses found");
+    assert!(gap >= 0.9 * off, "the edge's nodes stand {gap:e} off its faces, the rim was moved {off} each way");
+    let bound = meshed_bound(asked, body.size()) + gap;
+    let tris = m.triangles.iter().map(|t| {
+        (t.map(|i| {
+            let p = m.positions[i as usize];
+            [p.x, p.y, p.z]
+        }), 0)
+    });
+    let tris: Vec<([[f64; 3]; 3], usize)> = tris.collect();
+    let facets = Facets::new(tris.clone(), bound).unwrap();
+    // The same facets grown by the mesher's bound alone: these must dip below somewhere, or the
+    // test would not be looking at the moved edge.
+    let bare = Facets::new(tris, meshed_bound(asked, body.size())).unwrap();
+    let mut dipped = 0;
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let stop = Stop::NEVER;
+    for s in [ball(6.0), ball(1.0)] {
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let (x, y) = (-10.0 + f64::from(i), -10.0 + f64::from(j));
+                let exact = drop(&part, &s, x, y, 1e-6, stop).unwrap().z;
+                let fast = facets.drop_at(&s, x, y).unwrap().z;
+                if let (Some(e), Some(f)) = (exact, fast) {
+                    assert!(f >= e - 1e-9, "at ({x}, {y}) the facets drop to {f}, below the exact {e}");
+                }
+                if let (Some(e), Some(f)) = (exact, bare.drop_at(&s, x, y).unwrap().z) {
+                    dipped += usize::from(f < e - 1e-9);
+                }
+            }
+        }
+    }
+    assert!(dipped > 0, "without the measured gap some drop over the moved edge comes out low");
+}
+
+
