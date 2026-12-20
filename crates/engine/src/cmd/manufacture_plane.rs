@@ -243,7 +243,7 @@ fn normal_range(b: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> Option
         return Some(r);
     }
     let at = |n: [f64; 3]| {
-        let a = dot(n, z).clamp(-1.0, 1.0).acos();
+        let a = dot(n, z).clamp(-1.0, 1.0).det_acos();
         Some([a, a])
     };
     match solidcraft_kernel::face_surface(b, face) {
