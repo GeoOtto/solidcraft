@@ -119,7 +119,7 @@ fn toolpath_arc(pts: &[Vec3], mut json: Value) -> Item {
     };
     // The fitted axis follows the points' order (counter-clockwise about it), so the sweep runs
     // from the start round to the end that way; ends that meet make a whole turn.
-    let mut angle = (*end - center).dot(y).atan2((*end - center).dot(x));
+    let mut angle = (*end - center).dot(y).det_atan2((*end - center).dot(x));
     if angle <= 1e-9 {
         angle += std::f64::consts::TAU;
     }

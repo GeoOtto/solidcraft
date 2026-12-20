@@ -12,6 +12,7 @@
 //! The body is a snapshot: it does not follow later toolpath edits. Nothing in CAM decides
 //! anything from it.
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -161,7 +162,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
 }
 
 fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
-    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|k| (hi[k] - lo[k]).det_powi(2)).sum::<f64>().sqrt()
 }
 
 fn mesh_box(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
@@ -220,7 +221,7 @@ fn fit_tolerances(mesh: &ClosedMesh, cell: f64) -> Vec<f64> {
         .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
         .filter_map(|(a, b)| {
             let (p, q) = (mesh.positions.get(a as usize)?, mesh.positions.get(b as usize)?);
-            Some(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+            Some(((p[0] - q[0]).det_powi(2) + (p[1] - q[1]).det_powi(2) + (p[2] - q[2]).det_powi(2)).sqrt())
         })
         .filter(|l| *l > 0.0)
         .fold(f64::INFINITY, f64::min);
