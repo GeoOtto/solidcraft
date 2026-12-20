@@ -204,7 +204,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
         warnings.push(format!(
-            "{} was made against the part, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
+            "{} was made against the part, so its cuts are not checked against it again (its rapids and links are)",
             name_of(op)
         ));
     }
