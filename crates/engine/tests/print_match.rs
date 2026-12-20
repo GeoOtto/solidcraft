@@ -929,9 +929,19 @@ fn a_scanned_print_is_read_in_the_app_from_its_spans_and_its_rows_wait_for_a_per
         assert!(row["no_crop"].is_null(), "{row}");
     }
 
-    // Accept all takes none of them; the hole by itself goes on.
+    // Accept all takes none of them, nor does a batch naming two; the hole by itself goes on.
     let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
     assert!(all["accepted"].as_array().unwrap().is_empty(), "{all}");
+    let sized: Vec<&serde_json::Value> = rows.iter().filter(|r| r["state"] == "waiting" && r["scan"] == true).collect();
+    assert!(sized.len() >= 2, "{listed}");
+    let two = json!([
+        {"number": sized[0]["number"], "plus_mm": 0.127, "minus_mm": 0.127},
+        {"number": sized[1]["number"], "plus_mm": 0.127, "minus_mm": 0.127}
+    ]);
+    let batch = run(&mut s, "print.accept", json!({"plane": plane, "rows": two}));
+    assert!(batch["accepted"].as_array().unwrap().is_empty(), "{batch}");
+    let why: Vec<&str> = batch["left"].as_array().unwrap().iter().filter_map(|r| r["why"].as_str()).collect();
+    assert!(why.len() == 2 && why.iter().all(|w| w.contains("by itself, looking at its picture")), "{batch}");
     // The scan has no title block, so the person types the tolerance.
     let one = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": hole["number"], "plus_mm": 0.127, "minus_mm": 0.127}]}));
     assert_eq!(one["accepted"].as_array().unwrap().len(), 1, "{one}");
@@ -948,8 +958,8 @@ fn a_scanned_print_is_read_in_the_app_from_its_spans_and_its_rows_wait_for_a_per
     assert!(refused["accepted"].as_array().unwrap().is_empty(), "{refused}");
     assert!(refused["left"][0]["why"].as_str().unwrap().contains("read from a scan"), "{refused}");
 
-    // Undo takes the accept, then the whole read.
-    for _ in 0..4 {
+    // Undo, step by step (every accept asked is a step), takes it all back to before the read.
+    for _ in 0..8 {
         if s.doc.manufacture.prints.is_empty() {
             break;
         }

@@ -15,6 +15,7 @@
     "ui.print_rows.leave_off": "Leave off",
     "ui.print_rows.left_off": "Left off",
     "ui.print_rows.model": "model {model}",
+    "ui.print_rows.no_fingerprint": "this print was read without its fingerprint: read it again to see the picture",
     "ui.print_rows.no_picture": "No picture of it: {why}",
     "ui.print_rows.no_such_picture": "that picture is not in the print",
     "ui.print_rows.none": "No print is on this model yet. Press Read print to read the part's print PDF.",
@@ -35,6 +36,7 @@
     "ui.print_rows.show_print": "Show print",
     "ui.print_rows.show_print_tip": "Pick the print PDF this list was read from, to show each scanned row's piece of the picture.",
     "ui.print_rows.spans_file": "Scan spans file",
+    "ui.print_rows.too_big": "the PDF is larger than {size} MB",
     "ui.print_rows.typed_tip": "No tolerance on the print or its title block. Type the plus and minus (one number, the same both ways).",
     "ui.print_rows.use": "Use {size}"
   },
