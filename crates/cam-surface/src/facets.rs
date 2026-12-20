@@ -44,6 +44,9 @@ struct Tri {
     hi: [f64; 2],
     zmax: f64,
     group: u32,
+    /// The index cell (i, j) its box starts in: a triangle in several cells is taken only in
+    /// the first of them a scan meets (worked out once here, not on every look).
+    first: [u32; 2],
 }
 
 /// A body's faces as facets, indexed by a grid in the toolpath frame's XY.
@@ -312,7 +315,7 @@ impl Facets {
             let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
             let b = Box3 { min: [lo[0], lo[1], zmin], max: [hi[0], hi[1], zmax] };
             bounds = Some(bounds.map_or(b, |o| o.union(&b)));
-            tris.push(Tri { p, n, lo, hi, zmax, group: u32::try_from(group).unwrap_or(0) });
+            tris.push(Tri { p, n, lo, hi, zmax, group: u32::try_from(group).unwrap_or(0), first: [0, 0] });
         }
         if tris.len() > u32::MAX as usize / 2 {
             return Err(SurfaceError::Parameter { name: "facet count", value: tris.len() as f64 });
@@ -327,6 +330,9 @@ impl Facets {
         let nx = ((w / cell).floor() as usize + 1).max(1);
         let ny = ((h / cell).floor() as usize + 1).max(1);
         let ix = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
+        for t in &mut tris {
+            t.first = [ix(t.lo[0], origin[0], nx) as u32, ix(t.lo[1], origin[1], ny) as u32];
+        }
         let mut counts = vec![0u32; nx * ny + 1];
         let span = |t: &Tri| (ix(t.lo[0], origin[0], nx), ix(t.hi[0], origin[0], nx), ix(t.lo[1], origin[1], ny), ix(t.hi[1], origin[1], ny));
         for t in &tris {
@@ -401,7 +407,6 @@ impl Facets {
     /// few looks, however wide it is.
     fn scan(&self, lo: [f64; 2], hi: [f64; 2], skip: &dyn Fn(f64) -> bool, f: &mut dyn FnMut(&Tri) -> bool) -> bool {
         let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return true };
-        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
         let by = self.ny.div_ceil(BLOCK);
         for bi in i0 / BLOCK..=i1 / BLOCK {
             for bj in j0 / BLOCK..=j1 / BLOCK {
@@ -418,7 +423,7 @@ impl Facets {
                             let t = &self.tris[k as usize];
                             // A triangle in several cells is taken in the first of them asked
                             // about (a cell passed over is no higher than its triangles).
-                            if ix(t.lo[0], self.origin[0], self.nx).max(i0) != i || ix(t.lo[1], self.origin[1], self.ny).max(j0) != j {
+                            if (t.first[0] as usize).max(i0) != i || (t.first[1] as usize).max(j0) != j {
                                 continue;
                             }
                             if t.hi[0] < lo[0] || t.hi[1] < lo[1] || t.lo[0] > hi[0] || t.lo[1] > hi[1] {
@@ -639,7 +644,7 @@ mod tests {
             let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1])];
             let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])];
             let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
-            let t = Tri { p, n, lo, hi, zmax, group: 0 };
+            let t = Tri { p, n, lo, hi, zmax, group: 0, first: [0, 0] };
             let a = [12.0 * next() - 6.0, 12.0 * next() - 6.0];
             let b = if case % 3 == 0 { a } else { [12.0 * next() - 6.0, 12.0 * next() - 6.0] };
             let z = 4.0 * next() - 2.0;
