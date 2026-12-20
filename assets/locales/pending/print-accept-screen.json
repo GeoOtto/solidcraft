@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.print_accept": "Accept Print Callouts",
+    "cmd.print_leave_off": "Leave Print Callouts Off",
+    "cmd.print_rows": "Print Callouts",
+    "cmd.print_to_model": "Print Callouts to Model",
+    "help.print.rows": "Lists every balloon of the customer's print that was put on the model, as printed. Accept makes it a real dimension with the print's tolerance; Leave off takes it off the model.",
+    "ui.print_rows.accept": "Accept",
+    "ui.print_rows.accept_all": "Accept all ({count})",
+    "ui.print_rows.accept_all_tip": "Accepts the rows that fit the model inside the print's limits with only one size. Rows outside the limits, or where more than one size fits, wait for you.",
+    "ui.print_rows.accept_anyway": "Accept anyway",
+    "ui.print_rows.accept_anyway_tip": "The model is outside the print's limits. Accepting keeps the print's size and tolerance on the model as they are.",
+    "ui.print_rows.accepted": "Accepted",
+    "ui.print_rows.leave_off": "Leave off",
+    "ui.print_rows.left_off": "Left off",
+    "ui.print_rows.model": "model {model}",
+    "ui.print_rows.none": "No print is on this model yet.",
+    "ui.print_rows.not_done": "F{number} not accepted: {why}",
+    "ui.print_rows.not_on_model": "Not on the model: {why}",
+    "ui.print_rows.outside": "model {model}, print {print}: outside",
+    "ui.print_rows.pick": "More than one size fits:",
+    "ui.print_rows.ribbon": "Print List",
+    "ui.print_rows.typed_tip": "No tolerance on the print or its title block. Type the plus and minus (one number, the same both ways).",
+    "ui.print_rows.use": "Use {size}"
+  },
+  "ja": {
+    "cmd.print_rows": "図面の寸法",
+    "help.print.rows": "モデルに載せた顧客図面のバルーンを図面どおりに一覧にします。承認すると図面の公差付きの寸法になり、外すとモデルから外れます。"
+  },
+  "zh": {
+    "cmd.print_rows": "图纸标注",
+    "help.print.rows": "按图纸原样列出放到模型上的客户图纸的每个气泡。接受后成为带图纸公差的真实尺寸；不采用则从模型上移除。"
+  }
+}
