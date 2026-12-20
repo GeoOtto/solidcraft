@@ -26,6 +26,8 @@ use crate::{SolveApp, ui_kit};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+/// How far past a limit a size still counts as inside, mm (as the engine's check).
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// Decimal places sizes are shown to, in the shop's unit.
 const PLACES: u8 = 4;
 
@@ -38,7 +40,7 @@ struct Card {
     /// Typed ± per (plane, balloon), in the shop's unit.
     typed: HashMap<(u64, u64), String>,
     /// An outside row whose "Accept anyway" is showing.
-    asking: Option<(u64, u64)>,
+    asking: Option<(u64, u64, Option<usize>)>,
     /// The faces of the row under the pointer last frame.
     hovered: Vec<Sel>,
 }
@@ -210,7 +212,7 @@ fn row_actions(
     len: &dyn Fn(f64) -> String,
     unit: &str,
     typed: &mut HashMap<(u64, u64), String>,
-    asking: &mut Option<(u64, u64)>,
+    asking: &mut Option<(u64, u64, Option<usize>)>,
     ask: &mut Option<Ask>,
 ) {
     match row["state"].as_str() {
@@ -221,7 +223,10 @@ fn row_actions(
         Some("not_on_model") => {
             let why = row["why"].as_str().unwrap_or_default();
             ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Note("print_rows_off"));
-            return;
+            // A row matched to the model (its note or dimension was deleted) can be accepted again.
+            if row["sizes"].as_array().is_none_or(Vec::is_empty) {
+                return;
+            }
         }
         Some("left_off") => {
             ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Note("print_rows_left_off"));
@@ -254,29 +259,45 @@ fn row_actions(
         *ask = Some(Ask::Accept { plane, row: r });
     };
     let ready = has_tolerance || tolerance.is_some();
+    let print = row["print_mm"].as_f64();
+    // Outside the print's limits: both values, and a second press "Accept anyway", sent alone.
+    // True when "Accept anyway" is pressed.
+    let mut outside = |ui: &mut egui::Ui, pick: Option<usize>, mm: Option<f64>, label: String| -> bool {
+        let text = tr!("ui.print_rows.outside", model = &mm.map(len).unwrap_or_default(), print = &print.map(len).unwrap_or_default());
+        ui_kit::text(ui, &text, ui_kit::Text::Report("print_rows_outside", true));
+        if *asking == Some((plane, number, pick)) {
+            if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(ready))
+                .on_hover_text(tr!("ui.print_rows.accept_anyway_tip"))
+                .clicked()
+            {
+                *asking = None;
+                return true;
+            }
+        } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+            *asking = Some((plane, number, pick));
+        }
+        false
+    };
     match status {
         "outside" => {
-            let print = row["print_mm"].as_f64().map(len).unwrap_or_default();
-            let text = tr!("ui.print_rows.outside", model = &model.map(len).unwrap_or_default(), print = &print);
-            ui_kit::text(ui, &text, ui_kit::Text::Report("print_rows_outside", true));
-            if *asking == Some(key) {
-                if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(ready))
-                    .on_hover_text(tr!("ui.print_rows.accept_anyway_tip"))
-                    .clicked()
-                {
-                    accept(None, true);
-                    *asking = None;
-                }
-            } else if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(ready)).clicked() {
-                *asking = Some(key);
+            if outside(ui, None, model, tr!("ui.print_rows.accept").to_string()) {
+                accept(None, true);
             }
         }
         "several" => {
             ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+            let limits = match (print, row["upper_mm"].as_f64(), row["lower_mm"].as_f64()) {
+                (Some(n), Some(u), Some(l)) => Some((n + l, n + u)),
+                _ => None,
+            };
             for (k, size) in sizes.iter().enumerate() {
                 let Some(mm) = size["model_mm"].as_f64() else { continue };
-                let label = tr!("ui.print_rows.use", size = &len(mm));
-                if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+                let label = tr!("ui.print_rows.use", size = &len(mm)).to_string();
+                if limits.is_some_and(|(lo, hi)| mm < lo - LIMIT_SLACK_MM || mm > hi + LIMIT_SLACK_MM) {
+                    if outside(ui, Some(k), Some(mm), label) {
+                        accept(Some(k), true);
+                    }
+                } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
                     accept(Some(k), false);
                 }
             }

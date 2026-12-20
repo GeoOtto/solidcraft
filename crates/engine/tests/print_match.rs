@@ -697,6 +697,20 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     assert_eq!(back["accepted"][0]["number"], 2, "{back}");
     let listed = run(&mut s, "print.rows", json!({}));
     assert_eq!(listed["prints"][0]["rows"][1]["state"], "accepted", "{listed}");
+
+    // F1's dimension deleted by hand: the row is not on the model and is accepted again.
+    let (dplane, dim) = (back["accepted"][0]["plane"].as_u64().unwrap(), back["accepted"][0]["dimension"].as_str().unwrap().to_owned());
+    let first = all["accepted"][0].clone();
+    let (f1_plane, f1_dim) = (first["plane"].as_u64().unwrap(), first["dimension"].as_str().unwrap().to_owned());
+    assert_ne!((dplane, dim.as_str()), (f1_plane, f1_dim.as_str()));
+    s.doc_mut().annotations.plane_mut(f1_plane).unwrap().sketch.constraints.retain(|c| c.id != f1_dim);
+    let listed = run(&mut s, "print.rows", json!({}));
+    let f1 = &listed["prints"][0]["rows"][0];
+    assert_eq!((f1["state"].as_str(), f1["why"].as_str()), (Some("not_on_model"), Some("its dimension was deleted: accept it again")), "{listed}");
+    assert!(!f1["confirmed"].as_bool().unwrap(), "{listed}");
+    let again = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": first["number"]}]}));
+    assert_eq!(again["accepted"].as_array().unwrap().len(), 1, "{again}");
+    assert_eq!(run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][0]["state"], "accepted");
 }
 
 #[test]
