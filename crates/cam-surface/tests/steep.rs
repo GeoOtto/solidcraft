@@ -678,7 +678,7 @@ fn george_plate_timing() {
         }
         cutting = feed;
         if feed && let Some(a) = at {
-            let d = ((m.to[0] - a[0]).powi(2) + (m.to[1] - a[1]).powi(2) + (m.to[2] - a[2]).powi(2)).sqrt();
+            let d = ((m.to[0] - a[0]).det_powi(2) + (m.to[1] - a[1]).det_powi(2) + (m.to[2] - a[2]).det_powi(2)).sqrt();
             len += d;
             if matches!(m.kind, MoveKind::Arc { .. }) { arcs += 1 } else { lines += 1 }
             let n = (d / 0.5).ceil().max(1.0) as usize;
