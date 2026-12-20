@@ -2814,7 +2814,7 @@ fn expand_click(
     item: &Sel,
     alone: bool,
 ) -> (Vec<Sel>, Option<solidcraft_engine::cmd::manufacture_plane::ChamferFace>, Option<String>) {
-    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_loop, wall_click};
+    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, wall_click};
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
@@ -2832,7 +2832,9 @@ fn expand_click(
     }
     match item {
         Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
-            (edges_of(body, edge_loop(st, session, setup, plane, body, *index), *point), None, None)
+            // A trace may climb; every other edge operation cuts at one height.
+            let level = form.strategy != StrategyChoice::Trace;
+            (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level), *point), None, None)
         }
         Sel::Face { body, index, point } if walls => match wall_click(st, session, setup, plane, body, *index, chamfering) {
             Ok(edges) => (edges_of(body, edges, *point), None, None),
@@ -2958,7 +2960,7 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
 /// diameter, and no row shows a persistent name.
 fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
-    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_loop};
     use solidcraft_engine::doc::naming;
     let doc = &app.session.doc;
     let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
@@ -3011,7 +3013,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
     };
     let mut used = vec![false; resolved.len()];
     let mut rows = Vec::new();
-    let (mut loops, mut singles) = (0, 0);
+    let (mut loops, mut chains, mut singles) = (0, 0, 0);
     for i in 0..resolved.len() {
         if used[i] {
             continue;
@@ -3023,18 +3025,32 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             continue;
         };
         let mut members = vec![i];
+        let mut chain = false;
         if edges {
+            let found = |lp: &[usize]| -> Vec<usize> {
+                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect()
+            };
             let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
-            let found: Vec<usize> =
-                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect();
-            if lp.len() > 1 && found.len() == lp.len() {
-                members = found;
+            let in_loop = found(&lp);
+            if lp.len() > 1 && in_loop.len() == lp.len() {
+                members = in_loop;
+            } else {
+                let level = form.strategy != StrategyChoice::Trace;
+                let ch = edge_chain(st, &app.session, &form.setup, form.plane(), body, *index, level);
+                let in_chain = found(&ch);
+                if ch.len() > 1 && in_chain.len() == ch.len() {
+                    members = in_chain;
+                    chain = true;
+                }
             }
         }
         for &j in &members {
             used[j] = true;
         }
-        let label = if members.len() > 1 {
+        let label = if chain {
+            chains += 1;
+            tr!("ui.cam_op_row_chain", n = &chains.to_string(), count = &members.len().to_string()).to_string()
+        } else if members.len() > 1 {
             loops += 1;
             tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
         } else {
