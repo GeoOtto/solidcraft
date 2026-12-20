@@ -22,6 +22,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::defaults;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
@@ -3953,10 +3954,12 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
     tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
-    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
+    // Major, top and bottom left empty are read from each picked hole (Fern's wording).
+    let each = tr!("ui.cam_op_each_holes_own");
+    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, &each));
     tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, &each));
+    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, &each));
 }
 
 /// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.
