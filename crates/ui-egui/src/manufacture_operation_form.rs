@@ -2764,8 +2764,28 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
+        // Each face of the colour stands for what a click on it would (selection plan, step 2):
+        // a wall for its loop on a contour or chamfer, a floor for itself on a pocket, a hole's
+        // wall for its hole. Faces the operation can't use are left out and counted.
+        let mut items: Vec<Sel> = Vec::new();
+        let mut wall_why: Option<String> = None;
+        for face in &faces {
+            let (more, _, why) = expand_click(&st, &app.session, form, face, false);
+            for m in more {
+                if !items.contains(&m) {
+                    items.push(m);
+                }
+            }
+            if wall_why.is_none() {
+                wall_why = why;
+            }
+        }
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
-        refs_from_selection(&at, &faces, want)
+        let mut picked = refs_from_selection(&at, &items, want);
+        if wall_why.is_some() {
+            picked.why = wall_why;
+        }
+        picked
     };
     take_picked(app, form, picked, want);
     form.auto_holes = false;

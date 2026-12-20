@@ -1960,3 +1960,36 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     live_pick(&mut app, &mut form, false);
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
 }
+
+/// A colour picks on a contour what clicks on its faces would (selection plan, step 2): the red
+/// front wall gives the block's bottom outline, the red hole wall the hole's bottom ring, and the
+/// red top, a floor, is left out and said so; a second swatch click takes them all out.
+#[test]
+fn a_colour_on_a_contour_picks_its_walls_loops_and_leaves_its_floors_out() {
+    let (mut app, setup) = job();
+    run(&mut app, "appearance.assign", json!({"faces": [[5, 5, 20]], "color": "#ff0000"}));
+    run(&mut app, "appearance.assign", json!({"faces": [[16, 15, 10]], "color": "#ff0000"}));
+    run(&mut app, "appearance.assign", json!({"faces": [[5, 0, 10]], "color": "#ff0000"}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    pick_colour(&mut app, &mut form, [255, 0, 0]);
+    let st = app.session.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_engine::doc::naming::edge_names(b);
+    let pts = b.body.edge_faces_and_points();
+    let picked: Vec<&Vec<Vec3>> = form
+        .geometry
+        .iter()
+        .map(|r| {
+            let name = r.rsplit_once("::").map_or(r.as_str(), |(_, n)| n);
+            &pts[names.iter().position(|n| n == name).expect("edge name")].1
+        })
+        .collect();
+    assert!(picked.len() >= 5, "outline and ring: {:?} {:?}", form.geometry, form.note);
+    assert!(picked.iter().all(|e| e.iter().all(|q| q.z.abs() < 1e-9)), "all at the bottom");
+    assert!(picked.iter().any(|e| e.iter().all(|q| ((q.x - 20.0).powi(2) + (q.y - 15.0).powi(2)).sqrt() < 4.0 + 1e-6)), "the ring");
+    let note = form.note.clone().unwrap_or_default();
+    assert!(note.contains(&tr!("ui.cam_op_why_floor_for_walls").to_string()), "{note}");
+    pick_colour(&mut app, &mut form, [255, 0, 0]);
+    assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+}
