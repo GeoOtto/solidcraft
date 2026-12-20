@@ -565,12 +565,14 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     let planes = run(&mut s, "annotation.plane.list", json!({}));
     assert!(planes.to_string().contains("Print 2-99999 Rev B top"), "{planes}");
 
-    // The dimensions carry the print's limits (title block .005 in) and the 2X.
+    // The dimensions carry the print's band (title block .005 in) and the 2X. The holes are
+    // 10.000 mm on the model (.3937) against .394 on the print, so the print's own limits are
+    // written, .389 / .399, never .3937 +/- .005.
     let hole = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == f1["dimension"].as_str().unwrap()).unwrap().clone();
     assert_eq!(hole.count, Some(2));
     match hole.tolerance {
-        Some(solidcraft_engine::sketch::DimensionTolerance::PlusMinus { plus, minus }) => {
-            assert!((plus - 0.127).abs() < 1e-9 && (minus - 0.127).abs() < 1e-9, "{plus} {minus}");
+        Some(solidcraft_engine::sketch::DimensionTolerance::Limits { upper, lower }) => {
+            assert!((upper - 0.399 * 25.4).abs() < 1e-9 && (lower - 0.389 * 25.4).abs() < 1e-9, "{upper} {lower}");
         }
         other => panic!("{other:?}"),
     }
@@ -617,4 +619,54 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     let renoted: Vec<u64> = again["notes"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
     assert_eq!(renoted, [2], "{again}");
     assert_eq!(s.doc.manufacture.prints[0].rows.iter().filter(|r| r.accepted).count(), 2);
+}
+
+#[test]
+fn an_accept_that_fails_late_leaves_no_dimension_behind() {
+    let mut s = Session::default();
+    // One 10.000 mm hole and a 60.000 mm length, the print calling .3937 +/-.005 (on the model's
+    // size, so written as +/-) and 2.362 (60 mm on the dot).
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [15, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "hole", "value": 0.3937008, "places": 3, "deviations": [0.005, -0.005], "diameter_sign": true, "thru": true, "lines": ["\u{00D8}.394 THRU"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let planes_before = s.doc.annotations.planes.len();
+
+    // The dimension goes on, then the accept fails: the row keeps its note, no plane or
+    // dimension is left, and the STEP has no PMI dimension.
+    solidcraft_engine::cmd::fail_next_accept_after_dimension();
+    let failed = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert!(failed["accepted"].as_array().unwrap().is_empty(), "{failed}");
+    assert!(failed["left"][0]["why"].as_str().unwrap().contains("did not land"), "{failed}");
+    assert_eq!(s.doc.annotations.planes.len(), planes_before, "the top plane made for it is taken away again");
+    assert!(s.doc.annotations.planes.iter().all(|p| !p.sketch.constraints.iter().any(|c| c.kind.is_dimension())));
+    let record = s.doc.manufacture.prints[0].clone();
+    assert!(record.views.is_empty() && !record.rows[0].accepted && record.rows[0].note.is_some(), "{record:?}");
+    assert_eq!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().len(), 1);
+    let path = std::env::temp_dir().join(format!("print-accept-late-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64().unwrap_or(0), 0, "{exported}");
+
+    // Asked again, it goes on, and a model on the print's size keeps its +/-.
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert_eq!(done["accepted"].as_array().unwrap().len(), 1, "{done}");
+    let top = done["accepted"][0]["plane"].as_u64().unwrap();
+    let dim = done["accepted"][0]["dimension"].as_str().unwrap();
+    let c = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == dim).unwrap().clone();
+    match c.tolerance {
+        Some(solidcraft_engine::sketch::DimensionTolerance::PlusMinus { plus, minus }) => {
+            assert!((plus - 0.127).abs() < 1e-9 && (minus - 0.127).abs() < 1e-9, "{plus} {minus}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
