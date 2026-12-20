@@ -115,7 +115,9 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
         let (ux, uy) = (s1[0] - s0[0], s1[1] - s0[1]);
         let l = ux * ux + uy * uy;
         let t = if l > 0.0 { (((q[0] - s0[0]) * ux + (q[1] - s0[1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
-        (q[0] - s0[0] - t * ux).hypot(q[1] - s0[1] - t * uy)
+        let (dx, dy) = (q[0] - s0[0] - t * ux, q[1] - s0[1] - t * uy);
+        // Plain square root, not `hypot`: no overflow at part sizes, and this is the hot path.
+        (dx * dx + dy * dy).sqrt()
     };
     let mut best = f64::INFINITY;
     for k in 0..3 {
@@ -129,6 +131,47 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
     }
     best
 }
+
+/// Where the falling `slope` crosses zero between `lo` (slope `slo` > 0) and `hi` (`shi` < 0):
+/// the highest point of a concave height along an edge `len` long (in XY). Regula falsi with the
+/// Illinois step, the root kept bracketed, so it settles in a handful of looks where halving took
+/// 48; it stops once the bracket is under [`PEAK_SPAN`] mm along the edge (the height there is
+/// flat to second order: well inside a nanometre), or after 48 looks.
+fn peak_on_edge(slope: &dyn Fn(f64) -> f64, lo: f64, hi: f64, slo: f64, shi: f64, len: f64) -> f64 {
+    let (mut lo, mut hi, mut slo, mut shi) = (lo, hi, slo, shi);
+    let span = if len > 0.0 { PEAK_SPAN / len } else { 0.0 };
+    let mut side = 0i8;
+    for _ in 0..48 {
+        if hi - lo <= span {
+            break;
+        }
+        let mut m = (lo * shi - hi * slo) / (shi - slo);
+        if !(m > lo && m < hi) {
+            m = 0.5 * (lo + hi);
+        }
+        let sm = slope(m);
+        if sm > 0.0 {
+            lo = m;
+            slo = sm;
+            if side == 1 {
+                shi *= 0.5;
+            }
+            side = 1;
+        } else {
+            hi = m;
+            shi = sm;
+            if side == -1 {
+                slo *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// How short (mm along the edge) the bracket round an edge's highest point gets before
+/// [`peak_on_edge`] stops.
+const PEAK_SPAN: f64 = 1e-9;
 
 /// Whether no placement of `pc` with its tip on the segment from `a` to `b` (XY) can stand on
 /// triangle `t` higher than `z`: the triangle is out of the piece's reach, or its highest point
@@ -153,7 +196,7 @@ fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
 fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)> {
     // The one place in the triangle's plane where the profile's slope is the plane's.
     if n[2] > 1e-12 {
-        let nxy = n[0].hypot(n[1]);
+        let nxy = (n[0] * n[0] + n[1] * n[1]).sqrt();
         let rho = touch_radius(pc, nxy / n[2]);
         let (qx, qy) = if rho > 0.0 && nxy > 0.0 { (x - rho * n[0] / nxy, y - rho * n[1] / nxy) } else { (x, y) };
         if inside_xy(p, qx, qy) {
@@ -187,7 +230,10 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
         if !(t0 <= t1) {
             continue;
         }
-        let rho_at = |t: f64| (wx + t * u[0]).hypot(wy + t * u[1]);
+        let rho_at = |t: f64| {
+            let (dx, dy) = (wx + t * u[0], wy + t * u[1]);
+            (dx * dx + dy * dy).sqrt()
+        };
         let t = if pc.corner > 0.0 && pc.flat == 0.0 && qa > 1e-24 {
             // A ball: where the sphere touches the edge's line, kept to the stretch. With the
             // sphere's centre at height s above `a`: |w|² - (w·u)²/|u|² = c², w = (wx, wy, -s).
@@ -215,17 +261,13 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
                 let v = u[2] - pull;
                 if v.is_nan() { 0.0 } else { v }
             };
-            if slope(t0) <= 0.0 {
+            let (s0, s1) = (slope(t0), slope(t1));
+            if s0 <= 0.0 {
                 t0
-            } else if slope(t1) >= 0.0 {
+            } else if s1 >= 0.0 {
                 t1
             } else {
-                let (mut lo, mut hi) = (t0, t1);
-                for _ in 0..48 {
-                    let m = 0.5 * (lo + hi);
-                    if slope(m) > 0.0 { lo = m } else { hi = m }
-                }
-                0.5 * (lo + hi)
+                peak_on_edge(&slope, t0, t1, s0, s1, qa.sqrt())
             }
         };
         let Some(h) = pc.height(rho_at(t).min(r)) else { continue };
