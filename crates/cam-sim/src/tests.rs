@@ -2774,11 +2774,21 @@ fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() 
     let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
     let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
     assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }), "{:?}", r.events);
-    // A shank wider than the flutes, down past their length beside the wall, still collides.
+    // A shank wider than the flutes, down past their length beside the wall: a plain tool's
+    // shank and holder are proved by the strategy too (the 3D strategies prove every move with
+    // the whole tool), so the cut is not asked again ...
     let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 20.0);
     let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
     let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().all(|e| e.kind != EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    // ... but asked when every edge is checked,
+    let r = check_part(&low, &fat, Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
     assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    // and asked when the tool has shaft sections the strategy's tool does not draw.
+    let mut sections = fat.clone();
+    sections.shaft = vec![HolderSegment { height: 2.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    let r = check_part(&low, &sections, Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank })), "{:?}", r.events);
     // A link (or lead, ramp, plunge, retract) between cuts is routed, not cut against the
     // part: its flutes are checked (Iggy on 102936, 2026-12-17: 3D Adaptive's stay-down links
     // left the check with 0 cells searched).
