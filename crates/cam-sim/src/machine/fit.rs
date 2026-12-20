@@ -266,7 +266,7 @@ mod tests {
 
     fn run(m: &Machine, motions: Vec<NcMotion>) -> PostedFit {
         let options = ReplayOptions { tool_lengths: vec![(1, 100.0)], ..ReplayOptions::default() };
-        fit(&NcReadBack { motions, findings: Vec::new() }, m, &options, &|| false).unwrap()
+        fit(&NcReadBack { motions, findings: Vec::new(), resolution: 0.0 }, m, &options, &|| false).unwrap()
     }
 
     fn near(w: &OffsetWindow, lowest: f64, highest: f64) -> bool {
