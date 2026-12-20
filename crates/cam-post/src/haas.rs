@@ -45,7 +45,7 @@
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -1714,6 +1714,11 @@ impl<'a> Haas<'a> {
             }
         }
         let s = probe_offset_word(offset).map_err(err)?;
+        // Printing the result is the operation's setting, written after each cycle's update.
+        let print = match self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).map(|o| &o.kind) {
+            Some(OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. }) => p.print,
+            _ => ProbePrint::Off,
+        };
         // What each cycle updates is checked before any line is written.
         for (i, m) in tp.moves.iter().enumerate() {
             if let MoveKind::Probe { cycle, update, .. } = &m.kind {
@@ -1813,7 +1818,15 @@ impl<'a> Haas<'a> {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
                         self.protected(to, m.feed);
                     }
-                    let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    let mut updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    // The manual's W (p. 3-3, "Print data"; each cycle's page, e.g. p. 7-15):
+                    // W1. feature number +1, W2. component number +1 and feature number 1. The
+                    // shop's bore checks end `T4. V0. W2.`.
+                    match print {
+                        ProbePrint::Off => {}
+                        ProbePrint::NextFeature => updates.push("W1.".into()),
+                        ProbePrint::NextComponent => updates.push("W2.".into()),
+                    }
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
                     if let ProbeCycle::Angle { angle, .. } = cycle
                         && angle.apply == AngleUse::TurnC

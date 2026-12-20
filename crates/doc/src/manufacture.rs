@@ -1481,6 +1481,7 @@ mod tests {
                 stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1505,6 +1506,7 @@ mod tests {
                 stock_left: 0.0,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
