@@ -4,12 +4,13 @@
 //! read it. Nothing here is geometry: bodies, faces and edges are named, and the strategy crates
 //! resolve them.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy,
-    SurfaceGroup, SurfaceRole, Tool, Wcs,
+    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule,
+    Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -292,6 +293,36 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
 
 /// The most saw cuts between two setups.
 pub const MAX_SAW_CUTS: usize = 20;
+
+/// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
+pub const MAX_FIXTURES_IGNORED: usize = 50;
+
+/// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
+/// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
+pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
+    let Some(a) = avoid else { return Ok(()) };
+    if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
+        return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks the fixtures an operation ignores: at most [`MAX_FIXTURES_IGNORED`] distinct names,
+/// each a fixture's id within its setup (which the caller, knowing the setup, may check further).
+pub fn check_fixtures_ignored(ignored: &[String]) -> Result<(), Refusal> {
+    if ignored.len() > MAX_FIXTURES_IGNORED {
+        return Err(format!("`fixtures_ignored` holds more than {MAX_FIXTURES_IGNORED} fixtures"));
+    }
+    for (i, n) in ignored.iter().enumerate() {
+        if !name_is_valid(n) || n.chars().count() > MAX_FIXTURE_USE_ID {
+            return Err(format!("`fixtures_ignored[{i}]` must be a fixture's name of at most {MAX_FIXTURE_USE_ID} characters"));
+        }
+        if ignored[..i].contains(n) {
+            return Err(format!("`fixtures_ignored` names `{n}` twice"));
+        }
+    }
+    Ok(())
+}
 
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
@@ -992,6 +1023,8 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
         check_manual_op(op)?;
     }
     check_edits(&op.edits)?;
+    check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
+    check_fixtures_ignored(&op.fixtures_ignored)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
@@ -1047,7 +1080,9 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
 fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
-        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => {
+            [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()]
+        }
     }
 }
 
@@ -1055,7 +1090,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
         solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
-            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+            [center[0] + radius * (start + sweep).det_cos(), center[1] + radius * (start + sweep).det_sin()]
         }
     }
 }
@@ -1609,7 +1644,16 @@ mod tests {
 
     #[test]
     fn a_contour_entry_must_be_a_finite_point() {
-        let c = |entry| Strategy::Contour2d { edges: vec!["Part::e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry };
+        let c = |entry| Strategy::Contour2d {
+            edges: vec!["Part::e1".into()],
+            passes: passes(),
+            side: solidcraft_cam_model::Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry,
+        };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
         assert!(check_strategy(&c(Some([f64::NAN, 0.0, 0.0]))).is_err());
@@ -1788,6 +1832,21 @@ mod tests {
         ] {
             assert!(check_stock(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn fixture_avoid_and_ignored_fixtures_are_checked() {
+        use solidcraft_cam_model::FixtureAvoid;
+        assert!(check_fixture_avoid("fixture_avoid", None).is_ok());
+        assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid::DEFAULT)).is_ok());
+        assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid { radial: 0.0, axial: 0.0 })).is_ok());
+        for bad in [(-1.0, 1.0), (1.0, f64::NAN), (MAX_LENGTH * 2.0, 1.0)] {
+            assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid { radial: bad.0, axial: bad.1 })).is_err(), "{bad:?}");
+        }
+        assert!(check_fixtures_ignored(&["vise-1".into(), "Clamp".into()]).is_ok());
+        assert!(check_fixtures_ignored(&["vise-1".into(), "vise-1".into()]).is_err());
+        assert!(check_fixtures_ignored(&[" ".into()]).is_err());
+        assert!(check_fixtures_ignored(&vec!["x".to_string(); MAX_FIXTURES_IGNORED + 1]).is_err());
     }
 
     #[test]

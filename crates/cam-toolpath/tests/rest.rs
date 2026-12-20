@@ -1,5 +1,6 @@
 //! 2.5D rest machining on hand-made stock: every expected value follows from the shapes.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Move, MoveKind, Passes};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::offset::offset_regions;
@@ -77,8 +78,8 @@ fn cut_points_at(moves: &[Move], z: f64) -> Vec<Vec2> {
             MoveKind::Arc { center, ccw, .. } if on => {
                 let c = v(center[0], center[1]);
                 let r = v(at[0], at[1]).dist(c);
-                let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
-                let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                let a0 = (at[1] - center[1]).det_atan2(at[0] - center[0]);
+                let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                 let mut sweep = if *ccw { a1 - a0 } else { a0 - a1 };
                 sweep = sweep.rem_euclid(std::f64::consts::TAU);
                 if sweep < 1e-9 {

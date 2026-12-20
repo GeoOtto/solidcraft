@@ -83,6 +83,7 @@
 //!   a block longer than 248 characters. The post's state goes back to how it stood before that
 //!   toolpath, so no half of it is left in the program.
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
 use solidcraft_math::Vec3Geom;
@@ -466,7 +467,7 @@ impl<'a> Mazak<'a> {
                 index += 1;
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
-                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(tp)),
+                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(crate::op_name(&job.setups, &tp.operation))),
                     // Needs a Mazak manual page for each code first: left out, and a stop says the
                     // program does not stop there.
                     _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
@@ -480,7 +481,8 @@ impl<'a> Mazak<'a> {
                 };
                 if let Err(why) = posted {
                     let w = PostWarning::left_out(&tp.operation, why);
-                    self.w.long_comment(&w.comment());
+                    let shown = PostWarning { operation: Some(crate::op_name(&job.setups, &tp.operation).to_string()), ..w.clone() };
+                    self.w.long_comment(&shown.comment());
                     self.warnings.push(w);
                 }
             }
@@ -570,7 +572,7 @@ impl<'a> Mazak<'a> {
         }
         coolant_codes(tp.coolant).map_err(err)?;
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
-            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            self.w.comment(&format!("{} - NO MOVES", crate::op_name(&self.job.setups, &tp.operation)));
             return Ok(());
         };
         let frame = self.classify(tp)?;
@@ -580,7 +582,7 @@ impl<'a> Mazak<'a> {
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);
         }
-        self.w.comment(&tp.operation);
+        self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
@@ -1086,15 +1088,15 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
 pub(crate) fn euler_angles(x: Vec3, y: Vec3, z: Vec3) -> Result<[f64; 3], String> {
     let cos_tilt = z.z.clamp(-1.0, 1.0);
     let (first, second, third) = if cos_tilt > 1.0 - 1.0e-12 {
-        (0.0, 0.0, x.y.atan2(x.x))
+        (0.0, 0.0, x.y.det_atan2(x.x))
     } else if cos_tilt < -1.0 + 1.0e-12 {
-        (0.0, std::f64::consts::PI, (-x.y).atan2(x.x))
+        (0.0, std::f64::consts::PI, (-x.y).det_atan2(x.x))
     } else {
-        (z.x.atan2(-z.y), cos_tilt.acos(), x.z.atan2(y.z))
+        (z.x.det_atan2(-z.y), cos_tilt.det_acos(), x.z.det_atan2(y.z))
     };
-    let (si, ci) = first.sin_cos();
-    let (sj, cj) = second.sin_cos();
-    let (sk, ck) = third.sin_cos();
+    let (si, ci) = first.det_sin_cos();
+    let (sj, cj) = second.det_sin_cos();
+    let (sk, ck) = third.det_sin_cos();
     let back = [
         Vec3::new(ci * ck - si * cj * sk, si * ck + ci * cj * sk, sj * sk),
         Vec3::new(-ci * sk - si * cj * ck, -si * sk + ci * cj * ck, sj * ck),

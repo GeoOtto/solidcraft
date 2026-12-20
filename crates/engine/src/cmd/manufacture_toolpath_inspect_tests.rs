@@ -1,5 +1,6 @@
 //! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
+use cad_geom::det::DetMath;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy};
 
@@ -67,7 +68,13 @@ fn a_move_into_the_part_reads_how_far_in_it_goes() {
     let mut t = (*super::current_toolpath(&s, &op).unwrap()).clone();
     // A cut across the pocket's middle 2 mm under its floor (15): the tool's bottom is 2 into
     // the part, so the clearance is about -2.
-    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 500.0 };
+    let line = |to: [f64; 3]| Move {
+        role: solidcraft_doc::manufacture::model::MoveRole::Auto,
+        kind: MoveKind::Linear,
+        to,
+        axis: [0.0, 0.0, 1.0],
+        feed: 500.0,
+    };
     t.moves = vec![line([25.0, 20.0, 13.0]), line([27.0, 20.0, 13.0])];
     let frame = super::toolpath_frame(&wcs, &t);
     let d = super::clearance(&st, &setup.part_bodies, frame, operation, tool, &t, 1).unwrap().unwrap();
@@ -153,7 +160,7 @@ fn a_toolpath_point_or_move_measures_against_the_part() {
     let quarter: Vec<[f64; 3]> = (0..=8)
         .map(|k| {
             let t = f64::from(k) * std::f64::consts::FRAC_PI_2 / 8.0;
-            [20.0 + 5.0 * t.cos(), 15.0 + 5.0 * t.sin(), 20.0]
+            [20.0 + 5.0 * t.det_cos(), 15.0 + 5.0 * t.det_sin(), 20.0]
         })
         .collect();
     let arc = json!({"type": "toolpath_move", "operation": "op1", "index": 7, "points": quarter});
