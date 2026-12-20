@@ -199,6 +199,10 @@ pub struct PrintListed {
     pub part: String,
     pub revision: Option<String>,
     pub file: String,
+    /// The PDF's SHA-256 as it was read, so a screen showing a scan row's crop checks it has
+    /// the same file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
@@ -234,6 +238,25 @@ pub struct PrintRowListed {
     pub sizes: Vec<PrintSizeListed>,
     /// Whether "Accept all" takes it.
     pub confirmed: bool,
+    /// Read from a scan's picture: accepted one at a time, looking at `crop`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scan: bool,
+    /// Its page on the print, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    /// A scan row's crop: the picture on its page and the pixels `[x0, y0, x1, y1]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<PrintCropListed>,
+    /// Why a scan row has no crop (it can't be accepted then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_crop: Option<String>,
+}
+
+/// A scan row's crop.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintCropListed {
+    pub picture: u32,
+    pub rect_px: [f64; 4],
 }
 
 /// One size of the model a row could be.
@@ -293,6 +316,11 @@ pub struct PrintReadParams {
     /// The bodies the print is of (default: every solid body).
     #[serde(default)]
     pub bodies: Option<Vec<String>>,
+    /// A spans file for the print's scanned pages (`{"spans": [{page, picture?, text, box_px,
+    /// turned?, callout?}]}`, as `solidcraft-cli print-callouts --scan-spans` reads): the text read
+    /// off each scanned page's picture. Rows from it are marked as read from a scan.
+    #[serde(default)]
+    pub scan_spans: Option<String>,
 }
 
 /// What `print.read` did.

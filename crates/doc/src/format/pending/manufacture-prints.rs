@@ -3,7 +3,9 @@
 //! plane holding its notes, and per balloon number the note or annotation standing for it, where
 //! its tolerance came from, whether a person accepted it, and what the match found on the
 //! model for it (kind, status, limits, the faces it was measured on), the callout as
-//! printed, whether a person left it off, and why a row is not on the model; plus any planes made for
+//! printed, whether a person left it off, and why a row is not on the model; whether it was read
+//! from a scan, its page and box on the print, and a scan row's crop (picture number and pixels,
+//! never the picture); plus any planes made for
 //! accepted sizes seen from the top or right. An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the
 //! design, and keeps `manufacture` as it was read when it saves.

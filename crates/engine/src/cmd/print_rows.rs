@@ -10,7 +10,8 @@ use super::CommandSpec;
 use super::print_accept::{is_confirmed, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
-    PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+    PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintRowListed, PrintRows, PrintRowsParams,
+    PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -61,6 +62,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
                 part: r.part.clone(),
                 revision: r.revision.clone(),
                 file: r.file.clone(),
+                sha256: r.sha256.clone(),
                 confirmed: rows.iter().filter(|row| row.confirmed).count(),
                 rows,
             }
@@ -113,6 +115,10 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
             })
             .unwrap_or_default(),
         confirmed: noted && is_confirmed(row),
+        scan: row.scan,
+        page: row.page,
+        crop: row.crop.map(|c| PrintCropListed { picture: c.picture, rect_px: c.rect_px }),
+        no_crop: row.no_crop.clone(),
     }
 }
 

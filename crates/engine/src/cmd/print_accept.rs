@@ -105,6 +105,12 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         return Err("already accepted".into());
     }
     let size = row.size.clone().ok_or("nothing on the model was matched to it")?;
+    if row.scan && row.crop.is_none() {
+        return Err(format!(
+            "it was read from a scan and no picture of it could be cut from the print ({}), so it can't be checked against the print",
+            row.no_crop.as_deref().unwrap_or("no crop")
+        ));
+    }
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
@@ -459,5 +465,5 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
 /// tolerance (the print's or the title block's).
 pub(super) fn is_confirmed(row: &PrintRow) -> bool {
-    !row.accepted && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
+    !row.accepted && !row.scan && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
 }

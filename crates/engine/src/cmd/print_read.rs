@@ -6,6 +6,8 @@
 //! in the reply and read through the CLI's scan route.
 
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
+use solidcraft_doc::manufacture_print::PrintCrop;
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -18,6 +20,9 @@ const CONTRACT: TypedContract<PrintReadParams> = TypedContract::new();
 
 /// The largest print read, bytes (as the CLI).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
+/// The largest spans file read, bytes.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SPANS_BYTES: u64 = 16 << 20;
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Read Print", crate::checked!("print.read", print_read))
     .begins_edit()
@@ -25,10 +30,12 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Read Print", crat
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintRead>)
     .params(
-        "path: the print PDF, part?, revision? (default from the file name `<part>_Rev_<rev>.pdf`), name?, units? (in|mm), bodies? → \
+        "path: the print PDF, part?, revision? (default from the file name `<part>_Rev_<rev>.pdf`), name?, units? (in|mm), bodies?, scan_spans? → \
          file, part, revision, callouts_read, scan_pages, plane, plane_name, notes, left_off, changed_print. Reads the PDF's text (never \
          writes it), finds the callouts and puts them on the model as print.to_model does: each a note marked not OK'd until accepted. \
-         A scanned page has no text and is only named. One undo step.",
+         A scanned page has no text: with scan_spans (a spans file read off its picture, as the CLI's --scan-spans) its rows \
+         come on marked as read from a scan, each with its crop of the picture (never in Accept all; accepted one at a time); \
+         without, the page is only named in scan_pages. One undo step.",
     )];
 
 fn print_read(s: &mut Session, p: &Value) -> Result<Value> {
@@ -45,7 +52,9 @@ fn read_and_place(_s: &mut Session, _request: PrintReadParams) -> Result<Value> 
 fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     use sha2::{Digest, Sha256};
     use solidcraft_io::print_callouts::print_callouts;
-    use solidcraft_io::print_read::read_print_text;
+    use solidcraft_io::print_crop::crop_rect;
+    use solidcraft_io::print_read::{page_pictures, read_print_text};
+    use solidcraft_io::print_scan::{parse_scan_spans, scan_page};
 
     use std::io::Read;
 
@@ -58,15 +67,56 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
         return Err(bad(CMD, format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20)));
     }
-    let text = read_print_text(&bytes).map_err(|e| bad(CMD, format!("the print could not be read: {e}")))?;
-    let scan_pages: Vec<u32> = text.pages.iter().filter(|p| p.spans.is_empty() && p.images > 0).map(|p| p.number).collect();
-    let callouts = print_callouts(&text.pages);
+    let mut text = read_print_text(&bytes).map_err(|e| bad(CMD, format!("the print could not be read: {e}")))?;
+
+    // Spans read off a scan's pictures (by a person or an assistant, as the CLI's --scan-spans)
+    // stand in for the text those pages lack; each page's pictures are kept for the crops.
+    let mut scanned: Vec<Scanned> = Vec::new();
+    if let Some(file) = &request.scan_spans {
+        let mut raw = String::new();
+        std::fs::File::open(file).and_then(|f| f.take(MAX_SPANS_BYTES + 1).read_to_string(&mut raw)).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
+        if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_SPANS_BYTES {
+            return Err(bad(CMD, format!("{file}: larger than {} MB", MAX_SPANS_BYTES >> 20)));
+        }
+        let spans = parse_scan_spans(&raw).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
+        let mut numbers: Vec<u32> = spans.spans.iter().map(|sp| sp.page).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let Some(slot) = text.pages.iter_mut().find(|p| p.number == number) else {
+                return Err(bad(CMD, format!("{file}: the print has no page {number}")));
+            };
+            if !slot.spans.is_empty() {
+                return Err(bad(CMD, format!("{file}: page {number} has text of its own; spans are for a scanned page")));
+            }
+            let pictures = page_pictures(&bytes, number).map_err(|e| bad(CMD, format!("page {number}: {e}")))?;
+            *slot = scan_page(number, &pictures, &spans.spans).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
+            let named = spans
+                .spans
+                .iter()
+                .filter(|sp| sp.page == number)
+                .filter_map(|sp| {
+                    let m = pictures.iter().find(|p| p.picture == sp.picture)?.to_sheet_mm;
+                    let [[x0, y0], [x1, y1]] = sp.box_px;
+                    let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                    Some((sp.picture, [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]))
+                })
+                .collect();
+            scanned.push(Scanned { page: number, pictures, named });
+        }
+    }
+    let scan_pages: Vec<u32> =
+        text.pages.iter().filter(|p| p.spans.is_empty() && p.images > 0 && !scanned.iter().any(|sc| sc.page == p.number)).map(|p| p.number).collect();
+    let mut callouts = print_callouts(&text.pages);
+    for c in &mut callouts {
+        c.scan = scanned.iter().any(|sc| sc.page == c.page);
+    }
     let callouts_read = callouts.len();
     if callouts.is_empty() {
         return Err(bad(
             CMD,
             if !scan_pages.is_empty() {
-                "the print is a scanned picture with no text in it, so it can't be read here yet".to_owned()
+                "the print is a scanned picture with no text in it: its numbers must first be read off the picture into a spans file (Read scanned print)".to_owned()
             } else if text.pages.iter().all(|p| p.spans.is_empty()) {
                 "the print has no text layer (its words are drawn as lines), so it can't be read here".to_owned()
             } else {
@@ -82,7 +132,7 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     let pages: Vec<Value> = text
         .pages
         .iter()
-        .map(|p| json!({"number": p.number, "width_mm": p.width_mm, "height_mm": p.height_mm, "scan": p.spans.is_empty() && p.images > 0}))
+        .map(|p| json!({"number": p.number, "width_mm": p.width_mm, "height_mm": p.height_mm, "scan": scan_pages.contains(&p.number)}))
         .collect();
     let mut params = json!({
         "callouts": callouts,
@@ -97,19 +147,56 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
         params["bodies"] = json!(bodies);
     }
     let placed = s.execute("print.to_model", &params)?;
+
+    // Each scan row's crop of the picture it was read off: which picture and which pixels, so
+    // the person accepting it can see the print (the picture itself is not kept).
+    let plane = placed["plane"].as_u64().unwrap_or_default();
+    if !scanned.is_empty()
+        && let Some(index) = s.doc.manufacture.prints.iter().position(|r| r.plane == plane)
+    {
+        let mut record = s.doc.manufacture.prints[index].clone();
+        for row in record.rows.iter_mut().filter(|r| r.scan && !r.accepted && !r.left_off) {
+            let found = match (row.page, row.area) {
+                (Some(page), Some(area)) => match scanned.iter().find(|sc| sc.page == page) {
+                    Some(sc) => crop_rect(&sc.pictures, area, &sc.named).map(|(k, rect)| (sc.pictures[k].picture, rect)),
+                    None => Err(format!("page {page}'s pictures were not read")),
+                },
+                _ => Err("the row has no place on the print".to_owned()),
+            };
+            match found {
+                Ok((picture, rect_px)) => {
+                    row.crop = Some(PrintCrop { picture, rect_px });
+                    row.no_crop = None;
+                }
+                Err(why) => {
+                    row.crop = None;
+                    row.no_crop = Some(why);
+                }
+            }
+        }
+        super::manufacture::manufacture(s).prints[index] = record;
+    }
     let reply = PrintRead {
         file,
         part: number,
         revision,
         callouts_read,
         scan_pages,
-        plane: placed["plane"].as_u64().unwrap_or_default(),
+        plane,
         plane_name: placed["plane_name"].as_str().unwrap_or_default().to_owned(),
         notes: placed["notes"].as_array().map_or(0, Vec::len),
         left_off: placed["left_off"].as_array().map_or(0, Vec::len),
         changed_print: placed["changed_print"] == true,
     };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// A page read from a scan's spans: its pictures, and each span's picture and middle on the sheet.
+#[cfg(not(target_arch = "wasm32"))]
+struct Scanned {
+    page: u32,
+    pictures: Vec<solidcraft_io::print_read::PagePicture>,
+    named: Vec<(u32, [f64; 2])>,
 }
 
 /// The part number and revision a print's file name gives: `<part>_Rev_<rev>.pdf` (the shop's
