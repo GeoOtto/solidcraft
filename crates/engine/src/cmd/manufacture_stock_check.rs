@@ -103,6 +103,7 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
 pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool) -> StockCheck {
     let m = &s.doc.manufacture;
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("stock check");
     let Some((last, own)) = chain.last() else {
         return StockCheck::default();
     };
@@ -132,6 +133,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
     }
     let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    clock.lap("design and stock bodies read");
     let mut missing_tools = Vec::new();
     let mut ran: Vec<&str> = Vec::new();
     let mut made = Vec::new();
@@ -170,6 +172,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every operation was checked".into()),
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
+    clock.lap("in-process stock simulated or kept");
     let mut out = StockCheck { unchecked: missing_tools, ..StockCheck::default() };
     if !stock.complete {
         out.unchecked.push("the stock check was stopped before every operation was checked".into());
@@ -262,6 +265,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
+    clock.lap("problems worded");
+    clock.report();
     out
 }
 

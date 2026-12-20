@@ -644,10 +644,12 @@ fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
 /// cut first. One that cannot be made leaves the stock unchecked (said in red).
 fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> StockCheck {
     (w.progress)(OutputStep::Stock);
+    let began = std::time::Instant::now();
     let mut chain = match earlier_toolpaths(s, &setup.id) {
         Ok(chain) => chain,
         Err(e) => return StockCheck { unchecked: vec![format!("the stock is not checked: {e}")], ..StockCheck::default() },
     };
+    solidcraft_cam_surface::stage_times::print("stock check: earlier setups' toolpaths read", began.elapsed().as_secs_f64());
     chain.push((setup.id.clone(), own.to_vec()));
     stock_check(s, &chain, w.cancel)
 }
@@ -661,21 +663,33 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
+    // Where Simulate's time goes, with MILLMOLD_STAGE_TIMES set (Bill, 2026-12-20: 102936's
+    // background check took 5 s with no stage line saying where).
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("simulate");
     (w.progress)(OutputStep::Toolpaths);
     let (shared, left_out) = made_toolpaths(s, &setup)?;
+    clock.lap("toolpaths read");
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+    clock.lap("stock check, in all");
     let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+    clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     let toolpaths = owned(shared);
+    clock.lap("findings and toolpath copies");
     let sheet = build_sheet(s, &setup, &toolpaths, None);
+    clock.lap("setup sheet");
     let mut out = report(&setup, &sheet, &toolpaths, stock);
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
     out.issues.splice(0..0, hits);
     out.warnings.extend(notes);
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    clock.lap("report");
+    let value = serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+    clock.lap("answer written");
+    clock.report();
+    value
 }
 
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
