@@ -967,7 +967,8 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     };
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
-    let eye_width = if eye.is_some() { ui_kit::row_height() + end_space } else { 0.0 };
+    // Room too for the background check's mark just before the eye ([`check_mark`]).
+    let eye_width = if eye.is_some() { ui_kit::row_height() * 1.8 + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
         // Each row starts with its picture, so a setup and each kind of operation read at a
@@ -997,6 +998,30 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
         }
     }
     row
+}
+
+/// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
+/// dot once checked as it is now (clear, or problems), a ring while it is checked or until it is;
+/// what it means on hover.
+fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, key: &str) {
+    use crate::manufacture_actions::OpCheck;
+    const R: f32 = 3.5;
+    let t = solidcraft_theme::Tokens::get();
+    let at = egui::pos2(row.rect.right() - 3.0 * R, row.rect.center().y);
+    let (colour, filled, words) = match check {
+        OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
+        OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
+        OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
+        OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
+    };
+    if filled {
+        ui.painter().circle_filled(at, R, colour);
+    } else {
+        ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
+    }
+    let spot = egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R));
+    crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
+    ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
 }
 
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
@@ -1225,6 +1250,9 @@ fn program_view(
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
             let row = tree_row(ui, &oid, operation_icon(op), &operation_line(program, op), picked, suppressed, indent * 2.0, Some(&mut eye));
+            if !suppressed {
+                check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
+            }
             let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
                 Some(took) => row.on_hover_text(took),
                 None => row,

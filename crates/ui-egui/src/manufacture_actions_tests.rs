@@ -439,6 +439,50 @@ fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
 }
 
 #[test]
+fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let (a, b) = (path(), path());
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::NotChecked, "nothing checked yet");
+    // Running on op1's toolpath: op1 is being checked; op2 (none yet) is not.
+    let (run, _tx) = waiting("cam.simulate");
+    let c = &mut h.app.manufacture_actions.check;
+    c.now = vec![("op1".into(), a.clone())];
+    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false });
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::Checking);
+    assert_eq!(operation_check(&h.app, "op2"), OpCheck::NotChecked);
+    // Finished: clear where it found nothing, problems where it found some.
+    let c = &mut h.app.manufacture_actions.check;
+    c.running = None;
+    c.now = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
+    let outcome = Outcome { tone: Tone::Done, ..failed("s", String::new()) };
+    c.done = Some(Checked {
+        setup: "s".into(),
+        revision: at,
+        toolpaths: c.now.clone(),
+        outcome,
+        problems: vec![("op2".into(), 2)],
+        marks: Vec::new(),
+        marked_on: 0,
+        every: false,
+    });
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
+    assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
+    // A check that was stopped clears nothing; a toolpath made again is not the one checked.
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.outcome.tone = Tone::Warning;
+    }
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::NotChecked);
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.outcome.tone = Tone::Done;
+    }
+    h.app.manufacture_actions.check.now = vec![("op1".into(), path()), ("op2".into(), b)];
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::NotChecked, "made again since");
+    assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
+}
+
+#[test]
 fn a_finished_background_check_counts_problems_under_its_operations_until_the_design_changes() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();

@@ -690,6 +690,41 @@ pub(crate) fn check_stopped(app: &mut SolveApp) {
     c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on });
 }
 
+/// Where the background check stands on one operation, for its mark in the tree (George,
+/// 2026-12-08: the check runs in the background all the time, with a status mark per operation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpCheck {
+    /// Not checked as it is now (changed since, another setup shown, or the check is off).
+    NotChecked,
+    /// Being checked now.
+    Checking,
+    /// Checked as it is now: nothing found.
+    Clear,
+    /// Checked as it is now: this many problems.
+    Problems(usize),
+}
+
+/// The background check's mark for `operation`: what the last check found in it while the design
+/// and its toolpath are still the ones checked, else whether the check running now covers it.
+pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    if let Some(d) = c.done.as_ref().filter(|d| d.revision == at && d.every == c.every && same_toolpath(&d.toolpaths, &c.now, operation)) {
+        let n = d.problems.iter().find(|(o, _)| o == operation).map_or(0, |(_, n)| *n);
+        if n > 0 {
+            return OpCheck::Problems(n);
+        }
+        // A check that was stopped or could not run found nothing, but cleared nothing either.
+        if d.outcome.tone == Tone::Done {
+            return OpCheck::Clear;
+        }
+    }
+    let covered = c.running.as_ref().is_some_and(|r| {
+        r.revision == at && path_of(&c.now, operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
+    });
+    if covered { OpCheck::Checking } else { OpCheck::NotChecked }
+}
+
 /// How many problems the last background check found in `operation`, while the design and that
 /// operation's toolpath are still the ones it checked.
 pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
