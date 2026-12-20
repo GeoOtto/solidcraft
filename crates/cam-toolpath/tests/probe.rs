@@ -35,6 +35,7 @@ fn settings(kind: ProbeKind) -> Probe {
         from_stock: false,
         update: Default::default(),
         angle: Default::default(),
+        print: Default::default(),
     }
 }
 

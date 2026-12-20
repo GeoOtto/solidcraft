@@ -210,6 +210,33 @@ pub struct Probe {
     /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
+    /// Print the result after each measuring cycle (the manual's W, p. 3-3, "Print data"). The
+    /// shop's bore checks that correct a tool end `T4. V0. W2.` (Bill's read-only search of the
+    /// shop's programs, 2026-12-20). Left out of the file when off, so older files read and
+    /// write unchanged.
+    #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
+    pub print: ProbePrint,
+}
+
+/// Whether a probing operation prints its results, and how it numbers them (the manual's W,
+/// H-2000-6222 p. 3-3 and each cycle's page, e.g. p. 7-15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbePrint {
+    /// No W: nothing printed.
+    #[default]
+    Off,
+    /// `W1.`: print, the feature number goes up by 1 ("Feature no. +1").
+    NextFeature,
+    /// `W2.`: print, the component number goes up by 1 and the feature number starts at 1
+    /// ("Component no. +1 feature no. 1").
+    NextComponent,
+}
+
+impl ProbePrint {
+    pub(crate) fn is_off(&self) -> bool {
+        *self == ProbePrint::Off
+    }
 }
 
 fn default_overtravel() -> f64 {

@@ -511,6 +511,9 @@ pub struct OperationForm {
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
+    /// Whether each measuring cycle prints its result (the manual's W), kept as the operation has
+    /// it; the form has no row for it yet.
+    pub probe_print: solidcraft_engine::doc::manufacture::model::ProbePrint,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -782,6 +785,7 @@ impl OperationForm {
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             from_stock: false,
             probe_angle: AngleSettings::default(),
+            probe_print: Default::default(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -1042,6 +1046,7 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                self.probe_print = probe.print;
                 match &probe.update {
                     ProbeUpdate::WorkOffset => self.probe_update = 0,
                     ProbeUpdate::ToolOffset { tool, null_band } => {
@@ -1515,6 +1520,7 @@ impl OperationForm {
             from_stock: self.from_stock,
             update,
             angle: self.probe_angle,
+            print: self.probe_print,
         })
     }
 
