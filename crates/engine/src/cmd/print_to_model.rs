@@ -5,9 +5,10 @@
 //! note into a dimension, frame or datum.
 
 use serde_json::Value;
-use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureStatus};
+use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureStatus, PrintUnits};
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
+use solidcraft_doc::manufacture_print::{MAX_PRINT_ROWS, MAX_PRINTS, PrintRecord, PrintRow, ToleranceFrom, is_sha256};
 use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
@@ -27,9 +28,11 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
     .output(output_schema_for::<PrintToModel>)
     .params(
         "as print.features (callouts, pages?, part, print, bodies?, units?) → plane, plane_name, notes: [{number, note, text}], replaced, \
-         left_off: [{number, why}]. Each matched row becomes a note on the annotation plane `Print <part> Rev <rev>` (made the first \
+         left_off: [{number, why}], changed_print. Each matched row becomes a note on the annotation plane `Print <part> Rev <rev>` (made the first \
          time, facing front), anchored on the face it was matched to and reading `F<n>  <callout>  ... (from print, not OK'd)`; \
-         a second run on the same print replaces that plane's notes. Notes are not semantic PMI: nothing reaches an exported \
+         the design keeps a record of the print (part, revision, file, SHA-256) and each row's note and tolerance source beside its \
+         Manufacture data. A second run on the same print replaces its unaccepted notes; the same part and revision with another \
+         SHA-256 is a changed print and gets a plane of its own (changed_print). Notes are not semantic PMI: nothing reaches an exported \
          STEP until a row is accepted. One undo step.",
     )];
 
@@ -38,13 +41,38 @@ pub(crate) const NOT_OKD: &str = "(from print, not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let (list, sizes) = feature_list(s, p, CMD)?;
-    let plane_name = plane_name(&list);
-    check_name(&plane_name).map_err(|e| bad(CMD, e.to_string()))?;
+    let key = PrintKey::of(&list);
 
-    // Where each row goes, before anything changes.
-    let mut wanted: Vec<(u32, Vec3, String)> = Vec::new();
+    // The print's record: the same part, revision and file contents as one put on before. The
+    // same part and revision with a different SHA-256 is a changed print: a plane of its own,
+    // never merged into the old rows.
+    let records = &s.doc.manufacture.prints;
+    let same_part = |r: &PrintRecord| r.part == key.part && r.revision == key.revision;
+    // A missing SHA-256 on either side can't tell two prints apart: that is the same print.
+    let found = records
+        .iter()
+        .position(|r| same_part(r) && r.sha256 == key.sha256)
+        .or_else(|| records.iter().position(|r| same_part(r) && (r.sha256.is_none() || key.sha256.is_none())));
+    let changed_print = found.is_none() && records.iter().any(|r| same_part(r) && r.sha256.is_some() && key.sha256.is_some());
+    let mut plane_name = plane_name(&list);
+    if changed_print {
+        let short: String = key.sha256.as_deref().unwrap_or("").chars().take(8).collect();
+        plane_name = format!("{plane_name} ({short})");
+    }
+    check_name(&plane_name).map_err(|e| bad(CMD, e.to_string()))?;
+    if found.is_none() && records.len() >= MAX_PRINTS {
+        return Err(bad(CMD, format!("the design already keeps {MAX_PRINTS} prints")));
+    }
+    let old_rows: Vec<PrintRow> = found.map(|i| records[i].rows.clone()).unwrap_or_default();
+    let accepted = |n: u32| old_rows.iter().any(|r| r.number == n && r.accepted);
+
+    // Where each row goes, before anything changes. An accepted row keeps what it became.
+    let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>)> = Vec::new();
     let mut left_off = Vec::new();
     for (feature, size) in list.features.iter().zip(&sizes) {
+        if accepted(feature.number) {
+            continue;
+        }
         let why = match (feature.kind, size) {
             (FeatureKind::Note, _) => Some("a note on the print, not a size"),
             (FeatureKind::Gdt, _) => Some("a GD&T frame: which face it controls is not read yet"),
@@ -57,14 +85,18 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(size) = size else { continue };
         match anchor(s, size)? {
-            Some(at) => wanted.push((feature.number, at, note_text(feature, list.units == solidcraft_cam_sheet::features::PrintUnits::Inches))),
+            Some(at) => wanted.push((feature.number, at, note_text(feature, list.units == PrintUnits::Inches), tolerance_from(feature))),
             None => left_off.push(PrintLeftOff { number: feature.number, why: "its face gave no point to put the note on".to_owned() }),
         }
     }
+    if wanted.len() > MAX_PRINT_ROWS {
+        return Err(bad(CMD, format!("more than {MAX_PRINT_ROWS} rows")));
+    }
 
-    // The print's plane: found by name in the design's root, else made facing front.
-    let plane = match s.doc.annotations.planes.iter().find(|pl| pl.component == 0 && pl.name == plane_name) {
-        Some(pl) => pl.id,
+    // The print's plane: its record's while the design still has it, else made facing front.
+    let kept_plane = found.map(|i| s.doc.manufacture.prints[i].plane).filter(|id| s.doc.annotations.plane(*id).is_some());
+    let plane = match kept_plane {
+        Some(id) => id,
         None => {
             let id = s.doc_mut().allocate_id()?;
             let plane = super::annotation::view_plane("front").ok_or_else(|| EngineError::Other("no front view plane".into()))?;
@@ -85,20 +117,63 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             id
         }
     };
+    let plane_name = s.doc.annotations.plane(plane).map_or(plane_name, |pl| pl.name.clone());
+
+    // The earlier run's notes come off (an id already gone is simply not on the model).
+    let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
     let before = s.doc.notes.len();
-    s.doc_mut().notes.retain(|n| n.plane != Some(plane));
+    s.doc_mut().notes.retain(|n| !old_notes.contains(&n.id));
     let replaced = before - s.doc.notes.len();
     if s.doc.notes.len() + wanted.len() > super::notes::MAX_NOTES {
         return Err(bad(CMD, "too many notes"));
     }
     let mut notes = Vec::new();
-    for (number, anchor, text) in wanted {
+    let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted).collect();
+    for (number, anchor, text, from) in wanted {
         let id = s.doc_mut().allocate_id()?;
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
+        rows.push(PrintRow { number, note: Some(id), annotation: None, tolerance_from: from, accepted: false });
     }
-    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off };
+    rows.sort_by_key(|r| r.number);
+    let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
+    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, rows };
+    let prints = &mut super::manufacture::manufacture(s).prints;
+    match found {
+        Some(i) => prints[i] = record,
+        None => prints.push(record),
+    }
+    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// A print's key: its part, revision, file name (no folder) and SHA-256.
+struct PrintKey {
+    part: String,
+    revision: Option<String>,
+    file: String,
+    sha256: Option<String>,
+}
+
+impl PrintKey {
+    fn of(list: &FeatureList) -> Self {
+        let file = list.print.file.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
+        let revision = list.part.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned);
+        let sha256 = list.print.sha256.as_deref().map(str::to_ascii_lowercase).filter(|h| is_sha256(h));
+        PrintKey { part: list.part.number.clone(), revision, file, sha256 }
+    }
+}
+
+/// Where a row's tolerance comes from: printed with it, else the title block's default for its
+/// decimal places as printed (the match picks that default by the places, never the model).
+fn tolerance_from(f: &Feature) -> Option<ToleranceFrom> {
+    if f.upper.is_some() || f.lower.is_some() {
+        Some(ToleranceFrom::Print)
+    } else if f.default_applied {
+        Some(ToleranceFrom::TitleBlock)
+    } else {
+        None
+    }
 }
 
 /// `Print <part> Rev <rev>`, or `Print <part>` with no revision.

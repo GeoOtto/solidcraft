@@ -88,6 +88,7 @@ pub mod kernel_stamp;
 mod lineage;
 pub mod manufacture;
 pub mod manufacture_locked;
+pub mod manufacture_print;
 pub mod markup_image;
 mod mesh_reconstruct;
 pub mod metadata;
