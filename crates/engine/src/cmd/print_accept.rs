@@ -14,8 +14,10 @@
 //!   two parallel flat faces with a straight edge each that a view sees, a hole's centre from a
 //!   flat face (its edge seen side on), and the spacing between two holes' centres (along the
 //!   view's across or up when that is what the print gives, else straight between them), the holes
-//!   seen end on. Anything else (a bolt circle, a hole from a round part's axis) keeps its note and
-//!   says why.
+//!   seen end on, a hole's centre from a round part's axis (the axis seen end on), and a bolt
+//!   circle's diameter as the distance between two holes straight across it (a drawn circle
+//!   would not reach the STEP file; with no hole opposite another it says accept by hand).
+//!   Anything else keeps its note and says why.
 //! - One undo step for the whole call (the command begins an edit; the dimensions it adds are
 //!   inner commands).
 
@@ -150,7 +152,8 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         let nominal = size.nominal.ok_or("the print's value is not known, so its limits can't be written")?;
         DimensionTolerance::Limits { upper: nominal + upper, lower: nominal + lower }
     };
-    let count = (size.count >= 2).then_some(size.count);
+    // A bolt circle's count is its holes', not how many circles: none on the dimension.
+    let count = (size.count >= 2 && cand.what != "bolt_circle").then_some(size.count);
     solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
 
     // Where it goes on the model, from the exact faces it was measured on.
@@ -318,6 +321,8 @@ fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<
         ("linear", "distance") => between_flats(s, cand),
         ("linear", "hole_to_face") => hole_to_face(s, cand),
         ("linear", "hole_spacing") => hole_spacing(s, cand),
+        ("linear", "hole_from_axis") => hole_from_axis(s, cand),
+        ("diameter" | "linear", "bolt_circle") => bolt_circle(s, cand),
         _ => Err(format!("a {kind} measured as {} is not put on as a dimension yet: accept it by hand", cand.what.replace('_', " "))),
     }
 }
@@ -431,29 +436,85 @@ fn hole_to_face(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
 /// or up when that is the spacing, else straight between them.
 fn hole_spacing(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
-    let size = cand.size;
     for (i, a) in cand.at.iter().enumerate() {
         for b in &cand.at[i + 1..] {
-            let d = sub(*b, *a);
-            for view in View::ALL {
-                let Some(plane) = super::annotation::view_plane(view.word()) else { continue };
-                let (dx, dy) = (dot(d, arr(plane.x)), dot(d, arr(plane.y)));
-                let ty = if (dx.abs() - size).abs() <= SAME_MM {
-                    if dy.abs() <= SAME_MM { "distance" } else { "horizontal" }
-                } else if (dy.abs() - size).abs() <= SAME_MM {
-                    if dx.abs() <= SAME_MM { "distance" } else { "vertical" }
-                } else if (dx * dx + dy * dy - size * size).abs() <= 2.0 * size * SAME_MM {
-                    "distance"
-                } else {
-                    continue;
-                };
-                if let (Some(ha), Some(hb)) = (hole_circle(&st, *a, view), hole_circle(&st, *b, view)) {
-                    return Ok(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty) });
-                }
+            if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size) {
+                return Ok(placed);
             }
         }
     }
     Err("no two of its holes are seen end on in the front, top or right view".into())
+}
+
+/// A hole's centre from a round part's axis (an ordinate from the centre line), the axis and the
+/// hole seen end on in one view.
+fn hole_from_axis(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    for f in &cand.faces {
+        check_face(s, f)?;
+        let Some((origin, _)) = axis_of(&st, f) else { continue };
+        for at in &cand.at {
+            if let Some(placed) = centre_to_centre(&st, origin, *at, cand.size) {
+                return Ok(placed);
+            }
+        }
+    }
+    Err("its hole and the part's axis are not seen end on together in the front, top or right view".into())
+}
+
+/// A bolt circle's diameter: two of its holes straight across the axis from each other, their
+/// centres `size` apart, seen end on in one view.
+fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    for f in &cand.faces {
+        check_face(s, f)?;
+        let Some((origin, axis)) = axis_of(&st, f) else { continue };
+        for (i, a) in cand.at.iter().enumerate() {
+            for b in &cand.at[i + 1..] {
+                let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+                if off_axis_sq(origin, axis, middle) > SAME_MM * SAME_MM {
+                    continue;
+                }
+                if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size) {
+                    return Ok(placed);
+                }
+            }
+        }
+    }
+    Err("no two of its holes are straight across the circle from each other (an odd count): accept it by hand".into())
+}
+
+/// Two centres `size` apart in a view that sees both end on: along the view's across or up when
+/// that is the size, else straight between them.
+fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], size: f64) -> Option<Placed> {
+    let d = sub(b, a);
+    for view in View::ALL {
+        let Some(plane) = super::annotation::view_plane(view.word()) else { continue };
+        let (dx, dy) = (dot(d, arr(plane.x)), dot(d, arr(plane.y)));
+        let ty = if (dx.abs() - size).abs() <= SAME_MM {
+            if dy.abs() <= SAME_MM { "distance" } else { "horizontal" }
+        } else if (dy.abs() - size).abs() <= SAME_MM {
+            if dx.abs() <= SAME_MM { "distance" } else { "vertical" }
+        } else if (dx * dx + dy * dy - size * size).abs() <= 2.0 * size * SAME_MM {
+            "distance"
+        } else {
+            continue;
+        };
+        if let (Some(ha), Some(hb)) = (hole_circle(st, a, view), hole_circle(st, b, view)) {
+            return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty) });
+        }
+    }
+    None
+}
+
+/// A round face's axis: a point on it and its unit direction.
+fn axis_of(st: &solidcraft_doc::ModelState, f: &PrintFace) -> Option<([f64; 3], [f64; 3])> {
+    let b = st.body(&f.body)?;
+    match solidcraft_kernel::face_surface(&b.body, f.index)? {
+        FaceSurface::Cylinder { origin, axis, .. } => Some((arr(origin), arr(axis.into()))),
+        FaceSurface::Cone { apex, axis, .. } => Some((arr(apex), arr(axis.into()))),
+        _ => None,
+    }
 }
 
 /// A circle edge of the hole whose axis runs through `at`, seen end on in `view`, as an edge

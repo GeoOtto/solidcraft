@@ -690,6 +690,52 @@ fn accepted_hole_positions_become_dimensions_from_the_hole_centres() {
     assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
 }
 
+/// On a round part, a hole's centre from the part's axis and the bolt circle the holes sit on go
+/// on too: centre to centre from the axis, and the bolt circle as the distance between two holes
+/// straight across it (no 2X on it: the count is the holes').
+#[test]
+fn a_round_parts_hole_from_its_axis_and_bolt_circle_are_accepted() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 40, "height": 10, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    for x in [-30.0, 30.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [x, 0, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["TWO PLACE DECIMAL: .13"], "defaults": [{"places": 2, "tolerance": 0.13}]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 30.0, "places": 2, "lines": ["30.00"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 60.0, "places": 2, "diameter_sign": true, "lines": ["\u{00D8}60.00 B.C."]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let rows = s.doc.manufacture.prints[0].rows.clone();
+    let first = |n: u32| rows.iter().find(|r| r.number == n).and_then(|r| r.size.clone()).unwrap().candidates[0].what.clone();
+    assert_eq!((first(1).as_str(), first(2).as_str()), ("hole_from_axis", "bolt_circle"));
+
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2}]}));
+    assert!(all["left"].as_array().unwrap().is_empty(), "{all}");
+    let top = all["accepted"][0]["plane"].as_u64().unwrap();
+    let sketch = s.doc.annotations.plane(top).unwrap().sketch.clone();
+    for (k, want) in [(0, 30.0), (1, 60.0)] {
+        let c = sketch.constraints.iter().find(|c| c.id == all["accepted"][k]["dimension"].as_str().unwrap()).unwrap();
+        let v = serde_json::to_value(c).unwrap();
+        assert!((v["value"].as_f64().unwrap() - want).abs() < 1e-6 && c.tolerance.is_some(), "{v}");
+        if k == 1 {
+            assert_eq!(c.count, None, "{v}");
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("print-accept-round-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
+}
+
 /// The list a person goes down: every balloon as printed with where it stands, "Leave off" takes
 /// a row's note away for good (a rerun leaves it off), and Accept can still take it later.
 #[test]
