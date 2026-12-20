@@ -146,7 +146,7 @@ Each kind reads these fields and picks:
 | Kind | Picks | Fields it reads |
 |---|---|---|
 | `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
-| `contour2d` | `edges`, the chain cut | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
+| `contour2d` | `edges`, the chain cut: whole closed loops only for now (an open chain keeps the op as its imported toolpath, with a note, until an open-chain contour is built) | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
 | `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
 | `drill` | `holes` | `cycle` (a hole's own `depth` sets how deep) |
 | `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |

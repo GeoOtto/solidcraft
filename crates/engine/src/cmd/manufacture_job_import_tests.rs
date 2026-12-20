@@ -437,6 +437,45 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
 }
 
 #[test]
+fn an_open_chain_contour_stays_an_imported_toolpath_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // The plate's front and back edges only: two open chains, not a loop.
+    let front_and_back = json!([
+        {"kind": "line", "from": [0.0, 0.0, 20.0], "to": [60.0, 0.0, 20.0]},
+        {"kind": "line", "from": [60.0, 40.0, 20.0], "to": [0.0, 40.0, 20.0]}
+    ]);
+    let along = json!([mv("rapid", [-5.0, -5.0, 30.0], 0.0), mv("linear", [-5.0, -5.0, 10.0], 200.0), mv("linear", [65.0, -5.0, 10.0], 600.0)]);
+    let mut block = contour_block(20.0, 10.0, front_and_back);
+    block["side"] = json!("outside");
+    // A whole loop beside it still rebuilds.
+    let mut closed = contour_block(20.0, 10.0, rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0)]));
+    closed["side"] = json!("outside");
+    let dir = plate_job(vec![("open", "em", along, block), ("closed", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), closed)]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 1, "{r}");
+    let notes: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    assert!(notes.iter().any(|n| n.contains("\"open name\"") && n.contains("open-chain contour is not supported yet")), "{notes:?}");
+}
+
+#[test]
+fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
+    use crate::cmd::manufacture_rebuild::open_ends;
+    use solidcraft_cam_import::PickCurve;
+    let line = |from: [f64; 3], to: [f64; 3]| PickCurve::Line { from, to };
+    let square = [
+        line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        line([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+        line([1.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        line([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+    ];
+    assert_eq!(open_ends(&square), 0);
+    assert_eq!(open_ends(&square[..3]), 2);
+    let circle = PickCurve::Arc { from: [1.0, 0.0, 0.0], to: [1.0, 0.0, 0.0], center: [0.0; 3], normal: [0.0, 0.0, 1.0] };
+    assert_eq!(open_ends(&[circle]), 0);
+}
+
+#[test]
 fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     let (mut s, _) = plate();
