@@ -3418,7 +3418,7 @@ impl Obstacle for SaysMisses {
         let apart_z = base.z + h1 < lo.z || base.z + h0 > hi.z;
         let dx = (lo.x - base.x).max(base.x - hi.x).max(0.0);
         let dy = (lo.y - base.y).max(base.y - hi.y).max(0.0);
-        Some(Ok(apart_z || dx.hypot(dy) > radius))
+        Some(Ok(apart_z || dx.det_hypot(dy) > radius))
     }
 }
 
