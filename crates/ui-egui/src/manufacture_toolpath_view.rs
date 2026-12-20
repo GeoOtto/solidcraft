@@ -86,6 +86,16 @@ pub(crate) fn drawn_toolpaths(app: &SolveApp) -> Vec<ShownToolpath> {
     drawn
 }
 
+/// The saved operations' toolpaths that are out of date now, drawn faded until made again: not
+/// the open form's operation, whose draft is drawn in its place.
+pub(crate) fn out_of_date(app: &SolveApp) -> Vec<ShownToolpath> {
+    let draft = draft_shown(app).map(|(d, _)| d.operation);
+    solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()))
+        .collect()
+}
+
 /// The open operation form's toolpath, and whether it matches the form as it is now.
 fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
@@ -211,12 +221,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let toolpaths = drawn_toolpaths(app);
-    if toolpaths.is_empty() {
+    let out_of_date = out_of_date(app);
+    if toolpaths.is_empty() && out_of_date.is_empty() {
         return;
     }
     let t = Tokens::get();
     let picked = picked(painter.ctx());
     let mut budget = MAX_POINTS_PER_FRAME;
+    // Saved operations whose toolpaths something changed: the last one, faded, until the new one
+    // is made (George, 2026-12-08: the old path marked out of date). Under the current ones.
+    let old = Look { cut: Stroke::new(1.0, faded(t.accent)), rapid: Stroke::new(1.0, faded(t.warning)) };
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()) {
+        if budget < path.points.len() {
+            return;
+        }
+        budget -= path.points.len();
+        draw(painter, proj, path, &old);
+    }
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));

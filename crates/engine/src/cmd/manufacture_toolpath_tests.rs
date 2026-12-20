@@ -1240,6 +1240,31 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
 }
 
 #[test]
+fn an_out_of_date_toolpath_stays_drawn_until_its_new_one_is_made_but_never_a_drafts() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "never generated: nothing to draw");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let old = shown_toolpaths(&s);
+    assert!(out_of_date_toolpaths(&s).is_empty(), "current: drawn as usual");
+    // An open form's draft with other values is made, then the saved operation goes out of date:
+    // the last saved toolpath is the one drawn, faded, never the draft's.
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert!(shown_toolpaths(&s).is_empty());
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].operation == op && Arc::ptr_eq(&stale[0].paths, &old[0].paths), "the saved toolpath, not the draft's");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "made again: drawn as usual");
+}
+
+#[test]
 fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
