@@ -56,6 +56,15 @@ pub struct PrintRow {
     /// What the match found on the model for it, kept so it can be accepted later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<PrintSize>,
+    /// The callout as printed (`2X Ø.394 THRU`), for the list a person goes down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// A person chose to leave it off the model ("Leave off"): no note, and a rerun leaves it off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_off: bool,
+    /// Why it is not on the model at all, when it never was (a note on the print, nothing matched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// An extra annotation plane of a print, facing one view.
@@ -163,6 +172,10 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
         }
         p.views.truncate(4);
         for row in &mut p.rows {
+            cut(&mut row.text, &mut changed);
+            if let Some(why) = row.why.as_mut() {
+                cut(why, &mut changed);
+            }
             if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
                 cut(constraint, &mut changed);
             }

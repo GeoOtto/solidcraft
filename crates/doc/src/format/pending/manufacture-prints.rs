@@ -2,7 +2,8 @@
 //! (`manufacture.prints`): each print's part, revision, file name and SHA-256, the annotation
 //! plane holding its notes, and per balloon number the note or annotation standing for it, where
 //! its tolerance came from, whether a person accepted it, and what the match found on the
-//! model for it (kind, status, limits, the faces it was measured on); plus any planes made for
+//! model for it (kind, status, limits, the faces it was measured on), the callout as
+//! printed, whether a person left it off, and why a row is not on the model; plus any planes made for
 //! accepted sizes seen from the top or right. An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the
 //! design, and keeps `manufacture` as it was read when it saves.

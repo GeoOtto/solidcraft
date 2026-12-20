@@ -481,8 +481,18 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let from: Vec<(u32, Option<ToleranceFrom>, bool)> = record.rows.iter().map(|r| (r.number, r.tolerance_from, r.accepted)).collect();
     assert_eq!(
         from,
-        [(1, Some(ToleranceFrom::TitleBlock), false), (2, Some(ToleranceFrom::Print), false), (3, Some(ToleranceFrom::TitleBlock), false)]
+        [
+            (1, Some(ToleranceFrom::TitleBlock), false),
+            (2, Some(ToleranceFrom::Print), false),
+            (3, Some(ToleranceFrom::TitleBlock), false),
+            (4, None, false),
+            (5, None, false)
+        ]
     );
+    // Every balloon is in the record, as printed; one not on the model says why.
+    assert_eq!(record.rows[0].text, "2X \u{00D8}.394 THRU");
+    assert_eq!((record.rows[3].text.as_str(), record.rows[3].note), ("BREAK ALL EDGES", None));
+    assert_eq!(record.rows[3].why.as_deref(), Some("a note on the print, not a size"));
     // Any view that shows notes shows each one as not OK'd.
     let listed = run(&mut s, "note.list", json!({}));
     for n in listed["notes"].as_array().unwrap() {
@@ -617,4 +627,72 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     let renoted: Vec<u64> = again["notes"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
     assert_eq!(renoted, [2], "{again}");
     assert_eq!(s.doc.manufacture.prints[0].rows.iter().filter(|r| r.accepted).count(), 2);
+}
+
+/// The list a person goes down: every balloon as printed with where it stands, "Leave off" takes
+/// a row's note away for good (a rerun leaves it off), and Accept can still take it later.
+#[test]
+fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+            {"number": 4, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+            {"number": 5, "page": 1, "kind": "note", "lines": ["BREAK ALL EDGES"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99999", "revision": "B"},
+        "print": {"file": "2-99999_Rev_B.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params.clone())["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({}));
+    let print = &listed["prints"][0];
+    assert_eq!(
+        (print["plane"].as_u64(), print["name"].as_str(), print["confirmed"].as_u64()),
+        (Some(plane), Some("Print 2-99999 Rev B"), Some(2)),
+        "{listed}"
+    );
+    let rows = print["rows"].as_array().unwrap();
+    let states: Vec<(u64, &str, &str)> =
+        rows.iter().map(|r| (r["number"].as_u64().unwrap(), r["text"].as_str().unwrap(), r["state"].as_str().unwrap())).collect();
+    assert_eq!(
+        states,
+        [
+            (1, "2X \u{00D8}.394 THRU", "waiting"),
+            (2, "1.5752 +.0001 -.0000", "waiting"),
+            (3, "2.362", "waiting"),
+            (4, "BREAK ALL EDGES", "not_on_model")
+        ]
+    );
+    assert_eq!((rows[1]["status"].as_str(), rows[1]["confirmed"].as_bool()), (Some("outside"), Some(false)), "{listed}");
+    assert!((rows[1]["sizes"][0]["model_mm"].as_f64().unwrap() - 40.0).abs() < 1e-6, "{listed}");
+    assert!(!rows[1]["sizes"][0]["faces"].as_array().unwrap().is_empty(), "{listed}");
+
+    // Leave off F2: its note goes; a rerun keeps it off; one undo puts it back.
+    let off = run(&mut s, "print.leave_off", json!({"plane": plane, "rows": [2, 9]}));
+    assert_eq!(off["left_off"], json!([2]), "{off}");
+    assert_eq!(off["left"][0]["number"], 9, "{off}");
+    let notes = |s: &mut Session| run(s, "note.list", json!({}))["notes"].as_array().unwrap().len();
+    assert_eq!(notes(&mut s), 2);
+    run(&mut s, "print.to_model", params);
+    assert_eq!(notes(&mut s), 2, "a rerun leaves a left-off row off");
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert_eq!(listed["prints"][0]["rows"][1]["state"], "left_off", "{listed}");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(notes(&mut s), 3);
+
+    // Accept all, then a left-off row can still be accepted alone.
+    run(&mut s, "print.leave_off", json!({"plane": plane, "rows": [2]}));
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    assert_eq!(all["accepted"].as_array().unwrap().len(), 2, "{all}");
+    let refused = run(&mut s, "print.leave_off", json!({"plane": plane, "rows": [1]}));
+    assert!(refused["left"][0]["why"].as_str().unwrap().contains("already accepted"), "{refused}");
+    let back = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "outside_ok": true}]}));
+    assert_eq!(back["accepted"][0]["number"], 2, "{back}");
+    let listed = run(&mut s, "print.rows", json!({}));
+    assert_eq!(listed["prints"][0]["rows"][1]["state"], "accepted", "{listed}");
 }
