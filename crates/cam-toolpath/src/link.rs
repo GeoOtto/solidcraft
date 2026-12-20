@@ -13,6 +13,7 @@
 //! Every leg of a route is then checked exactly against the true region (it crosses none of
 //! its loops and its middle is inside), so the polygon only proposes; it never decides.
 
+use cad_geom::det::DetMath;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -54,16 +55,49 @@ pub fn route<K: Regions>(
     b: Vec2,
     budget: f64,
 ) -> Result<Option<Vec<Vec2>>, ToolpathError> {
+    route_legs(kernel, region, ends, a, b, budget, false)
+}
+
+/// [`route`]; with `legs_only`, `ends` holds only for a leg that leaves `a` for a vertex of
+/// `region` or reaches `b` from one, never for the straight move `a`-`b` (which must then lie in
+/// `region`): a banded adaptive's link leaves the band's edge for the open stock cut clear of
+/// it, rather than running along the edge beside the band's uncut stock.
+///
+/// # Errors
+/// The kernel refused to place a point.
+pub fn route_legs<K: Regions>(
+    kernel: &K,
+    region: &[Region2],
+    ends: Option<&[Region2]>,
+    a: Vec2,
+    b: Vec2,
+    budget: f64,
+    legs_only: bool,
+) -> Result<Option<Vec<Vec2>>, ToolpathError> {
     if a.dist(b) > budget + TOL {
         return Ok(None);
     }
     let ends = ends.unwrap_or(region);
-    if clear(kernel, ends, a, b)? {
+    if clear(kernel, if legs_only { region } else { ends }, a, b)? {
         return Ok(Some(vec![b]));
     }
     let Some(verts) = vertices(region) else { return Ok(None) };
     // Nodes: 0 = a, 1 = b, then the polygon's vertices. A* on length, edges checked lazily.
+    // Legs only: then a's and b's nearest points of `region` (2 and 3), the only nodes their
+    // legs reach, so a link leaves the edge it starts on square to it.
     let mut nodes = vec![a, b];
+    if legs_only {
+        let near = |p: Vec2| -> Result<Option<Vec2>, ToolpathError> {
+            for r in region {
+                if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                    return Ok(Some(p));
+                }
+            }
+            Ok(nearest_inside(region, p))
+        };
+        let (Some(pa), Some(pb)) = (near(a)?, near(b)?) else { return Ok(None) };
+        nodes.extend([pa, pb]);
+    }
     nodes.extend(verts);
     let n = nodes.len();
     let mut g = vec![f64::INFINITY; n];
@@ -95,7 +129,11 @@ pub fn route<K: Regions>(
             if gv >= g[v] || gv + nodes[v].dist(b) > budget + TOL {
                 continue;
             }
-            if !clear(kernel, if u == 0 || v == 1 { ends } else { region }, nodes[u], nodes[v])? {
+            let leg = u == 0 || v == 1;
+            if legs_only && leg && !(u == 0 && v == 2 || u == 3 && v == 1) {
+                continue;
+            }
+            if !clear(kernel, if leg && !(legs_only && u == 0 && v == 1) { ends } else { region }, nodes[u], nodes[v])? {
                 continue;
             }
             g[v] = gv;
@@ -144,10 +182,10 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
                         if !(radius.is_finite() && radius > 0.0 && sweep.is_finite()) {
                             return None;
                         }
-                        let at = |t: f64, rr: f64| center + Vec2::new(t.cos(), t.sin()) * rr;
+                        let at = |t: f64, rr: f64| center + Vec2::new(t.det_cos(), t.det_sin()) * rr;
                         pts.push(at(start, radius));
                         // Pieces of at most 2 acos(1 - TOL_LINK / r): a chord within TOL_LINK.
-                        let max_piece = 2.0 * (1.0 - (TOL_LINK / radius).min(1.0)).acos();
+                        let max_piece = 2.0 * (1.0 - (TOL_LINK / radius).min(1.0)).det_acos();
                         let pieces = (sweep.abs() / max_piece.max(1e-3)).ceil().max(1.0);
                         if pieces > MAX_LINK_VERTICES as f64 {
                             return None;
@@ -161,7 +199,7 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
                             }
                         } else {
                             // Region on the convex side: the corners of the tangent lines.
-                            let rr = radius / (step / 2.0).cos();
+                            let rr = radius / (step / 2.0).det_cos();
                             for i in 0..pieces {
                                 pts.push(at(start + step * (i as f64 + 0.5), rr));
                             }
@@ -191,6 +229,47 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
         }
     }
     Some(out)
+}
+
+/// The point of `region`'s loops nearest `p` (which lies outside it), moved [`TOL_LINK`] on
+/// into the region. `None` for a region with a segment that is not a line or an arc.
+fn nearest_inside(region: &[Region2], p: Vec2) -> Option<Vec2> {
+    let mut best: Option<(f64, Vec2)> = None;
+    for r in region {
+        for lp in r.loops() {
+            for s in &lp.segs {
+                let q = match *s {
+                    Seg2::Line { a, b } => {
+                        let d = b - a;
+                        let l2 = d.dot(d);
+                        let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        a + d * t
+                    }
+                    Seg2::Arc { center: c, radius: rr, .. } => {
+                        let on = (p - c).normalized().map(|u| c + u * rr);
+                        match on {
+                            Some(q) if s.distance_to(q) <= TOL => q,
+                            _ => {
+                                if s.start().dist(p) <= s.end().dist(p) {
+                                    s.start()
+                                } else {
+                                    s.end()
+                                }
+                            }
+                        }
+                    }
+                    _ => return None,
+                };
+                let d = q.dist(p);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, q));
+                }
+            }
+        }
+    }
+    let (_, q) = best?;
+    // Outside (or on the edge): into the region, away from `p`, or along the edge's left.
+    Some(q + (q - p).normalized().unwrap_or_default() * (2.0 * TOL_LINK))
 }
 
 /// An A* queue entry, ordered so the smallest estimate pops first.

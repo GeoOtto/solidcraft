@@ -136,7 +136,12 @@ pub fn put(data: &mut BTreeMap<String, Blob>, l: &LockedToolpath, bytes: Vec<u8>
 /// setup's WCS and work offset, its stock and saw cuts, and its fixtures. A stored
 /// `LockedToolpath::checked` that differs from this means the check must run again. Only the
 /// engine's part check writes `checked`; a key read from a file never skips Post's own check.
-pub fn check_key(l: &LockedToolpath, setup: &solidcraft_cam_model::Setup, tool: &solidcraft_cam_model::Tool, model_hash: &str) -> solidcraft_cam_model::LockedCheckKey {
+pub fn check_key(
+    l: &LockedToolpath,
+    setup: &solidcraft_cam_model::Setup,
+    tool: &solidcraft_cam_model::Tool,
+    model_hash: &str,
+) -> solidcraft_cam_model::LockedCheckKey {
     let hash = |v: serde_json::Result<String>| sha256_hex(v.unwrap_or_default().as_bytes());
     solidcraft_cam_model::LockedCheckKey {
         moves: l.moves_hash.clone(),
@@ -217,9 +222,9 @@ mod tests {
 
     fn sample() -> (LockedToolpath, Vec<u8>) {
         let moves = vec![
-            Move { kind: MoveKind::Rapid, to: [0.0, 0.0, 25.0], axis: [0.0, 0.0, 1.0], feed: 0.0 },
-            Move { kind: MoveKind::Linear, to: [0.0, 0.0, -1.5], axis: [0.0, 0.0, 1.0], feed: 300.0 },
-            Move { kind: MoveKind::Linear, to: [40.0, 12.7, -1.5], axis: [0.0, 0.0, 1.0], feed: 900.0 },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [0.0, 0.0, 25.0], axis: [0.0, 0.0, 1.0], feed: 0.0 },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [0.0, 0.0, -1.5], axis: [0.0, 0.0, 1.0], feed: 300.0 },
+            Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [40.0, 12.7, -1.5], axis: [0.0, 0.0, 1.0], feed: 900.0 },
         ];
         let bytes = serde_json::to_vec(&moves).unwrap();
         let l = LockedToolpath {

@@ -35,7 +35,7 @@ use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level};
+use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
 
@@ -1829,6 +1829,9 @@ pub(crate) struct Level<'a> {
     pub state: &'a solidcraft_engine::doc::ModelState,
     pub setup: &'a str,
     pub plane: Option<&'a Plane>,
+    /// Flat walls along the tool axis count as well as round ones (Bore: a slot's or pocket's
+    /// walls, bored round their loop).
+    pub walls: bool,
 }
 
 /// The references `selection` gives a strategy taking `want`, level to the tool orientation:
@@ -1853,7 +1856,7 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                 let level = face_level(st, at.session, at.setup, at.plane, body, *index);
                 let fits = match want {
                     Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
-                    _ => level == FaceLevel::Along,
+                    _ => level == FaceLevel::Along || (at.walls && is_flat_wall(st, at.session, at.setup, at.plane, body, *index)),
                 };
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
@@ -2562,7 +2565,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
             items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane };
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
         let mut picked = refs_from_selection(&at, &items, want);
         if rims {
             let tops = hole_rims(&at, &items);
@@ -2617,7 +2620,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
         refs_from_selection(&at, &faces, want)
     };
     take_picked(app, form, picked, want);
@@ -2936,7 +2939,7 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
         })
         .collect();
     let refs = {
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane() };
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false };
         refs_from_selection(&at, &faces, Geometry::Holes).refs
     };
     if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {

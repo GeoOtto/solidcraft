@@ -21,6 +21,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+use cad_geom::det::DetMath;
 mod sample;
 mod tool;
 
@@ -115,11 +116,11 @@ struct Tip {
 }
 
 fn xy_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    (a[0] - b[0]).det_hypot(a[1] - b[1])
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (a[2] - b[2]).det_powi(2)).sqrt()
 }
 
 fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
@@ -366,8 +367,8 @@ pub fn generate<K: Curves>(
     findings.extend(unread.iter().map(|(_, at)| Finding { at: [at[0], at[1], ceiling], kind: FindingKind::Unreached }));
 
     let axis = [0.0, 0.0, 1.0];
-    let rapid = |to: [f64; 3]| Move { kind: MoveKind::Rapid, to, axis, feed: 0.0 };
-    let feed = |to: [f64; 3], feed: f64| Move { kind: MoveKind::Linear, to, axis, feed };
+    let rapid = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to, axis, feed: 0.0 };
+    let feed = |to: [f64; 3], feed: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis, feed };
     let (retract_z, clearance_z) = (ceiling + retract, ceiling + clearance);
     let mut moves = Vec::new();
     let cuts = ordered(cuts);

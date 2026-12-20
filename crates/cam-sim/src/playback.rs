@@ -12,6 +12,7 @@
 //! on from there. A keyframe is the exact stock after a whole number of spans, so the answer is
 //! the same whichever keyframes exist.
 
+use cad_geom::det::DetMath;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
@@ -104,7 +105,7 @@ pub struct Playback {
 fn span_seconds(span: &Span, rapid_rate: f64, rotary_rate: f64) -> (f64, bool) {
     let length = span.length();
     let length = if length.is_finite() && length > 0.0 { length } else { 0.0 };
-    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).acos().to_degrees();
+    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).det_acos().to_degrees();
     let tilting = if tilt.is_finite() && !span.fixed_axis() { tilt / rotary_rate * 60.0 } else { 0.0 };
     let at_rapid = length / rapid_rate * 60.0;
     if span.rapid || length <= 0.0 {

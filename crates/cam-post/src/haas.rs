@@ -42,6 +42,7 @@
 //!   surface (p. 7-2), `P9812` web or pocket (p. 7-5), `P9814` boss or bore (p. 7-9), each with
 //!   `Q` overtravel and `S` naming the setup's work offset (p. 3-2), then `G65 P9833` (p. 9-23).
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
@@ -686,7 +687,7 @@ impl<'a> Haas<'a> {
             }
             for tp in s.toolpaths {
                 if has_no_moves(tp) {
-                    order.push(Err(no_moves_why(tp)));
+                    order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
                     continue;
                 }
                 // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
@@ -837,7 +838,7 @@ impl<'a> Haas<'a> {
                     }
                     Some(Err(why)) => {
                         index += 1;
-                        self.leave_out(&tp.operation, left_out_why(tp, why));
+                        self.leave_out(tp, left_out_why(tp, why));
                         continue;
                     }
                     None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
@@ -910,11 +911,11 @@ impl<'a> Haas<'a> {
                 ProbeAxis::Y => (at.x.abs(), "Y"),
                 ProbeAxis::Z => return None,
             },
-            ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } => (at.x.hypot(at.y), "X and Y"),
-            ProbeCycle::Corner { x, y, .. } => ((x + shift.x).hypot(y + shift.y), "X and Y"),
+            ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } => (at.x.det_hypot(at.y), "X and Y"),
+            ProbeCycle::Corner { x, y, .. } => ((x + shift.x).det_hypot(y + shift.y), "X and Y"),
             ProbeCycle::Angle { .. } => return None,
         };
-        let off = across * tol.to_radians().tan();
+        let off = across * tol.to_radians().det_tan();
         (off > TOUCH_OFF_LIMIT).then(|| {
             format!(
                 "touches {} from the zero: a part turned by up to {}° sets {sets} off by up to {}; touch near the zero",
@@ -942,10 +943,21 @@ impl<'a> Haas<'a> {
 
     /// Operation `operation` is left out because `why`: a comment where it would have been, and
     /// a warning.
-    fn leave_out(&mut self, operation: &str, why: String) {
-        let w = crate::PostWarning::left_out(operation, why);
-        self.w.long_comment(&w.comment());
+    /// Leaves `tp` out: a comment where it would have been, naming the operation by its name, and
+    /// a warning naming it by its id (the caller shows its name).
+    fn leave_out(&mut self, tp: &Toolpath, why: String) {
+        let w = crate::PostWarning::left_out(&tp.operation, why);
+        let shown = crate::PostWarning { operation: Some(self.name(tp).to_string()), ..w.clone() };
+        self.w.long_comment(&shown.comment());
         self.warnings.push(w);
+    }
+
+    /// The operation's name, for the program's comments.
+    fn name<'t>(&self, tp: &'t Toolpath) -> &'t str
+    where
+        'a: 't,
+    {
+        crate::op_name(&self.job.setups, &tp.operation)
     }
 
     /// The program's units and safe-start block: written at the top, and again after typed lines,
@@ -1032,7 +1044,7 @@ impl<'a> Haas<'a> {
         }
         coolant_codes(tp.coolant).map_err(err)?;
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
-            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            self.w.comment(&format!("{} - NO MOVES", self.name(tp)));
             return Ok(());
         };
         let frame = self.classify(tp)?;
@@ -1046,9 +1058,9 @@ impl<'a> Haas<'a> {
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next, &tp.operation);
+            self.tool_change(tool, next, self.name(tp));
         } else {
-            self.w.comment(&tp.operation);
+            self.w.comment(self.name(tp));
         }
         // Sections before the first move still set the smoothing level.
         let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
@@ -1548,7 +1560,7 @@ impl<'a> Haas<'a> {
             }
         }
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
-            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            self.w.comment(&format!("{} - NO MOVES", self.name(tp)));
             return Ok(());
         };
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
@@ -1573,7 +1585,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next, &tp.operation);
+            self.tool_change(tool, next, self.name(tp));
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -1582,7 +1594,7 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
-            self.w.comment(&tp.operation);
+            self.w.comment(self.name(tp));
         }
         self.rpm = 0.0;
         self.clamp_noted = false;
@@ -2037,9 +2049,9 @@ impl<'a> Haas<'a> {
         // The baseline's direction once posted. Under DWO the table's turn about the tool axis
         // turns it too; the angle keeps the operation's own value plus that turn, within the
         // +-360 degrees G47 takes.
-        let along = Vec3::new(e.angle.cos(), e.angle.sin(), 0.0);
+        let along = Vec3::new(e.angle.det_cos(), e.angle.det_sin(), 0.0);
         let posted = self.map(frame, along, false);
-        let turn = (posted.y.atan2(posted.x) - along.y.atan2(along.x)).to_degrees();
+        let turn = (posted.y.det_atan2(posted.x) - along.y.det_atan2(along.x)).to_degrees();
         let turn = turn - 360.0 * (turn / 360.0).round();
         let mut i_deg = e.angle.to_degrees() + turn;
         if i_deg > 360.0 {
@@ -2233,8 +2245,8 @@ pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
 }
 
 /// The left-out warning for a toolpath with no moves.
-pub(crate) fn no_moves_why(tp: &Toolpath) -> String {
-    format!("{} has no moves", tp.operation)
+pub(crate) fn no_moves_why(name: &str) -> String {
+    format!("{name} has no moves")
 }
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {

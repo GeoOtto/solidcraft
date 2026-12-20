@@ -1,6 +1,7 @@
 //! The operation form: strategies' parameters, geometry picked from the selection by name, the
 //! design's unit, and a saved operation read back into the form.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::Session;
@@ -44,7 +45,7 @@ fn job() -> (SolveApp, String) {
 
 /// Picks judged in the setup's WCS.
 fn wcs<'a>(app: &'a SolveApp, st: &'a solidcraft_engine::doc::ModelState, setup: &'a str) -> Level<'a> {
-    Level { session: &app.session, state: st, setup, plane: None }
+    Level { session: &app.session, state: st, setup, plane: None, walls: false }
 }
 
 /// The level edges of Part (round the top and bottom), as picks.
@@ -111,6 +112,12 @@ fn floors_take_flat_faces_facing_the_tool_and_holes_round_walls_along_it_by_name
     let holes = refs_from_selection(&at, &all, Geometry::Holes);
     assert_eq!(holes.skipped, flat.len());
     assert!(!holes.refs.is_empty());
+    // Bore takes walls too (a slot's or pocket's, bored round their loop): the block's four
+    // sides, never its top or bottom.
+    let bore = Level { walls: true, ..wcs(&app, &st, &setup) };
+    let walls = refs_from_selection(&bore, &all, Geometry::Holes);
+    assert_eq!(walls.refs.len(), holes.refs.len() + 4);
+    assert_eq!(walls.skipped, 2);
     // Faces are not edges; a pick twice is one reference.
     assert_eq!(refs_from_selection(&at, &flat, Geometry::Edges).refs.len(), 0);
     let twice = vec![top(&app), top(&app)];
@@ -433,7 +440,7 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     assert!(form.geometry.is_empty(), "an 8 mm spot drill picks no 8 mm holes while it chamfers");
 
     // A click on the hole's top edge picks it, shown as a hole's top edge.
-    let top = |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
+    let top = |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
     click_edge(&mut app, top);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
@@ -721,7 +728,7 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
 
     // In that plane the side is a floor and the top is not.
     let st = app.session.world_state().unwrap();
-    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane() };
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane(), walls: false };
     assert_eq!(refs_from_selection(&at, &[top(&app)], Geometry::Floors).refs.len(), 0);
     let floor = refs_from_selection(&at, std::slice::from_ref(&right), Geometry::Floors).refs;
     assert_eq!(floor.len(), 1);
@@ -1589,7 +1596,7 @@ fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     form.hole_chamfer = true;
     // The round edge where the countersink meets the hole's wall stands for the hole.
-    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 18.73).abs() < 1e-6);
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 18.73).abs() < 1e-6);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
     assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
