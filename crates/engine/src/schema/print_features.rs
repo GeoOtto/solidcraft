@@ -71,3 +71,35 @@ pub struct PrintFeatures {
     pub needs_review: usize,
     pub unmatched: usize,
 }
+
+/// What `print.to_model` did: the print's rows put on the model as notes on its own annotation
+/// plane, each read "from print, not OK'd" (cam-plan "Print callouts onto the model", piece 1).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintToModel {
+    /// The annotation plane that holds the print's notes, and its name (`Print <part> Rev <rev>`).
+    pub plane: u64,
+    pub plane_name: String,
+    /// The notes put on, one a row, in balloon order: `{number, note}`.
+    pub notes: Vec<PrintNote>,
+    /// Notes taken off first: the plane's notes from an earlier run on the same print.
+    pub replaced: usize,
+    /// Rows not put on the model, with why (nothing on the model matched, or a note or GD&T
+    /// frame not tied to a face): they stay in the feature list.
+    pub left_off: Vec<PrintLeftOff>,
+}
+
+/// One row's note.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintNote {
+    /// The balloon number (`F<n>`).
+    pub number: u32,
+    pub note: u64,
+    pub text: String,
+}
+
+/// A row left off the model.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintLeftOff {
+    pub number: u32,
+    pub why: String,
+}

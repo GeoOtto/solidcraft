@@ -397,3 +397,69 @@ fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
     let r = row(&reply, 2);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("distance")), "{r}");
 }
+
+/// The print's rows go on the model as notes beside the faces they matched, on the print's own
+/// annotation plane, each "from print, not OK'd"; notes are not PMI, so a STEP export carries none
+/// of them; a second run replaces them, and undo takes the run back.
+#[test]
+fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+            {"number": 4, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+            {"number": 5, "page": 1, "kind": "note", "lines": ["BREAK ALL EDGES"]},
+            {"number": 6, "page": 1, "kind": "dimension", "value": 5.0, "places": 2, "lines": ["5.00"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99999", "revision": "B"},
+        "print": {"file": "2-99999_Rev_B.pdf"},
+        "units": "in",
+    });
+    let reply = run(&mut s, "print.to_model", params.clone());
+    assert_eq!(reply["plane_name"], "Print 2-99999 Rev B", "{reply}");
+    let notes = reply["notes"].as_array().unwrap();
+    let text = |n: u64| notes.iter().find(|r| r["number"] == n).and_then(|r| r["text"].as_str()).unwrap_or_else(|| panic!("no F{n}: {reply}"));
+    assert_eq!(notes.len(), 3, "{reply}");
+    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  title block +.005/-.005  (from print, not OK'd)");
+    assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (from print, not OK'd)");
+    assert_eq!(text(3), "F3  2.362  title block +.005/-.005  (from print, not OK'd)");
+    let left: Vec<u64> = reply["left_off"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(left, [4, 5], "the note and the size the model doesn't have stay in the list only: {reply}");
+
+    // Each note sits where it matched: F1 at one of the 10 mm holes' centres, at its mouth.
+    let plane = reply["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "note.list", json!({}));
+    let ours: Vec<&Value> = listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == plane).collect();
+    assert_eq!(ours.len(), 3, "{listed}");
+    let f1 = ours.iter().find(|n| n["text"].as_str().is_some_and(|t| t.starts_with("F1 "))).unwrap();
+    let a = &f1["anchor"];
+    let (x, y, z) = (a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap());
+    assert!([15.0, 45.0].iter().any(|cx| (x - cx).abs() < 1e-6) && (y - 20.0).abs() < 1e-6 && (z.abs() < 1e-6 || (z - 20.0).abs() < 1e-6), "{f1}");
+    // F2 (1.5752, the block's 40 mm depth) on an edge of a face it measured: on the block's outline.
+    let f2 = ours.iter().find(|n| n["text"].as_str().is_some_and(|t| t.starts_with("F2 "))).unwrap();
+    let b: Vec<f64> = (0..3).map(|i| f2["anchor"][i].as_f64().unwrap()).collect();
+    let on_side = |v: f64, hi: f64| v.abs() < 1e-6 || (v - hi).abs() < 1e-6;
+    assert!([on_side(b[0], 60.0), on_side(b[1], 40.0), on_side(b[2], 20.0)].iter().filter(|o| **o).count() >= 2, "{f2}");
+
+    // Not PMI: a STEP with PMI asked for carries none of them.
+    let path = std::env::temp_dir().join(format!("print-to-model-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    let pmi = &exported["pmi"];
+    assert_eq!((pmi["datums"].as_u64(), pmi["tolerances"].as_u64(), pmi["dimensions"].as_u64()), (Some(0), Some(0), Some(0)), "{exported}");
+
+    // Again on the same print: the plane's notes are replaced, not doubled.
+    let again = run(&mut s, "print.to_model", params);
+    assert_eq!((again["plane"].as_u64(), again["replaced"].as_u64()), (Some(plane), Some(3)), "{again}");
+    let listed = run(&mut s, "note.list", json!({}));
+    assert_eq!(listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == plane).count(), 3, "{listed}");
+
+    // One undo step a run.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    let listed = run(&mut s, "note.list", json!({}));
+    assert!(listed["notes"].as_array().unwrap().is_empty(), "{listed}");
+}
