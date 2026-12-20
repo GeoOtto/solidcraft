@@ -10,8 +10,12 @@
 //!   setup person can hold the probed offset to. A window with nothing in it (the program spans
 //!   more than the axis travels) is a finding of its own.
 //! - Under `G254` and `G234` the offset turns with the table, so where the head goes depends on
-//!   the offset's place in every direction at once: those moves' linear axes are listed as not
-//!   checked, with why. Their rotaries are still checked.
+//!   the offset's place in every direction at once: with the rotaries where the line has them,
+//!   each linear joint is `c + g·O` for the offset's place `O` (the replay is run once more per
+//!   direction of `O` to find `g`). Those slanted limits join the offset's windows: each window
+//!   is narrowed to where some place inside every window also keeps every tilted move within the
+//!   travel, so a 3+2 program is checked like a 3-axis one. A line whose samples don't line up
+//!   between the runs is listed as not checked, with why. Their rotaries are checked as ever.
 //!
 //! Which joints count as machine positions is decided joint by joint ([`super::JointFrom`]): after
 //! `G53 Z0.` the X and Y joints still hold the last work move's reach, and Z holds a machine value
@@ -23,7 +27,8 @@
 
 use solidcraft_cam_model::{AxisKind, Machine, NcMode, NcReadBack, WorkOffset};
 
-use super::replay::{JointFrom, NotChecked, ReplayOptions, replay};
+use super::JointSample;
+use super::replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
 
 /// Where an offset must sit on one linear axis (mm, machine coordinates as the control holds
 /// it) for every move made in it to stay within that axis's travel.
@@ -89,6 +94,41 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
     }
     let zeroed = ReplayOptions { offsets: used.iter().map(|o| (*o, [0.0; 3])).collect(), ..options.clone() };
     let r = replay(program, machine, &zeroed, cancel)?;
+    // The same with every offset moved 1 mm along X, Y, then Z: a turned joint's change is how it
+    // follows the offset's place.
+    let moved: Vec<Replay> = if r.from.iter().flatten().any(|f| *f == JointFrom::Turned) {
+        let mut out = Vec::with_capacity(3);
+        for k in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[k] = 1.0;
+            let shifted = ReplayOptions { offsets: used.iter().map(|o| (*o, unit)).collect(), ..options.clone() };
+            out.push(replay(program, machine, &shifted, cancel)?);
+        }
+        out
+    } else {
+        Vec::new()
+    };
+    let aligned = |k: usize| -> Option<[&JointSample; 3]> {
+        let s0 = r.samples.get(k)?;
+        let mut out = [s0; 3];
+        for (slot, m) in out.iter_mut().zip(&moved) {
+            let sk = m.samples.get(k)?;
+            if sk.line != s0.line || m.samples.len() != r.samples.len() {
+                return None;
+            }
+            *slot = sk;
+        }
+        (moved.len() == 3).then_some(out)
+    };
+    // Each line's work offset, for a turned sample.
+    let line_offset = |line: usize| {
+        program.motions.iter().rev().find(|m| m.line == line).and_then(|m| match m.mode {
+            NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => Some(offset),
+            NcMode::Machine => None,
+        })
+    };
+    // Per offset: each turned joint's limits, `tmin <= c + g·O <= tmax`.
+    let mut slanted: Vec<(WorkOffset, Slant)> = Vec::new();
 
     let all: Vec<&solidcraft_cam_model::Axis> = machine.head_axes.iter().chain(machine.table_axes.iter()).collect();
     let mut out = PostedFit { not_checked: r.not_checked, ..PostedFit::default() };
@@ -140,15 +180,26 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
                     }
                 }
                 _ => {
-                    if !turned.contains(&s.line) {
-                        turned.push(s.line);
+                    let follows = line_offset(s.line).zip(aligned(k));
+                    match (follows, a.limits.min, a.limits.max) {
+                        (Some((offset, runs)), Some(lo), Some(hi)) => {
+                            let g = [0, 1, 2].map(|d| runs[d].joints[i] - v);
+                            slanted.push((offset, Slant { g, c: v, lo, hi, line: s.line, axis: i }));
+                        }
+                        // No travel limits: nothing to check.
+                        (Some(_), _, _) => {}
+                        (None, _, _) => {
+                            if !turned.contains(&s.line) {
+                                turned.push(s.line);
+                            }
+                        }
                     }
                 }
             }
         }
     }
     for line in turned {
-        gap(&mut out.not_checked, line, "head positions under G254 or G234 (they need where the work offset sits on the machine)");
+        gap(&mut out.not_checked, line, "head positions under G254 or G234 (the replay could not follow how they move with the work offset)");
     }
     out.not_checked.sort_by_key(|n| (n.from, n.to));
     // Offsets in the order first used, axes in the machine's order.
@@ -173,7 +224,171 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
             high_line: hi.1,
         });
     }
+    narrow_by_slants(&mut out.windows, &slanted, &all, options.chord_tol);
     Ok(out)
+}
+
+/// One turned joint's limit on the offset's place `O`: `lo <= c + g·O <= hi`.
+#[derive(Clone, Copy, Debug)]
+struct Slant {
+    g: [f64; 3],
+    c: f64,
+    lo: f64,
+    hi: f64,
+    line: usize,
+    /// The joint's axis, an index into the machine's axes.
+    axis: usize,
+}
+
+/// How far a window may reach when nothing else bounds it (mm): beyond any machine's travel.
+const FAR: f64 = 1.0e5;
+
+/// The register component (X, Y, Z) a linear axis holds.
+fn component(address: char) -> Option<usize> {
+    match address.to_ascii_uppercase() {
+        'X' => Some(0),
+        'Y' => Some(1),
+        'Z' => Some(2),
+        _ => None,
+    }
+}
+
+/// Narrows each offset's windows to the places that also keep its turned moves within the travel:
+/// per offset, the windows (a box) and the slanted limits make a polyhedron, and each window
+/// becomes that polyhedron's extent along its axis. An empty one leaves every window of the
+/// offset not fitting, named by a slanted limit's line.
+fn narrow_by_slants(windows: &mut Vec<OffsetWindow>, slanted: &[(WorkOffset, Slant)], all: &[&solidcraft_cam_model::Axis], tol: f64) {
+    let mut offsets: Vec<WorkOffset> = Vec::new();
+    for (o, _) in slanted {
+        if !offsets.contains(o) {
+            offsets.push(*o);
+        }
+    }
+    for offset in offsets {
+        // Per joint and direction of `g` (many samples share one tilt): the least reach and its
+        // line (it binds the low end of travel), the greatest and its line (the high end).
+        let mut kept: Vec<(Slant, (f64, usize), (f64, usize))> = Vec::new();
+        for (_, sl) in slanted.iter().filter(|(o, _)| *o == offset) {
+            let same = |k: &Slant| k.axis == sl.axis && (0..3).all(|d| (k.g[d] - sl.g[d]).abs() < 1.0e-6);
+            match kept.iter_mut().find(|(k, ..)| same(k)) {
+                Some((_, least, most)) => {
+                    if sl.c < least.0 {
+                        *least = (sl.c, sl.line);
+                    }
+                    if sl.c > most.0 {
+                        *most = (sl.c, sl.line);
+                    }
+                }
+                None => kept.push((*sl, (sl.c, sl.line), (sl.c, sl.line))),
+            }
+        }
+        // Half-spaces `n·O <= d`, each with the line it comes from (0 for the box).
+        let mut planes: Vec<([f64; 3], f64, usize)> = Vec::new();
+        let mut boxed = [(-FAR, FAR, 0usize, 0usize); 3];
+        for w in windows.iter().filter(|w| w.offset == offset) {
+            if let Some(k) = component(w.axis) {
+                boxed[k] = (w.lowest, w.highest, w.low_line, w.high_line);
+            }
+        }
+        for (k, (lo, hi, ..)) in boxed.iter().enumerate() {
+            let mut n = [0.0; 3];
+            n[k] = 1.0;
+            planes.push((n, *hi, 0));
+            planes.push((n.map(|v| -v), -*lo, 0));
+        }
+        for (sl, least, most) in &kept {
+            // c + g·O <= hi - tol for the greatest c, and c + g·O >= lo + tol for the least.
+            planes.push((sl.g, sl.hi - tol - most.0, most.1));
+            planes.push((sl.g.map(|v| -v), least.0 - sl.lo - tol, least.1));
+        }
+        let extent = extents(&planes);
+        for k in 0..3 {
+            let address = all.iter().find(|a| a.kind == AxisKind::Linear && component(a.address) == Some(k)).map(|a| a.address);
+            let Some(address) = address else { continue };
+            let (lowest, highest, low_line, high_line) = match extent {
+                Some(e) => {
+                    let ((lo, lo_line), (hi, hi_line)) = e[k];
+                    let (blo, bhi, bll, bhl) = boxed[k];
+                    (
+                        lo,
+                        hi,
+                        if lo_line == 0 || lo <= blo + 1.0e-9 { bll } else { lo_line },
+                        if hi_line == 0 || hi >= bhi - 1.0e-9 { bhl } else { hi_line },
+                    )
+                }
+                // Nothing fits: every window of this offset says so, at the tilted moves' line.
+                None => {
+                    let line = kept.first().map_or(0, |(s, ..)| s.line);
+                    (1.0, 0.0, line, line)
+                }
+            };
+            match windows.iter_mut().find(|w| w.offset == offset && w.axis == address) {
+                Some(w) => {
+                    w.lowest = lowest;
+                    w.highest = highest;
+                    w.low_line = low_line;
+                    w.high_line = high_line;
+                }
+                None => windows.push(OffsetWindow { offset, axis: address, lowest, highest, low_line, high_line }),
+            }
+        }
+    }
+}
+
+/// The least and the greatest value of one coordinate, each with its line.
+type Extent = ((f64, usize), (f64, usize));
+
+/// The least and greatest of each coordinate over `{O : n·O <= d}` for a bounded set of
+/// half-spaces, with the line of a limit that holds there (0 when only the box does); `None`
+/// when no point satisfies them all. Every corner of the polyhedron is three of the planes
+/// meeting, so each triple is tried (the lists are short: six box planes and two per tilt and
+/// axis).
+fn extents(planes: &[([f64; 3], f64, usize)]) -> Option<[Extent; 3]> {
+    let eps = 1.0e-7;
+    let mut best: Option<[Extent; 3]> = None;
+    let n = planes.len();
+    for a in 0..n {
+        for b in a + 1..n {
+            for c in b + 1..n {
+                let Some(p) = meet(planes[a], planes[b], planes[c]) else { continue };
+                if !planes.iter().all(|(nn, d, _)| nn[0] * p[0] + nn[1] * p[1] + nn[2] * p[2] <= d + eps) {
+                    continue;
+                }
+                // The line of a slanted limit through this corner, if any.
+                let line = [planes[a].2, planes[b].2, planes[c].2].into_iter().find(|l| *l != 0).unwrap_or(0);
+                let e = best.get_or_insert([((p[0], line), (p[0], line)), ((p[1], line), (p[1], line)), ((p[2], line), (p[2], line))]);
+                for k in 0..3 {
+                    if p[k] < e[k].0.0 {
+                        e[k].0 = (p[k], line);
+                    }
+                    if p[k] > e[k].1.0 {
+                        e[k].1 = (p[k], line);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Where three planes `n·O = d` meet, by Cramer's rule; `None` when two are parallel.
+fn meet(a: ([f64; 3], f64, usize), b: ([f64; 3], f64, usize), c: ([f64; 3], f64, usize)) -> Option<[f64; 3]> {
+    let det3 = |r0: [f64; 3], r1: [f64; 3], r2: [f64; 3]| {
+        r0[0] * (r1[1] * r2[2] - r1[2] * r2[1]) - r0[1] * (r1[0] * r2[2] - r1[2] * r2[0]) + r0[2] * (r1[0] * r2[1] - r1[1] * r2[0])
+    };
+    let (m0, m1, m2) = (a.0, b.0, c.0);
+    let det = det3(m0, m1, m2);
+    if det.abs() < 1.0e-12 {
+        return None;
+    }
+    let col = |k: usize| {
+        let mut r = [m0, m1, m2];
+        r[0][k] = a.1;
+        r[1][k] = b.1;
+        r[2][k] = c.1;
+        det3(r[0], r[1], r[2])
+    };
+    Some([col(0) / det, col(1) / det, col(2) / det])
 }
 
 /// Lists `line` for `why`, joined to a stretch for the same reason it runs on from.
@@ -328,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn under_g254_and_g234_the_head_is_not_checked_but_the_rotaries_are() {
+    fn under_g254_and_g234_the_rotaries_are_checked_and_the_head_joins_the_windows() {
         let m = machine(true);
         let dwo = NcMode::Dwo { offset: G54 };
         let tcpc = NcMode::Tcpc { offset: G54 };
@@ -345,11 +560,87 @@ mod tests {
             ],
         );
         assert_eq!(f.past.iter().map(|p| (p.axis, p.line)).collect::<Vec<_>>(), vec![('B', 4)]);
-        assert_eq!(f.not_checked.len(), 1, "{:?}", f.not_checked);
-        assert_eq!((f.not_checked[0].from, f.not_checked[0].to), (2, 4));
-        assert!(f.not_checked[0].why.contains("G254 or G234"));
-        // G54's window comes from line 1 alone.
-        assert_eq!(window(&f, G54, 'X').high_line, 1);
+        // The head under G254 and G234 is checked now, through the offset's windows.
+        assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
+        assert_eq!(f.windows.len(), 3);
+    }
+
+    /// The largest amount any linear joint passes its travel by, over a replay with G54 at `o`.
+    fn worst_past(m: &Machine, program: &NcReadBack, o: [f64; 3]) -> f64 {
+        let options = ReplayOptions { tool_lengths: vec![(1, 100.0)], offsets: vec![(G54, o)], ..ReplayOptions::default() };
+        let r = replay(program, m, &options, &|| false).unwrap();
+        let all: Vec<&Axis> = m.head_axes.iter().chain(m.table_axes.iter()).collect();
+        let mut worst = f64::NEG_INFINITY;
+        for (s, from) in r.samples.iter().zip(&r.from) {
+            for (i, a) in all.iter().enumerate() {
+                if a.kind != AxisKind::Linear || from[i] == JointFrom::Machine {
+                    continue;
+                }
+                let (lo, hi) = (a.limits.min.unwrap(), a.limits.max.unwrap());
+                worst = worst.max(lo - s.joints[i]).max(s.joints[i] - hi);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_tilted_stretch_narrows_the_window_to_where_its_moves_stay_in_travel() {
+        // G54 at B0 near its zero, then 150 mm out along the part's +X at B90 under G254 (the +X
+        // side faces up: the head reaches down the part's X, so G54 X and Z meet the tilt's limits).
+        let m = machine(true);
+        let dwo = NcMode::Dwo { offset: G54 };
+        let mut turn = mv(2, dwo, 150.0, 0.0, 40.0, Some((90.0, 0.0)));
+        turn.kind = NcMotionKind::Rapid;
+        let motions = vec![
+            mv(1, work(G54), 0.0, 0.0, 10.0, Some((0.0, 0.0))),
+            turn,
+            mv(3, dwo, 150.0, 60.0, 40.0, Some((90.0, 0.0))),
+            mv(4, dwo, 150.0, -60.0, -20.0, Some((90.0, 0.0))),
+        ];
+        let program = NcReadBack { motions: motions.clone(), findings: Vec::new() };
+        let flat = run(&m, vec![motions[0].clone()]);
+        let f = run(&m, motions);
+        assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
+        // Narrower than the B0 move alone gives, on some axis, and named by a tilted line.
+        let narrowed = f.windows.iter().filter(|w| {
+            let w0 = window(&flat, G54, w.axis);
+            (w.lowest > w0.lowest + 1.0e-6 && w.low_line >= 2) || (w.highest < w0.highest - 1.0e-6 && w.high_line >= 2)
+        });
+        assert!(narrowed.count() > 0, "{:?}\n{:?}", f.windows, flat.windows);
+        assert!(f.windows.iter().all(OffsetWindow::fits), "{:?}", f.windows);
+        // Every limit here moves one register component alone, so the box of windows is exact:
+        // just inside it nothing passes the travel; just past any end something does.
+        let at = |pick: &dyn Fn(&OffsetWindow) -> f64| {
+            let mut o = [0.0; 3];
+            for w in &f.windows {
+                o[component(w.axis).unwrap()] = pick(w);
+            }
+            o
+        };
+        let inside = at(&|w| if w.highest - w.lowest > 2.0 { w.lowest + 1.0 } else { (w.lowest + w.highest) / 2.0 });
+        assert!(worst_past(&m, &program, inside) <= 0.0, "{inside:?}");
+        let inside_hi = at(&|w| if w.highest - w.lowest > 2.0 { w.highest - 1.0 } else { (w.lowest + w.highest) / 2.0 });
+        assert!(worst_past(&m, &program, inside_hi) <= 0.0, "{inside_hi:?}");
+        for w in &f.windows {
+            let k = component(w.axis).unwrap();
+            for out in [w.lowest - 1.0, w.highest + 1.0] {
+                let mut o = inside;
+                o[k] = out;
+                assert!(worst_past(&m, &program, o) > 0.5, "{} at {out}: {o:?}", w.axis);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tilt_that_no_offset_place_can_reach_leaves_no_window() {
+        // 1 m out along the part's X at B90, and a move at the part's zero at B0: no axis
+        // travels that far, whichever way the tilt turns the part's X.
+        let m = machine(true);
+        let dwo = NcMode::Dwo { offset: G54 };
+        let mut turn = mv(2, dwo, 0.0, 0.0, 0.0, Some((90.0, 0.0)));
+        turn.kind = NcMotionKind::Rapid;
+        let f = run(&m, vec![mv(1, work(G54), 0.0, 0.0, 0.0, Some((0.0, 0.0))), turn, mv(3, dwo, 1000.0, 0.0, 0.0, Some((90.0, 0.0)))]);
+        assert!(f.windows.iter().any(|w| !w.fits()), "{:?}", f.windows);
     }
 
     fn g53_z0(line: usize) -> NcMotion {
