@@ -1899,17 +1899,23 @@ pub(crate) fn kept_process(
             let e = kept.remove(i);
             let ends = e.ends.clone();
             kept.push(e);
+            solidcraft_cam_surface::stage_times::print("in-process stock: kept, nothing simulated", 0.0);
             return Ok(ends);
         }
     }
+    let began = web_time::Instant::now();
     // The kept stock that is the longest exact start of this job, to go on from.
     let prior = from.as_ref().and_then(|(setups, runs)| {
         stocks()
             .iter()
             .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
             .max_by_key(|e| e.ran())
-            .map(|e| e.ends.clone())
+            .map(|e| (e.ran(), e.ends.clone()))
     });
+    // Said in the timing log (Bill's 102936: Simulate's stock check had no line of its own).
+    let (all, moves): (usize, usize) = made.iter().flat_map(|(_, ops)| ops.iter()).fold((0, 0), |(n, m), (t, _, _)| (n + 1, m + t.moves.len()));
+    let from_kept = prior.as_ref().map_or(0, |(ran, _)| *ran);
+    let prior = prior.map(|(_, ends)| ends);
     let setups: Vec<SetupRun<'_>> = made
         .iter()
         .filter_map(|(k, runs)| {
@@ -1927,6 +1933,10 @@ pub(crate) fn kept_process(
     if cancel() {
         return Err(STOPPED.into());
     }
+    let seconds = began.elapsed().as_secs_f64();
+    let said = format!("in-process stock: {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
+    solidcraft_cam_surface::stage_times::print(&said, seconds);
+    log::info!("{said}: {seconds:.2} s");
     let stock = Arc::new(stock.map_err(|e| e.to_string())?);
     if stock.complete
         && let Some((setups, runs)) = from
