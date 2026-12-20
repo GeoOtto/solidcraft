@@ -227,10 +227,14 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     }
                     for row in print["rows"].as_array().into_iter().flatten() {
                         let Some(number) = row["number"].as_u64() else { continue };
-                        let response = ui.horizontal_wrapped(|ui| {
-                            ui_kit::text(ui, &format!("F{number}"), ui_kit::Text::Value("print_rows_balloon", true));
-                            ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                            row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask);
+                        // The balloon and callout on one line, its state and buttons on the next
+                        // (each at its own width, so the rows line up down the card).
+                        let response = ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui_kit::text(ui, &format!("F{number}"), ui_kit::Text::MonoInline);
+                                ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Inline);
+                            });
+                            ui.horizontal_wrapped(|ui| row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask));
                         });
                         if response.response.hovered() || ui.rect_contains_pointer(response.response.rect) {
                             hovered = row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
@@ -288,29 +292,29 @@ fn row_actions(
 ) {
     match row["state"].as_str() {
         Some("accepted") => {
-            ui_kit::text(ui, tr!("ui.print_rows.accepted"), ui_kit::Text::Note("print_rows_accepted"));
+            ui_kit::text(ui, tr!("ui.print_rows.accepted"), ui_kit::Text::Inline);
             return;
         }
         Some("not_on_model") => {
             let why = row["why"].as_str().unwrap_or_default();
-            ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Note("print_rows_off"));
+            ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Inline);
             // A row matched to the model (its note or dimension was deleted) can be accepted again.
             if row["sizes"].as_array().is_none_or(Vec::is_empty) {
                 return;
             }
         }
         Some("left_off") => {
-            ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Note("print_rows_left_off"));
+            ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Inline);
         }
         _ => {}
     }
     // Read from a scan: said so, and with no piece of the picture it can't be checked, so only
     // Leave off.
     if row["scan"].as_bool() == Some(true) {
-        ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Note("print_rows_scan"));
+        ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Inline);
         if row["crop"].is_null() {
             let why = row["no_crop"].as_str().unwrap_or_default();
-            ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = why), ui_kit::Text::Note("print_rows_no_crop"));
+            ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = why), ui_kit::Text::Inline);
             if row["state"].as_str() == Some("waiting") && ui_kit::button(ui, tr!("ui.print_rows.leave_off"), ui_kit::Button::Small).clicked() {
                 *ask = Some(Ask::LeaveOff { plane, number });
             }
@@ -369,7 +373,7 @@ fn row_actions(
             }
         }
         "several" => {
-            ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+            ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Inline);
             let limits = match (print, row["upper_mm"].as_f64(), row["lower_mm"].as_f64()) {
                 (Some(n), Some(u), Some(l)) => Some((n + l, n + u)),
                 _ => None,
@@ -388,7 +392,7 @@ fn row_actions(
         }
         _ => {
             if let Some(m) = model {
-                ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Note("print_rows_model"));
+                ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Inline);
             }
             if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(ready && !sizes.is_empty())).clicked() {
                 accept(None, false);
@@ -541,10 +545,17 @@ fn row_picture(
 fn page_pictures_of(path: &str, sha: &str, page: u32) -> Result<Vec<PagePicture>, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    // With no fingerprint there is no telling this PDF is the one read: no picture.
+    if sha.is_empty() {
+        return Err(tr!("ui.print_rows.no_fingerprint").to_string());
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(path).and_then(|f| f.take(MAX_PRINT_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
+        return Err(tr!("ui.print_rows.too_big", size = &(MAX_PRINT_BYTES >> 20).to_string()).to_string());
+    }
     let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if !sha.is_empty() && got != sha {
+    if got != sha {
         return Err(tr!("ui.print_rows.other_pdf").to_string());
     }
     solidcraft_engine::io::print_read::page_pictures(&bytes, page).map_err(|e| e.to_string())

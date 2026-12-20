@@ -198,8 +198,23 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
         }
     });
     h.frames(1);
-    let _ = std::fs::remove_file(&pdf);
     let shown = pictures();
     assert!(!shown.is_empty() && shown.iter().all(Result::is_err), "{shown:?}");
+
+    // A print read with no fingerprint: no picture at all, whatever PDF is at the path.
+    std::fs::write(&pdf, scan_print()).unwrap();
+    std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).prints[0].sha256 = None;
+    CARD.with(|c| {
+        if let Some(k) = c.borrow_mut().as_mut() {
+            k.read = u64::MAX;
+            k.pages.clear();
+            k.pictures.clear();
+        }
+    });
+    h.frames(1);
+    let _ = std::fs::remove_file(&pdf);
+    let shown = pictures();
+    let why = tr!("ui.print_rows.no_fingerprint").to_string();
+    assert!(!shown.is_empty() && shown.iter().all(|p| p.as_ref().is_err_and(|e| *e == why)), "{shown:?}");
     close(&mut h.app);
 }

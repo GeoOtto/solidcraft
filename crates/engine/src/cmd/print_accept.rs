@@ -6,6 +6,8 @@
 //! - A row outside its limits is accepted only alone and only when the person says so
 //!   (`outside_ok`); a row more than one size fits needs a `pick`. "Accept all" (`confirmed`)
 //!   takes neither, nor a row with no tolerance.
+//! - A row read from a scan is accepted only alone (a person looks at its picture), and never
+//!   with no picture.
 //! - The tolerance is the print's, else the title block's (picked by the places as printed), else
 //!   one the person typed; a row with none waits.
 //! - Sizes put on today: diameters and radii of round faces square to a view, and lengths between
@@ -47,7 +49,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Accept Print Call
          [{number, plane, dimension, tolerance_from, model_mm, print_mm}], left: [{number, why}]. Each accepted row's note is replaced \
          by a driven dimension with the print's tolerance (else the title block's, else the typed one) on an annotation plane, which \
          file.export_step with pmi:true writes. A row outside its limits is accepted only alone with outside_ok; a row more than one \
-         size fits needs pick; confirmed (Accept all) takes neither. One undo step.",
+         size fits needs pick; a row read from a scan only alone, with its picture; confirmed (Accept all) takes none of these. One undo step.",
     )];
 
 fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
@@ -110,6 +112,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
             "it was read from a scan and no picture of it could be cut from the print ({}), so it can't be checked against the print",
             row.no_crop.as_deref().unwrap_or("no crop")
         ));
+    }
+    // A number read off a scan is checked by a person against its picture: one row at a time.
+    if row.scan && !alone {
+        return Err("read from a scan: accept it by itself, looking at its picture".into());
     }
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
