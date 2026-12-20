@@ -225,6 +225,7 @@ pub const DOCUMENTED: &[&str] = &[
     "plastic.rest",
     "plastic.snap_fit",
     "pointcloud.insert",
+    "print.rows",
     "pulley.insert",
     "scan.align",
     "shaft_spline.insert",
