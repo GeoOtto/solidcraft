@@ -944,3 +944,156 @@ impl solidcraft_cam_surface::search::Surface for Counted<'_> {
         self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
     }
 }
+
+/// The facets' safety stands on every point of a true face lying within the bound of some facet
+/// (`facets.rs`). Asked of the mesher's own output, not assumed from the chord: points sampled
+/// densely over each face (inside as well as on its edges, inside its trim) of every kind of face
+/// a part brings (Verify Vera on #582).
+#[allow(clippy::print_stderr)]
+fn true_points_within_the_bound(body: &solidcraft_kernel::Body, asked: f64, what: &str) -> Vec<(String, usize, f64)> {
+    use solidcraft_cam_surface::facets::meshed_bound;
+    use solidcraft_cam_surface::trim::winding;
+    let bound = meshed_bound(asked, body.size());
+    let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(asked)));
+    let tris: Vec<[[f64; 3]; 3]> = m
+        .triangles
+        .iter()
+        .map(|t| t.map(|i| {
+            let p = m.positions[i as usize];
+            [p.x, p.y, p.z]
+        }))
+        .collect();
+    // Triangles binned by the cells their boxes (grown by the bound) touch.
+    let cell = 0.5;
+    let key = |v: f64| (v / cell).floor() as i64;
+    let mut bins: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    for (k, t) in tris.iter().enumerate() {
+        let lo: [i64; 3] = std::array::from_fn(|a| key(t.iter().map(|p| p[a]).fold(f64::INFINITY, f64::min) - 2.0 * bound));
+        let hi: [i64; 3] = std::array::from_fn(|a| key(t.iter().map(|p| p[a]).fold(f64::NEG_INFINITY, f64::max) + 2.0 * bound));
+        for i in lo[0]..=hi[0] {
+            for j in lo[1]..=hi[1] {
+                for l in lo[2]..=hi[2] {
+                    bins.entry([i, j, l]).or_default().push(k);
+                }
+            }
+        }
+    }
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    assert!(part.unread.is_empty(), "{what}: every face read");
+    let n = 24;
+    let mut by_kind: Vec<(String, usize, f64)> = Vec::new();
+    for fp in &part.patches {
+        let kind = match solidcraft_kernel::face_surface_kind(body, fp.face) {
+            solidcraft_kernel::FaceSurfaceKind::Analytic(s) => format!("{s:?}").split([' ', '{', '(']).next().unwrap_or("?").to_string(),
+            other => format!("{other:?}"),
+        };
+        let trim = part.trims.get(fp.face).and_then(|t| t.as_ref());
+        let [u0, v0, u1, v1] = fp.rect;
+        for i in 0..=n {
+            for j in 0..=n {
+                let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+                // Only points of the face itself: inside its trim (a patch past the trim is not
+                // the face, and an unsure winding is left out).
+                match trim {
+                    Some(t) if winding(t, u, v).is_some_and(|w| w != 0) => {}
+                    _ => continue,
+                }
+                let Some(p) = fp.patch.point(s, t) else { continue };
+                let near = bins.get(&[key(p[0]), key(p[1]), key(p[2])]).map_or(&[][..], Vec::as_slice);
+                let d = near.iter().map(|&k| to_triangle(p, tris[k])).fold(f64::INFINITY, f64::min);
+                assert!(d <= bound * (1.0 + 1e-9), "{what}: a point of face {} ({kind}) at {p:?} is {d:e} from the facets, past the bound {bound:e}", fp.face);
+                match by_kind.iter_mut().find(|(k, _, _)| *k == kind) {
+                    Some(e) => {
+                        e.1 += 1;
+                        e.2 = e.2.max(d);
+                    }
+                    None => by_kind.push((kind.clone(), 1, d)),
+                }
+            }
+        }
+    }
+    for (k, count, worst) in &by_kind {
+        eprintln!("  {what}: {k}: {count} points, farthest {:.3} of the bound", worst / bound);
+    }
+    by_kind
+}
+
+/// The distance from `p` to the triangle `t` (Ericson, Real-Time Collision Detection, 5.1.5).
+fn to_triangle(p: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let at = |a: [f64; 3], d: [f64; 3], k: f64| [a[0] + k * d[0], a[1] + k * d[1], a[2] + k * d[2]];
+    let [a, b, c] = t;
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let q = if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else {
+        let bp = sub(p, b);
+        let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+        let cp = sub(p, c);
+        let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+        let vc = d1 * d4 - d3 * d2;
+        let vb = d5 * d2 - d1 * d6;
+        let va = d3 * d6 - d5 * d4;
+        if d3 >= 0.0 && d4 <= d3 {
+            b
+        } else if d6 >= 0.0 && d5 <= d6 {
+            c
+        } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            at(a, ab, d1 / (d1 - d3))
+        } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            at(a, ac, d2 / (d2 - d6))
+        } else if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            at(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)))
+        } else {
+            let den = 1.0 / (va + vb + vc);
+            let (v, w) = (vb * den, vc * den);
+            at(at(a, ab, v), ac, w)
+        }
+    };
+    let d = sub(p, q);
+    dot(d, d).sqrt()
+}
+
+#[test]
+fn every_point_of_a_true_face_is_within_the_bound_of_a_facet() {
+    use solidcraft_kernel_api::record::{Loop2, Plane, Vec2};
+    let asked = 0.00127;
+    let mut kinds: Vec<String> = Vec::new();
+    let mut seen = |found: Vec<(String, usize, f64)>| kinds.extend(found.into_iter().map(|(k, _, _)| k));
+    // Planes, a cylinder (the boss and the block's wall fillet) and tori (the boss's base fillet).
+    seen(true_points_within_the_bound(&boss_and_block_body(), asked, "boss and block"));
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::sphere(Vec3::ZERO, 6.0)), asked, "sphere"));
+    // A frustum: two circles lofted (a cone), and three circles of unequal steps (a B-spline).
+    let at = |z: f64| Plane { origin: Vec3::new(0.0, 0.0, z), ..Plane::XY };
+    let circle = |r: f64| Loop2::circle(Vec2::new(0.0, 0.0), r);
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::loft(&[(at(0.0), circle(8.0)), (at(6.0), circle(5.0))])), asked, "frustum"));
+    seen(true_points_within_the_bound(
+        &ok(solidcraft_kernel::loft(&[(at(0.0), circle(8.0)), (at(4.0), circle(10.0)), (at(11.0), circle(5.0))])),
+        asked,
+        "three-circle loft",
+    ));
+    // A cone: the top rim of a round boss chamfered.
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 8.0, 10.0));
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::chamfer(&boss, &[Vec3::new(8.0, 0.0, 10.0)], 2.0)), asked, "chamfered boss"));
+    for want in ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "Spline"] {
+        assert!(kinds.iter().any(|k| k == want), "no {want} face was sampled: {kinds:?}");
+    }
+}
+
+/// On a long body with a fine finish the mesher's floor (a millionth of the body) is coarser than
+/// the chord asked: the facets' bound is the floor, and every true point is within it.
+#[test]
+fn on_a_long_body_the_facets_bound_is_the_meshers_floor() {
+    use solidcraft_cam_surface::facets::{MESHER_FLOOR, meshed_bound};
+    let asked = 0.00127;
+    let rod = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0, 1500.0));
+    let bound = meshed_bound(asked, rod.size());
+    assert!(rod.size() * MESHER_FLOOR > asked, "the rod is long enough for the floor to take over");
+    assert!(bound >= rod.size() * MESHER_FLOOR && bound <= rod.size() * MESHER_FLOOR * (1.0 + 1e-5), "{bound}");
+    // A small part keeps the chord asked.
+    assert_eq!(meshed_bound(asked, 100.0), asked);
+    true_points_within_the_bound(&rod, asked, "1.5 m rod");
+}

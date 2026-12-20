@@ -353,8 +353,11 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
     let mut triangles = Vec::new();
     let mut bare = Vec::new();
     let mut base = 0;
+    // What the facets really stand within: the chord asked, or the mesher's floor on a long body.
+    let mut stands_within = bound;
     for (body, groups) in bodies {
         let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+        stands_within = stands_within.max(solidcraft_cam_surface::facets::meshed_bound(bound, body.size()));
         if mesh.triangles.len() != mesh.tri_face.len() {
             return Err("the mesher did not say which face each triangle is on".into());
         }
@@ -376,7 +379,7 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare))
+    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare))
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.

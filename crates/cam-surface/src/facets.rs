@@ -317,6 +317,20 @@ struct Found {
     by: Part,
 }
 
+/// The finest the mesher goes, as a share of the body's size (its box diagonal): it never
+/// meshes finer than this, whatever chord it is asked for (`solidcore-tess` tolerance rules).
+pub const MESHER_FLOOR: f64 = 1e-6;
+
+/// The bound facets of a body of `size` (its box diagonal, mm) really stand within when the
+/// mesher was asked for a chord of `asked`: the mesher's floor, a millionth of the body, takes
+/// over on a long body with a fine finish (Verify Vera on #582: a 1.5 m part at 0.0004 in asks
+/// 0.00127 mm against a 0.0015 mm floor). A hair over the floor, so a size worked out a little
+/// differently by the mesher still stays under it.
+pub fn meshed_bound(asked: f64, size: f64) -> f64 {
+    let size = if size.is_finite() { size.max(0.0) } else { 0.0 };
+    asked.max(size * MESHER_FLOOR * (1.0 + 1e-6))
+}
+
 impl Facets {
     /// The facets `triangles` (corners in the toolpath frame, mm, with each one's surface group),
     /// which stand no further than `bound` (mm, not negative) from the true faces: every point of
