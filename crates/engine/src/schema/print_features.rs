@@ -106,3 +106,69 @@ pub struct PrintLeftOff {
     pub number: u32,
     pub why: String,
 }
+
+/// `print.accept`: rows of a print put on the model (`print.to_model`) that a person OK'd, each
+/// turned from its note into a driven, toleranced dimension on an annotation plane (cam-plan
+/// "Print callouts onto the model", piece 2).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintAcceptParams {
+    /// The print's annotation plane, as `print.to_model` named it.
+    pub plane: u64,
+    /// The rows to accept, each by its balloon number.
+    #[serde(default)]
+    pub rows: Vec<AcceptRow>,
+    /// Also every row the match confirmed (one size fits, inside its limits, with a tolerance):
+    /// "Accept all". Rows outside their limits, with more than one fitting size, or with no
+    /// tolerance are never taken this way.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// One row a person accepts.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct AcceptRow {
+    /// The balloon number (`F<n>`).
+    pub number: u32,
+    /// Which of the row's fitting sizes (0 = the best), when more than one fits.
+    #[serde(default)]
+    pub pick: Option<usize>,
+    /// The person saw that the model is outside the print's limits and keeps the row anyway.
+    #[serde(default)]
+    pub outside_ok: bool,
+    /// A tolerance typed by the person, model mm: `+plus_mm / -minus_mm` (minus as a size,
+    /// 0.1 for -0.1). Replaces the print's and the title block's.
+    #[serde(default)]
+    pub plus_mm: Option<f64>,
+    #[serde(default)]
+    pub minus_mm: Option<f64>,
+}
+
+/// What `print.accept` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintAccepted {
+    /// The rows now on the model as dimensions.
+    pub accepted: Vec<AcceptedRow>,
+    /// The rows asked for that were not accepted, with why (they keep their note).
+    pub left: Vec<PrintLeftOff>,
+}
+
+/// One accepted row.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AcceptedRow {
+    pub number: u32,
+    /// The annotation plane its dimension is on (the print's, or one made facing the top or the
+    /// right for a size the print's plane sees edge-on).
+    pub plane: u64,
+    /// The dimension's constraint id on that plane.
+    pub dimension: String,
+    /// `print`, `title_block` or `typed`.
+    pub tolerance_from: String,
+    /// The model's value and the print's, model mm: an outside row is accepted only alone, and
+    /// shows both.
+    pub model_mm: f64,
+    pub print_mm: Option<f64>,
+}

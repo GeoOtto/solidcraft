@@ -79,6 +79,19 @@ pub(super) struct Cand {
     pub(super) at: Vec<[f64; 3]>,
 }
 
+/// Most candidates a matched row keeps for a person to pick from.
+pub(super) const MAX_KEPT_CANDIDATES: usize = 8;
+
+/// A row the match found on the model: its status (`matched`, `several`, `outside`), the sizes it
+/// could be (best first), and the print's value and limits in model mm (degrees for an angle).
+#[derive(Debug, Clone)]
+pub(super) struct Matched {
+    pub(super) status: String,
+    pub(super) candidates: Vec<Cand>,
+    pub(super) value_mm: Option<f64>,
+    pub(super) limits_mm: Option<[f64; 2]>,
+}
+
 /// A note whose every word is a tag ("A1", "X0 Y0") names a place; it is not a balloon.
 fn only_tags(lines: &[String]) -> bool {
     let tag = |w: &str| {
@@ -145,7 +158,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The numbered feature list from `print.features`' parameters, and beside each row the
 /// model size it was matched to (the first candidate of a matched, several or outside row).
-pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Cand>>)> {
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Matched>>)> {
     let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.part.number.trim().is_empty() {
         return Err(bad(cmd, "`part.number` is empty"));
@@ -289,7 +302,12 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
             operation: None,
             picture: None,
         });
-        chosen_sizes.push(chosen.filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside")).cloned());
+        chosen_sizes.push(matches!(row.status.as_str(), "matched" | "several" | "outside").then(|| Matched {
+            status: row.status.clone(),
+            candidates: row.candidates.iter().take(MAX_KEPT_CANDIDATES).cloned().collect(),
+            value_mm: row.value_mm,
+            limits_mm: row.limits_mm,
+        }));
     }
     Ok((fl::checked(list), chosen_sizes))
 }

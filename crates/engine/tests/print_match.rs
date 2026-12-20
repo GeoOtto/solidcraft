@@ -529,3 +529,92 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let listed = run(&mut s, "note.list", json!({}));
     assert_eq!(listed["notes"].as_array().unwrap().len(), 6, "{listed}");
 }
+
+/// Piece 2: a person OKs rows and each becomes a driven, toleranced dimension that an exported
+/// STEP carries as PMI. Accept all takes only confirmed rows; a row outside its limits goes on
+/// only by itself, when the person says so; one undo step a call.
+#[test]
+fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
+    use solidcraft_engine::doc::manufacture_print::ToleranceFrom;
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+            {"number": 4, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99999", "revision": "B"},
+        "print": {"file": "2-99999_Rev_B.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params.clone());
+    let plane = put["plane"].as_u64().unwrap();
+
+    // Accept all: F1 (the holes) and F3 (the length); F2 is outside, so not taken.
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    let numbers: Vec<u64> = all["accepted"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, [1, 3], "{all}");
+    assert!(all["left"].as_array().unwrap().is_empty(), "{all}");
+    let f1 = &all["accepted"][0];
+    assert_eq!(f1["tolerance_from"], "title_block", "{all}");
+    assert_ne!(f1["plane"].as_u64(), Some(plane), "the holes run along Z: seen end on from the top, on a plane of their own: {all}");
+    assert_eq!(all["accepted"][1]["plane"].as_u64(), Some(plane), "the 60 mm length is seen from the front: {all}");
+    let top = f1["plane"].as_u64().unwrap();
+    let planes = run(&mut s, "annotation.plane.list", json!({}));
+    assert!(planes.to_string().contains("Print 2-99999 Rev B top"), "{planes}");
+
+    // The dimensions carry the print's limits (title block .005 in) and the 2X.
+    let hole = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == f1["dimension"].as_str().unwrap()).unwrap().clone();
+    assert_eq!(hole.count, Some(2));
+    match hole.tolerance {
+        Some(solidcraft_engine::sketch::DimensionTolerance::PlusMinus { plus, minus }) => {
+            assert!((plus - 0.127).abs() < 1e-9 && (minus - 0.127).abs() < 1e-9, "{plus} {minus}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Only F2's note is left; the export carries the two accepted rows and nothing else.
+    let listed = run(&mut s, "note.list", json!({}));
+    let texts: Vec<&str> = listed["notes"].as_array().unwrap().iter().filter_map(|n| n["text"].as_str()).collect();
+    assert_eq!(texts.len(), 1, "{listed}");
+    assert!(texts[0].starts_with("F2 "), "{listed}");
+    let path = std::env::temp_dir().join(format!("print-accept-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
+
+    // F2 with another row: refused (and F1 is already in).
+    let both = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2, "outside_ok": true}]}));
+    assert!(both["accepted"].as_array().unwrap().is_empty(), "{both}");
+    let why: Vec<&str> = both["left"].as_array().unwrap().iter().filter_map(|r| r["why"].as_str()).collect();
+    assert_eq!(why.len(), 2, "{both}");
+    assert!(why[0].contains("already accepted") && why[1].contains("by itself"), "{both}");
+    // By itself without saying so: refused too.
+    let quiet = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    assert!(quiet["accepted"].as_array().unwrap().is_empty(), "{quiet}");
+
+    // By itself, the person keeping it: both values shown, the print's own limits on it.
+    let alone = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "outside_ok": true}]}));
+    let f2 = &alone["accepted"][0];
+    assert_eq!((f2["number"].as_u64(), f2["tolerance_from"].as_str()), (Some(2), Some("print")), "{alone}");
+    assert!((f2["model_mm"].as_f64().unwrap() - 40.0).abs() < 1e-6, "{alone}");
+    assert!((f2["print_mm"].as_f64().unwrap() - 1.5752 * 25.4).abs() < 1e-6, "{alone}");
+    let record = s.doc.manufacture.prints[0].clone();
+    assert!(record.rows.iter().all(|r| r.accepted && r.note.is_none() && r.annotation.is_some()), "{record:?}");
+    assert_eq!(record.rows[1].tolerance_from, Some(ToleranceFrom::Print));
+    assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
+
+    // One undo: F2 is a note again, not accepted.
+    run(&mut s, "edit.undo", json!({}));
+    let listed = run(&mut s, "note.list", json!({}));
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 1, "{listed}");
+    assert!(!s.doc.manufacture.prints[0].rows[1].accepted);
+
+    // Putting the print on again keeps what was accepted and puts F2's note back alone.
+    let again = run(&mut s, "print.to_model", params);
+    let renoted: Vec<u64> = again["notes"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(renoted, [2], "{again}");
+    assert_eq!(s.doc.manufacture.prints[0].rows.iter().filter(|r| r.accepted).count(), 2);
+}
