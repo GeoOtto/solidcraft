@@ -538,13 +538,19 @@ pub struct PartCheckOptions {
     /// part, so its flutes cannot go in deeper than the strategy's own tolerance): checking it
     /// again was most of Simulate's time (George, 2026-12-10: "We don't have to gouge check if we
     /// never gouge"). Only on cuts (and moves not tagged): links, leads, ramps, plunges and
-    /// retracts are routed between cuts, so their flutes are checked. Off also leaves out the
-    /// shank and holder on those cuts where the strategy proved the whole tool (a tool with no
-    /// shaft sections, a neck no wider than the shank and no taper: what `cam_surface::stack`
-    /// draws), and a shank no wider than the flutes always. Rapids and the fixtures are checked
-    /// all the same.
+    /// retracts are routed between cuts, so their flutes are checked. A shank no wider than the
+    /// flutes is left out with them. The holder, a wider shank, rapids and the fixtures are
+    /// checked all the same (unless [`PartCheckOptions::whole_tool_on_cuts`]).
     #[serde(default = "checked")]
     pub flutes_on_feeds: bool,
+    /// With `flutes_on_feeds` off: the strategy proved every move with the whole tool (flutes,
+    /// shank where wider, holder) against every face of the part bodies as it made the toolpath
+    /// (`cam_surface::verify`, a failing move never handed on), so on its cuts the shank and
+    /// holder are left out too. Only for a tool that proof draws whole: no shaft sections, a neck
+    /// no wider than the shank, no taper. Only the caller knows which strategies run that proof
+    /// (Vera, 2026-12-20: keyed per strategy); off by default.
+    #[serde(default)]
+    pub whole_tool_on_cuts: bool,
 }
 
 fn checked() -> bool {
@@ -564,6 +570,7 @@ impl Default for PartCheckOptions {
             start: None,
             max_events: 1000,
             flutes_on_feeds: true,
+            whole_tool_on_cuts: false,
         }
     }
 }
@@ -1239,10 +1246,11 @@ impl PartPlan {
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
         let cut_moves = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
         let shank_in_flutes = cutter.max_radius(|k| k == ToolPart::Shank) <= cutter.max_radius(|k| k == ToolPart::Flutes) + 1e-9;
-        // The 3D strategies prove every move with this tool's flutes, its shank where wider and
-        // its holder (`cam_surface::stack`), not with a neck wider than the shank, shaft
-        // sections or a tapered side, which they do not draw.
-        let whole_tool_proved = tool.shaft.is_empty()
+        // The strategies that prove their moves do so with this tool's flutes, its shank where
+        // wider and its holder (`cam_surface::stack`), not with a neck wider than the shank,
+        // shaft sections or a tapered side, which they do not draw.
+        let whole_tool_proved = options.whole_tool_on_cuts
+            && tool.shaft.is_empty()
             && tool.neck_diameter.is_none_or(|n| n <= tool.shaft_diameter)
             && tool.taper_angle.is_none_or(|a| a == 0.0);
         let widens = cutter.widens_whole();

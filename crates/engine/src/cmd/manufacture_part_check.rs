@@ -77,6 +77,20 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     three_d && !op.edits.iter().any(|e| e.on)
 }
 
+/// Whether `op`'s strategy proves every move it hands on with the whole tool (flutes, shank where
+/// wider, holder) against every face of the setup's part bodies: `cam_surface::verify`, run by
+/// Parallel (`parallel.rs`), Steep and Shallow and 3D Contour (`steep.rs`, its steep side alone),
+/// whose failing moves are never handed on. On its cuts Simulate then leaves out the shank and holder too (Vera, 2026-12-20:
+/// keyed per strategy, only those that run the proof). Add a strategy here only when it runs
+/// `verify` on every cutting move it makes.
+pub(crate) fn proves_whole_tool(op: &Operation) -> bool {
+    let st = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
+        OperationKind::MultiAxis(_) => return false,
+    };
+    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
+}
+
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
 /// toolpath's coordinates into the design. A rigid motion keeps every distance, so the inner
 /// solid's answers stand as they are.
@@ -452,6 +466,7 @@ fn check_inner(
             tolerance: allowed,
             clearance_limit: base.clearance_limit.max(allowed),
             flutes_on_feeds: !trusted,
+            whole_tool_on_cuts: trusted && proves_whole_tool(op),
             ..base.clone()
         };
         let began = web_time::Instant::now();
