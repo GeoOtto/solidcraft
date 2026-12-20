@@ -127,6 +127,19 @@ fn distance(p: P, c: &PickCurve) -> f64 {
     }
 }
 
+/// How many ends of the picked curves meet no other end (within [`MATCH_TOL`]): an open chain
+/// has two, a closed loop none. A curve that closes on itself (a full circle) meets itself.
+pub(super) fn open_ends(picks: &[PickCurve]) -> usize {
+    let ends: Vec<P> = picks
+        .iter()
+        .flat_map(|c| match *c {
+            PickCurve::Line { from, to } | PickCurve::Arc { from, to, .. } => [from, to],
+        })
+        .collect();
+    // An end is open when an odd number of ends (itself among them) sit on it.
+    ends.iter().filter(|e| ends.iter().filter(|o| len(sub(**e, **o)) <= MATCH_TOL).count() % 2 == 1).count()
+}
+
 /// The design edges lying on the picked curves, and how many curves are not all on them.
 fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<String>, usize) {
     let pick_points: Vec<Vec<P>> = picks.iter().map(samples).collect();
@@ -491,6 +504,12 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
+            }
+            // Millmold's 2D contour cuts whole loops: an open chain would be cut all the way
+            // round (integrator, 2026-12-20). Kept as the imported toolpath until an open-chain
+            // contour is built; never made a Trace, which has no radius offset.
+            if open_ends(&r.edges) > 0 {
+                return Err("its picked edges are an open chain, and an open-chain contour is not supported yet".into());
             }
             let (edges, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
