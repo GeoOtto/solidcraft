@@ -1249,6 +1249,19 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let p = program(&mut app);
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
+    // Print result: off on a new operation and left out of the file; a choice is saved and read back.
+    assert_eq!(again.probe_print, solidcraft_engine::doc::manufacture::model::ProbePrint::Off);
+    assert!(back.command(&app.session.doc).unwrap().1["kind"].get("print").is_none(), "off is left out");
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["print"], "next_component");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert_eq!(
+        OperationForm::edit(&app.session.doc, &p, &op).unwrap().probe_print,
+        solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent
+    );
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::Off;
     // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
     back.probe_kind = 1;
     let (_, params) = back.command(&app.session.doc).unwrap();
