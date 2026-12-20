@@ -890,6 +890,10 @@ impl OperationForm {
         self.bore_finish = d.bore_finish_turns.to_string();
         self.spring_pass = d.spring_pass;
         self.slope = deg(d.steep_angle);
+        if self.strategy.is_3d() {
+            self.tolerance = len(if self.strategy == StrategyChoice::Adaptive3d { d.rough_tolerance } else { d.finish_tolerance });
+        }
+        self.radial_passes = d.thread_radial_passes.to_string();
         self.probe_clearance = len(d.probe_clearance);
         self.letter_height = len(d.engrave_height);
         self.depth = len(d.engrave_depth);
@@ -3821,10 +3825,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             });
         }
         if form.strategy == StrategyChoice::ThreadMill {
-            draw_thread_more(ui, form);
+            draw_thread_more(ui, form, &off);
         }
         if form.strategy.is_3d() {
-            let more = draw_3d_more(ui, form);
+            let more = draw_3d_more(ui, form, &off);
             if !matches!(more, Press::None) {
                 press = more;
             }
@@ -3928,6 +3932,8 @@ pub(crate) enum Rare {
     RigidTap,
     BoreFinish,
     SpringPass,
+    Tolerance,
+    RadialPasses,
 }
 
 /// The rows in the More fold whose value differs from the shop default, each with the shop's
@@ -3971,9 +3977,27 @@ pub(crate) fn off_shop(doc: &Document, form: &OperationForm) -> Vec<(Rare, Strin
                 off.push((Rare::SpringPass, yes_no(d.spring_pass)));
             }
         }
+        StrategyChoice::ThreadMill => {
+            if form.radial_passes.trim().parse::<u32>().ok() != Some(d.thread_radial_passes) {
+                off.push((Rare::RadialPasses, d.thread_radial_passes.to_string()));
+            }
+        }
+        s if s.is_3d() => {
+            let shop = if s == StrategyChoice::Adaptive3d { d.rough_tolerance } else { d.finish_tolerance };
+            if let Some(shop) = length(&form.tolerance, shop) {
+                off.push((Rare::Tolerance, shop));
+            }
+        }
         _ => {}
     }
     off
+}
+
+/// The "not the shop default" note under `rare`'s row, when it is off.
+fn shop_note(ui: &mut egui::Ui, off: &[(Rare, String)], rare: Rare) {
+    if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
+        ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+    }
 }
 
 /// The rarely changed rows of the strategy, in the More fold, each with a "not the shop default"
@@ -4220,9 +4244,10 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
 /// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool
 /// may go (the boundary) and the faces it treats its own way (surface groups), each group's faces
 /// picked in the view like the operation's.
-fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
+fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) -> Press {
     let mut press = Press::None;
     tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance));
+    shop_note(ui, off, Rare::Tolerance);
     if form.strategy != StrategyChoice::Adaptive3d {
         let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
         tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
@@ -4305,7 +4330,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
 
 /// The thread mill's rarely changed rows, in the More fold. Empty boxes are left to the thread or
 /// the hole; a named thread gives its own hand and starts.
-fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
+fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
     let named = named_thread(&form.thread);
     let auto = tr!("ui.cam_op_auto_hint");
     match &named {
@@ -4326,6 +4351,7 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
         ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_direction", &mut form.direction, &directions)
     });
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
+    shop_note(ui, off, Rare::RadialPasses);
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
     tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
     tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
