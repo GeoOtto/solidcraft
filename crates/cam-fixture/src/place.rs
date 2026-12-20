@@ -398,7 +398,8 @@ fn by_stock(
     let mid = (lo + hi) / 2.0;
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
-    // opening (measured at the jaw faces) is the stock less both insets.
+    // opening (measured at the jaw faces) is the stock less both insets. Below 0 the set's faces
+    // stand forward of the jaw faces (stepped soft jaws), so the jaw faces stand clear of the stock.
     let inset = set.and_then(|s| s.grip_inset).unwrap_or(0.0);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
