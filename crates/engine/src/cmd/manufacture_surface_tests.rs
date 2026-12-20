@@ -209,7 +209,8 @@ fn contour3d_on_picked_faces_contours_only_them() {
     for p in &cuts {
         let d = off_boss(*p);
         assert!(d >= 5.0 - 1e-6 && d <= 5.0 + tol + 1e-6, "{p:?} is {d} off the picked boss: only its sides are contoured");
-        assert!(off_small(*p) >= 5.0 - 1e-6, "{p:?} is inside the small boss's radius");
+        // Over the small boss's top (16) the tool may pass over its edge.
+        assert!(p[2] >= 16.0 - 1e-6 || off_small(*p) >= 5.0 - 1e-6, "{p:?} is inside the small boss's radius");
     }
     assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
 }

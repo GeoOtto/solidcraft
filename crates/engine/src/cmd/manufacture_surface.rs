@@ -262,8 +262,11 @@ fn make_3d(
         Some(p) if outlined_is_picked(Some(p)) => p,
         _ => part,
     };
+    // Picked faces are machined alone: their outline bounds the tool whatever boundary the
+    // operation was saved with (a saved operation reads the stock; a new one the part), except a
+    // region drawn or a box round the stock, which the person set on purpose.
     let boundary = match (boundary, outlined_is_picked(picked.as_ref())) {
-        (Boundary3d::Faces { .. }, true) => &Boundary3d::Part,
+        (Boundary3d::Stock | Boundary3d::Part | Boundary3d::Faces { .. }, true) => &Boundary3d::Part,
         _ => boundary,
     };
     let region = match boundary {
