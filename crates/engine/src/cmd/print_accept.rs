@@ -101,7 +101,7 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
 fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone: bool) -> std::result::Result<AcceptedRow, String> {
     let i = record.rows.iter().position(|r| r.number == ask.number).ok_or("not a row of this print")?;
     let row = record.rows[i].clone();
-    if row.accepted {
+    if row.accepted && standing(s, &row) {
         return Err("already accepted".into());
     }
     let size = row.size.clone().ok_or("nothing on the model was matched to it")?;
@@ -442,6 +442,17 @@ fn off_axis_sq(origin: [f64; 3], axis: [f64; 3], p: [f64; 3]) -> f64 {
     let v = sub(p, origin);
     let along = dot(v, axis);
     (dot(v, v) - along * along).max(0.0)
+}
+
+/// Whether an accepted row's dimension is still on its plane (one deleted by hand leaves the
+/// row not on the model, to be accepted again).
+pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
+    match &row.annotation {
+        Some(PrintAnnotation::Dimension { plane, constraint }) => {
+            s.doc.annotations.plane(*plane).is_some_and(|pl| pl.sketch.constraints.iter().any(|c| &c.id == constraint))
+        }
+        _ => false,
+    }
 }
 
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
