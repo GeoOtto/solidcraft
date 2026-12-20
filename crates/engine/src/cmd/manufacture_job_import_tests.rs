@@ -192,7 +192,7 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
             "pocket",
             "em",
             pocket_moves.clone(),
-            json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+            json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5, "feed_height": 5.08,
                    "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}}),
         ),
         (
@@ -240,6 +240,9 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes, .. }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
     assert_eq!(faces, &vec![floor_face(&s)]);
     assert_eq!((passes.top, passes.bottom, passes.stepdown, passes.ramp_angle), (20.0, 15.0, 2.5, None));
+    // A feed height would leave the pocket empty (the strategies refuse one yet): left out, named.
+    assert_eq!(passes.feed_height, None);
+    assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("feed height (0.2000 in above the top) was left out")));
     assert_eq!(ops[0].imported.as_ref().unwrap().source, "hand-written test: 2D Pocket");
     // What the job didn't give is named once.
     assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("default was used for") && g.contains("step-over")));

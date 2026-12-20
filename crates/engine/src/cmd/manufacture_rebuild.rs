@@ -476,10 +476,16 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         ramp_angle: r.ramp_angle,
         lead_radius: d * 0.25,
         helix_diameter: None,
-        feed_height: r.heights.feed_height,
+        // The 2.5D strategies refuse a set feed height until they are built for it, so it would
+        // leave the rebuilt operation empty: it is left out and named. Without it the tool comes
+        // down from the retract height at the plunge feed.
+        feed_height: None,
         height_refs: None,
         leads: Some(Leads::for_tool(d)),
     };
+    if let Some(f) = r.heights.feed_height {
+        gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
+    }
     let strategy = match r.kind {
         RebuildKind::Face => Strategy::Face { passes, ends: None },
         RebuildKind::Contour2d => {
