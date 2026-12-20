@@ -96,6 +96,8 @@ pub(crate) fn generate_3d(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
+    // Said on the toolpath: what was asked for and done another way.
+    let mut asked: Vec<String> = Vec::new();
     let (part, facets, mut used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
@@ -115,8 +117,6 @@ pub(crate) fn generate_3d(
         }
     };
     let stack = tool_stack(tool, passes, surfaces)?;
-    // Said on the toolpath: what was asked for and done another way.
-    let mut asked: Vec<String> = Vec::new();
     let region = match boundary {
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
