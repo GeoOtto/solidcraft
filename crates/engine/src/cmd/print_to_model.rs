@@ -8,12 +8,14 @@ use serde_json::Value;
 use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureStatus, PrintUnits};
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
-use solidcraft_doc::manufacture_print::{MAX_PRINT_ROWS, MAX_PRINTS, PrintRecord, PrintRow, ToleranceFrom, is_sha256};
+use solidcraft_doc::manufacture_print::{
+    MAX_CANDIDATE_PARTS, MAX_PRINT_ROWS, MAX_PRINTS, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintSize, ToleranceFrom, is_sha256,
+};
 use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::CommandSpec;
-use super::print_features::{Cand, feature_list};
+use super::print_features::{Cand, Matched, feature_list};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
 use crate::schema::{TypedContract, output_schema_for};
@@ -68,7 +70,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let accepted = |n: u32| old_rows.iter().any(|r| r.number == n && r.accepted);
 
     // Where each row goes, before anything changes. An accepted row keeps what it became.
-    let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>)> = Vec::new();
+    let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>, PrintSize)> = Vec::new();
     let mut left_off = Vec::new();
     for (feature, size) in list.features.iter().zip(&sizes) {
         if accepted(feature.number) {
@@ -84,9 +86,19 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             left_off.push(PrintLeftOff { number: feature.number, why: why.to_owned() });
             continue;
         }
-        let Some(size) = size else { continue };
-        match anchor(s, size)? {
-            Some(at) => wanted.push((feature.number, at, note_text(feature, list.units == PrintUnits::Inches), tolerance_from(feature))),
+        let Some(matched) = size else { continue };
+        let Some(best) = matched.candidates.first() else {
+            left_off.push(PrintLeftOff { number: feature.number, why: "nothing on the model matched it".to_owned() });
+            continue;
+        };
+        match anchor(s, best)? {
+            Some(at) => wanted.push((
+                feature.number,
+                at,
+                note_text(feature, list.units == PrintUnits::Inches),
+                tolerance_from(feature),
+                print_size(feature, matched),
+            )),
             None => left_off.push(PrintLeftOff { number: feature.number, why: "its face gave no point to put the note on".to_owned() }),
         }
     }
@@ -150,14 +162,15 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let replaced = before - s.doc.notes.len();
     let mut notes = Vec::new();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted).collect();
-    for ((number, anchor, text, from), id) in wanted.into_iter().zip(note_ids) {
+    for ((number, anchor, text, from, size), id) in wanted.into_iter().zip(note_ids) {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
-        rows.push(PrintRow { number, note: Some(id), annotation: None, tolerance_from: from, accepted: false });
+        rows.push(PrintRow { number, note: Some(id), annotation: None, tolerance_from: from, accepted: false, size: Some(size) });
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, rows };
+    let views = found.map(|i| s.doc.manufacture.prints[i].views.clone()).unwrap_or_default();
+    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,
@@ -165,6 +178,35 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// What a row keeps for accepting it later: its kind, the match's word, the print's value and
+/// limits in model mm (the print's own, else the title block's), its count and the sizes it could be.
+fn print_size(f: &Feature, m: &Matched) -> PrintSize {
+    let kind = serde_json::to_value(f.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let (upper, lower) = match (m.value_mm, m.limits_mm) {
+        (Some(v), Some([lo, hi])) => (Some(hi - v), Some(lo - v)),
+        _ => (None, None),
+    };
+    let candidates = m
+        .candidates
+        .iter()
+        .map(|c| PrintCandidate {
+            what: c.what.clone(),
+            size: c.size,
+            faces: c.faces.iter().take(MAX_CANDIDATE_PARTS).filter_map(face_of).collect(),
+            at: c.at.iter().take(MAX_CANDIDATE_PARTS).copied().collect(),
+        })
+        .collect();
+    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates }
+}
+
+fn face_of(v: &Value) -> Option<PrintFace> {
+    Some(PrintFace {
+        body: v["body"].as_str()?.to_owned(),
+        index: usize::try_from(v["index"].as_u64()?).ok()?,
+        name: v["name"].as_str().map(str::to_owned),
+    })
 }
 
 /// A print's key: its part, revision, file name (no folder) and SHA-256.

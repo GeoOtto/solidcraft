@@ -1,0 +1,408 @@
+//! `print.accept`: rows of a print that a person OK'd, each turned from its "(from print, not
+//! OK'd)" note into a driven dimension with the print's tolerance on an annotation plane, so it is
+//! semantic PMI an exported STEP carries (cam-plan "Print callouts onto the model", piece 2; Vera's
+//! rules on #555).
+//!
+//! - A row outside its limits is accepted only alone and only when the person says so
+//!   (`outside_ok`); a row more than one size fits needs a `pick`. "Accept all" (`confirmed`)
+//!   takes neither, nor a row with no tolerance.
+//! - The tolerance is the print's, else the title block's (picked by the places as printed), else
+//!   one the person typed; a row with none waits.
+//! - Sizes put on today: diameters and radii of round faces square to a view, and lengths between
+//!   two parallel flat faces with a straight edge each that a view sees. Anything else keeps its
+//!   note and says why.
+//! - One undo step for the whole call (the command begins an edit; the dimensions it adds are
+//!   inner commands).
+
+use serde_json::{Value, json};
+use solidcraft_doc::PlaneRef;
+use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
+use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintView, ToleranceFrom};
+use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
+use solidcraft_sketch::DimensionTolerance;
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::print_features::{AcceptRow, AcceptedRow, PrintAcceptParams, PrintAccepted, PrintLeftOff};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const CMD: &str = "print.accept";
+const CONTRACT: TypedContract<PrintAcceptParams> = TypedContract::new();
+
+/// How near a measured place or size must be to count as the same, model mm.
+const SAME_MM: f64 = 1e-3;
+/// Most rows one call accepts.
+const MAX_ACCEPT: usize = 500;
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Accept Print Callouts", crate::checked!("print.accept", print_accept))
+    .begins_edit()
+    .icon("measure")
+    .contract(&CONTRACT)
+    .output(output_schema_for::<PrintAccepted>)
+    .params(
+        "plane (the print's, from print.to_model), rows: [{number, pick?, outside_ok?, plus_mm?, minus_mm?}], confirmed? → accepted: \
+         [{number, plane, dimension, tolerance_from, model_mm, print_mm}], left: [{number, why}]. Each accepted row's note is replaced \
+         by a driven dimension with the print's tolerance (else the title block's, else the typed one) on an annotation plane, which \
+         file.export_step with pmi:true writes. A row outside its limits is accepted only alone with outside_ok; a row more than one \
+         size fits needs pick; confirmed (Accept all) takes neither. One undo step.",
+    )];
+
+fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintAcceptParams = crate::schema::read(CMD, p)?;
+    let index = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
+    if s.doc.annotations.plane(request.plane).is_none() {
+        return Err(bad(CMD, "the print's plane is gone: run print.to_model again"));
+    }
+    if request.rows.len() > MAX_ACCEPT {
+        return Err(bad(CMD, format!("at most {MAX_ACCEPT} rows a call")));
+    }
+    let record = s.doc.manufacture.prints[index].clone();
+
+    // The rows asked for, then (Accept all) every confirmed one not asked for by number.
+    let mut asked: Vec<AcceptRow> = Vec::new();
+    for r in request.rows {
+        if !asked.iter().any(|a| a.number == r.number) {
+            asked.push(r);
+        }
+    }
+    let alone = asked.len() == 1 && !request.confirmed;
+    if request.confirmed {
+        for row in &record.rows {
+            if is_confirmed(row) && !asked.iter().any(|a| a.number == row.number) {
+                asked.push(AcceptRow { number: row.number, pick: None, outside_ok: false, plus_mm: None, minus_mm: None });
+            }
+        }
+    }
+
+    let mut accepted = Vec::new();
+    let mut left = Vec::new();
+    let mut record = record;
+    for ask in &asked {
+        match accept_one(s, &mut record, ask, alone) {
+            Ok(done) => accepted.push(done),
+            Err(why) => left.push(PrintLeftOff { number: ask.number, why }),
+        }
+    }
+    super::manufacture::manufacture(s).prints[index] = record;
+    let reply = PrintAccepted { accepted, left };
+    serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// Accepts one row, or says why not (nothing changed then).
+fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone: bool) -> std::result::Result<AcceptedRow, String> {
+    let i = record.rows.iter().position(|r| r.number == ask.number).ok_or("not a row of this print")?;
+    let row = record.rows[i].clone();
+    if row.accepted {
+        return Err("already accepted".into());
+    }
+    let size = row.size.clone().ok_or("nothing on the model was matched to it")?;
+    let pick = match (size.status.as_str(), ask.pick) {
+        ("several", None) => return Err("more than one size of the model fits: pick one".into()),
+        (_, Some(k)) => k,
+        _ => 0,
+    };
+    let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
+    let outside = size.status == "outside" || (pick > 0 && !within(&cand, &size));
+    if outside && !(alone && ask.outside_ok) {
+        return Err(format!("the model is {} outside the print's limits: accept it by itself to keep it", mm(cand.size)));
+    }
+
+    // The tolerance: typed, else the print's or the title block's.
+    let (upper, lower, from) = match (ask.plus_mm, ask.minus_mm) {
+        (Some(plus), Some(minus)) => (plus, -minus, ToleranceFrom::Typed),
+        (None, None) => match (size.upper, size.lower, row.tolerance_from) {
+            (Some(u), Some(l), Some(from)) => (u, l, from),
+            _ => return Err("no tolerance on the print or its title block: type one".into()),
+        },
+        _ => return Err("a typed tolerance needs both plus_mm and minus_mm".into()),
+    };
+    let tolerance = if upper >= 0.0 && lower <= 0.0 {
+        DimensionTolerance::PlusMinus { plus: upper, minus: -lower }
+    } else {
+        let nominal = size.nominal.ok_or("the print's value is not known, so its limits can't be written")?;
+        DimensionTolerance::Limits { upper: nominal + upper, lower: nominal + lower }
+    };
+    let count = (size.count >= 2).then_some(size.count);
+    solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
+
+    // Where it goes on the model, from the exact faces it was measured on.
+    let placed = place(s, &size.kind, &cand)?;
+    let plane = view_plane(s, record, placed.view)?;
+    let before: Vec<String> = dimension_ids(s, plane);
+    let mut params = json!({"sketch": plane, "entities": placed.entities});
+    if let Some(ty) = placed.ty {
+        params["type"] = json!(ty);
+    }
+    s.execute("sketch.dimension", &params).map_err(|e| format!("the dimension could not be put on: {e}"))?;
+    let dimension = dimension_ids(s, plane).into_iter().find(|id| !before.contains(id)).ok_or("the dimension did not land on the plane")?;
+    let Some(c) = s.doc_mut().annotations.plane_mut(plane).and_then(|pl| pl.sketch.constraints.iter_mut().find(|c| c.id == dimension)) else {
+        return Err("the dimension did not land on the plane".into());
+    };
+    c.tolerance = Some(tolerance);
+    c.count = count;
+
+    if let Some(note) = row.note {
+        s.doc_mut().notes.retain(|n| n.id != note);
+    }
+    let kept = &mut record.rows[i];
+    kept.note = None;
+    kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
+    kept.tolerance_from = Some(from);
+    kept.accepted = true;
+    Ok(AcceptedRow { number: ask.number, plane, dimension, tolerance_from: word(from).into(), model_mm: cand.size, print_mm: size.nominal })
+}
+
+fn word(from: ToleranceFrom) -> &'static str {
+    match from {
+        ToleranceFrom::Print => "print",
+        ToleranceFrom::TitleBlock => "title_block",
+        ToleranceFrom::Typed => "typed",
+    }
+}
+
+fn mm(v: f64) -> String {
+    format!("{v:.3} mm")
+}
+
+/// Whether a picked size is inside the row's limits.
+fn within(c: &PrintCandidate, size: &solidcraft_doc::manufacture_print::PrintSize) -> bool {
+    match (size.nominal, size.upper, size.lower) {
+        (Some(n), Some(u), Some(l)) => c.size <= n + u + 1e-5 && c.size >= n + l - 1e-5,
+        _ => true,
+    }
+}
+
+fn dimension_ids(s: &Session, plane: u64) -> Vec<String> {
+    s.doc
+        .annotations
+        .plane(plane)
+        .map(|pl| pl.sketch.constraints.iter().filter(|c| c.kind.is_dimension()).map(|c| c.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// A standard view a size is seen in: its plane's normal (front looks along Y, top along Z,
+/// right along X, as `annotation.plane.add {view}` makes them).
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Front,
+    Top,
+    Right,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::Front, View::Top, View::Right];
+    fn normal(self) -> [f64; 3] {
+        match self {
+            View::Front => [0.0, -1.0, 0.0],
+            View::Top => [0.0, 0.0, 1.0],
+            View::Right => [1.0, 0.0, 0.0],
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            View::Front => "front",
+            View::Top => "top",
+            View::Right => "right",
+        }
+    }
+}
+
+/// What a dimension measures: the model edges to project, its type, and the view that sees it.
+struct Placed {
+    view: View,
+    entities: Vec<Value>,
+    ty: Option<&'static str>,
+}
+
+fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+    match (kind, cand.what.as_str()) {
+        ("diameter", "diameter" | "hole") => round(s, cand, true),
+        ("radius", "radius" | "diameter") => round(s, cand, false),
+        ("linear", "distance") => between_flats(s, cand),
+        _ => Err(format!("a {kind} measured as {} is not put on as a dimension yet: accept it by hand", cand.what.replace('_', " "))),
+    }
+}
+
+/// A round face's circle edge, seen end on in a view, as a diameter or radius.
+fn round(s: &Session, cand: &PrintCandidate, diameter: bool) -> std::result::Result<Placed, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let radius = if diameter { cand.size / 2.0 } else { cand.size };
+    // The face: the one measured, else (a hole) the round face of that size through its centre.
+    let mut faces: Vec<(String, usize)> = Vec::new();
+    for f in &cand.faces {
+        check_face(s, f)?;
+        faces.push((f.body.clone(), f.index));
+    }
+    if faces.is_empty() {
+        let at = cand.at.first().ok_or("the hole's place is not known")?;
+        for b in &st.bodies {
+            for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
+                if let Some(FaceSurface::Cylinder { origin, axis, radius: r }) = solidcraft_kernel::face_surface(&b.body, index)
+                    && (r - radius).abs() <= SAME_MM
+                    && off_axis_sq(arr(origin), arr(axis.into()), *at) <= SAME_MM * SAME_MM
+                {
+                    faces.push((b.name.clone(), index));
+                }
+            }
+        }
+    }
+    for (body, index) in faces {
+        let Some(b) = st.body(&body) else { continue };
+        let Some(loops) = b.body.topology().face_edge_loops(index) else { continue };
+        for (edge, _) in loops.iter().flatten() {
+            let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
+            let EdgeCurveKind::Circle { axis, radius: r, .. } = curve.kind() else { continue };
+            if (r - radius).abs() > SAME_MM {
+                continue;
+            }
+            let Some(view) = View::ALL.into_iter().find(|v| parallel(arr(axis.into()), v.normal())) else { continue };
+            let [t0, t1] = curve.interval();
+            let Some(p) = curve.point(0.5 * (t0 + t1)) else { continue };
+            return Ok(Placed {
+                view,
+                entities: vec![json!({"edge": [p.x, p.y, p.z], "body": body})],
+                ty: Some(if diameter { "diameter" } else { "radius" }),
+            });
+        }
+    }
+    Err("no round edge of it is square to the front, top or right view".into())
+}
+
+/// Two parallel flat faces `size` apart, each with a straight edge a view sees side on.
+fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let mut flats: Vec<(&PrintFace, [f64; 3], [f64; 3])> = Vec::new();
+    for f in &cand.faces {
+        check_face(s, f)?;
+        if let Some(b) = st.body(&f.body)
+            && let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, f.index)
+        {
+            flats.push((f, arr(normal.into()), arr(point)));
+        }
+    }
+    for (i, a) in flats.iter().enumerate() {
+        for b in &flats[i + 1..] {
+            if !parallel(a.1, b.1) || (dot(a.1, sub(b.2, a.2)).abs() - cand.size).abs() > SAME_MM {
+                continue;
+            }
+            for view in View::ALL {
+                if dot(a.1, view.normal()).abs() > 1e-9 {
+                    continue;
+                }
+                if let (Some(ea), Some(eb)) = (side_edge(&st, a.0, view), side_edge(&st, b.0, view)) {
+                    return Ok(Placed {
+                        view,
+                        entities: vec![json!({"edge": ea, "body": a.0.body}), json!({"edge": eb, "body": b.0.body})],
+                        ty: None,
+                    });
+                }
+            }
+        }
+    }
+    Err("no two of its flat faces have a straight edge the front, top or right view sees".into())
+}
+
+/// The middle of a straight edge of `face` lying square to `view` (so the view sees it as a line).
+fn side_edge(st: &solidcraft_doc::ModelState, face: &PrintFace, view: View) -> Option<[f64; 3]> {
+    let b = st.body(&face.body)?;
+    let loops = b.body.topology().face_edge_loops(face.index)?;
+    for (edge, _) in loops.iter().flatten() {
+        let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
+        if !matches!(curve.kind(), EdgeCurveKind::Line) {
+            continue;
+        }
+        let [t0, t1] = curve.interval();
+        let (Some(p), Some(q)) = (curve.point(t0), curve.point(t1)) else { continue };
+        let d = sub(arr(q), arr(p));
+        let len_sq = dot(d, d);
+        if len_sq > 1e-12 && dot(d, view.normal()) * dot(d, view.normal()) <= 1e-18 * len_sq.max(1.0) {
+            return Some([0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z)]);
+        }
+    }
+    None
+}
+
+/// A face still being the one measured: same body, same index, same name.
+fn check_face(s: &Session, f: &PrintFace) -> std::result::Result<(), String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let b = st.body(&f.body).ok_or_else(|| format!("body {} is gone: run print.to_model again", f.body))?;
+    if f.index >= b.body.face_count() {
+        return Err("the model changed since the print was put on: run print.to_model again".into());
+    }
+    if let Some(name) = &f.name
+        && solidcraft_doc::naming::face_names(b).get(f.index) != Some(name)
+    {
+        return Err("the model changed since the print was put on: run print.to_model again".into());
+    }
+    Ok(())
+}
+
+/// The print's plane facing `view`: its own for front, else one kept in the record (made the
+/// first time, named after the print's).
+fn view_plane(s: &mut Session, record: &mut PrintRecord, view: View) -> std::result::Result<u64, String> {
+    if view == View::Front {
+        return Ok(record.plane);
+    }
+    if let Some(v) = record.views.iter().find(|v| v.view == view.word() && s.doc.annotations.plane(v.plane).is_some()) {
+        return Ok(v.plane);
+    }
+    let base = s.doc.annotations.plane(record.plane).map(|p| p.name.clone()).unwrap_or_default();
+    let name = format!("{base} {}", view.word());
+    check_name(&name).map_err(|e| e.to_string())?;
+    let at = super::annotation::view_plane(view.word()).ok_or("no such view")?;
+    let id = s.doc_mut().allocate_id().map_err(|e| e.to_string())?;
+    let plane = AnnotationPlane {
+        id,
+        component: 0,
+        name,
+        on: PlaneSource::Plane { plane: PlaneRef::Custom { plane: at } },
+        sketch: solidcraft_sketch::Sketch::new(),
+        frames: Vec::new(),
+        datums: Vec::new(),
+        hidden: false,
+    };
+    let mut probe = s.doc.annotations.clone();
+    probe.planes.push(plane.clone());
+    probe.validate().map_err(|e| e.to_string())?;
+    s.doc_mut().annotations.planes.push(plane);
+    record.views.retain(|v| v.view != view.word());
+    record.views.push(PrintView { view: view.word().into(), plane: id });
+    Ok(id)
+}
+
+fn arr(v: solidcraft_kernel::api::record::Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Whether two unit directions are parallel (either way).
+fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
+    dot(a, b).abs() >= 1.0 - 1e-9
+}
+
+/// The squared distance from `p` to the line through `origin` along unit `axis`.
+fn off_axis_sq(origin: [f64; 3], axis: [f64; 3], p: [f64; 3]) -> f64 {
+    let v = sub(p, origin);
+    let along = dot(v, axis);
+    (dot(v, v) - along * along).max(0.0)
+}
+
+/// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
+/// tolerance (the print's or the title block's).
+fn is_confirmed(row: &PrintRow) -> bool {
+    !row.accepted && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
+}

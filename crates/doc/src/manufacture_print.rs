@@ -29,6 +29,9 @@ pub struct PrintRecord {
     pub sha256: Option<String>,
     /// The annotation plane holding its notes (and, once accepted, its annotations).
     pub plane: u64,
+    /// Planes made for accepted sizes the print plane does not see (a hole seen from the top).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PrintView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<PrintRow>,
 }
@@ -50,15 +53,78 @@ pub struct PrintRow {
     /// A person accepted it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accepted: bool,
+    /// What the match found on the model for it, kept so it can be accepted later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<PrintSize>,
 }
 
-/// Where a row's tolerance comes from: printed beside the value, or the title block's default
-/// for the value's decimal places as printed.
+/// An extra annotation plane of a print, facing one view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintView {
+    /// `top` or `right` (the print plane itself faces front).
+    pub view: String,
+    pub plane: u64,
+}
+
+/// Most sizes a row keeps for a person to pick from, and most faces or points each keeps.
+pub const MAX_ROW_CANDIDATES: usize = 8;
+pub const MAX_CANDIDATE_PARTS: usize = 16;
+
+/// What a row's callout is, its match on the model and its limits, in model mm (degrees for an
+/// angle). The limits are signed deviations from `nominal`, the print's or the title block's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintSize {
+    /// The feature list's kind (`diameter`, `radius`, `linear`, `angle`, `chamfer`, ...).
+    pub kind: String,
+    /// The match's word: `matched`, `several` or `outside`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower: Option<f64>,
+    /// How many places it applies to (2 for "2X").
+    #[serde(default = "one")]
+    pub count: u32,
+    /// The sizes of the model it could be, best first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<PrintCandidate>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A size of the model a row could be: what it measures, its value, the faces it was measured on
+/// (body, index, and the face's name to find a renumbered model out) and where it starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintCandidate {
+    pub what: String,
+    pub size: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<PrintFace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<[f64; 3]>,
+}
+
+/// A model face by body name and index, with its name when it had one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintFace {
+    pub body: String,
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Where a row's tolerance comes from: printed beside the value, the title block's default for
+/// the value's decimal places as printed, or typed by the person who accepted it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToleranceFrom {
     Print,
     TitleBlock,
+    Typed,
 }
 
 /// The annotation an accepted row became: a plane's driven dimension (its constraint id), a
@@ -66,7 +132,7 @@ pub enum ToleranceFrom {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrintAnnotation {
-    Dimension { constraint: String },
+    Dimension { plane: u64, constraint: String },
     Frame { id: u64 },
     Datum { id: u64 },
 }
@@ -95,9 +161,29 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             changed.push(format!("print {}: rows past the first {MAX_PRINT_ROWS} dropped", p.part));
             p.rows.truncate(MAX_PRINT_ROWS);
         }
+        p.views.truncate(4);
         for row in &mut p.rows {
-            if let Some(PrintAnnotation::Dimension { constraint }) = row.annotation.as_mut() {
+            if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
                 cut(constraint, &mut changed);
+            }
+            if let Some(size) = row.size.as_mut() {
+                cut(&mut size.kind, &mut changed);
+                cut(&mut size.status, &mut changed);
+                if size.candidates.len() > MAX_ROW_CANDIDATES {
+                    size.candidates.truncate(MAX_ROW_CANDIDATES);
+                    changed.push(format!("print {}: a row's sizes past the first {MAX_ROW_CANDIDATES} dropped", p.part));
+                }
+                for c in &mut size.candidates {
+                    cut(&mut c.what, &mut changed);
+                    c.faces.truncate(MAX_CANDIDATE_PARTS);
+                    c.at.truncate(MAX_CANDIDATE_PARTS);
+                    for f in &mut c.faces {
+                        cut(&mut f.body, &mut changed);
+                        if let Some(n) = f.name.as_mut() {
+                            cut(n, &mut changed);
+                        }
+                    }
+                }
             }
         }
     }

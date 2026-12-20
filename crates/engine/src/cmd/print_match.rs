@@ -61,7 +61,7 @@ const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
-const MAX_FACES: usize = 100_000;
+pub(super) const MAX_FACES: usize = 100_000;
 /// The most flat levels kept along one direction.
 const MAX_LEVELS: usize = 400;
 /// Two directions are one when their cosine is this close to one either way.

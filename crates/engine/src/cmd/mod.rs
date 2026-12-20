@@ -100,6 +100,7 @@ mod holes;
 mod join_pieces;
 mod living_hinge;
 mod loft_handles;
+mod print_accept;
 mod print_features;
 mod print_match;
 mod print_to_model;
@@ -996,6 +997,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(hole_stacks::COMMANDS.iter());
     v.extend(loft_handles::COMMANDS.iter());
     v.extend(holes::COMMANDS.iter());
+    v.extend(print_accept::COMMANDS.iter());
     v.extend(print_features::COMMANDS.iter());
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
