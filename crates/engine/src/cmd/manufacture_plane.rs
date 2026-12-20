@@ -352,6 +352,26 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     walk_chain(&ends, edge, |e| !level || flat(e))
 }
 
+/// Edge `edge` of `body`'s lowest and highest height along `plane`'s tool axis (in `setup`;
+/// `None` = its WCS), mm, read from its exact curve ([`edge_height_range`]), from its sampled
+/// points when that can't be read. For the pick list's words ("Loop 1: 4 edges at Z ...").
+pub fn edge_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Option<[f64; 2]> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    edge_height_range(&b.body, edge, &f).or_else(|| sampled_heights(&b.body.edge_faces_and_points(), edge, &f))
+}
+
+/// The height along `plane`'s tool axis (in `setup`; `None` = its WCS), mm, of flat face `face`
+/// of `body` square to it (a floor, or a face looking away); `None` for any other face.
+pub fn face_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Plane { normal, point } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => Some(f.point_in(arr(point))[2]),
+        _ => None,
+    }
+}
+
 /// Steps along a curve that is neither a line nor a circle when finding its height range.
 const HEIGHT_STEPS: usize = 256;
 
