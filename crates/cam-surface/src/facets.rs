@@ -138,39 +138,49 @@ fn reach_xy(p: &[P3; 3], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// Where the falling `slope` crosses zero between `lo` (slope `slo` > 0) and `hi` (`shi` < 0):
 /// the highest point of a concave height along an edge `len` long (in XY). Regula falsi with the
 /// Illinois step, the root kept bracketed, so it settles in a handful of looks where halving took
-/// 48; it stops once the bracket is under [`PEAK_SPAN`] mm along the edge (the height there is
-/// flat to second order: well inside a nanometre), or after 48 looks.
+/// 48. The slope can be very lopsided (huge where the edge runs under a bull's corner, flat under
+/// its bottom), where false position creeps from one side: so a look that keeps the same side as
+/// the look before is followed by a halving, and the bracket at least halves every second look.
+/// It stops once the bracket is under [`PEAK_SPAN`] mm along the edge (the height there is flat to
+/// second order: well inside a nanometre), or after [`PEAK_LOOKS`] looks.
 fn peak_on_edge(slope: &dyn Fn(f64) -> f64, lo: f64, hi: f64, slo: f64, shi: f64, len: f64) -> f64 {
     let (mut lo, mut hi, mut slo, mut shi) = (lo, hi, slo, shi);
     let span = if len > 0.0 { PEAK_SPAN / len } else { 0.0 };
     let mut side = 0i8;
-    for _ in 0..48 {
+    let mut halve = false;
+    for _ in 0..PEAK_LOOKS {
         if hi - lo <= span {
             break;
         }
         let mut m = (lo * shi - hi * slo) / (shi - slo);
-        if !(m > lo && m < hi) {
+        if halve || !(m > lo && m < hi) {
             m = 0.5 * (lo + hi);
         }
         let sm = slope(m);
-        if sm > 0.0 {
+        let now = if sm > 0.0 { 1 } else { -1 };
+        // A halving after every look that kept the same side as the one before it.
+        halve = !halve && now == side;
+        if now == 1 {
             lo = m;
             slo = sm;
             if side == 1 {
                 shi *= 0.5;
             }
-            side = 1;
         } else {
             hi = m;
             shi = sm;
             if side == -1 {
                 slo *= 0.5;
             }
-            side = -1;
         }
+        side = now;
     }
     0.5 * (lo + hi)
 }
+
+/// The most looks [`peak_on_edge`] takes: the bracket at least halves every second look, so this
+/// reaches what 48 halvings reached.
+const PEAK_LOOKS: usize = 96;
 
 /// How short (mm along the edge) the bracket round an edge's highest point gets before
 /// [`peak_on_edge`] stops.
@@ -197,6 +207,20 @@ fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
 /// The tip height a tool piece at `(x, y)` needs to clear the triangle `p` with upward unit
 /// normal `n`, and the triangle's point that sets it; `None` when the piece is not over it.
 fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)> {
+    tri_drop_with(pc, p, n, x, y, peak_on_edge)
+}
+
+/// [`tri_drop`] with the search for an edge's highest point given (tests compare
+/// [`peak_on_edge`] with plain halving through it).
+#[inline(always)]
+fn tri_drop_with(
+    pc: &Piece,
+    p: &[P3; 3],
+    n: P3,
+    x: f64,
+    y: f64,
+    peak: impl Fn(&dyn Fn(f64) -> f64, f64, f64, f64, f64, f64) -> f64,
+) -> Option<(f64, P3)> {
     // The one place in the triangle's plane where the profile's slope is the plane's.
     if n[2] > 1e-12 {
         let nxy = (n[0] * n[0] + n[1] * n[1]).sqrt();
@@ -270,7 +294,7 @@ fn tri_drop(pc: &Piece, p: &[P3; 3], n: P3, x: f64, y: f64) -> Option<(f64, P3)>
             } else if s1 >= 0.0 {
                 t1
             } else {
-                peak_on_edge(&slope, t0, t1, s0, s1, qa.sqrt())
+                peak(&slope, t0, t1, s0, s1, qa.sqrt())
             }
         };
         let Some(h) = pc.height(rho_at(t).min(r)) else { continue };
@@ -676,6 +700,53 @@ mod tests {
             }
         }
         assert!(left_out > 500 && kept > 500, "{left_out} left out, {kept} kept");
+    }
+
+    /// [`peak_on_edge`] finds the same height as the plain 48-step halving it replaced, within a
+    /// nanometre: random triangles under bull, cone-tipped and ball pieces (a ball's edge peak is in
+    /// closed form, so it checks the rest of the drop is unchanged).
+    #[test]
+    fn an_edge_peak_found_in_a_few_looks_is_as_high_as_halving_finds() {
+        let searched = std::cell::Cell::new(0usize);
+        let halving = |slope: &dyn Fn(f64) -> f64, lo: f64, hi: f64, _: f64, _: f64, _: f64| {
+            searched.set(searched.get() + 1);
+            let (mut lo, mut hi) = (lo, hi);
+            for _ in 0..48 {
+                let m = 0.5 * (lo + hi);
+                if slope(m) > 0.0 { lo = m } else { hi = m }
+            }
+            0.5 * (lo + hi)
+        };
+        let mut seed = 0x9ea6_2026_1220_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        for case in 0..6000 {
+            let r = 0.5 + 6.0 * next();
+            let pc = match case % 3 {
+                0 => {
+                    let corner = r * (0.05 + 0.9 * next());
+                    Piece { lift: 0.0, flat: r - corner, corner, slope: 0.0, radius: r, part: Part::Flutes }
+                }
+                1 => Piece { lift: 0.0, flat: 0.3 * r * next(), corner: 0.0, slope: 0.2 + 2.0 * next(), radius: r, part: Part::Flutes },
+                _ => Piece { lift: 0.0, flat: 0.0, corner: r, slope: 0.0, radius: r, part: Part::Flutes },
+            };
+            let mut v = || [16.0 * next() - 8.0, 16.0 * next() - 8.0, 6.0 * next() - 3.0];
+            let p = [v(), v(), v()];
+            let Some(n) = normal(&p) else { continue };
+            let (x, y) = (16.0 * next() - 8.0, 16.0 * next() - 8.0);
+            let fast = tri_drop(&pc, &p, n, x, y);
+            let slow = tri_drop_with(&pc, &p, n, x, y, halving);
+            match (fast, slow) {
+                (Some((a, qa)), Some((b, qb))) => {
+                    assert!((a - b).abs() <= 1e-9, "case {case}: {a} vs halving {b} (at {qa:?} / {qb:?})");
+                }
+                (None, None) => {}
+                _ => panic!("case {case}: {fast:?} vs halving {slow:?}"),
+            }
+        }
+        assert!(searched.get() > 1000, "only {} edge peaks were searched", searched.get());
     }
 
     #[test]

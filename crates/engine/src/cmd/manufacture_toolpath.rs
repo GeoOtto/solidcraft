@@ -2327,9 +2327,7 @@ fn strategy_toolpath(
             Some(mut made) => {
                 if finishing {
                     let t = std::time::Instant::now();
-                    let feed_clock = std::time::Instant::now();
                     feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
-                    solidcraft_cam_surface::stage_times::print("3D toolpath: plunges fed over the stock left", feed_clock.elapsed().as_secs_f64());
                     solidcraft_cam_surface::stage_times::print("3D toolpath: feed plunges over the stock left", t.elapsed().as_secs_f64());
                 }
                 made
