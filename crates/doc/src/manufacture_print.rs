@@ -65,6 +65,31 @@ pub struct PrintRow {
     /// Why it is not on the model at all, when it never was (a note on the print, nothing matched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// Read from a scan's picture, not the print's text: never in "Accept all", and accepted only
+    /// with its crop of the print to look at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scan: bool,
+    /// Where it sits on the print: its page (from 1) and box as page fractions from the top-left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
+    /// A scan row's crop: the picture on its page it was read off and the pixels to show. The
+    /// picture itself is never kept: it is cut again from the print when shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<PrintCrop>,
+    /// Why a scan row has no crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_crop: Option<String>,
+}
+
+/// A scan row's crop of its page's picture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintCrop {
+    /// The picture's number on the page, from 1 (biggest on the sheet first).
+    pub picture: u32,
+    /// Pixels `[x0, y0, x1, y1]` from the picture's top-left.
+    pub rect_px: [f64; 4],
 }
 
 /// An extra annotation plane of a print, facing one view.
@@ -175,6 +200,17 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             cut(&mut row.text, &mut changed);
             if let Some(why) = row.why.as_mut() {
                 cut(why, &mut changed);
+            }
+            if let Some(why) = row.no_crop.as_mut() {
+                cut(why, &mut changed);
+            }
+            if row.area.is_some_and(|a| a.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                row.area = None;
+                changed.push(format!("print {}: F{}'s place on the print was not on a page, cleared", p.part, row.number));
+            }
+            if row.crop.is_some_and(|c| c.rect_px.iter().any(|v| !v.is_finite())) {
+                row.crop = None;
+                changed.push(format!("print {}: F{}'s crop was not a box, cleared", p.part, row.number));
             }
             if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
                 cut(constraint, &mut changed);

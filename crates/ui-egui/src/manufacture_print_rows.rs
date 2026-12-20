@@ -11,6 +11,11 @@
 //! - Hovering a row lights the faces it was matched to.
 //! - **Read print** picks the part's print PDF and reads it onto the model (`print.read`): every
 //!   row comes on waiting for a person.
+//! - **Read scanned print** picks a scanned print and the spans file its numbers were read into
+//!   off its picture (`print.read` with `scan_spans`). Each scan row shows its piece of the
+//!   picture, cut from the PDF (checked by its SHA-256 against the one read; the design keeps no
+//!   picture), and is accepted only by itself, looking at it. A scan row with no piece can't be
+//!   accepted.
 //!
 //! The list is read again (`print.rows`, read only) whenever the design changes.
 
@@ -20,6 +25,11 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::display_units::{format_length, unit_scale};
+#[cfg(not(target_arch = "wasm32"))]
+use solidcraft_engine::io::print_read::PagePicture;
+/// No PDF pictures are read in the browser build.
+#[cfg(target_arch = "wasm32")]
+type PagePicture = ();
 use solidcraft_kernel::api::record::Vec3;
 
 use crate::{SolveApp, ui_kit};
@@ -29,6 +39,10 @@ pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
 const READ: &str = "print.read";
+/// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
+const MAX_PRINT_BYTES: u64 = 256 << 20;
+/// A scan row's picture is drawn at most this tall, points.
+const PICTURE_HEIGHT: f32 = 56.0;
 /// How far past a limit a size still counts as inside, mm (as the engine's check).
 const LIMIT_SLACK_MM: f64 = 1e-5;
 /// Decimal places sizes are shown to, in the shop's unit.
@@ -46,10 +60,18 @@ struct Card {
     asking: Option<(u64, u64, Option<usize>)>,
     /// The faces of the row under the pointer last frame.
     hovered: Vec<Sel>,
+    /// Each print's page pictures, read from its PDF once, by (plane, page).
+    pages: HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
+    /// Each scan row's picture, by (plane, balloon).
+    pictures: HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
 }
 
 thread_local! {
     static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+    /// Where each print's PDF was read from, by (design, plane): scan rows' pictures are cut from it.
+    static PDFS: RefCell<HashMap<(String, u64), String>> = RefCell::new(HashMap::new());
+    /// A scanned print picked, waiting for its spans file to be picked.
+    static SPANS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Whether `id` is this file's command.
@@ -70,6 +92,8 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         typed: HashMap::new(),
         asking: None,
         hovered: Vec::new(),
+        pages: HashMap::new(),
+        pictures: HashMap::new(),
     };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
@@ -142,6 +166,9 @@ enum Ask {
     AcceptAll { plane: u64 },
     LeaveOff { plane: u64, number: u64 },
     ReadPrint,
+    ReadScan,
+    SpansFor(String),
+    ShowPrint { plane: u64 },
 }
 
 /// The card; `false` once it is closed.
@@ -153,14 +180,26 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let (pivot, at) = crate::shell::floating_editor_anchor(app, ctx);
     let mut hovered: Vec<Sel> = Vec::new();
     let mut ask: Option<Ask> = None;
+    if let Some(pdf) = SPANS_FOR.with(|c| c.borrow_mut().take()) {
+        ask = Some(Ask::SpansFor(pdf));
+    }
     let typed = &mut card.typed;
     let asking = &mut card.asking;
+    let pages = &mut card.pages;
+    let pictures = &mut card.pictures;
+    let document = app.session.document_id.clone();
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_rows"), "measure", &title)
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
             if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(true)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
                 ask = Some(Ask::ReadPrint);
+            }
+            if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(true))
+                .on_hover_text(tr!("ui.print_rows.read_scan_tip"))
+                .clicked()
+            {
+                ask = Some(Ask::ReadScan);
             }
             let reply = match &card.reply {
                 Ok(v) => v,
@@ -177,6 +216,8 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
             for print in &prints {
                 let Some(plane) = print["plane"].as_u64() else { continue };
                 let name = print["name"].as_str().unwrap_or_default();
+                let sha = print["sha256"].as_str().unwrap_or_default();
+                let pdf = PDFS.with(|c| c.borrow().get(&(document.clone(), plane)).cloned());
                 ui_kit::section(ui, ("sc_print_rows_print", plane), name, true, |ui| {
                     let confirmed = print["confirmed"].as_u64().unwrap_or(0);
                     let label = tr!("ui.print_rows.accept_all", count = &confirmed.to_string());
@@ -186,13 +227,40 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     }
                     for row in print["rows"].as_array().into_iter().flatten() {
                         let Some(number) = row["number"].as_u64() else { continue };
-                        let response = ui.horizontal_wrapped(|ui| {
-                            ui_kit::text(ui, &format!("F{number}"), ui_kit::Text::Value("print_rows_balloon", true));
-                            ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                            row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask);
+                        // The balloon and callout on one line, its state and buttons on the next
+                        // (each at its own width, so the rows line up down the card).
+                        let response = ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui_kit::text(ui, &format!("F{number}"), ui_kit::Text::MonoInline);
+                                ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Inline);
+                            });
+                            ui.horizontal_wrapped(|ui| row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask));
                         });
                         if response.response.hovered() || ui.rect_contains_pointer(response.response.rect) {
                             hovered = row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
+                        }
+                        if row["scan"].as_bool() == Some(true) && row["state"] != "accepted" {
+                            let picture = row_picture(ui.ctx(), pages, pictures, plane, sha, pdf.as_deref(), row);
+                            let failed = matches!(picture, Some(Err(_)));
+                            match picture {
+                                Some(Ok(texture)) => {
+                                    ui.add(egui::Image::new(&texture).max_size(egui::vec2(ui.available_width(), PICTURE_HEIGHT)).shrink_to_fit())
+                                        .on_hover_text(tr!("ui.print_rows.scan_picture_tip"));
+                                }
+                                Some(Err(why)) => {
+                                    ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = &why), ui_kit::Text::Note("print_rows_no_picture"));
+                                }
+                                None => {}
+                            }
+                            // The PDF not known (or not the one read): ask where it is.
+                            if !row["crop"].is_null()
+                                && (pdf.is_none() || failed)
+                                && ui_kit::button(ui, tr!("ui.print_rows.show_print"), ui_kit::Button::Small)
+                                    .on_hover_text(tr!("ui.print_rows.show_print_tip"))
+                                    .clicked()
+                            {
+                                ask = Some(Ask::ShowPrint { plane });
+                            }
                         }
                     }
                 });
@@ -224,21 +292,34 @@ fn row_actions(
 ) {
     match row["state"].as_str() {
         Some("accepted") => {
-            ui_kit::text(ui, tr!("ui.print_rows.accepted"), ui_kit::Text::Note("print_rows_accepted"));
+            ui_kit::text(ui, tr!("ui.print_rows.accepted"), ui_kit::Text::Inline);
             return;
         }
         Some("not_on_model") => {
             let why = row["why"].as_str().unwrap_or_default();
-            ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Note("print_rows_off"));
+            ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Inline);
             // A row matched to the model (its note or dimension was deleted) can be accepted again.
             if row["sizes"].as_array().is_none_or(Vec::is_empty) {
                 return;
             }
         }
         Some("left_off") => {
-            ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Note("print_rows_left_off"));
+            ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Inline);
         }
         _ => {}
+    }
+    // Read from a scan: said so, and with no piece of the picture it can't be checked, so only
+    // Leave off.
+    if row["scan"].as_bool() == Some(true) {
+        ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Inline);
+        if row["crop"].is_null() {
+            let why = row["no_crop"].as_str().unwrap_or_default();
+            ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = why), ui_kit::Text::Inline);
+            if row["state"].as_str() == Some("waiting") && ui_kit::button(ui, tr!("ui.print_rows.leave_off"), ui_kit::Button::Small).clicked() {
+                *ask = Some(Ask::LeaveOff { plane, number });
+            }
+            return;
+        }
     }
     let sizes = row["sizes"].as_array().cloned().unwrap_or_default();
     let model = sizes.first().and_then(|s| s["model_mm"].as_f64());
@@ -292,7 +373,7 @@ fn row_actions(
             }
         }
         "several" => {
-            ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+            ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Inline);
             let limits = match (print, row["upper_mm"].as_f64(), row["lower_mm"].as_f64()) {
                 (Some(n), Some(u), Some(l)) => Some((n + l, n + u)),
                 _ => None,
@@ -311,7 +392,7 @@ fn row_actions(
         }
         _ => {
             if let Some(m) = model {
-                ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Note("print_rows_model"));
+                ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Inline);
             }
             if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(ready && !sizes.is_empty())).clicked() {
                 accept(None, false);
@@ -328,7 +409,40 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::ReadPrint => {
             app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
                 if let Some(path) = path {
-                    read_print(app, &path);
+                    read_print(app, &path, None);
+                }
+            });
+            return;
+        }
+        Ask::ReadScan => {
+            // The PDF, then (next frame, once this dialog has closed) its spans file.
+            app.pick_file(tr!("ui.print_rows.read_scan_button"), &["pdf"], |_app, path| {
+                if let Some(path) = path {
+                    SPANS_FOR.with(|c| *c.borrow_mut() = Some(path));
+                }
+            });
+            return;
+        }
+        Ask::SpansFor(pdf) => {
+            app.pick_file(tr!("ui.print_rows.spans_file"), &["json"], move |app, spans| {
+                if let Some(spans) = spans {
+                    read_print(app, &pdf, Some(&spans));
+                }
+            });
+            return;
+        }
+        Ask::ShowPrint { plane } => {
+            let document = app.session.document_id.clone();
+            app.pick_file(tr!("ui.print_rows.show_print"), &["pdf"], move |_app, path| {
+                if let Some(path) = path {
+                    PDFS.with(|c| c.borrow_mut().insert((document, plane), path));
+                    // Read its pictures afresh.
+                    CARD.with(|c| {
+                        if let Some(card) = c.borrow_mut().as_mut() {
+                            card.pages.retain(|(p, _), _| *p != plane);
+                            card.pictures.retain(|(p, _), _| *p != plane);
+                        }
+                    });
                 }
             });
             return;
@@ -351,12 +465,26 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     refresh(app, card);
 }
 
-/// Reads the print at `path` onto the model and says what came of it in the status line; the
-/// card reads the list again on the next frame (the design changed).
-fn read_print(app: &mut SolveApp, path: &str) {
-    match app.run(READ, json!({ "path": path })) {
+/// Reads the print at `path` onto the model (a scan with its `spans` file) and says what came of
+/// it in the status line; the card reads the list again on the next frame (the design changed).
+fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
+    let mut params = json!({ "path": path });
+    if let Some(spans) = spans {
+        params["scan_spans"] = json!(spans);
+    }
+    match app.run(READ, params) {
         Err(e) => app.set_status(e, true),
         Ok(v) => {
+            if let Some(plane) = v["plane"].as_u64() {
+                let document = app.session.document_id.clone();
+                PDFS.with(|c| c.borrow_mut().insert((document, plane), path.to_owned()));
+                CARD.with(|c| {
+                    if let Some(card) = c.borrow_mut().as_mut() {
+                        card.pages.retain(|(p, _), _| *p != plane);
+                        card.pictures.retain(|(p, _), _| *p != plane);
+                    }
+                });
+            }
             let mut text = tr!(
                 "ui.print_rows.read_done",
                 file = v["file"].as_str().unwrap_or_default(),
@@ -372,6 +500,79 @@ fn read_print(app: &mut SolveApp, path: &str) {
             app.set_localized_status(text, false);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A scan row's piece of the picture, cut from the print's PDF (read once per page) the first
+/// time it is asked for; `None` while the PDF is not known.
+fn row_picture(
+    ctx: &egui::Context,
+    pages: &mut HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
+    pictures: &mut HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
+    plane: u64,
+    sha: &str,
+    pdf: Option<&str>,
+    row: &Value,
+) -> Option<Result<egui::TextureHandle, String>> {
+    let number = row["number"].as_u64()?;
+    if let Some(found) = pictures.get(&(plane, number)) {
+        return Some(found.clone());
+    }
+    let crop = &row["crop"];
+    if crop.is_null() {
+        return None;
+    }
+    let path = pdf?;
+    let page = row["page"].as_u64().and_then(|p| u32::try_from(p).ok()).unwrap_or(1);
+    let made = (|| {
+        let all = pages.entry((plane, page)).or_insert_with(|| page_pictures_of(path, sha, page)).as_ref().map_err(Clone::clone)?;
+        let wanted = crop["picture"].as_u64().unwrap_or(0);
+        let picture = all.iter().find(|p| u64::from(p.picture) == wanted).ok_or_else(|| tr!("ui.print_rows.no_such_picture").to_string())?;
+        let rect: Vec<f64> = crop["rect_px"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        let [x0, y0, x1, y1] = rect[..] else { return Err(tr!("ui.print_rows.no_such_picture").to_string()) };
+        let png = solidcraft_engine::io::print_crop::crop_png(picture, [x0, y0, x1, y1])?;
+        let rgba = image::load_from_memory(&png).map_err(|e| e.to_string())?.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        Ok(ctx.load_texture(format!("print_rows:{plane}:{number}"), image, egui::TextureOptions::LINEAR))
+    })();
+    pictures.insert((plane, number), made.clone());
+    Some(made)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The pictures on `page` of the PDF at `path`, once its SHA-256 is the one read (`sha`).
+fn page_pictures_of(path: &str, sha: &str, page: u32) -> Result<Vec<PagePicture>, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    // With no fingerprint there is no telling this PDF is the one read: no picture.
+    if sha.is_empty() {
+        return Err(tr!("ui.print_rows.no_fingerprint").to_string());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(MAX_PRINT_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
+        return Err(tr!("ui.print_rows.too_big", size = &(MAX_PRINT_BYTES >> 20).to_string()).to_string());
+    }
+    let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if got != sha {
+        return Err(tr!("ui.print_rows.other_pdf").to_string());
+    }
+    solidcraft_engine::io::print_read::page_pictures(&bytes, page).map_err(|e| e.to_string())
+}
+
+/// The browser build reads no PDF pictures.
+#[cfg(target_arch = "wasm32")]
+fn row_picture(
+    _ctx: &egui::Context,
+    _pages: &mut HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
+    _pictures: &mut HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
+    _plane: u64,
+    _sha: &str,
+    _pdf: Option<&str>,
+    _row: &Value,
+) -> Option<Result<egui::TextureHandle, String>> {
+    None
 }
 
 #[cfg(test)]

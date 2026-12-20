@@ -855,3 +855,123 @@ fn a_size_picked_outside_the_limits_is_taken_only_alone() {
     let alone = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": 0, "outside_ok": true}]}));
     assert_eq!(alone["accepted"][0]["number"], 2, "{alone}");
 }
+
+/// An image-only 200 x 100 pt page drawing one gray `width` x `height` picture over the sheet.
+fn scan_print(width: u32, height: u32) -> Vec<u8> {
+    let pixels = vec![200u8; (width * height) as usize];
+    let content = b"q 200 0 0 100 0 0 cm /Im1 Do Q".to_vec();
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+    ];
+    let mut stream = |dict: String, data: &[u8]| {
+        let mut o = format!("{dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        objects.push(o);
+    };
+    stream("<<".to_owned(), &content);
+    stream(format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8"), &pixels);
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", k + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// A scanned print read in the app with its spans file (the numbers read off its picture): its
+/// rows come on marked as read from a scan, each with a crop of the picture, never confirmed, so
+/// Accept all leaves them and each is accepted by itself; a spans file for a page with text is
+/// refused.
+#[test]
+fn a_scanned_print_is_read_in_the_app_from_its_spans_and_its_rows_wait_for_a_person() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99995_Rev_D.pdf");
+    // 400 x 200 pixels over 200 x 100 pt: 2 pixels a point.
+    std::fs::write(&print, scan_print(400, 200)).unwrap();
+    let spans = folder.path().join("spans.json");
+    let span =
+        |text: &str, x: f64, y: f64, callout: u32| json!({"page": 1, "text": text, "box_px": [[x, y], [x + 80.0, y + 14.0]], "callout": callout});
+    std::fs::write(&spans, json!({"spans": [span("2X \u{00D8}.394 THRU", 40.0, 40.0, 1), span("2.362", 220.0, 120.0, 2)]}).to_string()).unwrap();
+
+    // Without the spans: the plain reason, nothing changed.
+    let err = s.execute("print.read", &json!({"path": print.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("scanned picture"), "{err}");
+    assert!(s.doc.manufacture.prints.is_empty());
+
+    let read = run(&mut s, "print.read", json!({"path": print.to_string_lossy(), "scan_spans": spans.to_string_lossy()}));
+    assert!(read["scan_pages"].as_array().unwrap().is_empty(), "the scanned page was read: {read}");
+    assert!(read["callouts_read"].as_u64().unwrap() >= 2, "{read}");
+    let plane = read["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({}));
+    let print_listed = &listed["prints"][0];
+    assert_eq!(print_listed["confirmed"].as_u64(), Some(0), "a scan row is never confirmed: {listed}");
+    let rows = print_listed["rows"].as_array().unwrap();
+    let hole = rows.iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))).unwrap_or_else(|| panic!("{listed}"));
+    for row in rows.iter().filter(|r| r["state"] != "not_on_model") {
+        assert_eq!((row["scan"].as_bool(), row["page"].as_u64()), (Some(true), Some(1)), "{row}");
+        let rect: Vec<f64> =
+            row["crop"]["rect_px"].as_array().unwrap_or_else(|| panic!("{row}")).iter().filter_map(serde_json::Value::as_f64).collect();
+        assert_eq!(rect.len(), 4, "{row}");
+        assert!(rect[0] < rect[2] && rect[1] < rect[3] && rect[2] <= 400.0 + 1e-6 && rect[3] <= 200.0 + 1e-6, "{row}");
+        assert!(row["no_crop"].is_null(), "{row}");
+    }
+
+    // Accept all takes none of them, nor does a batch naming two; the hole by itself goes on.
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    assert!(all["accepted"].as_array().unwrap().is_empty(), "{all}");
+    let sized: Vec<&serde_json::Value> = rows.iter().filter(|r| r["state"] == "waiting" && r["scan"] == true).collect();
+    assert!(sized.len() >= 2, "{listed}");
+    let two = json!([
+        {"number": sized[0]["number"], "plus_mm": 0.127, "minus_mm": 0.127},
+        {"number": sized[1]["number"], "plus_mm": 0.127, "minus_mm": 0.127}
+    ]);
+    let batch = run(&mut s, "print.accept", json!({"plane": plane, "rows": two}));
+    assert!(batch["accepted"].as_array().unwrap().is_empty(), "{batch}");
+    let why: Vec<&str> = batch["left"].as_array().unwrap().iter().filter_map(|r| r["why"].as_str()).collect();
+    assert!(why.len() == 2 && why.iter().all(|w| w.contains("by itself, looking at its picture")), "{batch}");
+    // The scan has no title block, so the person types the tolerance.
+    let one = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": hole["number"], "plus_mm": 0.127, "minus_mm": 0.127}]}));
+    assert_eq!(one["accepted"].as_array().unwrap().len(), 1, "{one}");
+
+    // A scan row with no crop can't be checked against the print: refused.
+    {
+        let record = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0];
+        let row = record.rows.iter_mut().find(|r| r.scan && !r.accepted && r.size.is_some()).unwrap();
+        row.crop = None;
+        row.no_crop = Some("no picture on its page holds its box".into());
+    }
+    let other = s.doc.manufacture.prints[0].rows.iter().find(|r| r.scan && !r.accepted && r.size.is_some()).unwrap().number;
+    let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": other, "plus_mm": 0.127, "minus_mm": 0.127}]}));
+    assert!(refused["accepted"].as_array().unwrap().is_empty(), "{refused}");
+    assert!(refused["left"][0]["why"].as_str().unwrap().contains("read from a scan"), "{refused}");
+
+    // Undo, step by step (every accept asked is a step), takes it all back to before the read.
+    for _ in 0..8 {
+        if s.doc.manufacture.prints.is_empty() {
+            break;
+        }
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert!(s.doc.manufacture.prints.is_empty());
+    assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
+
+    // Spans for a page that has text: refused, nothing changed.
+    let texted = folder.path().join("2-99994_Rev_A.pdf");
+    std::fs::write(&texted, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    let err = s.execute("print.read", &json!({"path": texted.to_string_lossy(), "scan_spans": spans.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("text of its own"), "{err}");
+    assert!(s.doc.manufacture.prints.is_empty());
+}

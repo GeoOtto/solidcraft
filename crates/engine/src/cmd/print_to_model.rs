@@ -5,7 +5,7 @@
 //! note into a dimension, frame or datum.
 
 use serde_json::Value;
-use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureStatus, PrintUnits};
+use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PrintUnits};
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
 use solidcraft_doc::manufacture_print::{
@@ -176,6 +176,14 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
         rows.push(PrintRow { number, note: Some(id), tolerance_from: from, size: Some(size), text: printed, ..PrintRow::default() });
+    }
+    // Where each new row sits on the print, and whether it was read off a scan.
+    for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
+        if let Some(f) = list.features.iter().find(|f| f.number == row.number) {
+            row.scan = f.source == FeatureSource::Scan;
+            row.page = f.print.as_ref().map(|p| p.page);
+            row.area = f.print.as_ref().and_then(|p| p.area).filter(|a| a.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
