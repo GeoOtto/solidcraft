@@ -148,6 +148,30 @@ pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     }
 }
 
+/// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
+/// the tool faces, floors and tops, lowest first: where a height dragged in the view snaps to.
+/// Read from each face's exact plane.
+pub fn facing_heights(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>) -> Vec<f64> {
+    let Some(su) = s.doc.manufacture.setup(setup) else { return Vec::new() };
+    let Some(f) = frame_of(su, plane) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in su.part_bodies.iter().filter_map(|name| st.body(name)) {
+        for face in 0..b.body.face_count() {
+            if let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face)
+                && dot(arr(normal.vec()), f.z) > 1.0 - LEVEL
+            {
+                let z = f.point_in(arr(point))[2];
+                if z.is_finite() {
+                    out.push(z);
+                }
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() <= LEVEL_MM);
+    out
+}
+
 /// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
 /// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
 /// these as well as round walls.
