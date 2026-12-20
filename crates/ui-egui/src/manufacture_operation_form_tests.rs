@@ -840,7 +840,12 @@ fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
 fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
     let st = app.session.world_state().unwrap();
     let b = st.body("Part").unwrap();
-    let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("edge");
+    let all = b.body.edge_faces_and_points();
+    let Some(i) = all.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)) else {
+        let ends: Vec<_> =
+            all.iter().filter_map(|(_, p)| Some(([p.first()?.x, p.first()?.y, p.first()?.z], [p.last()?.x, p.last()?.y, p.last()?.z]))).collect();
+        panic!("no such edge; the edges' ends: {ends:?}");
+    };
     run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
 }
 
@@ -1932,21 +1937,18 @@ fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
 
 /// One click on an edge of a slot open at the part's side takes the smooth chain round its end
 /// (George, 2026-12-20): one row, "Chain 1"; a second click takes it out. The slot (6 wide, 5
-/// deep, round end r 3 about (30, 25)) comes in from the right side; its top edges are chamfered
-/// 1 mm, so the chamfer's lower edge lies on no level face loop.
+/// deep, its closed end's corners rounded r 2) comes in from the right side; its top edges are
+/// chamfered 1 mm, so the chamfer's lower edge lies on no level face loop.
 #[test]
 fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_out() {
     let (mut app, setup) = job();
     run(&mut app, "solid.box", json!({"length": 11, "width": 6, "height": 5, "corner": [30, 22, 15], "operation": "cut", "targets": ["Part"]}));
-    run(
-        &mut app,
-        "solid.cylinder",
-        json!({"radius": 3, "height": 5, "base": [30, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
-    );
-    run(&mut app, "solid.chamfer", json!({"edges": [[35, 22, 20], [27, 25, 20], [35, 28, 20]], "distance": 1, "body": "Part"}));
+    run(&mut app, "solid.fillet", json!({"edges": [[30, 22, 17], [30, 28, 17]], "radius": 2, "body": "Part"}));
+    let tops = json!([[35, 22, 20], [30.586, 22.586, 20], [30, 25, 20], [30.586, 27.414, 20], [35, 28, 20]]);
+    run(&mut app, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
-    let slot_side = |q: &Vec3| (q.y - 22.0).abs() < 1e-6 && (q.z - 19.0).abs() < 1e-6 && q.x > 30.0;
+    let slot_side = |q: &Vec3| (q.y - 22.0).abs() < 1e-6 && (q.z - 19.0).abs() < 1e-6 && q.x > 31.0;
     click_edge(&mut app, slot_side);
     live_pick(&mut app, &mut form, false);
     let n = form.geometry.len();
