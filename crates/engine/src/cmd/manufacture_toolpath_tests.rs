@@ -268,6 +268,28 @@ fn an_out_of_date_toolpath_stays_drawn_until_its_new_one_is_made_but_never_a_dra
 }
 
 #[test]
+fn a_draft_that_ok_saved_is_the_toolpath_drawn_once_out_of_date() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    let drafted = shown_draft(&s, &setup, &draft).unwrap();
+    // OK saves the form's values: the draft's toolpath is the operation's.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1100.0}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && Arc::ptr_eq(&t.paths, &drafted.paths)));
+    // Out of date again: the OK'd toolpath is the one drawn faded, not the one before it.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(Arc::ptr_eq(&stale[0].paths, &drafted.paths), "the OK'd draft's toolpath");
+}
+
+#[test]
 fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
