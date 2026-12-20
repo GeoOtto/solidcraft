@@ -86,6 +86,9 @@ pub struct PrintToModel {
     /// Rows not put on the model, with why (nothing on the model matched, or a note or GD&T
     /// frame not tied to a face): they stay in the feature list.
     pub left_off: Vec<PrintLeftOff>,
+    /// The design already has this part and revision from a print with another SHA-256: this is
+    /// a changed print, on a plane of its own (its name ends with the new SHA-256's first 8).
+    pub changed_print: bool,
 }
 
 /// One row's note.

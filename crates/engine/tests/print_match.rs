@@ -452,7 +452,7 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     assert_eq!((pmi["datums"].as_u64(), pmi["tolerances"].as_u64(), pmi["dimensions"].as_u64()), (Some(0), Some(0), Some(0)), "{exported}");
 
     // Again on the same print: the plane's notes are replaced, not doubled.
-    let again = run(&mut s, "print.to_model", params);
+    let again = run(&mut s, "print.to_model", params.clone());
     assert_eq!((again["plane"].as_u64(), again["replaced"].as_u64()), (Some(plane), Some(3)), "{again}");
     let listed = run(&mut s, "note.list", json!({}));
     assert_eq!(listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == plane).count(), 3, "{listed}");
@@ -462,4 +462,65 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     run(&mut s, "edit.undo", json!({}));
     let listed = run(&mut s, "note.list", json!({}));
     assert!(listed["notes"].as_array().unwrap().is_empty(), "{listed}");
+    assert!(s.doc.manufacture.prints.is_empty(), "undo takes the print's record off too");
+
+    // The record beside the Manufacture data: each row's note and where its tolerance comes from.
+    use solidcraft_engine::doc::manufacture_print::ToleranceFrom;
+    let first = run(&mut s, "print.to_model", params.clone());
+    let plane = first["plane"].as_u64().unwrap();
+    let record = s.doc.manufacture.prints[0].clone();
+    assert_eq!(
+        (record.part.as_str(), record.revision.as_deref(), record.file.as_str(), record.plane),
+        ("2-99999", Some("B"), "2-99999_Rev_B.pdf", plane)
+    );
+    let from: Vec<(u32, Option<ToleranceFrom>, bool)> = record.rows.iter().map(|r| (r.number, r.tolerance_from, r.accepted)).collect();
+    assert_eq!(
+        from,
+        [(1, Some(ToleranceFrom::TitleBlock), false), (2, Some(ToleranceFrom::Print), false), (3, Some(ToleranceFrom::TitleBlock), false)]
+    );
+    // Any view that shows notes shows each one as not OK'd.
+    let listed = run(&mut s, "note.list", json!({}));
+    for n in listed["notes"].as_array().unwrap() {
+        assert!(n["text"].as_str().unwrap().ends_with("(from print, not OK'd)"), "{n}");
+    }
+
+    // A note someone deleted by hand: a rerun doesn't fail on it, and puts it back.
+    let f1 = record.rows[0].note.unwrap();
+    run(&mut s, "note.delete", json!({"note": f1}));
+    let again = run(&mut s, "print.to_model", params.clone());
+    assert_eq!(
+        (again["plane"].as_u64(), again["replaced"].as_u64(), again["notes"].as_array().map(Vec::len)),
+        (Some(plane), Some(2), Some(3)),
+        "{again}"
+    );
+
+    // Saved and opened again, the record is still there.
+    let dir = std::env::temp_dir().join(format!("print-to-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let design = dir.join("print.solidcraft");
+    run(&mut s, "file.save_as", json!({"path": design.to_string_lossy()}));
+    let mut reopened = Session::default();
+    run(&mut reopened, "doc.open", json!({"path": design.to_string_lossy()}));
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(reopened.doc.manufacture.prints, s.doc.manufacture.prints);
+
+    // A changed print (same part and revision, other contents) gets a plane of its own; the old
+    // print's rows stay as they were.
+    let mut a = params.clone();
+    a["print"]["sha256"] = json!("a".repeat(64));
+    let with_sha = run(&mut s, "print.to_model", a);
+    assert_eq!(
+        (with_sha["plane"].as_u64(), with_sha["changed_print"].as_bool()),
+        (Some(plane), Some(false)),
+        "the same print, now with its SHA-256: {with_sha}"
+    );
+    let mut b = params;
+    b["print"]["sha256"] = json!("B".repeat(64));
+    let changed = run(&mut s, "print.to_model", b);
+    assert_eq!(changed["changed_print"], true, "{changed}");
+    assert_eq!(changed["plane_name"], "Print 2-99999 Rev B (bbbbbbbb)", "{changed}");
+    assert_ne!(changed["plane"].as_u64(), Some(plane), "{changed}");
+    assert_eq!(s.doc.manufacture.prints.len(), 2);
+    let listed = run(&mut s, "note.list", json!({}));
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 6, "{listed}");
 }
