@@ -631,6 +631,65 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     assert_eq!(s.doc.manufacture.prints[0].rows.iter().filter(|r| r.accepted).count(), 2);
 }
 
+/// Hole positions go on as dimensions too: a hole's centre from a flat face (point to the face's
+/// edge line) and the spacing between two holes' centres, both seen end on from the top.
+#[test]
+fn accepted_hole_positions_become_dimensions_from_the_hole_centres() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            // The first hole 15 mm (.591 in) from the left face.
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.591, "places": 3, "lines": [".591"]},
+            // The two holes 30 mm (1.181 in) apart (also the blind hole from the left face).
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.181, "places": 3, "lines": ["1.181"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let rows = s.doc.manufacture.prints[0].rows.clone();
+    let candidates = |n: u32| rows.iter().find(|r| r.number == n).and_then(|r| r.size.clone()).unwrap().candidates;
+    assert_eq!(candidates(1)[0].what, "hole_to_face", "{:?}", candidates(1));
+    let spacing = candidates(2).iter().position(|c| c.what == "hole_spacing").unwrap_or_else(|| panic!("{:?}", candidates(2)));
+    let to_face = candidates(2).iter().position(|c| c.what == "hole_to_face").unwrap_or_else(|| panic!("{:?}", candidates(2)));
+
+    let measured = |s: &Session, plane: u64, id: &Value| {
+        let c = s.doc.annotations.plane(plane).unwrap().sketch.constraints.iter().find(|c| c.id == id.as_str().unwrap()).unwrap().clone();
+        (serde_json::to_value(&c).unwrap()["value"].as_f64().unwrap(), c.tolerance.is_some())
+    };
+
+    // Rows are numbered by the drawing callouts: F1 the .591, F2 the 1.181.
+    let one = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let f2 = &one["accepted"][0];
+    assert_eq!(f2["number"], 1, "{one}");
+    let top = f2["plane"].as_u64().unwrap();
+    assert_ne!(top, plane, "the holes run along Z: seen end on from the top: {one}");
+    let (value, toleranced) = measured(&s, top, &f2["dimension"]);
+    assert!((value - 15.0).abs() < 1e-6 && toleranced, "{value}");
+
+    let two = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": spacing}]}));
+    let f3 = &two["accepted"][0];
+    assert_eq!(f3["plane"].as_u64(), Some(top), "{two}");
+    let (value, toleranced) = measured(&s, top, &f3["dimension"]);
+    assert!((value - 30.0).abs() < 1e-6 && toleranced, "{value}");
+
+    // The blind hole runs along Y: its 30 mm from the left face is seen from the front.
+    run(&mut s, "edit.undo", json!({}));
+    let front = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": to_face}]}));
+    assert_eq!(front["accepted"][0]["plane"].as_u64(), Some(plane), "{front}");
+    let (value, _) = measured(&s, plane, &front["accepted"][0]["dimension"]);
+    assert!((value - 30.0).abs() < 1e-6, "{value}");
+
+    let path = std::env::temp_dir().join(format!("print-accept-holes-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
+}
+
 /// The list a person goes down: every balloon as printed with where it stands, "Leave off" takes
 /// a row's note away for good (a rerun leaves it off), and Accept can still take it later.
 #[test]
