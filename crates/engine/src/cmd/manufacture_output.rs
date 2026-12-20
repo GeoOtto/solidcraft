@@ -216,7 +216,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             .filter(|t| *t > 0.0)
             .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, display_units(s))));
         warnings.push(format!(
-            "{} was made against the part{tolerance}, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
+            "{} was made against the part{tolerance}, so its cuts are not checked against it again (its rapids and links are)",
             name_of(op)
         ));
     }

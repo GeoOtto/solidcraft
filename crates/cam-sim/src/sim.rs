@@ -538,8 +538,11 @@ pub struct PartCheckOptions {
     /// part, so its flutes cannot go in deeper than the strategy's own tolerance): checking it
     /// again was most of Simulate's time (George, 2026-12-10: "We don't have to gouge check if we
     /// never gouge"). Only on cuts (and moves not tagged): links, leads, ramps, plunges and
-    /// retracts are routed between cuts, so their flutes are checked. The shank, the holder,
-    /// rapids and the fixtures are checked all the same.
+    /// retracts are routed between cuts, so their flutes are checked. Off also leaves out the
+    /// shank and holder on those cuts where the strategy proved the whole tool (a tool with no
+    /// shaft sections, a neck no wider than the shank and no taper: what `cam_surface::stack`
+    /// draws), and a shank no wider than the flutes always. Rapids and the fixtures are checked
+    /// all the same.
     #[serde(default = "checked")]
     pub flutes_on_feeds: bool,
 }
@@ -1190,6 +1193,10 @@ pub(crate) struct PartPlan {
     /// the column over the flutes, which the 3D strategies keep clear of the part (their cutter
     /// is open upward, `cam_surface::stack`), so it is left out with them.
     shank_in_flutes: bool,
+    /// The tool is the one the 3D strategies prove whole: on a move made against the part,
+    /// every piece of it (flutes, shank and holder) was proved clear of every face of the part
+    /// bodies as the toolpath was made (`cam_surface::verify`), so none is searched again.
+    whole_tool_proved: bool,
     /// Per span, for a retract straight up out of the feed move before it by a tool that widens
     /// up its whole length ([`Cutter::widens_whole`]): the column its top sweeps (foot, length,
     /// radius). Below its top at the start, the climbing tool stays inside the pose it starts
@@ -1232,6 +1239,12 @@ impl PartPlan {
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
         let cut_moves = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
         let shank_in_flutes = cutter.max_radius(|k| k == ToolPart::Shank) <= cutter.max_radius(|k| k == ToolPart::Flutes) + 1e-9;
+        // The 3D strategies prove every move with this tool's flutes, its shank where wider and
+        // its holder (`cam_surface::stack`), not with a neck wider than the shank, shaft
+        // sections or a tapered side, which they do not draw.
+        let whole_tool_proved = tool.shaft.is_empty()
+            && tool.neck_diameter.is_none_or(|n| n <= tool.shaft_diameter)
+            && tool.taper_angle.is_none_or(|a| a == 0.0);
         let widens = cutter.widens_whole();
         let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
         let climbs = (0..spans.len())
@@ -1253,6 +1266,7 @@ impl PartPlan {
             flutes_on_feeds: options.flutes_on_feeds,
             cut_moves,
             shank_in_flutes,
+            whole_tool_proved,
             climbs,
             spans,
             left_out,
@@ -1521,8 +1535,12 @@ impl PartPlan {
                     let flutes_left_out = !self.flutes_on_feeds && self.cut_moves.get(pose.move_index).copied().unwrap_or(false);
                     // 102936's Steep and Shallow: a shank as wide as the flutes, searched along
                     // every deep wall it runs beside at no distance, took most of the check.
-                    let shank_left_out = flutes_left_out && !span.rapid && *part_kind == ToolPart::Shank && self.shank_in_flutes;
-                    if let Some(obstacle) = part.filter(|_| !(flutes_left_out && grow) && !shank_left_out && !climb_clear) {
+                    // The holder too, and a wider shank, where the strategy proved the whole tool
+                    // (Iggy 2026-12-20: what of our own cutting moves is still searched).
+                    let proved = flutes_left_out
+                        && !span.rapid
+                        && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
+                    if let Some(obstacle) = part.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                         // Only the flutes' clearance is measured; for the shank and holder all
                         // that is reported is whether they meet the part, so their search stops
