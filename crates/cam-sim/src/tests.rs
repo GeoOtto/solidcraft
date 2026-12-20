@@ -2962,11 +2962,31 @@ fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() 
     let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
     let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
     assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }), "{:?}", r.events);
-    // A shank wider than the flutes, down past their length beside the wall, still collides.
+    // A shank wider than the flutes, down past their length beside the wall, still collides ...
     let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 20.0);
     let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
-    let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
-    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    let shank_hit = |r: &PartReport| r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank });
+    assert!(shank_hit(&check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap()));
+    // ... unless the caller says the strategy proved the whole tool: then a plain tool's cut is
+    // not asked again,
+    let proved = PartCheckOptions { whole_tool_on_cuts: true, ..trusted.clone() };
+    let r = check_part(&low, &fat, Some(&part_block()), None, &proved).unwrap();
+    assert!(!shank_hit(&r), "{:?}", r.events);
+    // but it is with every edge asked for,
+    let every = PartCheckOptions { whole_tool_on_cuts: true, ..PartCheckOptions::default() };
+    assert!(shank_hit(&check_part(&low, &fat, Some(&part_block()), None, &every).unwrap()));
+    // and for a tool with shaft sections, which that proof does not draw,
+    let mut sections = fat.clone();
+    sections.shaft = vec![HolderSegment { height: 2.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    assert!(shank_hit(&check_part(&low, &sections, Some(&part_block()), None, &proved).unwrap()));
+    // and for the same pass tagged as a link.
+    let mut linked_low = low.clone();
+    for m in &mut linked_low.moves {
+        if matches!(m.kind, MoveKind::Linear) {
+            m.role = solidcraft_cam_model::MoveRole::Link;
+        }
+    }
+    assert!(shank_hit(&check_part(&linked_low, &fat, Some(&part_block()), None, &proved).unwrap()));
     // A link (or lead, ramp, plunge, retract) between cuts is routed, not cut against the
     // part: its flutes are checked (Iggy on 102936, 2026-12-17: 3D Adaptive's stay-down links
     // left the check with 0 cells searched).

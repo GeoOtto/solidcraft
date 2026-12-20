@@ -431,4 +431,23 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(!super::made_against_the_part(&edited));
     edited.edits[0].on = false;
     assert!(super::made_against_the_part(&edited));
+    // The shank and holder are left out too only where the strategy proves the whole tool
+    // against the part as it makes the toolpath (Vera, 2026-12-20: keyed per strategy): Parallel
+    // and Steep and Shallow (and 3D Contour, its steep side) run `cam_surface::verify` on every
+    // move; 3D Adaptive does not.
+    assert!(super::proves_whole_tool(&edited));
+    edited.edits[0].on = true;
+    assert!(!super::proves_whole_tool(&edited));
+    let found = |s: &crate::Session, id: &str| {
+        let (si, oi) = s.doc.manufacture.find_operation(id).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].clone()
+    };
+    let steep = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "passes": passes(20.0, 15.0), "slope": 0.5}));
+    assert!(super::proves_whole_tool(&found(&s, &steep)));
+    let contour = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour3d", "faces": [], "passes": passes(20.0, 15.0)}));
+    assert!(super::proves_whole_tool(&found(&s, &contour)));
+    let adaptive = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "passes": passes(20.0, 15.0)}));
+    let adaptive = found(&s, &adaptive);
+    assert!(super::made_against_the_part(&adaptive) && !super::proves_whole_tool(&adaptive));
+    assert!(!super::proves_whole_tool(&found(&s, &pocket)));
 }
