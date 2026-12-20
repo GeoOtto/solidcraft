@@ -871,7 +871,11 @@ fn geometry(
             }
         }
         Strategy::Contour2d { edges, side, .. } if *side == Side::Inside && !edges.is_empty() => {
-            let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+            let found = edge_loops(st, bodies, frame, edges)?;
+            let regions: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
+            g.region_tops = found.loops.iter().map(|(_, _, z)| *z).collect();
+            let z = found.top;
+            findings.extend(found.findings);
             if let Some(z) = z {
                 // Every part body of the setup, not only the picked edges' (Verify Vera on #541).
                 g.open_sides = open_sides(st, bodies, frame, &regions, z)?;
@@ -892,7 +896,7 @@ fn geometry(
             }
             g.regions = regions;
             g.top = z;
-            used.extend(from);
+            used.extend(found.used);
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             // Nothing picked gives no geometry, and the strategy names that.
