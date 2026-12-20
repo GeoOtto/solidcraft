@@ -99,3 +99,11 @@ fn a_save_keeps_values_a_later_build_added() {
     assert_eq!(write_keeping(&d, Some(b"not json")).unwrap(), write(&d).unwrap());
     assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
 }
+
+/// A record sent without a field a later build added (a script written before it) gives that
+/// field its built-in value, never a refusal (Verify Vera, on #569).
+#[test]
+fn a_record_without_a_newer_field_takes_its_built_in_value() {
+    let d: ShopDefaults = serde_json::from_value(serde_json::json!({"clearance_above": 20.0})).unwrap();
+    assert_eq!(d, ShopDefaults { clearance_above: 20.0, ..Default::default() });
+}

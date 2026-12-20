@@ -25,8 +25,11 @@ const MAX_FEED: f64 = 100_000.0;
 /// followed.
 const MAX_TOLERANCE: f64 = 1.016;
 
-/// What a new operation starts with.
+/// What a new operation starts with. A field left out of a record reads as its built-in value,
+/// as the file read does, so a script written before a field was added is not refused (Verify
+/// Vera, on #569).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShopDefaults {
     /// Clearance height above the top of the cut (0.4 in, George 2026-12-07).
     pub clearance_above: f64,
