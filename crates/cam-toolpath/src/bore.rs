@@ -35,8 +35,9 @@ pub const MIN_ORBIT: f64 = 0.01;
 pub const LEAD_CLEARANCE: f64 = 0.5;
 /// Most rings (and helix turns) one hole may have.
 pub const MAX_RINGS: usize = 10_000;
-/// The default pitch: this share of the tool's diameter a turn.
-pub const DEFAULT_PITCH_SHARE: f64 = 0.1;
+/// The default pitch: this share of the tool's diameter a turn (the operation form shows the
+/// same number, from `cam_model::defaults`).
+pub use solidcraft_cam_model::defaults::BORE_PITCH_SHARE as DEFAULT_PITCH_SHARE;
 
 /// A round hole to bore inside, or a boss to bore outside, in the frame's XY plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,7 +72,7 @@ pub struct BoreSpec {
 
 /// The default pitch for a tool: 10% of its diameter a turn.
 pub fn default_pitch(tool_diameter: f64) -> f64 {
-    DEFAULT_PITCH_SHARE * tool_diameter
+    solidcraft_cam_model::defaults::bore_pitch(tool_diameter)
 }
 
 /// Whether orbits go counter-clockwise (seen from above, with M03).

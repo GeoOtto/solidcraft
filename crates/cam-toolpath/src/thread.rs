@@ -82,9 +82,9 @@ pub struct ThreadSpec {
     pub direction: ThreadDirection,
 }
 
-/// The default thread depth for a 60° profile: internal 5/8 H, external 17/24 H, H = 0.866 p.
-pub const INTERNAL_DEPTH_PER_PITCH: f64 = 0.5413;
-pub const EXTERNAL_DEPTH_PER_PITCH: f64 = 0.6134;
+/// The default thread depth for a 60° profile: internal 5/8 H, external 17/24 H, H = 0.866 p
+/// (the operation form shows the same numbers, from `cam_model::defaults`).
+pub use solidcraft_cam_model::defaults::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH};
 
 /// Room beyond the boss the external lead-in starts from (mm).
 pub const LEAD_CLEARANCE: f64 = 0.5;
@@ -205,8 +205,7 @@ pub fn thread_mill(
     let tool_r = positive("tool diameter", tool.diameter)? / 2.0;
     let depth = match spec.thread_depth {
         Some(d) => positive("thread depth", d)?,
-        None if spec.internal => INTERNAL_DEPTH_PER_PITCH * p,
-        None => EXTERNAL_DEPTH_PER_PITCH * p,
+        None => solidcraft_cam_model::defaults::thread_depth(p, spec.internal),
     };
     // The default depths are a 60° thread's: a mill of another angle would cut a wrong thread.
     if spec.thread_depth.is_none()
