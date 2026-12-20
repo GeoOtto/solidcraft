@@ -67,15 +67,23 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("the design already keeps {MAX_PRINTS} prints")));
     }
     let old_rows: Vec<PrintRow> = found.map(|i| records[i].rows.clone()).unwrap_or_default();
-    let accepted = |n: u32| old_rows.iter().any(|r| r.number == n && r.accepted);
+    // A row a person decided on (accepted, or left off) stays as they left it.
+    let decided = |n: u32| old_rows.iter().any(|r| r.number == n && (r.accepted || r.left_off));
 
     // Where each row goes, before anything changes. An accepted row keeps what it became.
-    let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>, PrintSize)> = Vec::new();
+    let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>, PrintSize, String)> = Vec::new();
     let mut left_off = Vec::new();
+    // Rows not on the model, kept in the record so the list shows every balloon.
+    let mut off_rows: Vec<PrintRow> = Vec::new();
+    let mut off = |number: u32, text: &str, why: &str| {
+        left_off.push(PrintLeftOff { number, why: why.to_owned() });
+        off_rows.push(PrintRow { number, text: text.to_owned(), why: Some(why.to_owned()), ..PrintRow::default() });
+    };
     for (feature, size) in list.features.iter().zip(&sizes) {
-        if accepted(feature.number) {
+        if decided(feature.number) {
             continue;
         }
+        let text = feature.nominal_text.as_str();
         let why = match (feature.kind, size) {
             (FeatureKind::Note, _) => Some("a note on the print, not a size"),
             (FeatureKind::Gdt, _) => Some("a GD&T frame: which face it controls is not read yet"),
@@ -83,12 +91,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             _ => None,
         };
         if let Some(why) = why {
-            left_off.push(PrintLeftOff { number: feature.number, why: why.to_owned() });
+            off(feature.number, text, why);
             continue;
         }
         let Some(matched) = size else { continue };
         let Some(best) = matched.candidates.first() else {
-            left_off.push(PrintLeftOff { number: feature.number, why: "nothing on the model matched it".to_owned() });
+            off(feature.number, text, "nothing on the model matched it");
             continue;
         };
         match anchor(s, best)? {
@@ -98,11 +106,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
                 note_text(feature, list.units == PrintUnits::Inches),
                 tolerance_from(feature),
                 print_size(feature, matched),
+                text.to_owned(),
             )),
-            None => left_off.push(PrintLeftOff { number: feature.number, why: "its face gave no point to put the note on".to_owned() }),
+            None => off(feature.number, text, "its face gave no point to put the note on"),
         }
     }
-    if wanted.len() > MAX_PRINT_ROWS {
+    if wanted.len() + off_rows.len() + old_rows.len() > MAX_PRINT_ROWS {
         return Err(bad(CMD, format!("more than {MAX_PRINT_ROWS} rows")));
     }
 
@@ -161,11 +170,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     s.doc_mut().notes.retain(|n| !old_notes.contains(&n.id));
     let replaced = before - s.doc.notes.len();
     let mut notes = Vec::new();
-    let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted).collect();
-    for ((number, anchor, text, from, size), id) in wanted.into_iter().zip(note_ids) {
+    let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted || r.left_off).collect();
+    rows.extend(off_rows);
+    for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
-        rows.push(PrintRow { number, note: Some(id), annotation: None, tolerance_from: from, accepted: false, size: Some(size) });
+        rows.push(PrintRow { number, note: Some(id), tolerance_from: from, size: Some(size), text: printed, ..PrintRow::default() });
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));

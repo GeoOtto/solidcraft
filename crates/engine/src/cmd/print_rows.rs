@@ -1,0 +1,149 @@
+//! The list a person goes down after a print is put on the model (cam-plan "Print callouts onto
+//! the model", piece 2 screen): `print.rows` lists every print and every balloon of it, as
+//! printed, with what it stands as on the model; `print.leave_off` takes rows off the model a
+//! person chose not to keep ("Leave off"). Accepting is `print.accept`.
+
+use serde_json::Value;
+use solidcraft_doc::manufacture_print::PrintRow;
+
+use super::CommandSpec;
+use super::print_accept::{is_confirmed, word};
+use crate::params::bad;
+use crate::schema::print_features::{
+    PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const ROWS: &str = "print.rows";
+const LEAVE_OFF: &str = "print.leave_off";
+const ROWS_CONTRACT: TypedContract<PrintRowsParams> = TypedContract::new();
+const LEAVE_OFF_CONTRACT: TypedContract<PrintLeaveOffParams> = TypedContract::new();
+/// Most rows one call leaves off.
+const MAX_LEAVE_OFF: usize = 2000;
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new(ROWS, "Print Callouts", crate::checked!("print.rows", print_rows))
+        .icon("measure")
+        .contract(&ROWS_CONTRACT)
+        .output(output_schema_for::<PrintRows>)
+        .noundo()
+        .read_only()
+        .params(
+            "plane? (one print's annotation plane) → prints: [{plane, name, part, revision, file, confirmed, rows: [{number, text (as \
+             printed), state: waiting|accepted|left_off|not_on_model, why?, kind?, status?, print_mm?, upper_mm?, lower_mm?, \
+             tolerance_from?, sizes: [{what, model_mm, faces: [{body, index}]}], confirmed}]}]",
+        ),
+    CommandSpec::new(LEAVE_OFF, "Leave Print Callouts Off", crate::checked!("print.leave_off", leave_off))
+        .begins_edit()
+        .icon("measure")
+        .contract(&LEAVE_OFF_CONTRACT)
+        .output(output_schema_for::<PrintLeftOffRows>)
+        .params(
+            "plane (the print's), rows: [balloon numbers] → left_off: [numbers], left: [{number, why}]. Each row's \"not OK'd\" note \
+             comes off and a rerun of print.to_model leaves it off; print.accept can still accept it. One undo step.",
+        ),
+];
+
+fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintRowsParams = crate::schema::read(ROWS, p)?;
+    let prints = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .filter(|r| request.plane.is_none_or(|id| r.plane == id))
+        .map(|r| {
+            let rows: Vec<PrintRowListed> = r.rows.iter().map(|row| listed(s, row)).collect();
+            PrintListed {
+                plane: r.plane,
+                name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
+                part: r.part.clone(),
+                revision: r.revision.clone(),
+                file: r.file.clone(),
+                confirmed: rows.iter().filter(|row| row.confirmed).count(),
+                rows,
+            }
+        })
+        .collect();
+    serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
+    let noted = row.note.is_some_and(|id| s.doc.notes.iter().any(|n| n.id == id));
+    let state = if row.accepted {
+        "accepted"
+    } else if row.left_off {
+        "left_off"
+    } else if noted {
+        "waiting"
+    } else {
+        "not_on_model"
+    };
+    let why = match state {
+        "not_on_model" => Some(row.why.clone().unwrap_or_else(|| "its note was deleted: put the print on again".to_owned())),
+        _ => None,
+    };
+    let size = row.size.as_ref();
+    PrintRowListed {
+        number: row.number,
+        text: row.text.clone(),
+        state: state.to_owned(),
+        why,
+        kind: size.map(|z| z.kind.clone()),
+        status: size.map(|z| z.status.clone()),
+        print_mm: size.and_then(|z| z.nominal),
+        upper_mm: size.and_then(|z| z.upper),
+        lower_mm: size.and_then(|z| z.lower),
+        tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
+        sizes: size
+            .map(|z| {
+                z.candidates
+                    .iter()
+                    .map(|c| PrintSizeListed {
+                        what: c.what.clone(),
+                        model_mm: c.size,
+                        faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        confirmed: noted && is_confirmed(row),
+    }
+}
+
+fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintLeaveOffParams = crate::schema::read(LEAVE_OFF, p)?;
+    if request.rows.len() > MAX_LEAVE_OFF {
+        return Err(bad(LEAVE_OFF, format!("at most {MAX_LEAVE_OFF} rows a call")));
+    }
+    let index = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(LEAVE_OFF, format!("no print on annotation plane {}", request.plane)))?;
+    let mut record = s.doc.manufacture.prints[index].clone();
+    let mut done = Vec::new();
+    let mut left = Vec::new();
+    let mut notes = Vec::new();
+    for number in request.rows {
+        let Some(row) = record.rows.iter_mut().find(|r| r.number == number) else {
+            left.push(PrintLeftOff { number, why: "not a row of this print".into() });
+            continue;
+        };
+        if row.accepted {
+            left.push(PrintLeftOff { number, why: "already accepted: undo, or delete its dimension".into() });
+            continue;
+        }
+        notes.extend(row.note.take());
+        row.left_off = true;
+        if !done.contains(&number) {
+            done.push(number);
+        }
+    }
+    s.doc_mut().notes.retain(|n| !notes.contains(&n.id));
+    super::manufacture::manufacture(s).prints[index] = record;
+    serde_json::to_value(PrintLeftOffRows { left_off: done, left }).map_err(|e| EngineError::Other(e.to_string()))
+}

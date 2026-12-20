@@ -172,3 +172,101 @@ pub struct AcceptedRow {
     pub model_mm: f64,
     pub print_mm: Option<f64>,
 }
+
+/// `print.rows`: the prints put on the model and every balloon of each, as the list a person
+/// goes down to accept or leave off rows.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintRowsParams {
+    /// Only the print on this annotation plane.
+    #[serde(default)]
+    pub plane: Option<u64>,
+}
+
+/// What `print.rows` lists.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintRows {
+    pub prints: Vec<PrintListed>,
+}
+
+/// One print put on the model.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintListed {
+    /// Its annotation plane (what `print.accept` and `print.leave_off` take) and that plane's name.
+    pub plane: u64,
+    pub name: String,
+    pub part: String,
+    pub revision: Option<String>,
+    pub file: String,
+    pub rows: Vec<PrintRowListed>,
+    /// How many rows "Accept all" would take now.
+    pub confirmed: usize,
+}
+
+/// One balloon.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintRowListed {
+    pub number: u32,
+    /// The callout as printed.
+    pub text: String,
+    /// `waiting` (a note on the model), `accepted`, `left_off` (a person's choice) or
+    /// `not_on_model` (with `why`).
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The feature list's kind and the match's word (`matched`, `several`, `outside`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The print's value and limits (signed deviations), model mm (degrees for an angle).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upper_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lower_mm: Option<f64>,
+    /// `print`, `title_block` or `typed`, when it has a tolerance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_from: Option<String>,
+    /// The sizes of the model it could be, best first: `{what, model_mm, faces: [{body, index}]}`.
+    pub sizes: Vec<PrintSizeListed>,
+    /// Whether "Accept all" takes it.
+    pub confirmed: bool,
+}
+
+/// One size of the model a row could be.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintSizeListed {
+    pub what: String,
+    pub model_mm: f64,
+    pub faces: Vec<PrintFaceListed>,
+}
+
+/// A face by body name and index.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFaceListed {
+    pub body: String,
+    pub index: usize,
+}
+
+/// `print.leave_off`: rows a person leaves off the model ("Leave off").
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintLeaveOffParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon numbers.
+    pub rows: Vec<u32>,
+}
+
+/// What `print.leave_off` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintLeftOffRows {
+    /// The rows now left off (their notes taken away).
+    pub left_off: Vec<u32>,
+    /// Rows not changed, with why (already accepted, not a row).
+    pub left: Vec<PrintLeftOff>,
+}

@@ -156,10 +156,11 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
     kept.accepted = true;
+    kept.left_off = false;
     Ok(AcceptedRow { number: ask.number, plane, dimension, tolerance_from: word(from).into(), model_mm: cand.size, print_mm: size.nominal })
 }
 
-fn word(from: ToleranceFrom) -> &'static str {
+pub(super) fn word(from: ToleranceFrom) -> &'static str {
     match from {
         ToleranceFrom::Print => "print",
         ToleranceFrom::TitleBlock => "title_block",
@@ -403,6 +404,6 @@ fn off_axis_sq(origin: [f64; 3], axis: [f64; 3], p: [f64; 3]) -> f64 {
 
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
 /// tolerance (the print's or the title block's).
-fn is_confirmed(row: &PrintRow) -> bool {
+pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     !row.accepted && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
 }
