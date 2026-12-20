@@ -135,6 +135,10 @@ struct PartIssues {
     /// What was not checked, and why. Said in red like a hit (Bench Ben's review: a
     /// check that did not run must not read as clear).
     unchecked: Vec<String>,
+    /// The operations in `unchecked`, each with its line.
+    operations: Vec<(String, String)>,
+    /// Something in `unchecked` is no one operation's: the check failed or was stopped.
+    whole: bool,
 }
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
@@ -156,7 +160,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
         Ok(c) => c,
         Err(e) => {
-            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
+            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], whole: true, ..PartIssues::default() };
         }
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
@@ -185,22 +189,28 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
     }
     let mut unchecked = Vec::new();
+    let mut operations = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     // Not checked at all and checked only in part stay apart: under the go-through rule these
     // lines are all that stands between the programmer and a gouge, so neither may soften.
     for (op, why) in check.unchecked {
         if seen.insert((op.clone(), why.clone())) {
-            unchecked.push(format!("{} is not checked against the part: {why}", name_of(&op)));
+            let line = format!("{} is not checked against the part: {why}", name_of(&op));
+            operations.push((op, line.clone()));
+            unchecked.push(line);
         }
     }
     for (op, why) in check.partly {
         if seen.insert((op.clone(), why.clone())) {
-            unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
+            let line = format!("{} is not fully checked: {why}", name_of(&op));
+            operations.push((op, line.clone()));
+            unchecked.push(line);
         }
     }
     if check.cancelled {
         unchecked.push("the part check was stopped before every operation was checked".into());
     }
+    let whole = check.cancelled;
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
         warnings.push(format!(
@@ -208,7 +218,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             name_of(op)
         ));
     }
-    PartIssues { hits: issues, notes: warnings, unchecked }
+    PartIssues { hits: issues, notes: warnings, unchecked, operations, whole }
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
@@ -421,12 +431,25 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 /// each kind that once held the post ([`FindingKind::holds_post`]). Each is said in red like an
 /// unchecked part check (Verify Vera, 2026-12-07).
 pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, line) in finding_holds_of(setup, toolpaths, units) {
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// [`finding_holds`], each line with the operation it is about: `None` for the setup's own
+/// (its zero), which no one operation carries.
+fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<(Option<String>, String)> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
     let mut out = Vec::new();
-    for (op, t) in toolpaths {
+    for (id, t) in toolpaths {
         for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
-            let op = name_of(op);
+            let op = name_of(id);
+            let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. })).then(|| id.clone());
             let line = match &f.kind {
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
@@ -473,8 +496,8 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
-            if !line.is_empty() && !out.contains(&line) {
-                out.push(line);
+            if !line.is_empty() && !out.iter().any(|(w, l)| *w == whose && *l == line) {
+                out.push((whose, line));
             }
         }
     }
@@ -608,12 +631,25 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (shared, left_out) = made_toolpaths(s, &setup)?;
     let stock = stock_issues(s, &setup, &shared, w);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
-    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+    let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
-    unchecked.extend(setup_lines(&setup, display_units(s)));
+    let setup_own = setup_lines(&setup, display_units(s));
+    // Which operations a line leaves unchecked, for their marks; a line of no one operation's
+    // leaves none of them clear (Verify Vera on #575).
+    let holds = finding_holds_of(&setup, &shared, display_units(s));
+    let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
+    for (op, line) in holds {
+        match op {
+            Some(op) => operations.push((op, line)),
+            None => whole = true,
+        }
+    }
+    unchecked.extend(setup_own);
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
+    out.unchecked_operations = operations.into_iter().map(|(operation, why)| UncheckedOperation { operation, why }).collect();
+    out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
     out.issues.splice(0..0, hits);
@@ -736,7 +772,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation);
     // The stock check too: a rapid through material, or the shank or holder in it, is said in red
     // like a gouge (Verify Vera, 2026-12-06).
     let stock = stock_issues(s, &setup, &shared, w);
