@@ -1554,8 +1554,19 @@ fn a_picked_loop_is_one_row_in_shop_words_and_its_picks_are_lit_on_the_model() {
     assert_eq!(form.geometry.len(), 5);
     refresh_shown(&app, &mut form);
     let labels: Vec<&str> = form.shown.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, [tr!("ui.cam_op_row_loop", n = "1", count = "4").to_string(), tr!("ui.cam_op_row_edge", n = "1").to_string()]);
-    assert!(labels.iter().all(|l| !l.contains(':')), "no persistent names: {labels:?}");
+    let at = |mm: f64| crate::length_input::shown(&app.session.doc, mm);
+    assert_eq!(
+        labels,
+        [
+            tr!("ui.cam_op_row_loop_z", n = "1", count = "4", z = &at(20.0)).to_string(),
+            tr!("ui.cam_op_row_edge_z", n = "1", z = &at(0.0)).to_string()
+        ]
+    );
+    assert_eq!(
+        edge_counts(&form.shown.rows),
+        format!("{}, {}", tr!("ui.cam_op_count_loops", count = "1"), tr!("ui.cam_op_edges_picked", count = "1"))
+    );
+    assert!(labels.iter().all(|l| !l.contains("::")), "no persistent names: {labels:?}");
 
     // While the form is open its picks are lit; the pointer on a row lights just that row.
     crate::manufacture_window::open(&mut app);
@@ -1955,7 +1966,8 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(n >= 3, "both sides and the round end: {:?} {:?}", form.geometry, form.note);
     refresh_shown(&app, &mut form);
     let labels: Vec<&str> = form.shown.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, [tr!("ui.cam_op_row_chain", n = "1", count = &n.to_string()).to_string()]);
+    let z = crate::length_input::shown(&app.session.doc, 19.0);
+    assert_eq!(labels, [tr!("ui.cam_op_row_chain_z", n = "1", count = &n.to_string(), z = &z).to_string()]);
     click_edge(&mut app, slot_side);
     live_pick(&mut app, &mut form, false);
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
@@ -1992,4 +2004,55 @@ fn a_colour_on_a_contour_picks_its_walls_loops_and_leaves_its_floors_out() {
     assert!(note.contains(&tr!("ui.cam_op_why_floor_for_walls").to_string()), "{note}");
     pick_colour(&mut app, &mut form, [255, 0, 0]);
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+}
+
+/// A pocket's floor row says its Z, and hovering a loop that is picked already shows it unlit,
+/// since a click there takes it out (selection plan, step 3).
+#[test]
+fn a_floor_row_says_its_z_and_hovering_a_picked_loop_shows_it_coming_out() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let top = faces(&app)
+        .into_iter()
+        .find_map(|(p, s)| s.filter(|s| matches!(s, FaceSurface::Plane { normal, .. } if normal.z > 0.99)).map(|_| p))
+        .expect("top face");
+    let Sel::Face { index, .. } = top else { panic!("a face") };
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [5.0, 5.0, 20.0]}]}));
+    live_pick(&mut app, &mut pocket, false);
+    refresh_shown(&app, &mut pocket);
+    let z = crate::length_input::shown(&app.session.doc, 20.0);
+    assert_eq!(pocket.shown.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>(), [tr!("ui.cam_op_row_floor_z", n = "1", z = &z).to_string()]);
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 4);
+    let st = app.session.world_state().unwrap();
+    let edge = st
+        .body("Part")
+        .unwrap()
+        .body
+        .edge_faces_and_points()
+        .iter()
+        .position(|(_, p)| p.iter().all(|q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9))
+        .expect("edge");
+    app.viewport.hover =
+        Some(crate::viewport::Hit::Edge { body: "Part".into(), index: edge, mid: Vec3::new(0.0, 0.0, 0.0), point: Vec3::new(0.0, 0.0, 0.0) });
+    preview_hover(&app, &mut form, false);
+    assert!(form.hover_out, "picked already: a click takes it out");
+    // Another loop, not picked: lit as an add.
+    let bottom = st
+        .body("Part")
+        .unwrap()
+        .body
+        .edge_faces_and_points()
+        .iter()
+        .position(|(_, p)| p.iter().all(|q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9))
+        .expect("edge");
+    app.viewport.hover =
+        Some(crate::viewport::Hit::Edge { body: "Part".into(), index: bottom, mid: Vec3::new(0.0, 0.0, 0.0), point: Vec3::new(0.0, 0.0, 0.0) });
+    preview_hover(&app, &mut form, false);
+    assert!(!form.hover_out);
+    assert_eq!(form.hover_pick.1.len(), 4);
 }

@@ -373,6 +373,8 @@ pub struct OperationForm {
     /// What a click on the model under the pointer would add, lit before the click (George,
     /// 2026-12-19: picking must be clear), and what it was worked out for.
     pub(crate) hover_pick: (String, Vec<Sel>),
+    /// What the pointer is over is picked already: a click takes it out, so it shows unlit.
+    pub(crate) hover_out: bool,
     /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
@@ -706,6 +708,7 @@ impl OperationForm {
             shown: Shown::default(),
             hover_row: None,
             hover_pick: (String::new(), Vec::new()),
+            hover_out: false,
             area: None,
             hole_boxes: None,
             auto_holes_for: None,
@@ -2632,8 +2635,12 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             Some((colour, of)) => of.iter().filter(|(c, _)| c == colour).flat_map(|(_, faces)| faces.iter().cloned()).collect(),
             None => Vec::new(),
         };
-        let clicked: Vec<&Sel> =
-            app.session.selection.iter().filter(|i| only.is_none() || !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i))).collect();
+        let clicked: Vec<&Sel> = app
+            .session
+            .selection
+            .iter()
+            .filter(|i| only.is_none() || !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)))
+            .collect();
         let mut items = Vec::new();
         for item in clicked {
             if rims && countersink.is_none() {
@@ -2791,6 +2798,11 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     form.auto_holes = false;
 }
 
+/// Whether two picks are the same face or the same edge.
+fn same_pick(a: &Sel, b: &Sel) -> bool {
+    same_face(a, b) || matches!((a, b), (Sel::Edge { body: x, index: i, .. }, Sel::Edge { body: y, index: j, .. }) if x == y && i == j)
+}
+
 /// Whether two picks are the same face.
 fn same_face(a: &Sel, b: &Sel) -> bool {
     matches!((a, b), (Sel::Face { body: x, index: i, .. }, Sel::Face { body: y, index: j, .. }) if x == y && i == j)
@@ -2842,7 +2854,41 @@ pub(crate) struct PickRow {
     pub(crate) label: String,
     pub(crate) refs: Vec<usize>,
     pub(crate) sels: Vec<Sel>,
+    /// What the row is, for the count line over the list.
+    pub(crate) kind: RowKind,
 }
+
+/// The count line over an edge list: loops, chains and single edges, each when there are any
+/// ("Loops: 2, Edges: 1").
+fn edge_counts(rows: &[PickRow]) -> String {
+    let n = |k: RowKind| rows.iter().filter(|r| r.kind == k).count().to_string();
+    let (loops, chains, edges) = (n(RowKind::Loop), n(RowKind::Chain), n(RowKind::Edge));
+    let mut parts = Vec::new();
+    if loops != "0" {
+        parts.push(tr!("ui.cam_op_count_loops", count = &loops).to_string());
+    }
+    if chains != "0" {
+        parts.push(tr!("ui.cam_op_count_chains", count = &chains).to_string());
+    }
+    if edges != "0" {
+        parts.push(tr!("ui.cam_op_edges_picked", count = &edges).to_string());
+    }
+    if parts.is_empty() { tr!("ui.cam_op_edges_picked", count = "0").to_string() } else { parts.join(", ") }
+}
+
+/// What one pick row stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    Loop,
+    Chain,
+    Edge,
+    Hole,
+    Face,
+    Missing,
+}
+
+/// Edges whose heights differ by no more than this (mm) are at one Z in the pick list's words.
+const Z_SAME: f64 = 1e-6;
 
 /// Build the pick rows again when the model or the picks changed.
 pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
@@ -2862,9 +2908,10 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
 /// diameter, and no row shows a persistent name.
 fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
-    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_loop};
+    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_height, edge_loop, face_height};
     use solidcraft_engine::doc::naming;
     let doc = &app.session.doc;
+    let floors = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Floors;
     let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
     let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
     // Each body's names: its faces' (or edges') and, for holes, its edges' too (a drill's
@@ -2923,7 +2970,12 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         used[i] = true;
         let Some((body, index, is_edge)) = &resolved[i] else {
             let name = parse_geometry_ref(&form.geometry[i]).1;
-            rows.push(PickRow { label: tr!("ui.cam_op_row_missing", name = name).to_string(), refs: vec![i], sels: Vec::new() });
+            rows.push(PickRow {
+                label: tr!("ui.cam_op_row_missing", name = name).to_string(),
+                refs: vec![i],
+                sels: Vec::new(),
+                kind: RowKind::Missing,
+            });
             continue;
         };
         let mut members = vec![i];
@@ -2949,26 +3001,60 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         for &j in &members {
             used[j] = true;
         }
-        let label = if chain {
+        // Where a level row is (selection plan, step 3): one height along the tool axis, read
+        // exactly, shown as Z in the operation's frame.
+        let z = if edges {
+            let heights: Vec<Option<[f64; 2]>> = members
+                .iter()
+                .filter_map(|&j| resolved[j].as_ref())
+                .map(|(b, e, _)| edge_height(st, &app.session, &form.setup, form.plane(), b, *e))
+                .collect();
+            match heights.first() {
+                Some(Some([lo, _])) if heights.iter().all(|h| h.is_some_and(|[a, b]| b - a <= Z_SAME && (a - lo).abs() <= Z_SAME)) => {
+                    Some(length_input::shown(doc, *lo))
+                }
+                _ => None,
+            }
+        } else if floors {
+            face_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|h| length_input::shown(doc, h))
+        } else {
+            None
+        };
+        let count = members.len().to_string();
+        let (label, kind) = if chain {
             chains += 1;
-            tr!("ui.cam_op_row_chain", n = &chains.to_string(), count = &members.len().to_string()).to_string()
+            let n = chains.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_chain_z", n = &n, count = &count, z = z).to_string(),
+                None => tr!("ui.cam_op_row_chain", n = &n, count = &count).to_string(),
+            };
+            (label, RowKind::Chain)
         } else if members.len() > 1 {
             loops += 1;
-            tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
+            let n = loops.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_loop_z", n = &n, count = &count, z = z).to_string(),
+                None => tr!("ui.cam_op_row_loop", n = &n, count = &count).to_string(),
+            };
+            (label, RowKind::Loop)
         } else {
             singles += 1;
             let n = singles.to_string();
-            match form.diameters.iter().find(|(r, _)| *r == form.geometry[i]) {
-                _ if holes && *is_edge => tr!("ui.cam_op_row_hole_top", n = &n).to_string(),
-                Some((_, d)) if holes => tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(),
-                _ if holes => tr!("ui.cam_op_row_hole", n = &n).to_string(),
-                _ if edges => tr!("ui.cam_op_row_edge", n = &n).to_string(),
-                _ => tr!("ui.cam_op_row_face", n = &n).to_string(),
+            match (form.diameters.iter().find(|(r, _)| *r == form.geometry[i]), &z) {
+                _ if holes && *is_edge => (tr!("ui.cam_op_row_hole_top", n = &n).to_string(), RowKind::Hole),
+                (Some((_, d)), _) if holes => {
+                    (tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(), RowKind::Hole)
+                }
+                _ if holes => (tr!("ui.cam_op_row_hole", n = &n).to_string(), RowKind::Hole),
+                (_, Some(z)) if edges => (tr!("ui.cam_op_row_edge_z", n = &n, z = z).to_string(), RowKind::Edge),
+                _ if edges => (tr!("ui.cam_op_row_edge", n = &n).to_string(), RowKind::Edge),
+                (_, Some(z)) => (tr!("ui.cam_op_row_floor_z", n = &n, z = z).to_string(), RowKind::Face),
+                _ => (tr!("ui.cam_op_row_face", n = &n).to_string(), RowKind::Face),
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
         let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
-        rows.push(PickRow { label, refs: members, sels });
+        rows.push(PickRow { label, refs: members, sels, kind });
     }
     rows
 }
@@ -2985,6 +3071,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     let picking = matches!(form.pick_into, PickInto::Geometry | PickInto::Boundary | PickInto::Group(_));
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
+        form.hover_out = false;
         return;
     };
     let (body, index, edge) = match &item {
@@ -2995,28 +3082,39 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     // The preview is what a click would pick: keyed on everything that click reads, the
     // design's revision included (Verify Vera on the picking plan).
     let key = format!(
-        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}",
+        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{:?}|{:?}",
         std::sync::Arc::as_ptr(&st),
         app.session.revision,
         form.setup,
         form.strategy,
         form.pick_into,
         form.plane(),
-        form.single_edges
+        form.single_edges,
+        form.geometry,
+        form.boundary_faces
     );
     if form.hover_pick.0 == key {
         return;
     }
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
-    let sels = if want == Geometry::None {
-        Vec::new()
+    let (sels, out) = if want == Geometry::None {
+        (Vec::new(), false)
     } else {
         let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
-        if refs_from_selection(&at, &items, want).refs.is_empty() { Vec::new() } else { items }
+        let refs = refs_from_selection(&at, &items, want).refs;
+        // A click on what is all picked already takes it out (take_picked): shown so.
+        let list = match form.pick_into {
+            PickInto::Boundary => Some(&form.boundary_faces),
+            PickInto::Group(i) => form.groups.get(i).map(|g| &g.faces),
+            _ => Some(&form.geometry),
+        };
+        let out = want != Geometry::Surface && !refs.is_empty() && list.is_some_and(|l| refs.iter().all(|r| l.contains(r)));
+        if refs.is_empty() { (Vec::new(), false) } else { (items, out) }
     };
     form.hover_pick = (key, sels);
+    form.hover_out = out;
 }
 
 /// What an open operation form lights on the model: its picks, or only the row the pointer is on.
@@ -3026,6 +3124,10 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     };
     match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
         Some(row) => row.sels.clone(),
+        // Over something picked already, it goes unlit: the click would take it out.
+        None if f.hover_out => {
+            f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).filter(|s| !f.hover_pick.1.iter().any(|h| same_pick(h, s))).collect()
+        }
         None => f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).chain(f.hover_pick.1.iter().cloned()).collect(),
     }
 }
@@ -3513,6 +3615,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if geometry != Geometry::None {
         let count = form.geometry.len().to_string();
         let what = match geometry {
+            Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
@@ -3539,7 +3642,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
-        let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
+        // A contour's or 2D chamfer's colour takes the loops of its walls (selection plan, step 2).
+        let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
+        let takes_faces =
+            form.pick_into != PickInto::Geometry || walls || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
         if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
