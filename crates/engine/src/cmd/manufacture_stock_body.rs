@@ -12,6 +12,7 @@
 //! The body is a snapshot: it does not follow later toolpath edits. Nothing in CAM decides
 //! anything from it.
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -39,7 +40,7 @@ pub const MIN_CELL: f64 = 0.01;
 /// with the count).
 pub const MAX_TRIANGLES: usize = 200_000;
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Stock to Solid Body", crate::checked!("cam.stock.to_body", to_body))
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "In-Process Stock to Solid Body", crate::checked!("cam.stock.to_body", to_body))
     .begins_edit()
     .icon("body")
     .contract(&CONTRACT)
@@ -161,7 +162,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
 }
 
 fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
-    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|k| (hi[k] - lo[k]).det_powi(2)).sum::<f64>().sqrt()
 }
 
 fn mesh_box(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
@@ -220,7 +221,7 @@ fn fit_tolerances(mesh: &ClosedMesh, cell: f64) -> Vec<f64> {
         .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
         .filter_map(|(a, b)| {
             let (p, q) = (mesh.positions.get(a as usize)?, mesh.positions.get(b as usize)?);
-            Some(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+            Some(((p[0] - q[0]).det_powi(2) + (p[1] - q[1]).det_powi(2) + (p[2] - q[2]).det_powi(2)).sqrt())
         })
         .filter(|l| *l > 0.0)
         .fold(f64::INFINITY, f64::min);
@@ -257,6 +258,7 @@ fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<(Frozen, usize, f64)>
         positions: mesh.positions.iter().flatten().copied().collect(),
         triangles: mesh.triangles.iter().flatten().copied().collect(),
         corner_normals: Default::default(),
+        fan_diagonals: Default::default(),
         color: None,
     };
     doc.add_feature(FeatureKind::MeshImport { file: "stock".into(), meshes: vec![data] }, Some("Stock mesh"))?;
@@ -297,7 +299,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
     let triangles = mesh.triangles.len();
     let (frozen, faces, volume) = convert(&mesh, cell)?;
     let state = s.model.state();
-    let wanted = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("Stock after {}", planned.label), str::to_owned);
+    let wanted = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("In-process stock after {}", planned.label), str::to_owned);
     let mut doc = (*s.doc).clone();
     let taken = |n: &str| state.body(n).is_some() || doc.features.iter().any(|f| f.name == n);
     let name = if taken(&wanted) { solidcraft_doc::copy_name(&wanted, taken) } else { wanted };

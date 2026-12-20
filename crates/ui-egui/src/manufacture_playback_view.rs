@@ -9,6 +9,7 @@
 //! What Simulate found is handed in as marks ([`set_marks`]): each is drawn on the operations bar
 //! at its move's moment and listed under the controls, and a click goes there.
 
+use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -558,7 +559,7 @@ fn paint_part(painter: &egui::Painter, proj: &Proj, tip: Vec3, axis: Vec3, eye: 
     let (u, w) = across(axis);
     let ring = |p: [f64; 2], k: usize| {
         let a = std::f64::consts::TAU * k as f64 / TOOL_SIDES as f64;
-        tip + axis * p[0] + (u * a.cos() + w * a.sin()) * p[1]
+        tip + axis * p[0] + (u * a.det_cos() + w * a.det_sin()) * p[1]
     };
     let mut strips: Vec<(f64, [Vec3; 4], f32)> = Vec::new();
     for pair in profile.windows(2) {
@@ -620,7 +621,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at)
     };
     if let Some(stock) = stock {
-        crate::manufacture_stock_view::paint_stock(painter, proj, &stock);
+        crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
     }
     if let (Some(at), Some(outline)) = (player.pose(at), player.tool(at)) {
         let (tip, axis) = (at.pose.tip, at.pose.axis);

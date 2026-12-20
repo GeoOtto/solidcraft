@@ -162,7 +162,7 @@ impl PlaybackJob {
             let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
             return Ok(Player { playback, ops, skipped, notes, cell: used, machine });
         }
-        Err("the stock has too much detail to play".into())
+        Err("the in-process stock has too much detail to play".into())
     }
 }
 

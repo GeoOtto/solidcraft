@@ -18,6 +18,8 @@
 //!
 //! Read-only: the design is not touched, and neither makes an undo step.
 
+use cad_geom::det::DetMath;
+use solidcraft_kernel::api::eval::SurfaceEval as _;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -320,7 +322,7 @@ fn samples(b: &ModelBody, q: &solidcraft_kernel::query::Query<'_>, f: usize, one
         return points;
     }
     let Some(exact) = b.body.face_exact(f) else { return points };
-    let Ok(eval) = solidcraft_geom::brep::eval::SurfaceEval::new(exact.form.as_ref().unwrap_or(&exact.surface)) else { return points };
+    let Ok(eval) = solidcraft_kernel::record_surface(exact.form.as_ref().unwrap_or(&exact.surface)) else { return points };
     let [Some((u0, u1)), Some((v0, v1))] = eval.domain().range else { return points };
     if !(u0.is_finite() && u1.is_finite() && v0.is_finite() && v1.is_finite()) {
         return points;
@@ -370,10 +372,10 @@ fn turn_slices(edges: &[Vec<Vec3>], origin: Vec3, axis: Vec3) -> u32 {
         for &p in points {
             let d = p - origin;
             let (x, y) = (d.dot(u), d.dot(w));
-            if x.hypot(y) <= f64::EPSILON {
+            if x.det_hypot(y) <= f64::EPSILON {
                 continue;
             }
-            let turn = (y.atan2(x) / std::f64::consts::TAU).rem_euclid(1.0);
+            let turn = (y.det_atan2(x) / std::f64::consts::TAU).rem_euclid(1.0);
             filled |= slice_bit(turn);
             if let Some(prev) = last {
                 let mut gap = turn - prev;

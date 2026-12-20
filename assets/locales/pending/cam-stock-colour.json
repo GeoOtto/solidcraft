@@ -1,0 +1,7 @@
+{
+  "en": {
+    "prefs.cam_stock_colour": "Stock color",
+    "prefs.cam_stock_colour_note": "The color Manufacture draws the in-process stock in. Yellow by default, so it never blends with the toolpath.",
+    "prefs.cam_stock_colour_theme": "Yellow"
+  }
+}

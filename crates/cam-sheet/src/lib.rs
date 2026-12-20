@@ -14,6 +14,7 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+use cad_geom::det::DetMath;
 pub mod features;
 pub mod job;
 pub mod motion;
@@ -788,7 +789,7 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
         DisplayUnits::Inches => (mm / 25.4, 4, "\""),
     };
     // No "-0.000".
-    let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
+    let v = if (v * 10f64.det_powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
 }
 
