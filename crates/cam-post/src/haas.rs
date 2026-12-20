@@ -393,6 +393,12 @@ struct Haas<'a> {
     hand_loaded: Option<u32>,
     /// The rotary brakes are released (they are normally engaged).
     brakes_released: bool,
+    /// The work offset `G254` was turned on under (its words), while it is on.
+    dwo_offset: Vec<String>,
+    /// The toolpath being started stands at the table angles (and under the `G254` and work
+    /// offset) already in force: a tool change keeps them, no `G255`, unclamp, turn, clamp or
+    /// `G254` again ([`Haas::same_tilt`]).
+    keep_tilt: bool,
     /// A tool has been called in this program (so an optional stop before a tool change is due).
     tools_seen: bool,
     /// A Manual NC stop or optional stop was the last thing written: a tool change right after
@@ -453,6 +459,8 @@ impl<'a> Haas<'a> {
             stay_key: None,
             setup: None,
             last: None,
+            dwo_offset: Vec::new(),
+            keep_tilt: false,
             angles: None,
             pos: None,
             axis: None,
@@ -1048,6 +1056,7 @@ impl<'a> Haas<'a> {
         self.op_finishing = self.op_strategy(tp).and_then(smoothing_class);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         let last = self.last.take();
+        self.keep_tilt = false;
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
         }
@@ -1092,6 +1101,7 @@ impl<'a> Haas<'a> {
             _ => None,
         };
         let link = link.filter(|_| !changed_tool && !self.retracted && key.is_some() && self.stay_key == key && self.coolant == tp.coolant);
+        self.keep_tilt = self.same_tilt(&frame, offset, tool);
         if changed_tool {
             self.tool_change(tool, next, self.name(tp));
         } else {
@@ -1112,6 +1122,7 @@ impl<'a> Haas<'a> {
         }
         self.stay_key = key;
         self.last = self.setup.map(|s| (s, tp));
+        self.keep_tilt = false;
 
         for m in tp.moves.iter().skip(first) {
             match &frame {
@@ -1229,7 +1240,9 @@ impl<'a> Haas<'a> {
             self.w.block(&["M05"]);
             self.spindle_off = true;
         }
-        if self.dwo {
+        // M06 ignores G254 (Haas G254 page: M06 "will not apply rotational deltas"), so a tool
+        // that goes on cutting at the same tilt keeps it.
+        if self.dwo && !self.keep_tilt {
             self.w.block(&["G255"]);
             self.dwo = false;
         }
@@ -1412,7 +1425,7 @@ impl<'a> Haas<'a> {
             MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
             _ => return Err(err("a toolpath must start with a rapid move (or a drilling cycle)".into())),
         };
-        if self.dwo {
+        if self.dwo && !self.keep_tilt {
             self.w.block(&["G255"]);
             self.dwo = false;
         }
@@ -1434,13 +1447,17 @@ impl<'a> Haas<'a> {
             Frame::Plane { dwo: Some(a), .. } => a.clone(),
             _ => self.zeros(),
         };
-        if !self.rotaries.is_empty() {
+        let keep = self.keep_tilt;
+        if !self.rotaries.is_empty() && !keep {
             self.home_xy_before(&approach_angles);
             self.unwind();
         }
         let mut head: Vec<String> = vec![self.force_motion("G00"), "G90".into()];
-        head.extend(offset.iter().cloned());
-        if !self.rotaries.is_empty() {
+        // Under a kept G254 the work offset it was turned on under is still in force.
+        if !(keep && self.dwo) {
+            head.extend(offset.iter().cloned());
+        }
+        if !self.rotaries.is_empty() && !keep {
             self.release_brakes();
             head.extend(self.rot_words(&approach_angles, true));
             self.w.block(&head);
@@ -1451,9 +1468,10 @@ impl<'a> Haas<'a> {
                 self.engage_brakes();
             }
         }
-        if matches!(frame, Frame::Plane { dwo: Some(_), .. }) {
+        if matches!(frame, Frame::Plane { dwo: Some(_), .. }) && !self.dwo {
             self.w.block(&["G254"]);
             self.dwo = true;
+            self.dwo_offset = offset.to_vec();
         }
 
         match frame {
@@ -1540,6 +1558,27 @@ impl<'a> Haas<'a> {
         }
         self.pos = Some(Vec3::from(start));
         Ok(())
+    }
+
+    /// Whether the table already stands where `frame` cuts from, clamped, with `G254` on under
+    /// this same work offset (or off, for a frame without it), so a new tool needs no `G255`,
+    /// unclamp, turn, clamp or `G254` again: Finn's UMC-750 3+2 run turned the table to the
+    /// same B and C at every tool change. Haas's G254 page: M06 ignores G254, and "you must
+    /// specify an X-, Y-, and Z-Axis position prior to any cutting command" after G254, which
+    /// the approach does. Never under TCPC, nor with an unwind due, nor for a hand-loaded tool
+    /// (no M06: Z goes home with G53 and the operator works at the table, which the G254 page
+    /// does not cover; Verify Vera, #563).
+    fn same_tilt(&self, frame: &Frame, offset: &[String], tool: &Tool) -> bool {
+        if self.rotaries.is_empty() || self.brakes_released || self.unwind_due() || tool.manual_tool_change {
+            return false;
+        }
+        let (want, dwo) = match frame {
+            Frame::Tcpc { .. } => return false,
+            Frame::Plane { dwo: Some(a), .. } => (a.clone(), true),
+            _ => (self.zeros(), false),
+        };
+        let same = self.angles.as_ref().is_some_and(|a| a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| (x - y).abs() < 1.0e-9));
+        same && self.dwo == dwo && (!dwo || self.dwo_offset == offset)
     }
 
     /// The next tool's `T` word, once, after the length offset block that follows a tool change.

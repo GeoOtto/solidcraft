@@ -2837,3 +2837,63 @@ fn the_same_tool_on_the_same_tilt_moves_on_without_going_home() {
     .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(text.matches("G43").count(), 2, "{text}");
 }
+
+/// Finn's UMC-750 3+2 run: every tool change turned the table back to the B and C it already
+/// stood at. A new tool at the same tilt, under the same offset, keeps G254 and the clamped
+/// table (M06 ignores G254, Haas's G254 page): tool change, X Y, G43 with Z, no G255, unclamp,
+/// turn, clamp or G254 again. A new tilt or a new offset turns as before.
+#[test]
+fn a_new_tool_at_the_same_tilt_keeps_the_table_where_it_is() {
+    let side = |op: &str, tool: &str| {
+        let mut tp = path(op, tool, 3000.0, vec![rapid(p(0.0, 0.0, 0.5)), line(p(1.0, 0.0, -0.1), 10.0), rapid(p(1.0, 0.0, 0.5))]);
+        tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        tp
+    };
+    let mut other = side("Other side", "drill");
+    other.work_plane = Some((p(-1.0, 0.0, -0.5), [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]));
+    let text = run(&umc(), &[side("Side", "em"), side("Drill side", "drill"), other]);
+    let kept = text.split("(DRILL SIDE)").nth(1).and_then(|t| t.split("(OTHER SIDE)").next()).unwrap_or_default();
+    for word in ["G255", "M11", "M13", "M10", "M12", "B", "C", "G254", "G54"] {
+        assert!(!kept.split_whitespace().any(|w| w.starts_with(word)), "{word} at the kept tilt:\n{text}");
+    }
+    assert!(kept.contains("M06") && kept.contains("G43 H2"), "{text}");
+    assert_eq!(text.matches("G254").count(), 2, "one G254 for the first tilt, one for the other side:\n{text}");
+    // The other side turns: G255 before Z goes home, then the turn and G254 again. With the
+    // clamps on, the kept tilt writes no clamp codes either.
+    let turned = text.split("(OTHER SIDE)").nth(1).unwrap_or_default();
+    assert!(turned.contains("G254") && turned.contains("C-180."), "{text}");
+    assert!(text.split("(OTHER SIDE)").next().unwrap_or_default().matches("G255").count() == 0, "{text}");
+    let clamped = run_with(
+        &umc(),
+        54,
+        &[side("Side", "em"), side("Drill side", "drill")],
+        PostOptions { rotary_clamps: true, ..PostOptions::default() },
+        Some(&TestTable),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let kept = clamped.split("(DRILL SIDE)").nth(1).and_then(|t| t.split("G255").next()).unwrap_or_default();
+    assert!(clamped.contains("M11") && !kept.contains("M11") && !kept.contains("M10"), "{clamped}");
+    // A hand-loaded tool never keeps it: G255 first, then the turn and G254 again.
+    let mut t = tools();
+    if let Some(d) = t.iter_mut().find(|t| t.id == "drill") {
+        d.manual_tool_change = true;
+    }
+    // The hand-loaded tool's own program turns the table and invokes G254 for itself.
+    let (m, s) = (umc(), setup(54));
+    let paths = [side("Side", "em"), side("Drill side", "drill")];
+    let programs = post_programs(&PostJob {
+        program_number: 1,
+        comment: "KEPT".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: Some(&TestTable),
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(programs.len(), 2);
+    for pr in &programs {
+        assert!(pr.text.contains("B-90.") && pr.text.contains("G254"), "{}", pr.text);
+    }
+}
