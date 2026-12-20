@@ -723,6 +723,29 @@ impl Cutter {
         true
     }
 
+    /// Whether the whole tool (flutes, shank and holder) widens up its length with no gap: every
+    /// piece widens, each starts where the one below ends, no narrower than it ends. Then the tool
+    /// moved straight up along its axis stays inside where it stood, below its top there.
+    #[must_use]
+    pub fn widens_whole(&self) -> bool {
+        let mut pieces: Vec<&Piece> = self.pieces.iter().map(|(_, p)| p).collect();
+        pieces.sort_by(|a, b| a.h_range().0.total_cmp(&b.h_range().0));
+        let mut last: Option<(f64, f64)> = None;
+        for p in pieces {
+            let (h0, h1) = p.h_range();
+            if !p.widens() {
+                return false;
+            }
+            if let Some((top, r)) = last
+                && ((h0 - top).abs() > 1e-9 || p.radius_at(h0) + 1e-9 < r)
+            {
+                return false;
+            }
+            last = Some((h1, p.radius_at(h1)));
+        }
+        last.is_some()
+    }
+
     /// The lowest height of the flutes at distance `d` from the axis, when the flutes widen.
     #[must_use]
     pub fn flute_bottom(&self, d: f64) -> Option<f64> {
