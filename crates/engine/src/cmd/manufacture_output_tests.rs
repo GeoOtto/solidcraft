@@ -690,7 +690,9 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
+    // The library fixture whose file cannot be read: its operation is said as not fully checked,
+    // naming the fixture and why, never softened (the part itself was checked).
+    assert!(lines.iter().any(|w| w.contains("is not fully checked: fixture vise could not be read")), "{r}");
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
@@ -785,14 +787,15 @@ fn a_stopped_stock_check_holds() {
 fn a_stock_check_asked_again_reads_the_kept_stock_and_says_the_same() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let su = boxed(&mut s, &setup);
-    // A rapid down into the stock: it holds.
-    let into = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Rapid, [20.0, 15.0, 2.0], 0.0)]);
+    // A rapid down into the stock: it holds. (With the session's own tool: a tool not in the
+    // program is said as not checked, and nothing would hold.)
+    let into = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Rapid, [20.0, 15.0, 2.0], 0.0)]);
     let first = stock_of(&s, &su, vec![into.clone()]);
     assert!(!holding(&first).is_empty(), "{first:?}");
     // Asked again, from the kept stock: the same, line for line.
     assert_eq!(format!("{:?}", stock_of(&s, &su, vec![into.clone()])), format!("{first:?}"));
     // A changed toolpath is simulated again: the same answer as a session that never kept one.
-    let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
+    let shallow = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
     let changed = stock_of(&s, &su, vec![shallow.clone()]);
     assert!(holding(&changed).is_empty(), "{changed:?}");
     let (mut fresh, setup2, _) = session_with_setup("OP20");
@@ -1272,7 +1275,13 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     let job = |name: &str| {
         let (mut s, setup, _) = session_with_setup("OP20");
         with_machine(&mut s, &setup);
-        let generated = run(&mut s, "cam.operation.generate", json!({"setup": setup}))["generated"].clone();
+        let mut generated = run(&mut s, "cam.operation.generate", json!({"setup": setup}))["generated"].clone();
+        // How long generating took is the clock's, not the job's: left out of the comparison.
+        for g in generated.as_array_mut().into_iter().flatten() {
+            if let Some(stats) = g.get_mut("stats").and_then(Value::as_object_mut) {
+                stats.remove("generate_time_s");
+            }
+        }
         let moves: Vec<_> = generated
             .as_array()
             .into_iter()
