@@ -23,6 +23,7 @@ const CMD: &str = "print.to_model";
 const CONTRACT: TypedContract<PrintFeaturesParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to Model", crate::checked!("print.to_model", print_to_model))
+    .begins_edit()
     .icon("measure")
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintToModel>)
@@ -93,12 +94,28 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("more than {MAX_PRINT_ROWS} rows")));
     }
 
-    // The print's plane: its record's while the design still has it, else made facing front.
+    // Everything that can fail is checked and every id taken before the design changes, so a
+    // refusal leaves it as it was.
+    let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
+    let staying = s.doc.notes.iter().filter(|n| !old_notes.contains(&n.id)).count();
+    if staying + wanted.len() > super::notes::MAX_NOTES {
+        return Err(bad(CMD, "too many notes"));
+    }
     let kept_plane = found.map(|i| s.doc.manufacture.prints[i].plane).filter(|id| s.doc.annotations.plane(*id).is_some());
-    let plane = match kept_plane {
-        Some(id) => id,
-        None => {
-            let id = s.doc_mut().allocate_id()?;
+    let new_plane_id = match kept_plane {
+        Some(_) => None,
+        None => Some(s.doc_mut().allocate_id()?),
+    };
+    let mut note_ids = Vec::with_capacity(wanted.len());
+    for _ in 0..wanted.len() {
+        note_ids.push(s.doc_mut().allocate_id()?);
+    }
+
+    // The print's plane: its record's while the design still has it, else made facing front
+    // (checked against the design's planes before it goes on).
+    let new_plane = match new_plane_id {
+        None => None,
+        Some(id) => {
             let plane = super::annotation::view_plane("front").ok_or_else(|| EngineError::Other("no front view plane".into()))?;
             let plane = AnnotationPlane {
                 id,
@@ -113,24 +130,27 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             let mut probe = s.doc.annotations.clone();
             probe.planes.push(plane.clone());
             probe.validate().map_err(|e| bad(CMD, e.to_string()))?;
-            s.doc_mut().annotations.planes.push(plane);
+            Some(plane)
+        }
+    };
+    let plane = match (kept_plane, new_plane) {
+        (Some(id), _) => id,
+        (None, Some(made)) => {
+            let id = made.id;
+            s.doc_mut().annotations.planes.push(made);
             id
         }
+        (None, None) => return Err(EngineError::Other("no plane for the print".into())),
     };
     let plane_name = s.doc.annotations.plane(plane).map_or(plane_name, |pl| pl.name.clone());
 
     // The earlier run's notes come off (an id already gone is simply not on the model).
-    let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
     let before = s.doc.notes.len();
     s.doc_mut().notes.retain(|n| !old_notes.contains(&n.id));
     let replaced = before - s.doc.notes.len();
-    if s.doc.notes.len() + wanted.len() > super::notes::MAX_NOTES {
-        return Err(bad(CMD, "too many notes"));
-    }
     let mut notes = Vec::new();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted).collect();
-    for (number, anchor, text, from) in wanted {
-        let id = s.doc_mut().allocate_id()?;
+    for ((number, anchor, text, from), id) in wanted.into_iter().zip(note_ids) {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
         rows.push(PrintRow { number, note: Some(id), annotation: None, tolerance_from: from, accepted: false });

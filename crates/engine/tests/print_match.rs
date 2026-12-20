@@ -463,6 +463,11 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let listed = run(&mut s, "note.list", json!({}));
     assert!(listed["notes"].as_array().unwrap().is_empty(), "{listed}");
     assert!(s.doc.manufacture.prints.is_empty(), "undo takes the print's record off too");
+    assert!(s.doc.annotations.planes.is_empty(), "and the print's plane");
+    // One run, one undo: plane, notes and record all go together.
+    run(&mut s, "print.to_model", params.clone());
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.annotations.planes.is_empty() && s.doc.notes.is_empty() && s.doc.manufacture.prints.is_empty());
 
     // The record beside the Manufacture data: each row's note and where its tolerance comes from.
     use solidcraft_engine::doc::manufacture_print::ToleranceFrom;
