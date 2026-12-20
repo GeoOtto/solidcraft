@@ -21,6 +21,9 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_LENGTH: f64 = 254.0;
 /// The fastest feed any default may be, mm/min.
 const MAX_FEED: f64 = 100_000.0;
+/// The loosest 3D tolerance any default may be, mm (0.040 in): past it a surface is no longer
+/// followed.
+const MAX_TOLERANCE: f64 = 1.016;
 
 /// What a new operation starts with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +74,12 @@ pub struct ShopDefaults {
     /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
     /// quarter, as the forms always did).
     pub lead_radius_of_diameter: f64,
+    /// A new 3D roughing (3D adaptive) operation's tolerance (0.004 in, George's).
+    pub rough_tolerance: f64,
+    /// A new 3D finishing operation's tolerance (0.0004 in, George's).
+    pub finish_tolerance: f64,
+    /// A new thread mill's radial passes (1).
+    pub thread_radial_passes: u32,
 }
 
 impl Default for ShopDefaults {
@@ -99,6 +108,9 @@ impl Default for ShopDefaults {
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
+            rough_tolerance: solidcraft_cam_model::operation::rough_tolerance(),
+            finish_tolerance: solidcraft_cam_model::operation::finish_tolerance(),
+            thread_radial_passes: 1,
         }
     }
 }
@@ -159,6 +171,11 @@ impl ShopDefaults {
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
+        check("rough_tolerance", self.rough_tolerance, 0.0, true, MAX_TOLERANCE);
+        check("finish_tolerance", self.finish_tolerance, 0.0, true, MAX_TOLERANCE);
+        if !(1..=20).contains(&self.thread_radial_passes) {
+            bad.push(Bad { field: "thread_radial_passes", why: format!("{} is outside 1 to 20", self.thread_radial_passes) });
+        }
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -216,12 +233,15 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        rough_tolerance,
+        finish_tolerance
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
+    take("thread_radial_passes", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.thread_radial_passes = x).is_some());
     for b in d.problems() {
         stand_back(&mut d, &built_in, b.field);
         bad.push(b);
@@ -268,7 +288,10 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        rough_tolerance,
+        finish_tolerance,
+        thread_radial_passes
     );
 }
 

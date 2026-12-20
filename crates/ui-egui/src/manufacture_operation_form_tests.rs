@@ -1991,3 +1991,32 @@ fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
     assert_eq!(chamfer.geometry.len(), 4, "{:?} {:?}", chamfer.geometry, chamfer.note);
     assert!(chamfer.geometry.iter().all(|r| (height(r, &app) - 20.0).abs() < 1e-9));
 }
+
+/// A new 3D operation starts at the shop's roughing or finishing tolerance and a new thread mill
+/// at its radial passes; a saved one off them says so in the More fold.
+#[test]
+fn the_3d_tolerance_and_thread_passes_start_from_the_shop_and_say_when_off() {
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults {
+        rough_tolerance: 0.05,
+        finish_tolerance: 0.005,
+        thread_radial_passes: 3,
+        ..Default::default()
+    };
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let seed = |s| OperationForm::new(doc, &p, &setup, s).seeded(doc, &p, Some(shop.clone()));
+    let rough = seed(StrategyChoice::Adaptive3d);
+    assert_eq!(rough.tolerance, crate::length_input::shown(doc, 0.05));
+    let mut finish = seed(StrategyChoice::Parallel);
+    assert_eq!(finish.tolerance, crate::length_input::shown(doc, 0.005));
+    let mut thread = seed(StrategyChoice::ThreadMill);
+    assert_eq!(thread.radial_passes, "3");
+    for form in [&rough, &finish, &thread] {
+        assert!(off_shop(doc, form).is_empty(), "{:?}", form.strategy);
+    }
+    finish.tolerance = crate::length_input::shown(doc, 0.05);
+    assert_eq!(off_shop(doc, &finish), [(Rare::Tolerance, crate::length_input::shown(doc, 0.005))]);
+    thread.radial_passes = "1".into();
+    assert_eq!(off_shop(doc, &thread), [(Rare::RadialPasses, "3".to_string())]);
+}
