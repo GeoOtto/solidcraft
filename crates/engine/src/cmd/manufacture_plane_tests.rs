@@ -626,7 +626,7 @@ fn a_chain_follows_smooth_joins_and_stops_at_corners_forks_and_ends() {
 }
 
 /// A 60 x 40 x 20 block with a slot 10 wide and 5 deep cut in from its right side (x = 60), its
-/// closed end round (r 5 about (40, 20)), and the slot's top edges chamfered 1 mm. The chamfer's
+/// closed end's corners rounded r 4, and the slot's top edges chamfered 1 mm. The chamfer's
 /// lower edge (z 19, where it meets the slot wall) lies on no level face loop: one click on it
 /// runs round the slot's end and stops where the slot comes out at the side.
 #[test]
@@ -634,14 +634,11 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 21, "width": 10, "height": 5, "corner": [40, 15, 15], "operation": "cut", "targets": ["Part"]}));
-    run(
-        &mut s,
-        "solid.cylinder",
-        json!({"radius": 5, "height": 5, "base": [40, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
-    );
-    run(&mut s, "solid.chamfer", json!({"edges": [[50, 15, 20], [35, 20, 20], [50, 25, 20]], "distance": 1, "body": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[40, 15, 17], [40, 25, 17]], "radius": 4, "body": "Part"}));
+    let tops = json!([[50, 15, 20], [41.172, 16.172, 20], [40, 20, 20], [41.172, 23.828, 20], [50, 25, 20]]);
+    run(&mut s, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
     let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
-    let (_, edge) = edge_where(&s, |p| (p.y - 15.0).abs() < 1e-6 && (p.z - 19.0).abs() < 1e-6 && p.x > 40.0);
+    let (_, edge) = edge_where(&s, |p| (p.y - 15.0).abs() < 1e-6 && (p.z - 19.0).abs() < 1e-6 && p.x > 45.0);
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let pts = b.body.edge_faces_and_points();
@@ -650,7 +647,7 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     let all: Vec<Vec3> = chain.iter().flat_map(|e| pts[*e].1.clone()).collect();
     assert!(chain.len() >= 3, "{chain:?}");
     assert!(all.iter().all(|p| (p.z - 19.0).abs() < 1e-6), "level at z 19");
-    assert!(all.iter().any(|p| (p.x - 35.0).abs() < 1e-3), "round the slot's end");
+    assert!(all.iter().any(|p| (p.x - 40.0).abs() < 1e-6), "round the slot's end");
     assert!(all.iter().all(|p| p.x <= 60.0 + 1e-6), "stops at the side");
     let near = |x: f64, y: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6);
     assert!(near(60.0, 15.0) && near(60.0, 25.0), "both ends at the side");
