@@ -1101,7 +1101,7 @@ impl<'a> Haas<'a> {
             _ => None,
         };
         let link = link.filter(|_| !changed_tool && !self.retracted && key.is_some() && self.stay_key == key && self.coolant == tp.coolant);
-        self.keep_tilt = self.same_tilt(&frame, offset);
+        self.keep_tilt = self.same_tilt(&frame, offset, tool);
         if changed_tool {
             self.tool_change(tool, next, self.name(tp));
         } else {
@@ -1565,9 +1565,11 @@ impl<'a> Haas<'a> {
     /// unclamp, turn, clamp or `G254` again: Finn's UMC-750 3+2 run turned the table to the
     /// same B and C at every tool change. Haas's G254 page: M06 ignores G254, and "you must
     /// specify an X-, Y-, and Z-Axis position prior to any cutting command" after G254, which
-    /// the approach does. Never under TCPC, nor with an unwind due.
-    fn same_tilt(&self, frame: &Frame, offset: &[String]) -> bool {
-        if self.rotaries.is_empty() || self.brakes_released || self.unwind_due() {
+    /// the approach does. Never under TCPC, nor with an unwind due, nor for a hand-loaded tool
+    /// (no M06: Z goes home with G53 and the operator works at the table, which the G254 page
+    /// does not cover; Verify Vera, #563).
+    fn same_tilt(&self, frame: &Frame, offset: &[String], tool: &Tool) -> bool {
+        if self.rotaries.is_empty() || self.brakes_released || self.unwind_due() || tool.manual_tool_change {
             return false;
         }
         let (want, dwo) = match frame {

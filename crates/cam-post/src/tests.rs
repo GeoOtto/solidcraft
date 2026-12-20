@@ -2873,4 +2873,27 @@ fn a_new_tool_at_the_same_tilt_keeps_the_table_where_it_is() {
     .unwrap_or_else(|e| panic!("{e}"));
     let kept = clamped.split("(DRILL SIDE)").nth(1).and_then(|t| t.split("G255").next()).unwrap_or_default();
     assert!(clamped.contains("M11") && !kept.contains("M11") && !kept.contains("M10"), "{clamped}");
+    // A hand-loaded tool never keeps it: G255 first, then the turn and G254 again.
+    let mut t = tools();
+    if let Some(d) = t.iter_mut().find(|t| t.id == "drill") {
+        d.manual_tool_change = true;
+    }
+    // The hand-loaded tool's own program turns the table and invokes G254 for itself.
+    let (m, s) = (umc(), setup(54));
+    let paths = [side("Side", "em"), side("Drill side", "drill")];
+    let programs = post_programs(&PostJob {
+        program_number: 1,
+        comment: "KEPT".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: Some(&TestTable),
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(programs.len(), 2);
+    for pr in &programs {
+        assert!(pr.text.contains("B-90.") && pr.text.contains("G254"), "{}", pr.text);
+    }
 }
