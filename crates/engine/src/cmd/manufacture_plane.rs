@@ -219,6 +219,10 @@ pub const CHAIN_TANGENT: f64 = 0.5 * std::f64::consts::PI / 180.0;
 /// Edge ends this close (mm) are one vertex.
 const JOIN_MM: f64 = 1e-5;
 
+/// The most edges one click's chain takes (Verify Vera on the selection plan): a hostile model
+/// can't walk for ever. A chain that reaches it ends there, marked [`Chain::capped`].
+pub const CHAIN_CAP: usize = 4096;
+
 /// One edge's two ends for walking a chain: where each end is, and the direction the edge leaves
 /// that end in (along the edge, away from the end; not of unit length).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -227,22 +231,71 @@ pub struct ChainEnds {
     pub at: [[f64; 3]; 2],
     /// The direction leaving the start, and leaving the end (back along the edge).
     pub out: [[f64; 3]; 2],
+    /// Which side of the edge, walked start to end, the metal under its wall lies: `1` left, `-1` right (seen
+    /// down the tool axis); `None` when not asked (a trace) or it can't be read. A level chain
+    /// keeps the clicked edge's side, so the tool stays on one side all along it.
+    pub side: Option<i8>,
+}
+
+/// One click's chain of edges ([`walk_chain`], [`edge_chain`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chain {
+    /// The edges in order along the chain.
+    pub edges: Vec<usize>,
+    /// For each edge, whether the chain runs along it from its end to its start.
+    pub reversed: Vec<bool>,
+    /// Whether the chain comes back round to where it began (a loop: whole-loop meaning).
+    pub closed: bool,
+    /// Whether the walk stopped at [`CHAIN_CAP`] edges.
+    pub capped: bool,
+}
+
+impl Chain {
+    /// A chain of edge `e` alone, run start to end.
+    #[must_use]
+    pub fn one(e: usize) -> Chain {
+        Chain { edges: vec![e], reversed: vec![false], closed: false, capped: false }
+    }
 }
 
 /// Edge `e`'s [`ChainEnds`], from its exact curve's derivative at its ends; from its first and
-/// last two points when the kernel holds no tangent (a traced intersection curve).
+/// last two points when the kernel holds no tangent (a traced intersection curve). `side` is
+/// left `None`.
 fn chain_ends(q: &solidcraft_kernel::query::Query<'_>, pts: Option<&Vec<Vec3>>, e: usize) -> Option<ChainEnds> {
     let exact = q.edge_interval(e).and_then(|[t0, t1]| Some((q.edge_at(e, t0)?, q.edge_at(e, t1)?)));
     if let Some(((p0, d0), (p1, d1))) = exact
         && unit(arr(d0), TINY).is_some()
         && unit(arr(d1), TINY).is_some()
     {
-        return Some(ChainEnds { at: [arr(p0), arr(p1)], out: [arr(d0), scale(arr(d1), -1.0)] });
+        return Some(ChainEnds { at: [arr(p0), arr(p1)], out: [arr(d0), scale(arr(d1), -1.0)], side: None });
     }
     let pts = pts?;
     let (a, b) = (arr(*pts.first()?), arr(*pts.get(1)?));
     let (z, y) = (arr(*pts.last()?), arr(*pts.get(pts.len().checked_sub(2)?)?));
-    Some(ChainEnds { at: [a, z], out: [sub(b, a), sub(y, z)] })
+    Some(ChainEnds { at: [a, z], out: [sub(b, a), sub(y, z)], side: None })
+}
+
+/// Which side of edge `e`, walked start to end, its wall stands, seen down `f`'s tool axis
+/// ([`ChainEnds::side`]): the wall is the face beside it whose normal (out of the metal, at the
+/// edge's middle) leans furthest off the axis; the metal lies opposite that normal. `None`
+/// when the middle, its direction or a face's normal can't be read, or the wall is flat.
+fn wall_side(q: &solidcraft_kernel::query::Query<'_>, e: usize, f: &Frame) -> Option<i8> {
+    let [t0, t1] = q.edge_interval(e)?;
+    let (p, d) = q.edge_at(e, 0.5 * (t0 + t1))?;
+    let mut faces = q.edge_faces(e);
+    faces.dedup();
+    let wall = faces
+        .into_iter()
+        .filter_map(|fc| {
+            let n = q.face_normal(fc, q.face_uv(fc, p, 1e-3)?)?;
+            Some(f.dir_in(arr(n)))
+        })
+        .max_by(|a, b| (1.0 - a[2].abs()).total_cmp(&(1.0 - b[2].abs())))?;
+    let along = f.dir_in(arr(d));
+    // Left of travel, down the axis: z x along.
+    let left = [-along[1], along[0], 0.0];
+    let s = -dot([wall[0], wall[1], 0.0], left);
+    (s.abs() > TINY).then_some(if s > 0.0 { 1 } else { -1 })
 }
 
 /// Whether two directions run on from each other within [`CHAIN_TANGENT`].
@@ -255,23 +308,30 @@ fn smooth(arrive: [f64; 3], leave: [f64; 3]) -> bool {
 
 /// The chain of edges one click on `start` stands for, in order along it: walking both ways
 /// from `start`, the next edge is taken when exactly one other edge leaves the shared end
-/// smoothly ([`smooth`]) and `ok` takes it. It stops at a sharp corner, a fork (two smooth ways
-/// on), a free end, an edge `ok` refuses, or on coming back round to `start`. `edges[i]` is edge
-/// `i`'s ends, `None` for one that can't be read (never taken). `[start]` when nothing joins.
-pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) -> bool) -> Vec<usize> {
+/// smoothly ([`smooth`]; counted before `ok` is asked, so a second smooth way is a fork even
+/// when `ok` would refuse it), `ok` takes it, and its wall stands on the clicked edge's side
+/// when the clicked edge's side is known ([`ChainEnds::side`]). It stops at a sharp corner, a
+/// fork, a free end, an edge `ok` refuses, a wall changing sides, an edge already taken, on
+/// coming back round to `start` (closed) or at [`CHAIN_CAP`] edges. `edges[i]` is edge `i`'s
+/// ends, `None` for one that can't be read or is never to be taken (a seam). Clicking either
+/// end of a chain gives the same edges.
+pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) -> bool) -> Chain {
     let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
-    let Some(Some(first)) = edges.get(start) else { return vec![start] };
-    let mut taken = vec![start];
-    let mut closed = false;
-    let mut ways: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    for (way, side) in [(0, 1usize), (1, 0usize)] {
-        if closed || near(first.at[0], first.at[1]) {
+    let Some(Some(first)) = edges.get(start) else { return Chain::one(start) };
+    let mut seen = vec![false; edges.len()];
+    seen[start] = true;
+    let mut count = 1;
+    let (mut closed, mut capped) = (near(first.at[0], first.at[1]), false);
+    // Each half: (edge, whether the chain runs along it end to start).
+    let mut ways: [Vec<(usize, bool)>; 2] = [Vec::new(), Vec::new()];
+    for (way, end) in [(0, 1usize), (1, 0usize)] {
+        if closed || capped {
             break;
         }
-        let (mut cur, mut point, mut arrive) = (start, first.at[side], scale(first.out[side], -1.0));
+        let (mut cur, mut point, mut arrive) = (start, first.at[end], scale(first.out[end], -1.0));
         loop {
             let mut next = None;
-            let mut count = 0;
+            let mut smooth_ways = 0;
             for (c, ends) in edges.iter().enumerate() {
                 let Some(ends) = ends else { continue };
                 if c == cur || near(ends.at[0], ends.at[1]) {
@@ -279,52 +339,122 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
                 }
                 for s in 0..2 {
                     if near(ends.at[s], point) && smooth(arrive, ends.out[s]) {
-                        count += 1;
+                        smooth_ways += 1;
                         next = Some((c, s));
                     }
                 }
             }
-            let Some((c, s)) = next.filter(|_| count == 1) else { break };
+            let Some((c, s)) = next.filter(|_| smooth_ways == 1) else { break };
             if c == start {
                 closed = true;
                 break;
             }
-            if taken.contains(&c) || !ok(c) {
+            if seen[c] || !ok(c) {
                 break;
             }
             let Some(ends) = edges[c] else { break };
-            taken.push(c);
-            ways[way].push(c);
+            // Walked from end `s`: along the chain that is end to start ahead of the click, and
+            // start to end behind it (the behind half is read backwards).
+            let reversed = if way == 0 { s == 1 } else { s == 0 };
+            if let Some(want) = first.side {
+                let sense = if reversed { -1 } else { 1 };
+                if ends.side.map(|v| v * sense) != Some(want) {
+                    break;
+                }
+            }
+            if count >= CHAIN_CAP {
+                capped = true;
+                break;
+            }
+            seen[c] = true;
+            count += 1;
+            ways[way].push((c, reversed));
             cur = c;
             point = ends.at[1 - s];
             arrive = scale(ends.out[1 - s], -1.0);
         }
     }
     let [ahead, behind] = ways;
-    behind.into_iter().rev().chain(std::iter::once(start)).chain(ahead).collect()
+    let all: Vec<(usize, bool)> = behind.into_iter().rev().chain(std::iter::once((start, false))).chain(ahead).collect();
+    Chain { edges: all.iter().map(|(e, _)| *e).collect(), reversed: all.iter().map(|(_, r)| *r).collect(), closed, capped }
 }
 
 /// The edges one click on edge `edge` of `body` stands for, in `plane`'s frame (in `setup`;
 /// `None` = its WCS) (George, 2026-12-20: an open slot, a boss into a wall or a trace along a
 /// round takes one click): the whole level loop round a face beside it when there is one
-/// ([`edge_loop`], today's), else the smooth chain through it ([`walk_chain`]). With `level`
-/// (contour, slot, chamfer) every edge of the chain lies level; without (trace) it may climb.
-/// `[edge]` when nothing joins it.
-pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Vec<usize> {
+/// ([`edge_loop`], today's; closed), else the smooth chain through it ([`walk_chain`]). With
+/// `level` (contour, slot, chamfer) every edge of the chain lies within [`LEVEL_MM`] of the
+/// clicked edge's height and keeps its wall on the clicked edge's side; without (trace) it may
+/// climb. Seam edges (one face on both sides) are never taken. [`Chain::one`] when nothing
+/// joins it.
+pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
     let lp = edge_loop(st, s, setup, plane, body, edge);
-    if lp.len() > 1 {
-        return lp;
-    }
-    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return vec![edge] };
-    let Some(f) = frame_of(su, plane) else { return vec![edge] };
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
     let all = b.body.edge_faces_and_points();
     let q = solidcraft_kernel::query::Query::of(&b.body);
-    let ends: Vec<Option<ChainEnds>> = (0..all.len()).map(|e| chain_ends(&q, all.get(e).map(|(_, p)| p), e)).collect();
-    let flat = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f)).is_some_and(|[lo, hi]| hi - lo <= LEVEL_MM);
-    if level && !flat(edge) {
-        return vec![edge];
+    if lp.len() > 1 {
+        let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(&q, all.get(*e).map(|(_, p)| p), *e)).collect();
+        return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
     }
-    walk_chain(&ends, edge, |e| !level || flat(e))
+    let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
+    let seam = |e: usize| {
+        let mut fs = q.edge_faces(e);
+        let n = fs.len();
+        fs.sort_unstable();
+        fs.dedup();
+        n > fs.len()
+    };
+    let ends: Vec<Option<ChainEnds>> = (0..all.len())
+        .map(|e| {
+            if e != edge && seam(e) {
+                return None;
+            }
+            let mut c = chain_ends(&q, all.get(e).map(|(_, p)| p), e)?;
+            if level {
+                c.side = wall_side(&q, e, &f);
+            }
+            Some(c)
+        })
+        .collect();
+    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
+    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
+    if level && hi0 - lo0 > LEVEL_MM {
+        return Chain::one(edge);
+    }
+    let z0 = lo0;
+    walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
+}
+
+/// Whether an edge whose height runs over `range` lies level with a chain started at height
+/// `z0`: within [`LEVEL_MM`] of it end to end, so a run of nearly level edges can't drift
+/// down a gentle slope one edge at a time (Verify Vera on #566).
+#[must_use]
+pub fn level_with(range: [f64; 2], z0: f64) -> bool {
+    range.iter().all(|z| (z - z0).abs() <= LEVEL_MM)
+}
+
+/// For a loop of edges in order (`ends[i]` = the i-th edge's ends), whether the loop runs along
+/// each from its end to its start: an edge runs backwards when its start is not where the edge
+/// before it ended (the first is judged by where the second begins). `false` where an edge
+/// can't be read.
+fn loop_senses(ends: &[Option<ChainEnds>]) -> Vec<bool> {
+    let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
+    let n = ends.len();
+    let mut out = vec![false; n];
+    for i in 0..n {
+        let Some(e) = ends[i] else { continue };
+        let prev = ends[(i + n - 1) % n];
+        let next = ends[(i + 1) % n];
+        out[i] = match (prev, next) {
+            (Some(p), _) if i > 0 => {
+                let ended = if out[i - 1] { p.at[0] } else { p.at[1] };
+                !near(e.at[0], ended)
+            }
+            (_, Some(nx)) => near(e.at[0], nx.at[0]) || near(e.at[0], nx.at[1]),
+            _ => false,
+        };
+    }
+    out
 }
 
 /// Edge `edge` of `body`'s lowest and highest height along `plane`'s tool axis (in `setup`;
