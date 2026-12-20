@@ -111,7 +111,8 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         _ => 0,
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
-    let outside = size.status == "outside" || (pick > 0 && !within(&cand, &size));
+    // Whatever is picked, a size outside the print's limits is accepted only alone.
+    let outside = size.status == "outside" || !within(&cand, &size);
     if outside && !(alone && ask.outside_ok) {
         return Err(format!("the model is {} outside the print's limits: accept it by itself to keep it", mm(cand.size)));
     }
