@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
+use solidcraft_engine::cmd::manufacture_stock_view::{KeptStocks, STOPPED, ShownStock, begin_stock_view};
 use solidcraft_kernel::api::Vec3;
 use solidcraft_viewport::vec::Vec3Ops;
 
@@ -29,13 +29,21 @@ const RESORT_COS: f64 = 0.9986;
 /// What the stock is for: the session, its design's revision and the operation.
 type Key = (u64, u64, String);
 
+/// Answers remembered for picks at the design's revision, so going back to an operation shows
+/// its stock at once; older revisions' answers are dropped.
+const REMEMBERED: usize = 32;
+
 /// What has been asked and what has come back.
 #[derive(Default)]
 struct State {
     /// The run in progress.
     running: Option<Running>,
-    /// The last answer, and what it was for.
-    done: Option<(Key, Result<Arc<ShownStock>, String>)>,
+    /// The answers so far, newest first, each with what it was for.
+    done: Vec<(Key, Result<Arc<ShownStock>, String>)>,
+    /// Every stock worked out, by what it was cut from: a run for a pick whose stock is cut
+    /// from the same toolpaths as one already worked out answers at once (only an edit to the
+    /// picked operation or one before it cuts the stock again).
+    kept: KeptStocks,
     /// The pick waiting to settle, and when it was first seen.
     settling: Option<(Key, f64)>,
 }
@@ -63,7 +71,7 @@ struct Running {
     key: Key,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    worker: crate::starting::Worker<Result<ShownStock, String>>,
+    worker: crate::starting::Worker<Result<Arc<ShownStock>, String>>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -118,18 +126,19 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
         }
         return;
     };
-    if st.done.as_ref().is_some_and(|(k, _)| *k == key) {
+    if st.done.iter().any(|(k, _)| *k == key) {
         st.settling = None;
+        // A run for another pick goes on to its end and is remembered too.
+        poll(&mut st);
         return;
     }
     if st.running.as_ref().is_some_and(|r| r.key == key) {
         poll(&mut st);
         return;
     }
-    if let Some(r) = st.running.take() {
-        stop(&r);
-    }
-    // Wait for the pick or the edit to settle before starting a run.
+    // Wait for the pick or the edit to settle before starting a run; a run for another pick goes
+    // on meanwhile, so a quick look at another operation and back loses nothing.
+    poll(&mut st);
     let now = ctx.input(|i| i.time);
     let since = match &st.settling {
         Some((k, t)) if *k == key => now - t,
@@ -143,10 +152,13 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
         return;
     }
     st.settling = None;
+    if let Some(r) = st.running.take() {
+        stop(&r);
+    }
     let job = match begin_stock_view(&app.session, &key.2) {
         Ok(job) => job,
         Err(e) => {
-            st.done = Some((key, Err(e)));
+            remember(&mut st, key, Err(e));
             return;
         }
     };
@@ -154,16 +166,17 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let f = flag.clone();
-        match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run(&f)) {
+        let kept = st.kept.clone();
+        match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_kept(&f, &kept)) {
             Ok(worker) => st.running = Some(Running { key, stop: flag, worker }),
-            Err(e) => st.done = Some((key, Err(e.to_string()))),
+            Err(e) => remember(&mut st, key, Err(e.to_string())),
         }
     }
     // The browser has no threads: the stock is worked out in place.
     #[cfg(target_arch = "wasm32")]
     {
-        let answer = job.run(&flag).map(Arc::new);
-        st.done = Some((key, answer));
+        let answer = job.run_kept(&flag, &st.kept);
+        remember(&mut st, key, answer);
     }
 }
 
@@ -173,15 +186,29 @@ fn poll(st: &mut State) {
     let Some(r) = st.running.as_ref() else { return };
     let answer = match r.worker.poll() {
         Poll::Running => return,
-        Poll::Done(a) => a.map(Arc::new),
+        Poll::Done(a) => a,
         Poll::Failed => Err(tr!("ui.cam.stock_crashed").to_string()),
     };
     if let Some(r) = st.running.take() {
         // A stopped run's answer is for a pick that is gone: keep the last stock drawn instead.
         if !matches!(&answer, Err(e) if e == STOPPED) {
-            st.done = Some((r.key, answer));
+            remember(st, r.key, answer);
         }
     }
+}
+
+/// Puts an answer first, dropping answers for an older design (they can never be asked for
+/// again) and the oldest past [`REMEMBERED`].
+fn remember(st: &mut State, key: Key, answer: Result<Arc<ShownStock>, String>) {
+    st.done.retain(|(k, _)| k.0 == key.0 && k.1 == key.1 && *k != key);
+    st.done.insert(0, (key, answer));
+    st.done.truncate(REMEMBERED);
+}
+
+/// The newest answer for the stock after `picked`: while an edit is worked out, the one from
+/// before it.
+fn answer_for<'s>(st: &'s State, picked: &str) -> Option<&'s Result<Arc<ShownStock>, String>> {
+    st.done.iter().find(|(k, _)| k.2 == picked).map(|(_, a)| a)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -198,9 +225,9 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     if st.running.as_ref().is_some_and(|r| r.key.2 == picked) || st.settling.as_ref().is_some_and(|(k, _)| k.2 == picked) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
-    match &st.done {
-        Some((k, Ok(s))) if k.2 == picked && !s.notes.is_empty() => Some(s.notes.join("\n")),
-        Some((k, Err(e))) if k.2 == picked => Some(tr!("ui.cam.stock_failed", why = e).to_string()),
+    match answer_for(&st, &picked) {
+        Some(Ok(s)) if !s.notes.is_empty() => Some(s.notes.join("\n")),
+        Some(Err(e)) => Some(tr!("ui.cam.stock_failed", why = e).to_string()),
         _ => None,
     }
 }
@@ -213,8 +240,8 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let picked = target(ctx)?;
     let shared = state(ctx);
     let st = shared.lock().ok()?;
-    match &st.done {
-        Some((k, Ok(s))) if k.2 == picked => Some(s.clone()),
+    match answer_for(&st, &picked) {
+        Some(Ok(s)) => Some(s.clone()),
         _ => None,
     }
 }

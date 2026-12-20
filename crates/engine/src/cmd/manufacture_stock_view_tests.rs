@@ -2,8 +2,10 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 
-use super::{STOPPED, begin_stock_view};
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
+use std::sync::Arc;
+
+use super::{KeptStocks, STOPPED, begin_stock_view};
+use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::INFINITY; 3];
@@ -75,6 +77,67 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!(begin_stock_view(&s, "no such operation").is_err());
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
     assert!(begin_stock_view(&s, &empty).is_err());
+}
+
+#[test]
+fn a_stock_is_cut_again_only_when_its_operation_or_one_before_it_changes() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let first = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 17.0)}));
+    let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    let kept = KeptStocks::default();
+    let go = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run_kept(&AtomicBool::new(false), &kept).unwrap();
+    let a = go(&s, &first);
+    let b = go(&s, &second);
+    assert_eq!(kept.len(), 2);
+    assert!(volume(&b) < volume(&a) - 1.0, "{} {}", volume(&b), volume(&a));
+    // Picking them again answers with the very stocks worked out.
+    assert!(Arc::ptr_eq(&go(&s, &first), &a) && Arc::ptr_eq(&go(&s, &second), &b));
+    // An edit to the second leaves the stock after the first as it was.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": second, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.5)}}),
+    );
+    assert!(Arc::ptr_eq(&go(&s, &first), &a));
+    let b2 = go(&s, &second);
+    assert!(!Arc::ptr_eq(&b2, &b) && volume(&b2) < volume(&b) - 1.0, "{} {}", volume(&b2), volume(&b));
+    // An edit to the first cuts both again.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": first, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 18.0)}}),
+    );
+    let a2 = go(&s, &first);
+    assert!(!Arc::ptr_eq(&a2, &a) && volume(&a2) > volume(&a) + 1.0, "{} {}", volume(&a2), volume(&a));
+    assert!(!Arc::ptr_eq(&go(&s, &second), &b2));
+    // Without kept stocks every run cuts afresh, to the same stock.
+    let fresh = begin_stock_view(&s, &first).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!((volume(&fresh) - volume(&a2)).abs() < 1e-9);
+}
+
+#[test]
+fn a_probe_with_no_toolpath_says_nothing_about_the_stock() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    // A probe on nothing picked makes no toolpath; it never cuts, so the stock lacks nothing.
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": []},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes.is_empty(), "{:?}", shown.notes);
+    // The pocket after it is cut all the same.
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!(volume(&shown) < full - 1000.0, "{} vs {full}", volume(&shown));
+    // A pocket with no toolpath is still named (the check trips).
+    let empty = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes(20.0, 15.0)}));
+    let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes.len() == 1 && shown.notes[0].contains("has no toolpath yet"), "{:?}", shown.notes);
 }
 
 #[test]
