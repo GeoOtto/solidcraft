@@ -300,6 +300,33 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         };
         uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset });
     }
+    // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
+    // G56): the first holds the stock, the next stand on the table beside the one before, as Add
+    // puts them, for the person to drag or type where they really stand. Never asked of anyone.
+    let lib = (!folder.trim().is_empty()).then(|| Path::new(folder));
+    // Ones that could not be placed: never stood beside, never taken for the holder.
+    let mut unplaced: Vec<usize> = Vec::new();
+    for i in 0..uses.len() {
+        let seated = |u: &FixtureUse| u.def.seat.is_some() && u.config.on.is_none();
+        if !seated(&uses[i]) || uses[i].at.is_some() {
+            continue;
+        }
+        // Only once an earlier vise holds the stock (no place of its own); else this one holds it.
+        if !uses[..i].iter().enumerate().any(|(k, u)| seated(u) && u.at.is_none() && !unplaced.contains(&k)) {
+            continue;
+        }
+        let Some(before) = (0..i).rev().find(|&k| seated(&uses[k]) && !unplaced.contains(&k)) else { continue };
+        let beside = uses[before].use_id().to_string();
+        let mut with_before = params.clone();
+        let placed: Vec<&FixtureUse> = uses[..i].iter().enumerate().filter(|(k, _)| !unplaced.contains(k)).map(|(_, u)| u).collect();
+        with_before.insert("workholding".into(), json!(placed));
+        let found = super::manufacture_fixture_solids::table_place(s, &Value::Object(with_before), &beside, lib);
+        let id = uses[i].use_id().to_string();
+        uses[i].at = stand_beside(&id, &beside, found, &mut findings);
+        if uses[i].at.is_none() {
+            unplaced.push(i);
+        }
+    }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
     }
@@ -311,6 +338,23 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "workholding": uses,
     });
     (params, preview, findings, (missing, twice))
+}
+
+/// Where a template's vise `id` with no place of its own starts: on the table beside `beside`
+/// where `found` says, with a finding to drag it or type where it stands. When its place can't be
+/// worked out it is left with none (never guessed onto another vise or the part): placed with
+/// the holder, its fixture is named not checked (red), and the finding says to place it first.
+fn stand_beside(id: &str, beside: &str, found: std::result::Result<Frame, String>, findings: &mut Vec<String>) -> Option<Frame> {
+    match found {
+        Ok(at) => {
+            findings.push(format!("fixture {id:?} stands on the table beside {beside:?}: drag it or type where it stands"));
+            Some(at)
+        }
+        Err(why) => {
+            findings.push(format!("fixture {id:?} could not be placed beside {beside:?} ({why}): place it before trusting the fixture check"));
+            None
+        }
+    }
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized

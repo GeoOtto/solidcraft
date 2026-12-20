@@ -616,6 +616,7 @@ fn a_jaw_version_from_its_own_file_is_checked_and_its_file_recorded() {
         model: Some(ModelRef { path: "soft.step".into(), sha256: String::new() }),
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: None,
     }];
     run(&mut s, "cam.fixtures.save", save_params(&dir, &def, None));
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
