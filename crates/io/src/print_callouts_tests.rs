@@ -280,6 +280,21 @@ fn inch_and_metric_tolerance_columns_on_one_line_stay_apart() {
     assert_eq!(d.len(), 6);
 }
 
+/// Title blocks that write the places as X's: ".XX ±.01", "X.XXXX: .0005" (the ± sometimes drawn
+/// as lines, so missing from the text), several on one line.
+#[test]
+fn x_patterns_in_a_title_block_are_places() {
+    let lines = [".X \u{00B1}.1", ".XX \u{00B1}.01 .XXX \u{00B1}.005", "X.XXXX: .0005", "ANGULAR \u{00B1}1\u{00B0}"];
+    assert!(lines.iter().all(|l| is_tolerance_note(l)));
+    let d: Vec<DefaultTolerance> = lines.iter().flat_map(|l| default_tolerances(l)).collect();
+    let got: Vec<(Option<u8>, bool, f64)> = d.iter().map(|x| (x.places, x.angular, x.tolerance)).collect();
+    assert_eq!(got, [(Some(1), false, 0.1), (Some(2), false, 0.01), (Some(3), false, 0.005), (Some(4), false, 0.0005), (None, true, 1.0)]);
+    // Not a pattern: a size, a word, X's with no point.
+    for w in ["1.000", "XX", "X.", ".XXXXXXX", "MAX.X"] {
+        assert_eq!(x_places(w), None, "{w}");
+    }
+}
+
 #[test]
 fn a_revision_table_in_a_corner_is_not_on_the_views() {
     let mut spans = vec![span("2.000", 150.0, 150.0, 3.0, 0.0)];
