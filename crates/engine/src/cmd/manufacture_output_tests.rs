@@ -772,6 +772,13 @@ fn a_stopped_stock_check_holds() {
 #[test]
 fn a_stock_check_asked_again_reads_the_kept_stock_and_says_the_same() {
     let (mut s, setup, op) = session_with_setup("OP20");
+    // The 6 mm tool the paths below use, in the program (a tool not in it is said as not
+    // checked, and nothing would hold).
+    let mut thin = end_mill();
+    thin["id"] = json!("em6");
+    thin["number"] = json!(2);
+    thin["diameter"] = json!(6.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [thin.clone()]}));
     let su = boxed(&mut s, &setup);
     // A rapid down into the stock: it holds.
     let into = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Rapid, [20.0, 15.0, 2.0], 0.0)]);
@@ -784,6 +791,7 @@ fn a_stock_check_asked_again_reads_the_kept_stock_and_says_the_same() {
     let changed = stock_of(&s, &su, vec![shallow.clone()]);
     assert!(holding(&changed).is_empty(), "{changed:?}");
     let (mut fresh, setup2, _) = session_with_setup("OP20");
+    run(&mut fresh, "cam.tools.add", json!({"tools": [thin]}));
     let su2 = boxed(&mut fresh, &setup2);
     assert_eq!(format!("{:?}", stock_of(&fresh, &su2, vec![shallow])), format!("{changed:?}"));
     // And the first again: what was found the first time.
