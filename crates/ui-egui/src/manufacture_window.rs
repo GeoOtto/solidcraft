@@ -838,7 +838,17 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                     // How far the form's toolpath has got, or why it could not be made.
                     if let Some((line, bad)) = w.live.status() {
                         let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
-                        ui_kit::text(ui, &line, kind);
+                        ui.horizontal(|ui| {
+                            ui_kit::text(ui, &line, kind);
+                            // Stop beside it, as for Generate: a slow toolpath need not be waited for.
+                            if w.live.generating() {
+                                let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
+                                crate::scenario::publish_target("cam:draft-stop", stop.rect);
+                                if stop.clicked() {
+                                    w.live.stop();
+                                }
+                            }
+                        });
                     }
                     w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
                 }
