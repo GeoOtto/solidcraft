@@ -688,7 +688,7 @@ fn round_quads(base: [f64; 3], axis: [f64; 3], r0: f64, r1: f64, height: f64, pl
     let (u, w) = across(a);
     let at = |h: f64, r: f64, k: usize| {
         let t = std::f64::consts::TAU * k as f64 / BODY_SIDES as f64;
-        let p = b + a * h + (u * t.cos() + w * t.sin()) * r;
+        let p = b + a * h + (u * t.det_cos() + w * t.det_sin()) * r;
         place([p.x, p.y, p.z])
     };
     let (bottom, top) = (
