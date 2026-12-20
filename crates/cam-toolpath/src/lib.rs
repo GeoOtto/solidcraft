@@ -45,6 +45,7 @@ mod grow;
 pub mod link;
 pub mod offset;
 pub mod outline;
+pub mod open_chain;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
@@ -123,6 +124,9 @@ pub struct Geometry {
     /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
     /// left cutting out for ([`FindingKind::PartBlocked`]).
     pub other_parts: Vec<probe::Obstacle>,
+    /// For a 2D contour with `open_chain` set: the picked edges as open chains, each with the
+    /// face area it runs along and which side of it the tool goes (the engine reads the side).
+    pub open_chains: Vec<open_chain::OpenChain>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -547,6 +551,68 @@ fn made<K: Regions>(
                     Vec::new()
                 }
             }
+        }
+        // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
+        // whole loop come as `regions` and are cut round as a closed contour.
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, open_chain: true, .. } if !geometry.open_chains.is_empty() => {
+            let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
+            let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
+            let passes = lifted.as_ref().unwrap_or(passes);
+            let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
+            let part: Vec<&probe::Obstacle> = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part).collect();
+            let run = open_chain::RunOut { stock, part: &part, floor: passes.bottom };
+            let (mut moves, found) = open_chain::open_chain_passes(
+                kernel,
+                &geometry.open_chains,
+                cutter,
+                passes,
+                *stepovers,
+                *finish_passes,
+                *finish_stepover,
+                &run,
+                keep.as_ref(),
+                &feeds,
+                stop,
+            )?;
+            findings = found;
+            if stock.is_none() {
+                findings.push(Finding {
+                    at: [0.0, 0.0, passes.bottom],
+                    kind: FindingKind::note(
+                        "The stock's size is not known, so the open contour runs out only {} past each end",
+                        &[cutter.radius + open_chain::OPEN_RUN_OUT],
+                    ),
+                });
+            }
+            if fixtures.is_none() {
+                findings.push(Finding {
+                    at: [0.0, 0.0, passes.bottom],
+                    kind: FindingKind::FixtureUnchecked {
+                        fixture: fixtures::NO_WORKHOLDING.to_string(),
+                        reason: "the open contour runs out past the stock at full depth, and those run-outs were not checked against a vise or fixture: make sure both ends are clear".to_string(),
+                    },
+                });
+            }
+            if !geometry.regions.is_empty() {
+                let (closed, more) = contour::contour_passes_around(
+                    kernel,
+                    &geometry.regions,
+                    cutter,
+                    *side,
+                    passes,
+                    *stepovers,
+                    *finish_passes,
+                    *finish_stepover,
+                    None,
+                    None,
+                    keep.as_ref(),
+                    &feeds,
+                    stop,
+                )?;
+                moves.extend(closed);
+                findings.extend(more);
+            }
+            moves
         }
         Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             let entry = entry.map(|p| {

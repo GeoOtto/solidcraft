@@ -469,6 +469,9 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
+    /// Contour: cut only the picked edges as open chains (kept as the operation has it; the
+    /// tick box is Fern's to add).
+    pub contour_open_chain: bool,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -790,6 +793,7 @@ impl OperationForm {
             hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
+            contour_open_chain: false,
             chamfer_width: len(0.5),
             chamfer_width_saved_old: None,
             tip_offset: len(0.5),
@@ -990,8 +994,9 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
@@ -1494,6 +1499,7 @@ impl OperationForm {
                     finish_stepover,
                     tabs: self.contour_tabs.clone(),
                     entry: self.contour_entry,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },

@@ -473,6 +473,237 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
         .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
 }
 
+/// The picked `edges` of a 2D contour with `open_chain` set, read as open chains (Verify Vera,
+/// 2026-12-20). Each edge lies on a flat face at right angles to the tool axis, as for
+/// [`edge_loops`]; the edges picked on one loop of that face are joined end to end into runs.
+/// Picks covering a whole loop give that loop's area (cut round as a closed contour, with a
+/// note). The side of each run that is air at its height is read exactly from the bodies' sections
+/// just above and just below it: the air side meets less material. A run whose sides read the
+/// same (both air, both metal), a run on a mesh body, or a fork (three or more ends at one point)
+/// is left out with the reason. `side` then places the tool: `Outside` on the air side,
+/// `Inside` on the metal side, `On` on the edge.
+pub(crate) struct EdgeChains {
+    pub chains: Vec<solidcraft_cam_toolpath::open_chain::OpenChain>,
+    pub closed: Vec<Region2>,
+    pub used: Vec<String>,
+    pub z: Option<f64>,
+    /// Picks left out, with why.
+    pub left_out: Vec<(String, String)>,
+    pub notes: Vec<Finding>,
+}
+
+/// How far either side of an open chain [`edge_chains`] reads the material, and how far above and
+/// below its height (mm).
+const CHAIN_PROBE: f64 = 1e-3;
+
+pub(crate) fn edge_chains(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    edges: &[String],
+    side: Side,
+) -> std::result::Result<EdgeChains, String> {
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    use solidcraft_math::prelude::*;
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, left_out: Vec::new(), notes: Vec::new() };
+    // Per loop: its body, the area it encloses (on the left of its segments), and which of its
+    // segments were picked, with the pick naming each.
+    let mut loops: Vec<((String, usize, usize, usize), Region2, Vec<(usize, String)>)> = Vec::new();
+    let near = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+    for reference in edges {
+        let found = (|| -> std::result::Result<(), String> {
+            let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+            let all = b.body.edge_faces_and_points();
+            let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+            let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
+            if hi - lo > 1e-6 {
+                return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
+            }
+            if out.z.is_some_and(|z| (z - (lo + hi) / 2.0).abs() > 1e-6) {
+                return Err(format!("`{reference}` is at another height from the first pick: an open contour runs at one height"));
+            }
+            let face = faces
+                .iter()
+                .map(|f| *f as usize)
+                .find(|f| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9))
+                .ok_or_else(|| format!("`{reference}` borders no flat face at right angles to the tool axis"))?;
+            let plane = frame.plane_at((lo + hi) / 2.0)?;
+            let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+            let local: Vec<Vec2> = pts
+                .iter()
+                .map(|p| {
+                    let q = frame.point_in(arr(*p));
+                    Vec2::new(q[0], q[1])
+                })
+                .collect();
+            let (Some(&first), Some(&last)) = (local.first(), local.last()) else {
+                return Err(format!("`{reference}`: the edge has no points"));
+            };
+            for f in on.iter().filter(|f| f.face == face) {
+                for (ri, region) in f.regions.iter().enumerate() {
+                    for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
+                        let mut segs: Vec<Seg2> = lp.segs.clone();
+                        if (Loop2 { segs: segs.clone() }).signed_area() < 0.0 {
+                            match segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
+                                Some(r) => segs = r,
+                                None => continue,
+                            }
+                        }
+                        let Some(i) = segs
+                            .iter()
+                            .position(|g| (near(g.start(), first) && near(g.end(), last)) || (near(g.start(), last) && near(g.end(), first)))
+                        else {
+                            continue;
+                        };
+                        let key = (b.name.clone(), face, ri, li);
+                        match loops.iter_mut().find(|l| l.0 == key) {
+                            Some(l) => {
+                                if !l.2.iter().any(|(j, _)| *j == i) {
+                                    l.2.push((i, reference.clone()));
+                                }
+                            }
+                            None => loops.push((key, Region2 { outer: Loop2 { segs }, holes: Vec::new() }, vec![(i, reference.clone())])),
+                        }
+                        out.z.get_or_insert((lo + hi) / 2.0);
+                        out.used.push(b.name.clone());
+                        return Ok(());
+                    }
+                }
+            }
+            Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"))
+        })();
+        if let Err(why) = found {
+            out.left_out.push((reference.clone(), why));
+        }
+    }
+    let Some(z) = out.z else { return Ok(out) };
+    // Runs of picked segments, end to end along each loop, with the picks they hold.
+    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, String)> = Vec::new();
+    for ((body, ..), area, picked) in &loops {
+        let n = area.outer.segs.len();
+        let is = |i: usize| picked.iter().any(|(j, _)| *j == i % n);
+        if (0..n).all(is) {
+            out.closed.push(area.clone());
+            out.notes.push(Finding {
+                at: [area.outer.segs[0].start().x, area.outer.segs[0].start().y, z],
+                kind: FindingKind::note("The picked edges close a whole loop, so it is cut all the way round as a closed contour", &[]),
+            });
+            continue;
+        }
+        // Start just after an unpicked segment, so no run wraps round the loop's first one.
+        let Some(gap) = (0..n).find(|i| !is(*i)) else { continue };
+        let mut k = 1;
+        while k <= n {
+            let i = (gap + k) % n;
+            if !is(i) {
+                k += 1;
+                continue;
+            }
+            let mut segs = Vec::new();
+            let mut names = Vec::new();
+            while k <= n && is((gap + k) % n) {
+                let j = (gap + k) % n;
+                segs.push(area.outer.segs[j]);
+                names.extend(picked.iter().filter(|(p, _)| *p == j).map(|(_, r)| r.clone()));
+                k += 1;
+            }
+            runs.push((area.clone(), segs, names, body.clone()));
+        }
+    }
+    // A fork: three or more run ends at one point.
+    let ends: Vec<Vec2> = runs.iter().flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
+    let forked = |p: Vec2| ends.iter().filter(|q| near(**q, p)).count() >= 3;
+    // The bodies' sections just above and just below the chains.
+    let mut seen: Vec<&String> = Vec::new();
+    let (mut above, mut below) = (Vec::new(), Vec::new());
+    let mut mesh = false;
+    for name in bodies {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        if b.body.is_mesh() {
+            mesh = true;
+            continue;
+        }
+        above
+            .extend(resolve::section_regions(&Solidcore, &b.body, &frame.plane_at(z + CHAIN_PROBE)?).map_err(|e| format!("body {:?}: {e}", b.name))?);
+        below
+            .extend(resolve::section_regions(&Solidcore, &b.body, &frame.plane_at(z - CHAIN_PROBE)?).map_err(|e| format!("body {:?}: {e}", b.name))?);
+    }
+    let meets = |strip: &[Region2], solid: &[Region2]| -> std::result::Result<bool, String> {
+        if strip.is_empty() || solid.is_empty() {
+            return Ok(false);
+        }
+        Solidcore
+            .region_boolean(strip, solid, solidcraft_kernel_api::BoolOp::Intersect, 1e-7)
+            .map(|r| !r.is_empty())
+            .map_err(|e| format!("the open contour's sides at height {z}: {e}"))
+    };
+    for (area, segs, names, _) in runs {
+        let leave = |out: &mut EdgeChains, why: &str| {
+            for n in &names {
+                out.left_out.push((n.clone(), why.to_string()));
+            }
+        };
+        let (s, e) = (segs[0].start(), segs[segs.len() - 1].end());
+        if forked(s) || forked(e) {
+            leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
+            continue;
+        }
+        let on = side == Side::On;
+        let mut outside_area = true;
+        if !on {
+            if mesh {
+                leave(&mut out, "this pick is on a body read from a mesh, so which side is air cannot be read exactly");
+                continue;
+            }
+            // Thin strips just left (inside the area) and just right of the chain, kept off its ends.
+            let mut band = Vec::new();
+            for g in &segs {
+                let l = g.length();
+                if l <= 4.0 * CHAIN_PROBE {
+                    continue;
+                }
+                let t0 = 2.0 * CHAIN_PROBE / l;
+                band.extend(solidcraft_cam_toolpath::offset::segment_band(&g.part(t0, 1.0 - t0), CHAIN_PROBE).map_err(|e| e.to_string())?);
+            }
+            if band.is_empty() {
+                leave(&mut out, "this pick is too short to read which side of it is air");
+                continue;
+            }
+            let band = Solidcore.region_boolean(&band, &[], solidcraft_kernel_api::BoolOp::Union, 1e-7).unwrap_or(band);
+            let inner = Solidcore
+                .region_boolean(&band, std::slice::from_ref(&area), solidcraft_kernel_api::BoolOp::Intersect, 1e-7)
+                .map_err(|e| format!("the open contour's sides at height {z}: {e}"))?;
+            let outer = Solidcore
+                .region_boolean(&band, std::slice::from_ref(&area), solidcraft_kernel_api::BoolOp::Cut, 1e-7)
+                .map_err(|e| format!("the open contour's sides at height {z}: {e}"))?;
+            let hits =
+                |strip: &[Region2]| -> std::result::Result<u8, String> { Ok(u8::from(meets(strip, &above)?) + u8::from(meets(strip, &below)?)) };
+            let (left, right) = (hits(&inner)?, hits(&outer)?);
+            if left == right {
+                leave(
+                    &mut out,
+                    if left == 0 {
+                        "this pick has air on both sides, so the open contour cannot tell which side to cut from"
+                    } else {
+                        "this pick has metal on both sides, so the open contour cannot tell which side to cut from"
+                    },
+                );
+                continue;
+            }
+            let air_outside = right < left;
+            outside_area = if side == Side::Outside { air_outside } else { !air_outside };
+        }
+        out.chains.push(OpenChain { area, chain: segs, outside_area, on });
+    }
+    out.used.sort();
+    out.used.dedup();
+    Ok(out)
+}
+
 /// How far above a contour's floor, and out past its side, [`open_sides`] looks for a wall (mm).
 const OPEN_PROBE: f64 = 1e-3;
 
@@ -1038,6 +1269,30 @@ fn geometry(
                     }
                 }
             }
+        }
+        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+            let read = edge_chains(st, bodies, frame, edges, *side)?;
+            for (reference, why) in &read.left_out {
+                leave_out(reference, why.clone());
+            }
+            if !read.chains.is_empty() {
+                // The strategy checks each run-out against the whole part, at every height.
+                let mut seen: Vec<&String> = Vec::new();
+                for name in bodies {
+                    if seen.contains(&name) {
+                        continue;
+                    }
+                    seen.push(name);
+                    if let Some(b) = st.body(name) {
+                        g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                    }
+                }
+            }
+            g.open_chains = read.chains;
+            g.regions = read.closed;
+            g.top = read.z;
+            left.extend(read.notes);
+            used.extend(read.used);
         }
         Strategy::Contour2d { edges, side, .. } if *side == Side::Inside && !edges.is_empty() => {
             let found = edge_loops(st, bodies, frame, edges)?;

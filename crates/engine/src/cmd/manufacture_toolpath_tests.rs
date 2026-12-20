@@ -524,6 +524,89 @@ fn an_outside_contour_follows_the_loop_of_a_picked_edge_a_radius_away() {
     assert!(at_bottom >= 4, "{at_bottom}");
 }
 
+/// The cutting moves of `op` at height `z`.
+fn cuts_at(s: &mut Session, op: &str, z: f64) -> Vec<[f64; 3]> {
+    moves_of(s, op)
+        .into_iter()
+        .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (m.to[2] - z).abs() < 1e-9)
+        .map(|m| m.to)
+        .collect()
+}
+
+#[test]
+fn an_open_chain_contour_cuts_only_the_picked_edge_on_its_air_side() {
+    let (mut s, setup) = plate();
+    let edge = front_bottom_edge(&s);
+    let contour = |open: Option<bool>, side: &str| {
+        let mut k = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge.clone()], "passes": passes(20.0, 0.0), "side": side});
+        if let Some(o) = open {
+            k["open_chain"] = json!(o);
+        }
+        k
+    };
+    // An older operation (no field): the one picked edge still means its whole loop.
+    let old = add_op(&mut s, &setup, contour(None, "outside"));
+    run(&mut s, "cam.operation.generate", json!({"operation": old}));
+    assert!(cuts_at(&mut s, &old, 0.0).iter().any(|p| p[1] > 40.0), "the whole loop, back side included");
+    // Open: the bottom edge has metal above it on the plate's side and air in front, so the air
+    // side (Outside) is in front: the tool runs a radius in front, past the stock (2 each side).
+    let open = add_op(&mut s, &setup, contour(Some(true), "outside"));
+    run(&mut s, "cam.operation.generate", json!({"operation": open}));
+    let c = cuts_at(&mut s, &open, 0.0);
+    assert!(!c.is_empty());
+    assert!(c.iter().all(|p| (p[1] + 5.0).abs() < 1e-6), "{c:?}");
+    assert!(c.iter().any(|p| p[0] < -2.0 - 5.0) && c.iter().any(|p| p[0] > 62.0 + 5.0), "{c:?}");
+    // On: on the edge itself.
+    let on = add_op(&mut s, &setup, contour(Some(true), "on"));
+    run(&mut s, "cam.operation.generate", json!({"operation": on}));
+    let c = cuts_at(&mut s, &on, 0.0);
+    assert!(!c.is_empty() && c.iter().all(|p| p[1].abs() < 1e-6), "{c:?}");
+}
+
+#[test]
+fn an_open_chain_along_a_step_reads_the_floor_side_as_air() {
+    let (mut s, setup) = plate();
+    // The pocket floor's front edge (y = 10, z = 15): the wall stands on its front side, the floor
+    // has air above it: Outside is the floor side, a radius back from the wall.
+    let edge = edge_where(&s, |p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 15.0), "side": "outside", "open_chain": true}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let c = cuts_at(&mut s, &op, 15.0);
+    assert!(!c.is_empty() && c.iter().all(|p| (p[1] - 15.0).abs() < 1e-6), "{c:?}");
+    // The pocket's side walls stand past both ends: the pass stops there and says so.
+    assert!(c.iter().all(|p| p[0] > 10.0 && p[0] < 30.0), "{c:?}");
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(g.to_string().matches("stands past this end").count() >= 2, "{g}");
+}
+
+#[test]
+fn an_open_chain_with_metal_on_both_sides_is_left_out_red() {
+    let (mut s, _) = plate();
+    // A second part body against the plate's front: the plate's front bottom edge then has metal
+    // above it on both sides and air below on both, so no side reads as air.
+    run(&mut s, "solid.box", json!({"length": 60, "width": 10, "height": 20, "corner": [0, -10, 0], "operation": "new", "body_name": "Block"}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 20, "part_bodies": ["Part", "Block"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside", "open_chain": true}),
+    );
+    let notes = findings_of(&mut s, &op);
+    assert!(notes.iter().any(|(k, t)| k == "pick_left_out" && t.contains("metal on both sides")), "{notes:?}");
+}
+
 #[test]
 fn measure_gives_heights_in_the_setup_wcs() {
     let (mut s, setup) = plate();

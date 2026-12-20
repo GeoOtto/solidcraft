@@ -498,7 +498,17 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+                open_chain: false,
+            }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {
