@@ -561,6 +561,10 @@ fn an_open_chain_contour_cuts_only_the_picked_edge_on_its_air_side() {
     run(&mut s, "cam.operation.generate", json!({"operation": on}));
     let c = cuts_at(&mut s, &on, 0.0);
     assert!(!c.is_empty() && c.iter().all(|p| p[1].abs() < 1e-6), "{c:?}");
+    // Inside: the metal side of a part edge is the part, so the pick is left out red.
+    let inside = add_op(&mut s, &setup, contour(Some(true), "inside"));
+    let notes = findings_of(&mut s, &inside);
+    assert!(notes.iter().any(|(k, t)| k == "pick_left_out" && t.contains("Inside puts the tool in the part")), "{notes:?}");
 }
 
 #[test]

@@ -480,8 +480,8 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
 /// note). The side of each run that is air at its height is read exactly from the bodies' sections
 /// just above and just below it: the air side meets less material. A run whose sides read the
 /// same (both air, both metal), a run on a mesh body, or a fork (three or more ends at one point)
-/// is left out with the reason. `side` then places the tool: `Outside` on the air side,
-/// `Inside` on the metal side, `On` on the edge.
+/// is left out with the reason. `side` then places the tool: `Outside` on the air side, `On`
+/// on the edge; `Inside` (the metal side, which is the part) leaves every run out red.
 pub(crate) struct EdgeChains {
     pub chains: Vec<solidcraft_cam_toolpath::open_chain::OpenChain>,
     pub closed: Vec<Region2>,
@@ -652,6 +652,12 @@ pub(crate) fn edge_chains(
             leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
             continue;
         }
+        // Metal is read from the part, so the metal side of a part edge is the part itself: an
+        // offset there would cut into it (Verify Vera on #577: Inside is left out red).
+        if side == Side::Inside {
+            leave(&mut out, "Inside puts the tool in the part on an open chain: pick Outside or On");
+            continue;
+        }
         let on = side == Side::On;
         let mut outside_area = true;
         if !on {
@@ -695,7 +701,7 @@ pub(crate) fn edge_chains(
                 continue;
             }
             let air_outside = right < left;
-            outside_area = if side == Side::Outside { air_outside } else { !air_outside };
+            outside_area = air_outside;
         }
         out.chains.push(OpenChain { area, chain: segs, outside_area, on });
     }
@@ -1283,8 +1289,18 @@ fn geometry(
                         continue;
                     }
                     seen.push(name);
-                    if let Some(b) = st.body(name) {
-                        g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                    let Some(b) = st.body(name) else { continue };
+                    // A body that can't be read is named, the rest still cut (Verify Vera on #577).
+                    let not_kept = |why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
+                    if b.body.is_mesh() {
+                        read_notes.push(not_kept(format!("{name} is a mesh, so the open contour's run-outs were not checked against it")));
+                        continue;
+                    }
+                    match prisms(frame, b, ObstacleKind::Part) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(format!(
+                            "{name}'s shape could not be read ({e}), so the open contour's run-outs were not checked against it"
+                        ))),
                     }
                 }
             }
