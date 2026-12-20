@@ -45,7 +45,7 @@ Cost: opening a design is the slow step, about 10-30 s each, so a few thousand d
 
 1. **Normalize.** Each line becomes surface speed (SFM, from rpm and diameter) and feed per tooth (IPT for end mills, from feed, rpm and flutes) or feed per rev (IPR for drills, taps and reamers). Stepdown and stepover are taken as a share of diameter. Numbers are kept in mm internally and shown in inches. Tests and reports use inches (team rule, 12-20).
 2. **Group** by:
-   - **Material group.** The ProShop material maps to a short list: aluminum, mild steel, alloy steel, stainless, tool steel / hardened, cast iron, titanium, copper / brass / bronze, plastics. George checks the map once.
+   - **Material group and hardness.** George, 12-20: "keep the material groups together and only split based on material hardness". The ProShop material maps to a short list (aluminum, steel, stainless, cast iron, titanium, copper/brass/bronze, plastics), with no split by alloy. Each group splits only by hardness band: as supplied / annealed, pre-hard (about 28-40 HRC), and hardened (over 40 HRC). Hardness comes from the ProShop grade or heat-treat spec (asked on #42). With no hardness stated, the part counts as "as supplied". George checks the map once.
    - **Tool type.** Flat end mill, bull nose, ball, drill, spot / chamfer, tap, thread mill, face mill, boring bar, dovetail, engraving.
    - **Diameter band.** Fixed steps: up to 1/8, 1/8-1/4, 1/4-1/2, 1/2-3/4, 3/4-1, over 1 in.
    - **Kind of cut.** There are four kinds (Vera 4):
@@ -65,6 +65,20 @@ Cost: opening a design is the slow step, about 10-30 s each, so a few thousand d
 - **Spindle limit** (Vera 5): rpm is clamped to the setup machine's maximum spindle speed. When it clamps, the feed is worked out again from the chip load at the clamped rpm, with a note.
 - **Form** (Fern, with #573's `auto()` boxes): when the tool has no preset values, rpm and feed fill from it for the job's material. The box shows them in the "worked out" style, so the programmer can see they weren't typed. A hover line says "From N shop programs in <material>, <tool type> <band>."
 - **Job material:** Millmold needs the job's material on the setup. It comes from the ProShop link when the job opens from a Work Order, or is picked from the same short list. Until a material is set, the tool type's general rule fills the boxes, plus one note (Vera 3).
+
+## Trial (2026-12-20, 5 of the shop's own Library designs, read-only)
+
+Run through Fusion's API on the open Fusion, on these designs: 2 x 2 x 1/2 Blocks, angle clamp block, vac wall mount, Steel Plate Stock Cleanup, and FX41 OP50 riser.
+
+- Each design was opened hidden and closed unsaved. The open documents and the active one were the same afterwards.
+- 63 operations were read in total. 27 were probes and 4 were suppressed or out of date, all skipped, which leaves 32.
+- Values read cleanly from the evaluated numbers: lengths in cm, feeds in mm/min, speed in rpm.
+
+What the trial changed:
+- **Drills** take their feed from the plunge feed, not the cutting feed (the cutting feed was a 40 ipm placeholder on every drill), and are counted per rev.
+- **Probe ops** are left out by type.
+- **Preset names often name the material** ("4140", "SS", "Aluminum Rough"), and one fixture mixed presets for three materials. So the ProShop material stays the key, and a preset naming a different material from the part's is dropped from the count, with a note in the summary.
+- Repeated ops with identical numbers in one part collapse to one, already covered by counting parts.
 
 ## Steps
 
