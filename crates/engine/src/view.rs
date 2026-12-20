@@ -147,8 +147,10 @@ pub mod colors {
     pub const BG_BOTTOM: Rgb = Rgb(203, 210, 221);
     /// What the section cap is tinted toward.
     pub const SECTION_CAP: Rgb = solidcraft_viewport::SECTION_CAP;
-    /// Machining pictures (the setup sheet's): the stock, drawn see-through around the part.
-    pub const CAM_STOCK: Rgb = Rgb(120, 170, 220);
+    /// Machining pictures (the setup sheet's): the in-process stock, drawn see-through around
+    /// the part. Yellow everywhere, the light theme's `cam_stock` (George, 12-09: blue blended
+    /// with the toolpaths).
+    pub const CAM_STOCK: Rgb = Rgb(222, 172, 0);
     /// A fixture or vise holding the part.
     pub const CAM_FIXTURE: Rgb = Rgb(110, 116, 128);
     /// A tool's cutter and shank, and its holder.
@@ -2142,6 +2144,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_in_process_stock_is_yellow_in_the_setup_sheet_pictures_too() {
+        let Rgb(r, g, b) = colors::CAM_STOCK;
+        assert!(r >= 200 && g >= 150 && b <= 60, "{r} {g} {b}");
+    }
 
     /// Headless pictures show appearances as the viewport does: a body's colour and faces with
     /// looks of their own (the picture itself: `solidcraft-gpu`'s capture tests).
