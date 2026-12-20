@@ -112,9 +112,94 @@ fn a_file_that_is_not_a_print_is_refused_in_the_status_line_and_changes_nothing(
     let path = std::env::temp_dir().join(format!("not-a-print-{}.pdf", std::process::id()));
     std::fs::write(&path, b"not a pdf").unwrap();
     let revision = h.app.session.revision;
-    read_print(&mut h.app, &path.to_string_lossy());
+    read_print(&mut h.app, &path.to_string_lossy(), None);
     let _ = std::fs::remove_file(&path);
     assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| *error), "{:?}", h.app.status);
     assert_eq!(h.app.session.revision, revision);
     assert!(h.app.session.doc.manufacture.prints.is_empty());
+}
+
+/// An image-only 200 x 100 pt page drawing one gray 400 x 200 picture over the sheet.
+fn scan_print() -> Vec<u8> {
+    let (width, height) = (400u32, 200u32);
+    let pixels = vec![200u8; (width * height) as usize];
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+    ];
+    let mut stream = |dict: String, data: &[u8]| {
+        let mut o = format!("{dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        objects.push(o);
+    };
+    stream("<<".to_owned(), b"q 200 0 0 100 0 0 cm /Im1 Do Q");
+    stream(format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8"), &pixels);
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", k + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// A scanned print read with its spans file: its rows say so and show their piece of the
+/// picture, cut from the PDF that was read; another file in its place shows no picture.
+#[test]
+fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    for x in [15.0, 45.0] {
+        h.app.run("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+    }
+    start(&mut h.app, PRINT_ROWS);
+    let id = std::process::id();
+    let pdf = std::env::temp_dir().join(format!("2-99993_Rev_A-{id}.pdf"));
+    let spans = std::env::temp_dir().join(format!("spans-{id}.json"));
+    std::fs::write(&pdf, scan_print()).unwrap();
+    let span =
+        |text: &str, x: f64, y: f64, callout: u32| json!({"page": 1, "text": text, "box_px": [[x, y], [x + 80.0, y + 14.0]], "callout": callout});
+    std::fs::write(&spans, json!({"spans": [span("2X \u{00D8}.394 THRU", 40.0, 40.0, 1), span("2.362", 220.0, 120.0, 2)]}).to_string()).unwrap();
+    read_print(&mut h.app, &pdf.to_string_lossy(), Some(&spans.to_string_lossy()));
+    let _ = std::fs::remove_file(&spans);
+    assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| !*error), "{:?}", h.app.status);
+    h.frames(2);
+    let scanned: Vec<Value> = rows().into_iter().filter(|r| r["scan"] == true && !r["crop"].is_null()).collect();
+    assert!(!scanned.is_empty(), "{:?}", rows());
+    let pictures = || {
+        CARD.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|k| k.pictures.values().map(|p| p.as_ref().map(egui::TextureHandle::size).map_err(Clone::clone)).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+    };
+    let shown = pictures();
+    assert_eq!(shown.len(), scanned.len(), "{shown:?}");
+    assert!(shown.iter().all(|p| p.as_ref().is_ok_and(|[w, hh]| *w > 0 && *w < 400 && *hh > 0 && *hh < 200)), "{shown:?}");
+
+    // Another file where the print was: no picture, and it says why.
+    std::fs::write(&pdf, b"%PDF-1.7 not the same").unwrap();
+    CARD.with(|c| {
+        if let Some(k) = c.borrow_mut().as_mut() {
+            k.pages.clear();
+            k.pictures.clear();
+        }
+    });
+    h.frames(1);
+    let _ = std::fs::remove_file(&pdf);
+    let shown = pictures();
+    assert!(!shown.is_empty() && shown.iter().all(Result::is_err), "{shown:?}");
+    close(&mut h.app);
 }
