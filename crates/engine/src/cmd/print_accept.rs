@@ -34,6 +34,8 @@ const CONTRACT: TypedContract<PrintAcceptParams> = TypedContract::new();
 const SAME_MM: f64 = 1e-3;
 /// Most rows one call accepts.
 const MAX_ACCEPT: usize = 500;
+/// How near the model must be to the print's size for a +/- tolerance to be written as is, mm.
+const ON_NOMINAL_MM: f64 = 1e-4;
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Accept Print Callouts", crate::checked!("print.accept", print_accept))
     .begins_edit()
@@ -123,7 +125,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         },
         _ => return Err("a typed tolerance needs both plus_mm and minus_mm".into()),
     };
-    let tolerance = if upper >= 0.0 && lower <= 0.0 {
+    // A driven dimension's value is the model's, so a +/- is written only when the model is the
+    // print's size; otherwise the print's own limits, so the STEP carries the print's band.
+    let on_nominal = size.nominal.is_some_and(|n| (cand.size - n).abs() <= ON_NOMINAL_MM);
+    let tolerance = if upper >= 0.0 && lower <= 0.0 && (on_nominal || size.nominal.is_none()) {
         DimensionTolerance::PlusMinus { plus: upper, minus: -lower }
     } else {
         let nominal = size.nominal.ok_or("the print's value is not known, so its limits can't be written")?;
@@ -134,6 +139,50 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
 
     // Where it goes on the model, from the exact faces it was measured on.
     let placed = place(s, &size.kind, &cand)?;
+    // From here the plane and dimension are added: any failure puts the annotations and the
+    // record's views back, so a row that is not accepted never leaves a dimension (PMI) behind.
+    let saved_annotations = s.doc.annotations.clone();
+    let saved_views = record.views.clone();
+    let (plane, dimension) = match put_on(s, record, &placed, tolerance, count) {
+        Ok(done) => done,
+        Err(why) => {
+            s.doc_mut().annotations = saved_annotations;
+            record.views = saved_views;
+            return Err(why);
+        }
+    };
+
+    if let Some(note) = row.note {
+        s.doc_mut().notes.retain(|n| n.id != note);
+    }
+    let kept = &mut record.rows[i];
+    kept.note = None;
+    kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
+    kept.tolerance_from = Some(from);
+    kept.accepted = true;
+    kept.left_off = false;
+    Ok(AcceptedRow { number: ask.number, plane, dimension, tolerance_from: word(from).into(), model_mm: cand.size, print_mm: size.nominal })
+}
+
+thread_local! {
+    static FAIL_AFTER_DIMENSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook: the next accept on this thread fails right after its dimension is added, as a
+/// dimension that "did not land" would, so a test can check nothing is left behind.
+#[doc(hidden)]
+pub fn fail_next_accept_after_dimension() {
+    FAIL_AFTER_DIMENSION.with(|f| f.set(true));
+}
+
+/// Adds the row's dimension on the view's plane with its tolerance: (plane, dimension id).
+fn put_on(
+    s: &mut Session,
+    record: &mut PrintRecord,
+    placed: &Placed,
+    tolerance: DimensionTolerance,
+    count: Option<u32>,
+) -> std::result::Result<(u64, String), String> {
     let plane = view_plane(s, record, placed.view)?;
     let before: Vec<String> = dimension_ids(s, plane);
     let mut params = json!({"sketch": plane, "entities": placed.entities});
@@ -147,17 +196,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     };
     c.tolerance = Some(tolerance);
     c.count = count;
-
-    if let Some(note) = row.note {
-        s.doc_mut().notes.retain(|n| n.id != note);
+    if FAIL_AFTER_DIMENSION.with(|f| f.replace(false)) {
+        return Err("the dimension did not land on the plane".into());
     }
-    let kept = &mut record.rows[i];
-    kept.note = None;
-    kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
-    kept.tolerance_from = Some(from);
-    kept.accepted = true;
-    kept.left_off = false;
-    Ok(AcceptedRow { number: ask.number, plane, dimension, tolerance_from: word(from).into(), model_mm: cand.size, print_mm: size.nominal })
+    Ok((plane, dimension))
 }
 
 pub(super) fn word(from: ToleranceFrom) -> &'static str {
