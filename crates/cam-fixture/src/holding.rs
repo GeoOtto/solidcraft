@@ -200,7 +200,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
     let beside = x_at + half <= x_lo || x_at - half >= x_hi;
     let (y_lo, y_hi) = extent(b, y);
     let y_at = y.dot(at.shift);
-    let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
+    let inset = crate::place::inset_of(u, set);
     let centering = u.def.slide.is_some_and(|s| s.centering);
     // The two faces that touch the stock, along Y. Without a slide, or with the jaws flipped past
     // closed, the opening says nothing: they are where the stock is.

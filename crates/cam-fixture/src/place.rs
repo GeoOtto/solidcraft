@@ -537,7 +537,8 @@ fn by_stock(
     let mid = (lo + hi) / 2.0;
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
-    // opening (measured at the jaw faces) is the stock less both insets.
+    // opening (measured at the jaw faces) is the stock less both insets. Below 0 the set's faces
+    // stand forward of the jaw faces (stepped soft jaws), so the jaw faces stand clear of the stock.
     // Soft jaws cut to the part stand as far inside it as they were told to.
     if let Some(cut) = &u.config.cut {
         crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
@@ -546,7 +547,7 @@ fn by_stock(
         let what = SoftJawNote::TooFarIn { into: cut.into, width: hi - lo };
         findings.push(SetupFinding::SoftJaws { fixture: id.to_string(), what });
     }
-    let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
+    let inset = inset_of(u, set);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     // Its middle along the jaws: where it is joined to the stock, else the stock's own.
@@ -687,6 +688,12 @@ fn by_stock(
         }
     }
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
+}
+
+/// How far each jaw face stands inside the side of the stock it holds: the set's own grip faces'
+/// set-back, and how far soft jaws cut to the part go into it.
+pub(crate) fn inset_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
+    set.and_then(|s| s.grip_inset).unwrap_or(0.0) + u.config.cut.map_or(0.0, |c| c.into)
 }
 
 /// A joint's numbers: a point and offsets that can be used, and an end the jaws have.

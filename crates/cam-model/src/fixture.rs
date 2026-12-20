@@ -197,8 +197,10 @@ pub struct JawSet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
     /// How far each jaw's grip face in this set stands back from the jaw face the slide's opening
-    /// is measured at, mm (0 and up): gripper lips cut into the jaws. The lips close on the stock,
-    /// so the jaw faces stand this far inside it. `None`: the set grips at the jaw faces.
+    /// is measured at, mm: gripper lips cut into the jaws. The lips close on the stock, so the jaw
+    /// faces stand this far inside it. Below 0, the set's grip faces stand forward of the jaw faces
+    /// (stepped soft jaws thicker than the plain plates), so the jaw faces stand clear of the
+    /// stock. `None`: the set grips at the jaw faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grip_inset: Option<f64>,
 }

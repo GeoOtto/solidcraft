@@ -826,8 +826,21 @@ fn gripper_lips_set_back_from_the_jaw_faces_close_on_the_stock() {
     // The plain jaws keep the least grip: 5 mm is less than 10.
     let plain = place(&[uses(lipped(false), config(QuarterTurn::R0, Some(5.0)))], &stock(), None).unwrap();
     assert!(plain.findings.iter().any(|f| matches!(f, SetupFinding::GripTooShallow { .. })), "{:?}", plain.findings);
-    // A set-back below 0, or not a number, is refused in the library.
-    for bad in [-1.0, f64::NAN] {
+    // Stepped soft jaws whose grip faces stand 3.7 mm forward of the plain jaw faces (George's
+    // V562M, 2026-12-20): the jaws open 7.4 mm wider than the stock, still centered on it.
+    let mut soft = lipped(true);
+    if let Some(g) = soft.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-3.7);
+    }
+    assert!(solidcraft_cam_fixture::check_fixture(&soft).is_ok());
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let r = place(&[uses(soft, c)], &stock(), None).unwrap();
+    assert!((r.fixtures[0].opening.unwrap() - 67.4).abs() < EPS);
+    assert_frame(&r.fixtures[0].frame, [40.0, 30.0, -75.0], X);
+    assert_frame(body(&r, "GripFixed"), [40.0, 30.0 - 8.7, -75.0], X);
+    // A set-back that is not a number, or past any jaw, is refused in the library.
+    for bad in [f64::NAN, 1.0e9] {
         let mut v = lipped(false);
         if let Some(g) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
             g.grip_inset = Some(bad);
