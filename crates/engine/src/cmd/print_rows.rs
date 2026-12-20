@@ -7,7 +7,7 @@ use serde_json::Value;
 use solidcraft_doc::manufacture_print::PrintRow;
 
 use super::CommandSpec;
-use super::print_accept::{is_confirmed, word};
+use super::print_accept::{is_confirmed, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
     PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
@@ -71,8 +71,11 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
     let noted = row.note.is_some_and(|id| s.doc.notes.iter().any(|n| n.id == id));
-    let state = if row.accepted {
+    let deleted = row.accepted && !standing(s, row);
+    let state = if row.accepted && !deleted {
         "accepted"
+    } else if deleted {
+        "not_on_model"
     } else if row.left_off {
         "left_off"
     } else if noted {
@@ -81,6 +84,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         "not_on_model"
     };
     let why = match state {
+        "not_on_model" if deleted => Some("its dimension was deleted: accept it again".to_owned()),
         "not_on_model" => Some(row.why.clone().unwrap_or_else(|| "its note was deleted: put the print on again".to_owned())),
         _ => None,
     };
@@ -133,12 +137,14 @@ fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {
             left.push(PrintLeftOff { number, why: "not a row of this print".into() });
             continue;
         };
-        if row.accepted {
+        if row.accepted && standing(s, row) {
             left.push(PrintLeftOff { number, why: "already accepted: undo, or delete its dimension".into() });
             continue;
         }
         notes.extend(row.note.take());
         row.left_off = true;
+        row.accepted = false;
+        row.annotation = None;
         if !done.contains(&number) {
             done.push(number);
         }

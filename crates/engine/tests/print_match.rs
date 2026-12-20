@@ -575,12 +575,14 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     let planes = run(&mut s, "annotation.plane.list", json!({}));
     assert!(planes.to_string().contains("Print 2-99999 Rev B top"), "{planes}");
 
-    // The dimensions carry the print's limits (title block .005 in) and the 2X.
+    // The dimensions carry the print's band (title block .005 in) and the 2X. The holes are
+    // 10.000 mm on the model (.3937) against .394 on the print, so the print's own limits are
+    // written, .389 / .399, never .3937 +/- .005.
     let hole = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == f1["dimension"].as_str().unwrap()).unwrap().clone();
     assert_eq!(hole.count, Some(2));
     match hole.tolerance {
-        Some(solidcraft_engine::sketch::DimensionTolerance::PlusMinus { plus, minus }) => {
-            assert!((plus - 0.127).abs() < 1e-9 && (minus - 0.127).abs() < 1e-9, "{plus} {minus}");
+        Some(solidcraft_engine::sketch::DimensionTolerance::Limits { upper, lower }) => {
+            assert!((upper - 0.399 * 25.4).abs() < 1e-9 && (lower - 0.389 * 25.4).abs() < 1e-9, "{upper} {lower}");
         }
         other => panic!("{other:?}"),
     }
@@ -695,4 +697,161 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     assert_eq!(back["accepted"][0]["number"], 2, "{back}");
     let listed = run(&mut s, "print.rows", json!({}));
     assert_eq!(listed["prints"][0]["rows"][1]["state"], "accepted", "{listed}");
+
+    // F1's dimension deleted by hand: the row is not on the model and is accepted again.
+    let (dplane, dim) = (back["accepted"][0]["plane"].as_u64().unwrap(), back["accepted"][0]["dimension"].as_str().unwrap().to_owned());
+    let first = all["accepted"][0].clone();
+    let (f1_plane, f1_dim) = (first["plane"].as_u64().unwrap(), first["dimension"].as_str().unwrap().to_owned());
+    assert_ne!((dplane, dim.as_str()), (f1_plane, f1_dim.as_str()));
+    s.doc_mut().annotations.plane_mut(f1_plane).unwrap().sketch.constraints.retain(|c| c.id != f1_dim);
+    let listed = run(&mut s, "print.rows", json!({}));
+    let f1 = &listed["prints"][0]["rows"][0];
+    assert_eq!((f1["state"].as_str(), f1["why"].as_str()), (Some("not_on_model"), Some("its dimension was deleted: accept it again")), "{listed}");
+    assert!(!f1["confirmed"].as_bool().unwrap(), "{listed}");
+    let again = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": first["number"]}]}));
+    assert_eq!(again["accepted"].as_array().unwrap().len(), 1, "{again}");
+    assert_eq!(run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][0]["state"], "accepted");
+}
+
+#[test]
+fn an_accept_that_fails_late_leaves_no_dimension_behind() {
+    let mut s = Session::default();
+    // One 10.000 mm hole and a 60.000 mm length, the print calling .3937 +/-.005 (on the model's
+    // size, so written as +/-) and 2.362 (60 mm on the dot).
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [15, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "hole", "value": 0.3937008, "places": 3, "deviations": [0.005, -0.005], "diameter_sign": true, "thru": true, "lines": ["\u{00D8}.394 THRU"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let planes_before = s.doc.annotations.planes.len();
+
+    // The dimension goes on, then the accept fails: the row keeps its note, no plane or
+    // dimension is left, and the STEP has no PMI dimension.
+    solidcraft_engine::cmd::fail_next_accept_after_dimension();
+    let failed = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert!(failed["accepted"].as_array().unwrap().is_empty(), "{failed}");
+    assert!(failed["left"][0]["why"].as_str().unwrap().contains("did not land"), "{failed}");
+    assert_eq!(s.doc.annotations.planes.len(), planes_before, "the top plane made for it is taken away again");
+    assert!(s.doc.annotations.planes.iter().all(|p| !p.sketch.constraints.iter().any(|c| c.kind.is_dimension())));
+    let record = s.doc.manufacture.prints[0].clone();
+    assert!(record.views.is_empty() && !record.rows[0].accepted && record.rows[0].note.is_some(), "{record:?}");
+    assert_eq!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().len(), 1);
+    let path = std::env::temp_dir().join(format!("print-accept-late-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64().unwrap_or(0), 0, "{exported}");
+
+    // Asked again, it goes on, and a model on the print's size keeps its +/-.
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert_eq!(done["accepted"].as_array().unwrap().len(), 1, "{done}");
+    let top = done["accepted"][0]["plane"].as_u64().unwrap();
+    let dim = done["accepted"][0]["dimension"].as_str().unwrap();
+    let c = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == dim).unwrap().clone();
+    match c.tolerance {
+        Some(solidcraft_engine::sketch::DimensionTolerance::PlusMinus { plus, minus }) => {
+            assert!((plus - 0.127).abs() < 1e-9 && (minus - 0.127).abs() < 1e-9, "{plus} {minus}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A one-sheet 17 x 11 print with a text layer: each `(x pt, y pt, text)` in 10 pt Helvetica.
+fn synthetic_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
+    use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
+    let (catalog, tree, page, font, content) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4), Ref::new(5));
+    let mut doc = Pdf::new();
+    doc.catalog(catalog).pages(tree);
+    doc.pages(tree).kids([page]).count(1);
+    let mut p = doc.page(page);
+    p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
+    p.resources().fonts().pair(Name(b"F1"), font);
+    p.finish();
+    let mut f = doc.type1_font(font);
+    f.base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding"));
+    f.first_char(32);
+    f.widths(vec![500.0; 224]);
+    f.finish();
+    let text: String = lines.iter().map(|(x, y, t)| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ")).collect();
+    doc.stream(content, text.as_bytes());
+    doc.finish()
+}
+
+#[test]
+fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    // "2X Ø.394 THRU" (Ø is WinAnsi 0xD8) and "2.362" in the drawing area.
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    std::fs::write(&print, synthetic_print(&[(300.0, 500.0, "2X \\330.394 THRU"), (600.0, 300.0, "2.362")])).unwrap();
+    let read = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert_eq!(
+        (read["part"].as_str(), read["revision"].as_str(), read["file"].as_str()),
+        (Some("2-99997"), Some("C"), Some("2-99997_Rev_C.pdf")),
+        "{read}"
+    );
+    assert!(read["callouts_read"].as_u64().unwrap() >= 2, "{read}");
+    assert!(read["notes"].as_u64().unwrap() >= 2, "both sizes are on the model: {read}");
+    assert_eq!(read["plane_name"], "Print 2-99997 Rev C", "{read}");
+    assert!(read["scan_pages"].as_array().unwrap().is_empty(), "{read}");
+
+    // The design keeps the file name and the PDF's SHA-256, never the PDF; every row waits.
+    let record = s.doc.manufacture.prints[0].clone();
+    assert_eq!(record.file, "2-99997_Rev_C.pdf");
+    assert_eq!(record.sha256.as_deref().map(str::len), Some(64));
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))), "{listed}");
+    assert!(rows.iter().all(|r| r["state"] != "accepted"), "{listed}");
+
+    // One undo takes the whole read off.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.manufacture.prints.is_empty());
+    assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
+
+    // A PDF with nothing to read, and no file: refused with a plain reason, nothing changed.
+    let blank = folder.path().join("blank.pdf");
+    std::fs::write(&blank, synthetic_print(&[])).unwrap();
+    let err = s.execute("print.read", &json!({"path": blank.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("no text layer"), "{err}");
+    assert!(s.execute("print.read", &json!({"path": folder.path().join("none.pdf").to_string_lossy()})).is_err());
+    assert!(s.doc.manufacture.prints.is_empty());
+}
+
+#[test]
+fn a_size_picked_outside_the_limits_is_taken_only_alone() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996", "revision": "A"},
+        "print": {"file": "2-99996_Rev_A.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    // F2 (1.5752 +.0001/-0): the 40.000 mm block is outside. Made a several-fit row whose first
+    // size is that outside one, as a print with two near sizes would give.
+    {
+        let row = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0].rows.iter_mut().find(|r| r.number == 2).unwrap();
+        row.size.as_mut().unwrap().status = "several".into();
+    }
+    let batch = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2, "pick": 0, "outside_ok": true}]}));
+    let numbers: Vec<u64> = batch["accepted"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, [1], "{batch}");
+    assert!(batch["left"][0]["why"].as_str().unwrap().contains("by itself"), "{batch}");
+    let quiet = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": 0}]}));
+    assert!(quiet["accepted"].as_array().unwrap().is_empty(), "{quiet}");
+    let alone = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": 0, "outside_ok": true}]}));
+    assert_eq!(alone["accepted"][0]["number"], 2, "{alone}");
 }

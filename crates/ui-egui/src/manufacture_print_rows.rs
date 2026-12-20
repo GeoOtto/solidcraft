@@ -9,6 +9,8 @@
 //! - Accept all takes only the rows that fit inside their limits with one size.
 //! - Leave off takes the row's note away and keeps it off (`print.leave_off`).
 //! - Hovering a row lights the faces it was matched to.
+//! - **Read print** picks the part's print PDF and reads it onto the model (`print.read`): every
+//!   row comes on waiting for a person.
 //!
 //! The list is read again (`print.rows`, read only) whenever the design changes.
 
@@ -26,6 +28,9 @@ use crate::{SolveApp, ui_kit};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+const READ: &str = "print.read";
+/// How far past a limit a size still counts as inside, mm (as the engine's check).
+const LIMIT_SLACK_MM: f64 = 1e-5;
 /// Decimal places sizes are shown to, in the shop's unit.
 const PLACES: u8 = 4;
 
@@ -38,7 +43,7 @@ struct Card {
     /// Typed ± per (plane, balloon), in the shop's unit.
     typed: HashMap<(u64, u64), String>,
     /// An outside row whose "Accept anyway" is showing.
-    asking: Option<(u64, u64)>,
+    asking: Option<(u64, u64, Option<usize>)>,
     /// The faces of the row under the pointer last frame.
     hovered: Vec<Sel>,
 }
@@ -136,6 +141,7 @@ enum Ask {
     Accept { plane: u64, row: Value },
     AcceptAll { plane: u64 },
     LeaveOff { plane: u64, number: u64 },
+    ReadPrint,
 }
 
 /// The card; `false` once it is closed.
@@ -153,6 +159,9 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
+            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(true)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
+                ask = Some(Ask::ReadPrint);
+            }
             let reply = match &card.reply {
                 Ok(v) => v,
                 Err(e) => {
@@ -210,7 +219,7 @@ fn row_actions(
     len: &dyn Fn(f64) -> String,
     unit: &str,
     typed: &mut HashMap<(u64, u64), String>,
-    asking: &mut Option<(u64, u64)>,
+    asking: &mut Option<(u64, u64, Option<usize>)>,
     ask: &mut Option<Ask>,
 ) {
     match row["state"].as_str() {
@@ -221,7 +230,10 @@ fn row_actions(
         Some("not_on_model") => {
             let why = row["why"].as_str().unwrap_or_default();
             ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Note("print_rows_off"));
-            return;
+            // A row matched to the model (its note or dimension was deleted) can be accepted again.
+            if row["sizes"].as_array().is_none_or(Vec::is_empty) {
+                return;
+            }
         }
         Some("left_off") => {
             ui_kit::text(ui, tr!("ui.print_rows.left_off"), ui_kit::Text::Note("print_rows_left_off"));
@@ -254,29 +266,45 @@ fn row_actions(
         *ask = Some(Ask::Accept { plane, row: r });
     };
     let ready = has_tolerance || tolerance.is_some();
+    let print = row["print_mm"].as_f64();
+    // Outside the print's limits: both values, and a second press "Accept anyway", sent alone.
+    // True when "Accept anyway" is pressed.
+    let mut outside = |ui: &mut egui::Ui, pick: Option<usize>, mm: Option<f64>, label: String| -> bool {
+        let text = tr!("ui.print_rows.outside", model = &mm.map(len).unwrap_or_default(), print = &print.map(len).unwrap_or_default());
+        ui_kit::text(ui, &text, ui_kit::Text::Report("print_rows_outside", true));
+        if *asking == Some((plane, number, pick)) {
+            if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(ready))
+                .on_hover_text(tr!("ui.print_rows.accept_anyway_tip"))
+                .clicked()
+            {
+                *asking = None;
+                return true;
+            }
+        } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+            *asking = Some((plane, number, pick));
+        }
+        false
+    };
     match status {
         "outside" => {
-            let print = row["print_mm"].as_f64().map(len).unwrap_or_default();
-            let text = tr!("ui.print_rows.outside", model = &model.map(len).unwrap_or_default(), print = &print);
-            ui_kit::text(ui, &text, ui_kit::Text::Report("print_rows_outside", true));
-            if *asking == Some(key) {
-                if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(ready))
-                    .on_hover_text(tr!("ui.print_rows.accept_anyway_tip"))
-                    .clicked()
-                {
-                    accept(None, true);
-                    *asking = None;
-                }
-            } else if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(ready)).clicked() {
-                *asking = Some(key);
+            if outside(ui, None, model, tr!("ui.print_rows.accept").to_string()) {
+                accept(None, true);
             }
         }
         "several" => {
             ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+            let limits = match (print, row["upper_mm"].as_f64(), row["lower_mm"].as_f64()) {
+                (Some(n), Some(u), Some(l)) => Some((n + l, n + u)),
+                _ => None,
+            };
             for (k, size) in sizes.iter().enumerate() {
                 let Some(mm) = size["model_mm"].as_f64() else { continue };
-                let label = tr!("ui.print_rows.use", size = &len(mm));
-                if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+                let label = tr!("ui.print_rows.use", size = &len(mm)).to_string();
+                if limits.is_some_and(|(lo, hi)| mm < lo - LIMIT_SLACK_MM || mm > hi + LIMIT_SLACK_MM) {
+                    if outside(ui, Some(k), Some(mm), label) {
+                        accept(Some(k), true);
+                    }
+                } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
                     accept(Some(k), false);
                 }
             }
@@ -297,6 +325,14 @@ fn row_actions(
 
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
+        Ask::ReadPrint => {
+            app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
+                if let Some(path) = path {
+                    read_print(app, &path);
+                }
+            });
+            return;
+        }
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
@@ -313,6 +349,29 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     }
     card.read = u64::MAX;
     refresh(app, card);
+}
+
+/// Reads the print at `path` onto the model and says what came of it in the status line; the
+/// card reads the list again on the next frame (the design changed).
+fn read_print(app: &mut SolveApp, path: &str) {
+    match app.run(READ, json!({ "path": path })) {
+        Err(e) => app.set_status(e, true),
+        Ok(v) => {
+            let mut text = tr!(
+                "ui.print_rows.read_done",
+                file = v["file"].as_str().unwrap_or_default(),
+                count = &v["callouts_read"].to_string(),
+                waiting = &v["notes"].to_string()
+            )
+            .to_string();
+            if v["scan_pages"].as_array().is_some_and(|p| !p.is_empty()) {
+                text.push(' ');
+                text.push_str(tr!("ui.print_rows.read_scan"));
+            }
+            // The text carries the file's name: shown as built.
+            app.set_localized_status(text, false);
+        }
+    }
 }
 
 #[cfg(test)]

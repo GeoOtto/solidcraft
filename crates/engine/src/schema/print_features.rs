@@ -270,3 +270,48 @@ pub struct PrintLeftOffRows {
     /// Rows not changed, with why (already accepted, not a row).
     pub left: Vec<PrintLeftOff>,
 }
+
+/// `print.read`: the print PDF read in the app and put on the model.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintReadParams {
+    /// The print PDF (read only).
+    pub path: String,
+    /// The part number (default: from the file name `<part>_Rev_<rev>.pdf`).
+    #[serde(default)]
+    pub part: Option<String>,
+    /// The revision (default: from the file name).
+    #[serde(default)]
+    pub revision: Option<String>,
+    /// The part's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `in` or `mm` (default: read from the print, else inch).
+    #[serde(default)]
+    pub units: Option<String>,
+    /// The bodies the print is of (default: every solid body).
+    #[serde(default)]
+    pub bodies: Option<Vec<String>>,
+}
+
+/// What `print.read` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintRead {
+    /// The print's file name (no folder), part number and revision.
+    pub file: String,
+    pub part: String,
+    pub revision: Option<String>,
+    /// How many callouts were read off the print.
+    pub callouts_read: usize,
+    /// Pages that are scanned pictures with no text: not read here.
+    pub scan_pages: Vec<u32>,
+    /// The print's annotation plane and its name, as `print.to_model` gives them.
+    pub plane: u64,
+    pub plane_name: String,
+    /// Rows put on the model as notes waiting for a person, and rows that could not be.
+    pub notes: usize,
+    pub left_off: usize,
+    /// The design had this part and revision from another print file.
+    pub changed_print: bool,
+}
