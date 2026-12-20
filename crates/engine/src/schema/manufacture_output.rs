@@ -96,6 +96,19 @@ pub struct SimulateResult {
     /// The lines shown in red at the top: hits on the part, a fixture or the stock, what was not
     /// checked, operations left out. They hold nothing back (George, 2026-12-08).
     pub alerts: Vec<String>,
+    /// Each operation an `unchecked` line is about, with that line: not clear in the tree's
+    /// marks (Verify Vera on #575).
+    pub unchecked_operations: Vec<UncheckedOperation>,
+    /// Something was left unchecked that is no one operation's (the check failed or stopped, the
+    /// stock, the setup's own findings): no operation reads as clear.
+    pub unchecked_whole: bool,
+}
+
+/// An operation `cam.simulate` could not wholly check, and the line that says why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct UncheckedOperation {
+    pub operation: String,
+    pub why: String,
 }
 
 /// Post one setup: write its program and, beside it, its setup sheet.

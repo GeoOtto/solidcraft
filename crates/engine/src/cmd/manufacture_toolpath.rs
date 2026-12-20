@@ -1589,6 +1589,14 @@ struct Entry {
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
+    /// Made for an open form's unsaved values (a draft), not for the saved operation.
+    draft: bool,
+}
+
+/// Whether `s` is a draft's scratch session: its revision counted down from `u64::MAX` by
+/// [`begin_generate_draft`] ([`DRAFT_REVISION`]), far above any design's.
+fn is_draft(s: &Session) -> bool {
+    s.doc_revision() > u64::MAX / 2
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -1983,6 +1991,11 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
+        // Current for the design's own operation (OK saved the draft's values): it is that
+        // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
+        if !is_draft(s) {
+            e.draft = false;
+        }
     }
     ok
 }
@@ -2291,6 +2304,14 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
+        let draft = is_draft(s);
+        // Full: drafts of operations the design doesn't have (a new operation's form cancelled)
+        // go before any toolpath of the design's. A draft's own session holds its draft, so only
+        // the design's tells.
+        if kept.len() >= MAX_KEPT && !draft {
+            let mfg = &s.doc.manufacture;
+            kept.retain(|e| !(e.session == s.uid && e.draft && mfg.find_operation(&e.operation).is_none()));
+        }
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -2310,6 +2331,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             paths,
             axis,
             findings,
+            draft,
         });
     }
     Ok((toolpath, stats, false))
@@ -3041,6 +3063,47 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
     out
 }
 
+/// The last toolpath made for each operation that has one but none current now (something it
+/// depends on changed), not suppressed, in program order: drawn faded, as out of date, while its
+/// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
+/// open form's unsaved values is never one: it was not the saved operation's.
+pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut last: Option<(usize, u64)> = None;
+        let mut now = false;
+        for i in 0..kept.len() {
+            let Some(e) = kept.get_mut(i) else { continue };
+            if e.session != s.uid || e.operation != op.id {
+                continue;
+            }
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+            if !e.draft && last.is_none_or(|(_, made)| made < e.made) {
+                last = Some((i, e.made));
+            }
+        }
+        if now {
+            continue;
+        }
+        if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
+            out.push(ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+                generate_time_s: e.stats.generate_time_s,
+            });
+        }
+    }
+    out
+}
+
 /// The operations live toolpath updates make: every live operation whose toolpath is not
 /// current, those never generated in this session included. A design opened from a file keeps no
 /// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
@@ -3101,6 +3164,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     let state = s.world_state()?;
     let mut session = s.scratch();
     Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
+    // Counted down from the top: [`is_draft`] tells a draft's session by it.
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, dependents: false };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })

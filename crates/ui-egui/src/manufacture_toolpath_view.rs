@@ -131,6 +131,24 @@ pub(crate) fn picking_on_model(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
+/// The saved operations' toolpaths that are out of date now, of the operations drawn (selected,
+/// eye on), drawn faded until made again (George, 2026-12-08: the old path marked out of date):
+/// not the open form's operation, whose draft is drawn in its place. Never picked or measured.
+fn out_of_date_drawn(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+    if picking_on_model(ctx) {
+        return Vec::new();
+    }
+    let (h, s) = (hidden(ctx), selected(ctx));
+    let draft = draft_shown(app).map(|(d, _)| d.operation);
+    solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && s.contains(&tp.operation) && !h.contains(&tp.operation))
+        .collect()
+}
+
+/// How an out-of-date toolpath is drawn: thin and faded.
+const OUT_OF_DATE: Look = Look { cut: 1.0, rapid: 1.0, faded: true };
+
 /// The open operation form's toolpath, and whether it matches the form as it is now.
 fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
@@ -439,6 +457,11 @@ pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     by_feed.map(|(a, b)| (a.to_bits(), b.to_bits())).hash(&mut h);
     ppp.to_bits().hash(&mut h);
     let mut drawn = Vec::with_capacity(toolpaths.len());
+    // Out of date first, under the current ones.
+    for tp in out_of_date_drawn(app, ctx) {
+        (std::sync::Arc::as_ptr(&tp.paths) as usize, OUT_OF_DATE.cut.to_bits(), true).hash(&mut h);
+        drawn.push((tp.paths.clone(), OUT_OF_DATE));
+    }
     for tp in rest.into_iter().chain(on_top) {
         let mut l = look(picked.as_deref(), &tp.operation);
         l.faded |= stale.as_deref() == Some(tp.operation.as_str());
@@ -490,7 +513,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
 /// scene does not ([`add_to_scene`]).
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let toolpaths = drawn_toolpaths(app, painter.ctx());
-    if toolpaths.is_empty() {
+    let out_of_date = out_of_date_drawn(app, painter.ctx());
+    if toolpaths.is_empty() && out_of_date.is_empty() {
         return;
     }
     let on_card = drawn_on_card(app);
@@ -505,6 +529,15 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     // The open form's toolpath while a newer one is being made: faded, as out of date.
     let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
+    // Saved operations' out-of-date toolpaths: faded, under the current ones, until made again.
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|p| !on_card || p.rapid) {
+        if budget < path.points.len() {
+            return;
+        }
+        budget -= path.points.len();
+        let width = if path.rapid { OUT_OF_DATE.rapid } else { OUT_OF_DATE.cut };
+        draw(painter, proj, path, Stroke::new(width, faded(role_colour(&t, path.role))));
+    }
     for tp in rest.into_iter().chain(on_top) {
         let mut look = look(picked.as_deref(), &tp.operation);
         look.faded |= stale.as_deref() == Some(tp.operation.as_str());

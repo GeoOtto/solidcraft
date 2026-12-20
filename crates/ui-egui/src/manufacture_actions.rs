@@ -104,6 +104,38 @@ pub(crate) struct Checked {
     pub(crate) marks: Vec<PlayMark>,
     /// The fingerprint of the toolpaths the marks were last handed in on.
     pub(crate) marked_on: u64,
+    /// What it could not check, for the tree's marks.
+    pub(crate) left: LeftUnchecked,
+}
+
+/// What a check could not check: never shown as clear (Verify Vera on #575).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LeftUnchecked {
+    /// Operations it could not wholly check (operation id, why).
+    pub(crate) operations: Vec<(String, String)>,
+    /// Why no operation is clear, when what was left is no one operation's (the check failed or
+    /// was stopped, the stock, the setup's own findings).
+    pub(crate) all: Option<String>,
+}
+
+/// What `cam.simulate`'s answer (or its failure) left unchecked.
+pub(crate) fn left_unchecked(answer: &Result<Value, String>) -> LeftUnchecked {
+    let v = match answer {
+        Ok(v) => v,
+        Err(e) => return LeftUnchecked { operations: Vec::new(), all: Some(e.clone()) },
+    };
+    let operations = v
+        .get("unchecked_operations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|u| (text(u, "operation"), text(u, "why")))
+        .filter(|(op, _)| !op.is_empty())
+        .collect();
+    let all = (v.get("unchecked_whole").and_then(Value::as_bool) != Some(false))
+        .then(|| strings(v, "unchecked").join("; "))
+        .map(|w| if w.is_empty() { tr!("ui.cam.check_not_yet").to_string() } else { w });
+    LeftUnchecked { operations, all }
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -575,10 +607,11 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         }
         Err(_) => (Vec::new(), Vec::new()),
     };
+    let left = left_unchecked(&answer);
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
     app.manufacture_actions.check.done =
-        Some(Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks: marks.clone(), marked_on });
+        Some(Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks: marks.clone(), marked_on, left });
     // A check that failed found nothing either way: the playback keeps saying "Not checked".
     if ok {
         crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
@@ -687,7 +720,52 @@ pub(crate) fn check_stopped(app: &mut SolveApp) {
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
-    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on });
+    let left = LeftUnchecked { operations: Vec::new(), all: Some(outcome.text.clone()) };
+    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, left });
+}
+
+/// Where the background check stands on one operation, for its mark in the tree (George,
+/// 2026-12-08: the check runs in the background all the time, with a status mark per operation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpCheck {
+    /// Not checked as it is now (changed since, another setup shown, or the check is off).
+    NotChecked,
+    /// Checked as it is now, but not wholly: why.
+    Unchecked(String),
+    /// Being checked now.
+    Checking,
+    /// Checked as it is now: nothing found.
+    Clear,
+    /// Checked as it is now: this many problems.
+    Problems(usize),
+}
+
+/// The background check's mark for `operation`: what the last check found in it while the design
+/// and its toolpath are still the ones checked, else whether the check running now covers it.
+pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    if let Some(d) = c.done.as_ref().filter(|d| d.revision == at && same_toolpath(&d.toolpaths, &c.now, operation)) {
+        let n = d.problems.iter().find(|(o, _)| o == operation).map_or(0, |(_, n)| *n);
+        if n > 0 {
+            return OpCheck::Problems(n);
+        }
+        // Green means checked, not just nothing found (Verify Vera on #575): a check that was
+        // stopped or could not run, or that left this operation (or something of no one
+        // operation's) unchecked, clears nothing.
+        if let Some(why) = &d.left.all {
+            return OpCheck::Unchecked(why.clone());
+        }
+        let why: Vec<&str> = d.left.operations.iter().filter(|(o, _)| o == operation).map(|(_, w)| w.as_str()).collect();
+        if !why.is_empty() {
+            return OpCheck::Unchecked(why.join("; "));
+        }
+        return OpCheck::Clear;
+    }
+    let covered = c.running.as_ref().is_some_and(|r| {
+        r.revision == at && path_of(&c.now, operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
+    });
+    if covered { OpCheck::Checking } else { OpCheck::NotChecked }
 }
 
 /// How many problems the last background check found in `operation`, while the design and that
