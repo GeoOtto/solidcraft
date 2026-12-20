@@ -167,7 +167,7 @@ fn plate_job(ops: Vec<(&str, &str, Value, Value)>) -> tempfile::TempDir {
         "format": "solidcraft-cam-job/1", "units": "mm", "source": "hand-written test", "model": null,
         "setups": [{ "id": "s1", "name": "OP10", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1], "work_offset": "G54",
                      "stock": { "min": [-2, -2, 0], "max": [62, 42, 21] } }],
-        "tools": [tool("em", 1, 10.0), drill], "operations": listed
+        "tools": [tool("em", 1, 10.0), drill, chamfer_mill()], "operations": listed
     });
     std::fs::write(dir.path().join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
     dir
@@ -294,6 +294,62 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
     // The hole is 6 across here, 6.5 in the job; the end mill is not a drill, so no fit line.
     assert!(gaps(2).contains("across here") && !gaps(2).contains("does not fit"), "{}", gaps(2));
     assert!(gaps(2).contains("cycle"), "the cycle took Millmold's default: {}", gaps(2));
+}
+
+/// A 1/4 in 90 degree chamfer mill, sharp at the point.
+fn chamfer_mill() -> Value {
+    let mut t = tool("ch", 18, 6.35);
+    t["kind"] = json!("chamfer_mill");
+    t["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    t["tip_diameter"] = json!(0.0);
+    t
+}
+
+#[test]
+fn a_chamfer_is_rebuilt_on_its_picked_top_edges_with_its_width_and_tip_offset() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{OperationKind, Strategy};
+    let (mut s, _) = plate();
+    // The tool's point 0.2 + 0.76 below the top, its axis 0.76 off the plate's outside edges
+    // (a 0.2 mm edge break with a 90 degree mill).
+    let (d, z) = (0.762, 20.0 - 0.2032 - 0.762);
+    let moves = round(-d, -d, 60.0 + d, 40.0 + d, z);
+    let block = json!({"kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.2032, "tip_offset": 0.762,
+                       "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}});
+    let dir = plate_job(vec![
+        ("chamfer", "ch", moves.clone(), block.clone()),
+        // The end mill has no tip angle: it stays an imported toolpath, and says why.
+        ("flat", "em", moves.clone(), block),
+        // No width: the block is refused when read, and the toolpath stays locked.
+        ("nowidth", "ch", moves, json!({"kind": "chamfer2d", "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 1, "{r}");
+    let notes = r["notes"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect::<Vec<_>>().join(" | ");
+    assert!(notes.contains("no tip angle"), "{notes}");
+    assert!(notes.contains("chamfer_width"), "{notes}");
+
+    let m = s.doc.manufacture.clone();
+    let ops = &m.setups.last().unwrap().operations;
+    // Rebuilt chamfer, its original (off), then the two left locked.
+    assert_eq!(ops.len(), 4);
+    let OperationKind::ThreeAxis(Strategy::Chamfer2d { edges, width, tip_offset, leads }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    assert!((width - 0.2032).abs() < 1e-9 && (tip_offset - 0.762).abs() < 1e-9 && leads.is_some());
+    assert!(ops[1].suppressed && locked::locked_of(&ops[1].kind).is_some());
+    let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
+    // Only the leads took Millmold's default; heights and step-downs don't apply to a chamfer.
+    assert!(gaps.contains("default was used for: leads") && !gaps.contains("step-down") && !gaps.contains("top"), "{gaps}");
+    for o in &ops[2..] {
+        assert!(o.imported.is_none() && !o.suppressed && locked::locked_of(&o.kind).is_some(), "{o:?}");
+    }
+
+    // The rebuilt chamfer generates as a live operation, red until compared.
+    run(&mut s, "cam.operation.generate", json!({"operation": ops[0].id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": ops[0].id}));
+    let kinds: Vec<&str> = t["toolpath"]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap_or("")).collect();
+    assert!(kinds.contains(&"import_not_compared"), "{t}");
+    assert!(t["toolpath"]["moves"].as_array().is_some_and(|m| !m.is_empty()), "{t}");
 }
 
 /// The four lines of a rectangle at height `z`, as picked curves.
