@@ -207,7 +207,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // within the margin of the check's cells, "may touch" lines are folded into one line per
         // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
         let mut thin: Vec<(usize, f64)> = Vec::new();
-        let mut may_touch: Vec<SimulationIssue> = Vec::new();
+        let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
@@ -222,10 +222,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                     "{head} (may touch: it reaches no deeper than the stock check's thin layer (about {}), but in stock no cut has reached)",
                     length_words(edge, units)
                 );
-                may_touch.push(issue);
+                may_touch.push((issue, true));
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
-                may_touch.push(issue);
+                may_touch.push((issue, false));
             } else {
                 out.issues.push(issue);
             }
@@ -278,9 +278,20 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, uni
 }
 
 /// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
-/// with how many there are and the deepest, and every other move kept to be marked.
-pub(crate) fn fold_may_touch(name: &str, lines: Vec<SimulationIssue>, edge: f64, units: solidcraft_cam_sheet::DisplayUnits) -> Option<SimulationIssue> {
-    let mut lines = lines.into_iter();
+/// with how many there are and the deepest, and every other move kept to be marked. Each line
+/// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
+/// layer, its depth how far it runs through that layer, not how far into the stock), else within
+/// the margin of the check's cells. Lines in stock no cut has reached are never called the check's
+/// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
+/// Shallow rapids as a real depth).
+pub(crate) fn fold_may_touch(
+    name: &str,
+    lines: Vec<(SimulationIssue, bool)>,
+    edge: f64,
+    units: solidcraft_cam_sheet::DisplayUnits,
+) -> Option<SimulationIssue> {
+    let uncut = lines.iter().any(|(_, u)| *u);
+    let mut lines = lines.into_iter().map(|(i, _)| i);
     let mut first = lines.next()?;
     let rest: Vec<SimulationIssue> = lines.collect();
     if rest.is_empty() {
@@ -289,11 +300,19 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<SimulationIssue>, edge: f64,
     let n = rest.len() + 1;
     let deepest = rest.iter().chain(std::iter::once(&first)).filter_map(|i| i.depth).fold(0.0, f64::max);
     let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
-    first.message = format!(
-        "{name}: the tool may touch the stock check's thin layer (about {}) on {n} moves{from}, at most {} deep: only the stock check's own extra material",
-        length_words(edge, units),
-        length_words(deepest, units)
-    );
+    first.message = if uncut {
+        format!(
+            "{name}: the tool may touch stock no cut has reached on {n} moves{from}: it comes no further into it than the stock check's thin layer (about {}), along up to {} of a move",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    } else {
+        format!(
+            "{name}: the tool may touch the stock on {n} moves{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    };
     first.depth = Some(deepest);
     first.also_at = rest.iter().filter_map(|i| i.move_index).collect();
     Some(first)
