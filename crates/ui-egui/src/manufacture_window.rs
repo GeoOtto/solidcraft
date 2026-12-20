@@ -1012,6 +1012,7 @@ fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_act
         OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
         OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
         OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
+        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = &why).to_string()),
         OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
     };
     if filled {

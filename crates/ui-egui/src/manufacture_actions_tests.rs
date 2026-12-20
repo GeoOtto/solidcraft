@@ -400,6 +400,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
         marked_on: fingerprint(&now),
+        left: LeftUnchecked::default(),
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
@@ -465,20 +466,48 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         problems: vec![("op2".into(), 2)],
         marks: Vec::new(),
         marked_on: 0,
+        left: LeftUnchecked::default(),
     });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
-    // A check that was stopped clears nothing; a toolpath made again is not the one checked.
+    // An operation the check could not wholly check (a fixture not modelled) is never green; a
+    // line of no one operation's (the check stopped part way) leaves none green.
+    let why = "Face 1 was made without fixture Vise (not modelled), so it is not checked against it".to_string();
     if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
-        d.outcome.tone = Tone::Warning;
+        d.left.operations = vec![("op1".into(), why.clone())];
     }
-    assert_eq!(operation_check(&h.app, "op1"), OpCheck::NotChecked);
+    assert_eq!(operation_check(&h.app, "op1"), OpCheck::Unchecked(why));
     if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
-        d.outcome.tone = Tone::Done;
+        d.left = LeftUnchecked::default();
+        d.problems.clear();
+        d.left.all = Some("the part check was stopped before every operation was checked".into());
+    }
+    assert!(matches!(operation_check(&h.app, "op1"), OpCheck::Unchecked(_)));
+    assert!(matches!(operation_check(&h.app, "op2"), OpCheck::Unchecked(_)));
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.left.all = None;
+        d.problems = vec![("op2".into(), 2)];
     }
     h.app.manufacture_actions.check.now = vec![("op1".into(), path()), ("op2".into(), b)];
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::NotChecked, "made again since");
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
+}
+
+#[test]
+fn what_simulate_left_unchecked_is_read_per_operation() {
+    crate::i18n::install();
+    let left = left_unchecked(&Ok(json!({
+        "unchecked": ["F1 was made without fixture Vise (not modelled), so it is not checked against it"],
+        "unchecked_operations": [{"operation": "op1", "why": "F1 was made without fixture Vise (not modelled), so it is not checked against it"}],
+        "unchecked_whole": false
+    })));
+    assert_eq!(left.operations.len(), 1);
+    assert!(left.all.is_none());
+    // Stopped, failed, or an answer that does not say: nothing is clear.
+    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every operation was checked"], "unchecked_whole": true})));
+    assert!(stopped.all.is_some_and(|w| w.contains("stopped")));
+    assert!(left_unchecked(&Ok(json!({}))).all.is_some());
+    assert!(left_unchecked(&Err("lost".into())).all.is_some());
 }
 
 #[test]
@@ -517,6 +546,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     check_stopped(&mut h.app);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
+    assert!(c.done.as_ref().is_some_and(|d| d.left.all.is_some()), "a stopped check leaves no operation green");
     assert!(!should_start(c, Some("s"), true, at, f64::MAX));
     // An answer for a design that has since changed is let go.
     let (run, tx) = waiting("cam.simulate");
