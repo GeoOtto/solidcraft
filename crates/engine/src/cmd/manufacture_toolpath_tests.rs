@@ -149,7 +149,8 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
     // Paul's 2-10865 look-alike (2026-12-19): a slot across the top splits the top face in two;
     // From outside on those two faces cleared the floor under the slot, 0.95 mm into the part,
     // with no warning. The whole part is kept: no cut below the slot floor comes within the
-    // tool's radius of the plate's outline.
+    // tool's radius of the plate's outline (round-cornered: a point beyond a corner only needs
+    // to be r from that corner).
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
@@ -183,8 +184,8 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
         if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 15.0 - 1e-6 {
             low += 1;
             for p in [at, m.to].into_iter().filter(|p| p[0].is_finite()) {
-                let inside = p[0] > -r && p[0] < 60.0 + r && p[1] > -r && p[1] < 40.0 + r;
-                assert!(!inside, "a cut below the slot floor at {p:?} comes into the part");
+                let (dx, dy) = ((-p[0]).max(p[0] - 60.0).max(0.0), (-p[1]).max(p[1] - 40.0).max(0.0));
+                assert!(dx.hypot(dy) >= r, "a cut below the slot floor at {p:?} comes into the part");
             }
         }
         if !matches!(m.kind, MoveKind::Section { .. }) {
