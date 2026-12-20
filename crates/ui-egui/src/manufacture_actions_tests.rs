@@ -449,7 +449,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
     let (run, _tx) = waiting("cam.simulate");
     let c = &mut h.app.manufacture_actions.check;
     c.now = vec![("op1".into(), a.clone())];
-    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false });
+    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone() });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Checking);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::NotChecked);
     // Finished: clear where it found nothing, problems where it found some.
@@ -465,7 +465,6 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         problems: vec![("op2".into(), 2)],
         marks: Vec::new(),
         marked_on: 0,
-        every: false,
     });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));

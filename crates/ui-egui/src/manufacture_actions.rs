@@ -709,7 +709,7 @@ pub(crate) enum OpCheck {
 pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
     let at = revision(app);
     let c = &app.manufacture_actions.check;
-    if let Some(d) = c.done.as_ref().filter(|d| d.revision == at && d.every == c.every && same_toolpath(&d.toolpaths, &c.now, operation)) {
+    if let Some(d) = c.done.as_ref().filter(|d| d.revision == at && same_toolpath(&d.toolpaths, &c.now, operation)) {
         let n = d.problems.iter().find(|(o, _)| o == operation).map_or(0, |(_, n)| *n);
         if n > 0 {
             return OpCheck::Problems(n);

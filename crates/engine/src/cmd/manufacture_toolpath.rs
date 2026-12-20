@@ -2961,6 +2961,7 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
                 paths: e.paths.clone(),
                 axis: e.axis,
                 findings: e.findings.clone(),
+                generate_time_s: e.stats.generate_time_s,
             });
         }
     }
