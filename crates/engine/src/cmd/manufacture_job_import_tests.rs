@@ -474,6 +474,48 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
 /// at the setup made here; an out-of-date operation with no top and bottom to rebuild from is
 /// named and left out, never stored with no moves.
 #[test]
+fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_again_unkeeps_it() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![
+        // An earlier imported toolpath, kept as it came: a drill down at (50, 30).
+        (
+            "pre",
+            "dr",
+            json!([mv("rapid", [50.0, 30.0, 30.0], 0.0), mv("linear", [50.0, 30.0, 15.0], 100.0), mv("rapid", [50.0, 30.0, 30.0], 0.0)]),
+            Value::Null,
+        ),
+        (
+            "face",
+            "em",
+            json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
+            json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
+        ),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    let kinds = |s: &mut Session| -> Vec<String> {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str().map(str::to_string)).collect()
+    };
+    run(&mut s, "cam.operation.compare_import", json!({"operation": op}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let c = s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().compared.clone().unwrap();
+    assert!(c.stock_key.is_some() && c.air_not_known.is_none(), "{c:?}");
+    assert!(!kinds(&mut s).contains(&"import_not_compared".to_string()));
+    // The drill before it changes: its operation is the same, its toolpath is made again.
+    let mut p = (*s.doc.manufacture).clone();
+    let drill = p.tools.iter_mut().find(|t| t.kind == ToolKind::Drill).unwrap();
+    drill.diameter = 8.0;
+    s.doc_mut().manufacture = std::sync::Arc::new(p);
+    let after = kinds(&mut s);
+    assert!(after.contains(&"import_not_compared".to_string()), "{after:?}");
+    assert!(!after.iter().any(|k| k == "import_cuts_deeper" || k == "import_leaves_more"), "{after:?}");
+}
+
+#[test]
 fn stock_from_the_preceding_setup_follows_it_and_an_out_of_date_toolpath_is_named() {
     let dir = folder(&[("o1", "em")], true);
     let path = dir.path().join("job.json");

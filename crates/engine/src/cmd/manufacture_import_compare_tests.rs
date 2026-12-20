@@ -105,6 +105,7 @@ fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
         leaves_at_least: false,
         in_air: None,
         air_not_known: None,
+        stock_key: None,
     };
     let f = findings(&c);
     assert!(matches!(f[..], [ref only] if matches!(only.kind, FindingKind::ImportCompareCoarse { cell } if cell == 0.2)), "{f:?}");
@@ -205,6 +206,7 @@ fn differences_in_air_never_make_a_cut_match_by_themselves_and_an_unknown_stock_
         leaves_at_least: false,
         in_air: Some(air),
         air_not_known: None,
+        stock_key: None,
     };
     let f = findings(&c);
     assert!(matches!(f[0].kind, FindingKind::ImportCutsDeeper { .. }) && f.len() == 2, "{f:?}");
@@ -222,4 +224,19 @@ fn a_map_off_its_area_is_never_air_and_bad_areas_are_refused() {
     assert!(AirMap::sample([0.0, 0.0], [f64::NAN, 1.0], 0.1, 1.0, |_, _| Ok(None)).is_err());
     assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.0, 1.0, |_, _| Ok(None)).is_err());
     assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.1, 1.0, |_, _| Err("tilted".into())).is_err());
+}
+
+#[test]
+fn a_wall_thinner_than_a_coarsened_map_still_reads_as_stock() {
+    // 600 x 400 mm read every 0.25 mm: far past the nodes a map keeps, so they are about a
+    // millimetre apart. A 0.5 mm wall between two of them is still stock.
+    let wall = |x: f64, _: f64| Ok((100.1..=100.6).contains(&x).then_some(10.0));
+    let m = AirMap::sample([0.0, 0.0], [600.0, 400.0], 0.25, 0.1, wall).unwrap();
+    assert!(m.step > 0.9, "{}", m.step);
+    for x in [99.9, 100.3, 100.5, 100.8] {
+        assert_eq!(m.depth_in_stock(x, 50.0, 5.0), Some(5.0), "at X {x}");
+    }
+    assert!(m.depth_in_stock(110.0, 50.0, 5.0).is_none());
+    // Too many points to read: refused, so the stock is said to be not known.
+    assert!(AirMap::sample([0.0, 0.0], [2000.0, 2000.0], 0.25, 0.1, |_, _| Ok(None)).is_err());
 }

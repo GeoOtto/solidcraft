@@ -1394,7 +1394,8 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath))), stats, reused))
+    let toolpath = with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath)));
+    Ok((super::manufacture_import_compare::with_stock_check(s, st, op_id, toolpath), stats, reused))
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
