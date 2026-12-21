@@ -1687,6 +1687,47 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
 }
 
 #[test]
+fn a_split_job_stages_the_probe_only_at_the_end_of_its_last_program() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // Probe, then T1 on the changer, a hand-loaded T9, then T2: three programs. Only the last
+    // program's last tool stages the probe the first program starts with (Verify Vera, #614).
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let probe = probe_path(
+        "Probe top",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.4)),
+            probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            rapid(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let paths = [probe, face("Rough", "em"), face("Face", "big"), face("Spot", "drill")];
+    let (m0, s0) = (vf2(), setup(54));
+    let programs = post_programs(&PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("post failed: {e}"));
+    assert_eq!(programs.len(), 3);
+    let after = |text: &str, change: &str| text.split(change).nth(1).unwrap_or_default().lines().any(|l| l.trim() == "T24");
+    // Program 1 ends on T1 without staging the probe; the hand-loaded program stages nothing.
+    assert!(!after(&programs[0].text, "T1 M06"), "{}", programs[0].text);
+    assert!(!programs[1].text.lines().any(|l| l.trim() == "T24"), "{}", programs[1].text);
+    // The last program's last tool stages it.
+    assert!(after(&programs[2].text, "T2 M06"), "{}", programs[2].text);
+}
+
+#[test]
 fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
     // T1, T2 on the changer, then a hand-loaded T9, then T3: three programs, O01001 to O01003.
     let mut t = tools();
