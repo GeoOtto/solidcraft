@@ -149,6 +149,10 @@ pub struct SheetFixture {
     /// setup gives it one (three vises on one table, one offset each).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<String>,
+    /// The fixture's record page in ProShop (the library's `proshop` link, `https://` only), so
+    /// the sheet can open it; `None` when the library entry has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
 }
 
 /// What a caller adds to a setup that only the model or the screen knows.

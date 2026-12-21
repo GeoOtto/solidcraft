@@ -375,6 +375,9 @@ fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
             name: u.def.name.clone(),
             jaws: f.jaw_set.clone(),
             offset: u.offset.and_then(sheet::work_offset_code),
+            // Only a link the library would keep (George, proshop-project #26: every fixture links
+            // to its ProShop record page).
+            proshop: u.def.proshop.clone().filter(|l| solidcraft_cam_fixture::edit::proshop_link_is_valid(l)),
         })
         .collect();
     sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }

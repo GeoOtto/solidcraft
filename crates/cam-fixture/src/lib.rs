@@ -14,6 +14,7 @@
 
 pub mod edit;
 pub mod place;
+pub mod saved;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
