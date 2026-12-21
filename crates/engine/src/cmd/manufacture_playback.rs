@@ -514,7 +514,7 @@ impl Copies {
         played: &[PlayerOp],
         notes: &mut Vec<String>,
     ) -> Option<Copies> {
-        use solidcraft_doc::manufacture::model::{Visit, run_visits};
+        use solidcraft_doc::manufacture::model::Visit;
         if setup.runs().len() < 2 {
             return None;
         }
@@ -556,10 +556,10 @@ impl Copies {
             })
             .collect();
         let kinds: Vec<Visit> = slots.iter().map(|(k, _)| *k).collect();
-        let order: Vec<(usize, usize)> = run_visits(&kinds, runs.len(), setup.run_order)
-            .into_iter()
-            .filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r)))
-            .collect();
+        // Over every run the post cuts (an unplaced copy still turns the snake), then only the
+        // copies placed: the tool is drawn on from the last one played (Verify Vera on #631).
+        let order: Vec<(usize, usize)> =
+            placed.visits(&kinds, setup.run_order).into_iter().filter_map(|(j, r)| Some((slots.get(j).and_then(|(_, i)| *i)?, r?))).collect();
         let tool = |op: usize| played.get(op).map(|p| p.tool.as_str());
         let mut visits: Vec<CopyVisit> = Vec::new();
         let mut at = 0.0;

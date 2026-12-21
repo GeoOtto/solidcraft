@@ -11,7 +11,7 @@ use std::sync::Arc;
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{
-    Compensation, MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath, Visit,
+    MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath, Visit,
 };
 use solidcraft_kernel_api::Vec3;
 
@@ -552,6 +552,10 @@ pub(crate) struct Runs {
     ids: Vec<String>,
     /// The shop names of the copies whose vise could not be placed, left out of `runs`.
     unplaced: Vec<String>,
+    /// For each of the setup's runs as the post makes them (`Setup::runs`), its place in
+    /// `runs`, `None` for one that could not be placed: the post still cuts it, so the order
+    /// is worked out over every run (Verify Vera on #631).
+    post: Vec<Option<usize>>,
 }
 
 impl Runs {
@@ -566,13 +570,15 @@ impl Runs {
         let mut runs = Vec::new();
         let holder = all.first().map_or_else(|| su.wcs.offset.name(), |r| r.offset.name());
         if all.len() < 2 {
-            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new() };
+            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new(), post: Vec::new() };
         }
         let mut ids = Vec::new();
         let mut unplaced = Vec::new();
+        let mut post = Vec::new();
         let placed = solidcraft_cam_fixture::place_setup(su, super::manufacture_toolpath::fixture_stock_box(s, su));
         for (i, r) in all.iter().enumerate() {
             if i == 0 {
+                post.push(Some(runs.len()));
                 runs.push((named(r), IDENTITY));
                 ids.push(r.use_id.clone());
                 continue;
@@ -580,16 +586,18 @@ impl Runs {
             let motion = placed.as_ref().ok().and_then(|p| p.runs.iter().find(|x| x.fixture == r.use_id)).map(|x| x.motion);
             match motion.and_then(|m| Frame::new(m.origin, m.x_axis, m.z_axis).ok()) {
                 Some(m) => {
+                    post.push(Some(runs.len()));
                     runs.push((named(r), m));
                     ids.push(r.use_id.clone());
                 }
                 None => {
                     notes.push(format!("the copy in {} was not checked, nor the moves to and from it: its vise could not be placed", named(r)));
                     unplaced.push(named(r));
+                    post.push(None);
                 }
             }
         }
-        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced }
+        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced, post }
     }
 
     /// The height (WCS Z) a move between vises goes over at, for drawing it: [`LINK_ABOVE`]
@@ -615,6 +623,14 @@ impl Runs {
     /// The shop names ("vise-2 (G55)") of the copies whose vise could not be placed.
     pub(crate) fn unplaced(&self) -> &[String] {
         &self.unplaced
+    }
+
+    /// The post's order (cam-model `run_visits` over every run the post cuts, placed or not):
+    /// each (slot, place in [`Runs::placed`]), `None` for a visit to a copy that could not be
+    /// placed. Snake order by tool depends on how many runs there are, so an unplaced copy
+    /// still counts.
+    pub(crate) fn visits(&self, kinds: &[Visit], by: solidcraft_doc::manufacture::model::RunOrder) -> Vec<(usize, Option<usize>)> {
+        post_order(kinds, &self.post, by)
     }
 
     /// Each placed run: its shop name ("vise-2 (G55)"), its vise's use id and its motion from
@@ -803,7 +819,7 @@ impl Runs {
         let height = top + LINK_ABOVE;
         let options = PartCheckOptions { radial_stock_to_leave: 0.0, axial_stock_to_leave: 0.0, flutes_on_feeds: true, ..base.clone() };
         let mut tilted: Vec<usize> = Vec::new();
-        for ((i, r), (j, q)) in link_pairs(slots, self.runs.len(), order) {
+        for ((i, r), (j, q)) in link_pairs(slots, &self.post, order) {
             let (Some((_, from)), Some((to, _))) = (ends(i, r), ends(j, q)) else {
                 // Both ends of a move not checked carry it: each reads as not fully checked.
                 tilted.extend([i, j]);
@@ -847,39 +863,46 @@ impl Runs {
     }
 }
 
-/// How the post takes operation `op` with its toolpath `t` (cam-post `haas::visits_of`; one
-/// rule for the post, Simulate's check and its playback, Verify Vera on #631 and #636): a
+/// How the post takes operation `op` with its toolpath `t`: cam-model's `post_slot`, the one
+/// rule for the post, Simulate's check and its playback (Verify Vera on #631 and #636). A
 /// Manual NC entry is typed where it stands; no toolpath or no moves, a tool not in the
 /// program or cutter compensation at the control is left out; the rest cuts.
 pub(crate) fn post_visit(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation, t: Option<&Toolpath>) -> Visit {
     let Some(t) = t else { return Visit::LeftOut };
-    if t.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. })) {
-        return Visit::LeftOut;
+    match solidcraft_doc::manufacture::model::post_slot(t, Some(op.compensation), &mfg.tools) {
+        Ok(Some(_)) => Visit::Cuts,
+        Ok(None) => Visit::Typed,
+        Err(_) => Visit::LeftOut,
     }
-    if solidcraft_doc::manufacture::is_manual_nc(op) {
-        return Visit::Typed;
-    }
-    if mfg.tool(&op.tool).is_none() || op.compensation != Compensation::Computer {
-        return Visit::LeftOut;
-    }
-    Visit::Cuts
+}
+
+/// `run_visits` over every run in `post` (each run's place among the placed ones, `None` when
+/// unplaced), as (slot, placed run).
+fn post_order(kinds: &[Visit], post: &[Option<usize>], by: solidcraft_doc::manufacture::model::RunOrder) -> Vec<(usize, Option<usize>)> {
+    solidcraft_doc::manufacture::model::run_visits(kinds, post.len(), by).into_iter().map(|(j, r)| (j, post.get(r).copied().flatten())).collect()
 }
 
 /// The moves between vises in the post's order (cam-model `run_visits` over every toolpath's
-/// slot, the order cam-post writes): each a pair of cutting visits, (place in `visits`, run)
-/// from and to, one after the other with different runs. A Manual NC entry between them goes up
-/// to Z home where it stands and a left-out one is not posted, so neither breaks a pair.
+/// slot and every run the post cuts, the order cam-post writes): each a pair of cutting visits,
+/// (place in `visits`, placed run) from and to, one after the other with different runs. A
+/// Manual NC entry between them goes up to Z home where it stands and a left-out one is not
+/// posted, so neither breaks a pair. A move to or from a copy that could not be placed (`None`
+/// in `post`) is not checked, and none is made up around it: the post never moves straight past
+/// it (Verify Vera on #631).
 fn link_pairs(
     slots: &[(Visit, Option<usize>)],
-    runs: usize,
+    post: &[Option<usize>],
     by: solidcraft_doc::manufacture::model::RunOrder,
 ) -> Vec<((usize, usize), (usize, usize))> {
     let kinds: Vec<Visit> = slots.iter().map(|(k, _)| *k).collect();
-    let cuts: Vec<(usize, usize)> = solidcraft_doc::manufacture::model::run_visits(&kinds, runs, by)
-        .into_iter()
-        .filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r)))
-        .collect();
-    cuts.windows(2).filter_map(|w| if let &[a, b] = w { (a.1 != b.1).then_some((a, b)) } else { None }).collect()
+    let cuts: Vec<(usize, Option<usize>)> =
+        post_order(&kinds, post, by).into_iter().filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r))).collect();
+    cuts.windows(2)
+        .filter_map(|w| match w {
+            &[(i, Some(r)), (j, Some(q))] if r != q => Some(((i, r), (j, q))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The frame that changes nothing.

@@ -428,3 +428,31 @@ fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
     };
     assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
 }
+
+/// The one rule for how a post takes a toolpath (Verify Vera on #631): Simulate's check and
+/// playback ask it as the post does.
+#[test]
+fn a_toolpath_cuts_is_typed_or_is_left_out_by_one_rule() {
+    use solidcraft_cam_model::{Compensation, Coolant, ManualAction, Move, MoveKind, MoveRole, PostLeftOut, Toolpath, post_slot};
+    let tools = [library_tool()];
+    let at = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0, role: MoveRole::Cut };
+    let path = |tool: &str, moves: Vec<Move>| Toolpath {
+        operation: "op".into(),
+        tool: tool.into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+    };
+    let section = || at(MoveKind::Section { name: "finish".into(), finishing: true });
+    let cut = path("lib-em-500", vec![section(), at(MoveKind::Linear)]);
+    assert_eq!(post_slot(&cut, Some(Compensation::Computer), &tools).map(|t| t.map(|t| t.id.as_str())), Ok(Some("lib-em-500")));
+    assert_eq!(post_slot(&cut, None, &tools).map(|t| t.is_some()), Ok(true));
+    assert_eq!(post_slot(&cut, Some(Compensation::Wear), &tools).err(), Some(PostLeftOut::ControlCompensation(Compensation::Wear)));
+    assert_eq!(post_slot(&path("gone", vec![at(MoveKind::Linear)]), None, &tools).err(), Some(PostLeftOut::ToolMissing));
+    assert_eq!(post_slot(&path("lib-em-500", vec![section()]), None, &tools).err(), Some(PostLeftOut::NoMoves));
+    // A Manual NC entry has no tool: typed where it stands.
+    let stop = path("", vec![at(MoveKind::Manual { action: ManualAction::OptionalStop })]);
+    assert_eq!(post_slot(&stop, Some(Compensation::Computer), &tools), Ok(None));
+}

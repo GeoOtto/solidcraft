@@ -607,6 +607,45 @@ pub fn run_visits(slots: &[Visit], runs: usize, by: RunOrder) -> Vec<(usize, usi
     out
 }
 
+/// Why a post leaves a toolpath out of the program (see [`post_slot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostLeftOut {
+    /// Nothing but section marks: Generate made nothing for it.
+    NoMoves,
+    /// Its tool is not in the job's tools.
+    ToolMissing,
+    /// Cutter compensation at the control (G41/G42), which no post writes yet.
+    ControlCompensation(crate::Compensation),
+}
+
+/// How a post takes one toolpath of a setup (one rule for the post, Simulate's check and its
+/// playback, so they never drift; Verify Vera on #631): `Ok(Some(tool))` cuts with that tool,
+/// `Ok(None)` is a Manual NC entry typed where it stands, `Err` is left out. `compensation` is
+/// the toolpath's operation's (`None` when the operation is not found). A post may leave out
+/// more than this (a work offset its control lacks, a Manual NC entry its control can't write),
+/// never less.
+///
+/// # Errors
+/// Why the toolpath is left out.
+pub fn post_slot<'t>(
+    toolpath: &crate::Toolpath,
+    compensation: Option<crate::Compensation>,
+    tools: &'t [crate::Tool],
+) -> Result<Option<&'t crate::Tool>, PostLeftOut> {
+    use crate::MoveKind;
+    if toolpath.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. })) {
+        return Err(PostLeftOut::NoMoves);
+    }
+    if toolpath.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. })) {
+        return Ok(None);
+    }
+    let tool = tools.iter().find(|t| t.id == toolpath.tool).ok_or(PostLeftOut::ToolMissing)?;
+    match compensation {
+        Some(c) if c != crate::Compensation::Computer => Err(PostLeftOut::ControlCompensation(c)),
+        _ => Ok(Some(tool)),
+    }
+}
+
 /// One run of a setup: the vise it cuts in and the work offset it posts in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {

@@ -500,9 +500,15 @@ fn the_moves_between_vises_follow_the_posts_order_past_manual_nc_and_left_out_en
     use solidcraft_doc::manufacture::model::{RunOrder, Visit};
     let slots = [(Visit::Cuts, Some(0)), (Visit::Typed, None), (Visit::LeftOut, None), (Visit::Cuts, Some(1))];
     // By tool: cut 0 in runs 0, 1, 2; the entry once; cut 1 back in 2, 1, 0.
-    assert_eq!(super::link_pairs(&slots, 3, RunOrder::ByTool), vec![((0, 0), (0, 1)), ((0, 1), (0, 2)), ((1, 2), (1, 1)), ((1, 1), (1, 0))]);
+    let all = [Some(0), Some(1), Some(2)];
+    assert_eq!(super::link_pairs(&slots, &all, RunOrder::ByTool), vec![((0, 0), (0, 1)), ((0, 1), (0, 2)), ((1, 2), (1, 1)), ((1, 1), (1, 0))]);
     // By part: cut 0, the entry, cut 1 in run 0, then the same in run 1 and run 2.
-    assert_eq!(super::link_pairs(&slots, 3, RunOrder::ByPart), vec![((1, 0), (0, 1)), ((1, 1), (0, 2))]);
+    assert_eq!(super::link_pairs(&slots, &all, RunOrder::ByPart), vec![((1, 0), (0, 1)), ((1, 1), (0, 2))]);
     // One run: nothing moves between vises.
-    assert!(super::link_pairs(&slots, 1, RunOrder::ByTool).is_empty());
+    assert!(super::link_pairs(&slots, &[Some(0)], RunOrder::ByTool).is_empty());
+    // The third copy's vise could not be placed: the post still cuts it, so the snake still
+    // turns there, and no move to, from or around it is checked (Verify Vera on #631).
+    assert_eq!(super::link_pairs(&slots, &[Some(0), Some(1), None], RunOrder::ByTool), vec![((0, 0), (0, 1)), ((1, 1), (1, 0))]);
+    // The middle one: by part the post goes 0, then it, then 2; no move straight from 0 to 2.
+    assert!(super::link_pairs(&slots, &[Some(0), None, Some(1)], RunOrder::ByPart).is_empty());
 }
