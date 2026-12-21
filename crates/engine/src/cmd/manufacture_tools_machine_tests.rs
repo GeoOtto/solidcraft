@@ -187,6 +187,101 @@ fn a_pocket_another_job_changed_since_this_job_read_the_list_is_never_overwritte
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Job A reads the list, job B swaps T7, job A posts T5 and T7: T5 is written, T7 left out. Job
+/// A's record of T7 stays what it saw, so its next Post leaves T7 out again and B's tool stays
+/// (Verify Vera on #592).
+#[test]
+fn a_pocket_left_out_stays_left_out_on_the_next_post() {
+    let dir = folder("left-stays");
+    let f = dir.to_string_lossy().to_string();
+    write_library(&dir, vec![tool("a7", 7, "EM .5", 0.5 * INCH)]);
+    let mut a = Session::default();
+    let mut b = Session::default();
+    let sa = job(&mut a);
+    let sb = job(&mut b);
+    run(&mut a, "cam.tools.add", json!({"tools": [tool("x5", 5, "SPOT .5", 0.5 * INCH), tool("x7", 7, "EM .375", 0.375 * INCH)]}));
+    run(&mut b, "cam.tools.add", json!({"tools": [tool("y7", 7, "EM .25", 0.25 * INCH)]}));
+    run(&mut a, "cam.tools.machine_seen", json!({"folder": f, "setup": sa}));
+    run(&mut b, "cam.tools.machine_seen", json!({"folder": f, "setup": sb}));
+    let r = run(&mut b, "cam.tools.make_machine_current", json!({"folder": f, "setup": sb, "tools": ["y7"], "job": "B"}));
+    assert_eq!(r["written"], json!(["T7: EM .5 swapped for EM .25"]), "{r}");
+    for round in 0..2 {
+        let r = run(&mut a, "cam.tools.make_machine_current", json!({"folder": f, "setup": sa, "tools": ["x5", "x7"], "job": "A"}));
+        let left: Vec<&Value> = r["left_out"].as_array().unwrap().iter().collect();
+        assert_eq!(left.len(), 1, "round {round}: {r}");
+        assert_eq!(left[0]["tool"], json!("x7"), "round {round}: {r}");
+        assert_eq!(in_pocket(&library(&dir), 7), ["y7"], "round {round}: B's tool stays");
+    }
+    assert_eq!(in_pocket(&library(&dir), 5), ["x5"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Job A loads T5 and is linked to the machine's copy. Job B edits its stick-out on the list. Job
+/// A changes the diameter and posts: T5 is left out and B's stick-out stays. A tool that matches
+/// a pocket's id with other settings but is not linked is never written either (Verify Vera on
+/// #592).
+#[test]
+fn a_loaded_tool_is_linked_and_an_unlinked_one_is_never_written_blind() {
+    let dir = folder("linked");
+    let f = dir.to_string_lossy().to_string();
+    write_library(&dir, vec![tool("m9", 9, "EM .75", 0.75 * INCH)]);
+    let mut a = Session::default();
+    let sa = job(&mut a);
+    run(
+        &mut a,
+        "cam.tools.add",
+        json!({"tools": [tool("x5", 5, "SPOT .5", 0.5 * INCH), with(tool("m9", 9, "EM .75", 0.75 * INCH), json!({"flutes": 4}))]}),
+    );
+    run(&mut a, "cam.tools.machine_seen", json!({"folder": f, "setup": sa}));
+    let r = run(&mut a, "cam.tools.machine_loadout", json!({"folder": f, "setup": sa}));
+    assert_eq!(mark(&r, "m9")["mark"], json!("left_out"), "{r}");
+    assert!(mark(&r, "m9")["why"].as_str().unwrap().contains("not linked"), "{r}");
+    let r = run(&mut a, "cam.tools.make_machine_current", json!({"folder": f, "setup": sa, "tools": ["x5", "m9"], "job": "A"}));
+    assert_eq!(r["written"], json!(["T5: loaded SPOT .5"]), "{r}");
+    let src = a.doc.manufacture.tool("x5").and_then(|t| t.source.clone()).expect("x5 is linked to the machine's copy");
+    assert_eq!((src.library.as_str(), src.tool.as_str()), ("_VF2ss", "x5"));
+    // Job B (a hand edit standing in for it) changes T5's stick-out on the list.
+    let mut lib = library(&dir);
+    for t in lib["tools"].as_array_mut().unwrap() {
+        if t["id"] == json!("x5") {
+            t["body_length"] = json!(1.5 * INCH);
+        }
+    }
+    std::fs::write(dir.join("_VF2ss.json"), lib.to_string()).unwrap();
+    if let Some(t) = Arc::make_mut(&mut a.doc_mut().manufacture).tools.iter_mut().find(|t| t.id == "x5") {
+        t.diameter = 0.4 * INCH;
+    }
+    let r = run(&mut a, "cam.tools.make_machine_current", json!({"folder": f, "setup": sa, "tools": ["x5"], "job": "A"}));
+    assert_eq!(r["written"], json!([]), "{r}");
+    assert!(r["left_out"][0]["why"].as_str().unwrap().contains("take the machine's first"), "{r}");
+    let now = library(&dir);
+    let t5 = now["tools"].as_array().unwrap().iter().find(|t| t["id"] == json!("x5")).unwrap();
+    assert!((t5["body_length"].as_f64().unwrap() - 1.5 * INCH).abs() < 1e-9, "B's stick-out stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each edited mark names its settings in shop words and inches, and remembering the list is not
+/// an undo step and leaves a saved design saved.
+#[test]
+fn edited_marks_name_their_changes_and_remembering_keeps_the_design_saved() {
+    let dir = folder("changes");
+    let f = dir.to_string_lossy().to_string();
+    write_library(&dir, vec![tool("a", 1, "EM .5", 0.5 * INCH)]);
+    let mut s = Session::default();
+    let setup = job(&mut s);
+    let j1 = linked("j1", 1, with(tool("x", 0, "EM .5", 0.5 * INCH), json!({"body_length": 1.375 * INCH})), "a", tool("a", 1, "EM .5", 0.5 * INCH));
+    run(&mut s, "cam.tools.add", json!({"tools": [j1]}));
+    let r = run(&mut s, "cam.tools.machine_loadout", json!({"folder": f, "setup": setup}));
+    assert_eq!(mark(&r, "j1")["changes"], json!(["stick-out 1.2500 -> 1.3750 in"]), "{r}");
+    s.saved = s.doc.clone();
+    assert!(!s.is_dirty());
+    let r = run(&mut s, "cam.tools.machine_seen", json!({"folder": f, "setup": setup}));
+    assert_eq!(r["changed"], json!(true));
+    assert!(!s.is_dirty(), "remembering what was seen is not an edit");
+    assert!(!super::COMMANDS.iter().find(|c| c.id == "cam.tools.machine_seen").unwrap().undoable);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_stamps_time_is_rfc_3339_utc() {
     assert_eq!(super::utc_text(0), "1970-01-01T00:00:00Z");
