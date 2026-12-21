@@ -2740,6 +2740,16 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(!text.split_whitespace().any(|w| w == "G56" || w == "S3."), "{text}");
     assert!(text.contains("(FACE - G55)"), "{text}");
+    // Two runs and an angle probe set to turn the program: each vise's angle is checked against
+    // its tolerance, but nothing turns (one variable serves the program), and both that and the
+    // unchecked travel in the other vise's offset are said (Verify Vera, #624).
+    s.run_on.truncate(1);
+    let turn = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::Rotate), face("Face", "em")];
+    let (text, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
+    assert!(!text.contains("#520") && !text.contains("G68"), "{text}");
+    assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked") && w.text.contains("G55")), "{warnings:?}");
     // The setup alone posts as before: no offset after the names.
     s.run_on.clear();
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));

@@ -406,6 +406,9 @@ struct Haas<'a> {
     /// The work offset said after an operation's name while a setup that runs in several vises
     /// is written (`Setup::runs`), so the operator sees which part each pass is on.
     run_label: Option<String>,
+    /// The setup being written runs in several vises: an angle that would turn the program is
+    /// only checked (each part needs its own angle, and one variable serves the program).
+    several_runs: bool,
 }
 
 impl<'a> Haas<'a> {
@@ -454,6 +457,7 @@ impl<'a> Haas<'a> {
             offset_probed: false,
             warnings: Vec::new(),
             run_label: None,
+            several_runs: false,
         }
     }
 
@@ -840,11 +844,17 @@ impl<'a> Haas<'a> {
                 runs.iter().filter_map(|r| work_offset(r.offset).ok().map(|w| (w.clone(), several.then(|| w.join(" "))))).collect()
             };
             let runs = if runs.is_empty() { vec![(work_offset(s.setup.wcs.offset).unwrap_or_default(), None)] } else { runs };
-            if runs.len() > 1
-                && let Some(tp) = s.toolpaths.iter().find(|tp| rotate_tolerance(tp).is_some())
-            {
-                let name = self.name(tp).to_string();
-                self.warn_once(&name, ANGLE_SEVERAL_RUNS.into());
+            self.several_runs = runs.len() > 1;
+            if self.several_runs {
+                // Turning is left out (Verify Vera, #624): the angle probes are posted check-only.
+                self.rotate = false;
+                self.check_vacant = false;
+                self.turn_tolerance = None;
+                let others: Vec<String> = runs.iter().skip(1).filter_map(|(_, label)| label.clone()).collect();
+                let text = format!("{op}: {TRAVEL_NOT_CHECKED} ({})", others.join(", "));
+                if !self.warnings.iter().any(|w| w.text == text) {
+                    self.warnings.push(crate::PostWarning { operation: None, text, left_out: false });
+                }
             }
             let base = index;
             let count = s.toolpaths.len();
@@ -1697,6 +1707,7 @@ impl<'a> Haas<'a> {
                             }
                             match angle.apply {
                                 AngleUse::CheckOnly => {}
+                                AngleUse::Rotate if self.several_runs => self.warn_once(&tp.operation, ANGLE_SEVERAL_RUNS.into()),
                                 AngleUse::Rotate => {
                                     if self.offset_probed {
                                         self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
@@ -2350,8 +2361,13 @@ const TOUCH_OFF_LIMIT: f64 = 0.0127;
 pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
 /// An angle probe set to turn the program, in a setup that runs in several vises: one angle
-/// variable serves the whole program, so every vise would be turned by the last one measured.
-pub(crate) const ANGLE_SEVERAL_RUNS: &str = "this angle turns the program, but the setup runs in several vises and each part needs its own angle: every vise is turned by the last angle measured. Check it, or set the angle probe to check only";
+/// variable serves the whole program, so the angle is only checked (Verify Vera, #624).
+pub(crate) const ANGLE_SEVERAL_RUNS: &str = "the setup runs in several vises and each part would need its own angle, so turning by the measured angle is left out: the angle is only checked against its tolerance";
+
+/// A setup run in several vises: the other vises' offsets have no place on the table yet, so
+/// nothing checks the program reaches them (Verify Vera, #624).
+pub(crate) const TRAVEL_NOT_CHECKED: &str =
+    "travel is not checked in the other vises' work offsets until their places on the table are known: check the program reaches each part";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
