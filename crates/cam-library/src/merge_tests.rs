@@ -138,3 +138,18 @@ fn two_new_tools_given_one_t_number_are_reported_as_a_clash() {
     edit(&mut merged.library, "mine-new", |t| t.number = 98);
     assert_eq!(merged.number_clashes(), vec![]);
 }
+
+/// A machine list's stamp follows the save that changed it, else the file's (plan #587).
+#[test]
+fn the_machine_list_stamp_is_the_saves_when_it_changed_it_else_the_files() {
+    let base = library();
+    let stamped = |job: &str| {
+        Some(solidcraft_cam_model::LoadoutStamp { job: job.into(), at: "2026-12-21T19:04:00Z".into(), changes: vec!["T5: loaded EM .5".into()] })
+    };
+    let mut mine = base.clone();
+    let mut theirs = base.clone();
+    theirs.set_by = stamped("other job");
+    assert_eq!(merge(&base, &mine, &theirs).library.set_by, stamped("other job"));
+    mine.set_by = stamped("this job");
+    assert_eq!(merge(&base, &mine, &theirs).library.set_by, stamped("this job"));
+}

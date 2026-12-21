@@ -132,7 +132,8 @@ pub fn merge(base: &ToolLibrary, mine: &ToolLibrary, theirs: &ToolLibrary) -> Me
     }
     let name = if mine.name != base.name { mine.name.clone() } else { theirs.name.clone() };
     let source = if mine.source != base.source { mine.source.clone() } else { theirs.source.clone() };
-    Merged { library: ToolLibrary { name, source, tools }, conflicts }
+    let set_by = if mine.set_by != base.set_by { mine.set_by.clone() } else { theirs.set_by.clone() };
+    Merged { library: ToolLibrary { name, source, tools, set_by }, conflicts }
 }
 
 #[cfg(test)]

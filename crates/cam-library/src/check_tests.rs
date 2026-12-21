@@ -223,7 +223,7 @@ fn ids_and_numbers_used_twice_are_found_across_the_library() {
     second.number = 2;
     let mut third = end_mill();
     third.id = "t3".into();
-    let lib = ToolLibrary { name: "x".into(), source: None, tools: vec![end_mill(), second, third] };
+    let lib = ToolLibrary { name: "x".into(), source: None, tools: vec![end_mill(), second, third], set_by: None };
     let problems = check(&lib);
     assert_eq!(problems.len(), 2);
     assert_eq!(problems[0].severity, Severity::Error);
@@ -234,7 +234,7 @@ fn ids_and_numbers_used_twice_are_found_across_the_library() {
 
 #[test]
 fn keeping_the_valid_tools_cuts_a_long_name_on_a_character() {
-    let lib = ToolLibrary { name: "é".repeat(MAX_TEXT), source: None, tools: vec![] };
+    let lib = ToolLibrary { name: "é".repeat(MAX_TEXT), source: None, tools: vec![], set_by: None };
     let (kept, problems) = keep_valid(lib);
     assert!(kept.name.len() <= MAX_TEXT && kept.name.chars().all(|c| c == 'é'));
     assert_eq!(problems.len(), 1);

@@ -16,6 +16,7 @@ folder that every seat reads; two people's saves meet in `merge`.
 | Item | What it does |
 |---|---|
 | `read(bytes)` | A file's library, with each tool that didn't read or check left out and listed in `problems`; refuses only a file that isn't a tool library, is too large, or has a damaged tool list |
+| `write_keeping(&library, &unknown)` | `write`, putting back the file's top-level fields this build doesn't read (`Imported::unknown`) |
 | `write(&library)` | Pretty JSON with the format tag; refuses a library holding a tool with an error, so a saved file always opens |
 | `check(&library)`, `check_tool(index, &tool)` | Every problem: errors (the tool can't be used) and warnings (it is kept, but looks wrong) |
 | `compare(&old, &new)` | Added, removed and changed tools (with the fields that differ) and how many are unchanged, matched by `id` |
@@ -30,9 +31,18 @@ folder that every seat reads; two people's saves meet in `merge`.
   "format": "solidcraft-tool-library/1",
   "name": "Mill tools",
   "source": "where it came from, free text",
-  "tools": [ { ...one Tool... } ]
+  "tools": [ { ...one Tool... } ],
+  "set_by": { "job": "2-10865 OP50.solidcraft", "at": "2026-12-21T19:04:00Z", "changes": ["T5: loaded EM .5"] }
 }
 ```
+
+`set_by` is optional: on a machine's library, the job whose Post last made its tools the
+machine's current list, when (RFC 3339 UTC) and one line per pocket it changed. An exporter
+leaves it out. One that doesn't read is named and kept as it was. A write from SolidCraft keeps
+every top-level field it doesn't know (`write_keeping` with `Imported::unknown`), so an older
+build never drops what a newer one stored. Unknown fields inside a *tool* entry are not kept,
+so every change to the tool record's fields must bump the library `format` (a newer format is
+refused, never rewritten).
 
 A file with no `format` reads as format 1 (a bare `ToolLibrary`); an exporter should still write
 the tag.
