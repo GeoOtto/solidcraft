@@ -559,7 +559,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None }
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0 }
         }
     };
     if !defaults.is_empty() {

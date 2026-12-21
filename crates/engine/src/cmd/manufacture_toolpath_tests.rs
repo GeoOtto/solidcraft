@@ -1044,6 +1044,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         holes: holes.to_vec(),
         cycle: DrillCycle::Drill { dwell_s: 0.0 },
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
+        tip_through: false,
+        break_through: 0.0,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
     assert!(used.iter().all(|b| b == "Part"));
