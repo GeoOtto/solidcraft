@@ -277,7 +277,9 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
         }
         // The engine reads these with the per-axis engine change (plan "Zero set axis by axis");
         // until then they do not resolve, so the zero counts as not checked.
-        ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes can not be read in this version yet".into()),
+        ZeroPick::Axes { .. } | ZeroPick::Side { .. } | ZeroPick::Setup { .. } => {
+            Err("a pick for some axes or of another setup can not be read in this version yet".into())
+        }
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
 }
