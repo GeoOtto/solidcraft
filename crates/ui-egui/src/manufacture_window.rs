@@ -860,9 +860,9 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
 }
 
 /// Whether the program tree stands in the Browser's place: on the MANUFACTURE tab with the tree
-/// open. Leaving the tab gives the Browser back as it was.
+/// open, unless Show the Browser is ticked. Leaving the tab gives the Browser back as it was.
 pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
-    app.ui.tab == TAB && panel_available(app)
+    app.ui.tab == TAB && panel_available(app) && !app.ui.manufacture_browser
 }
 
 /// The form panel's body: the open setup or operation form.
@@ -1277,6 +1277,13 @@ fn program_view(
     let setups = program["setups"].as_array().cloned().unwrap_or_default();
     let tools = program["tools"].as_array().cloned().unwrap_or_default();
     let indent = ui_kit::row_height();
+    // The Browser beside the tree, for the prints and annotations (George, 2026-12-21); the
+    // choice is kept with the window layout.
+    // Ticking it also shows a Browser hidden on the design tabs, or the tick would show nothing.
+    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_browser"), &mut app.ui.manufacture_browser).on_hover_text(tr!("help.cam.show_browser"));
+    if tick.changed() && app.ui.manufacture_browser {
+        app.ui.show_browser = true;
+    }
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }

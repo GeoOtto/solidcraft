@@ -1030,3 +1030,47 @@ fn a_spiral_goes_down_an_upright_wall_a_lap_at_a_time() {
     assert!(steps(&flat.moves) >= 3, "the flat contours step down {} times", steps(&flat.moves));
     assert_eq!(steps(&spiral.moves), 0, "the spiral steps down");
 }
+
+/// The top height bounds every pass, not only the contours (Verify Vera, 2026-12-21: shallow
+/// passes above the top the person set break their heights): with the top under a sphere's cap,
+/// no feed move across (a contour, a parallel or a Blend pass) stands above it, the parallel
+/// passes are cut on it, and the cap's passes below it are still cut.
+#[test]
+fn no_pass_of_steep_and_shallow_stands_above_the_top_height() {
+    let (s, r) = (20.0, 3.0);
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, s)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(2.0 * r);
+    let region = square(26.0);
+    // The steep part ends where the tip-height slope passes 45° (about 13.3); the cap above it is
+    // shallow, and the top at 16 cuts it.
+    let top = 16.0;
+    for band in [None, Some(EdgeBand { width: 0.3 * 2.0 * r, tool_diameter: 2.0 * r })] {
+        let set = SteepShallow { top, edge_band: band, ..settings() };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        let mut at: Option<[f64; 3]> = None;
+        let (mut cap, mut on_top) = (0, 0);
+        for m in &plan.moves {
+            if let Some(p) = at
+                && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+            {
+                assert!(m.to[2] <= top + TOL + 1e-9 && p[2] <= top + TOL + 1e-9, "a feed move {p:?} -> {:?} stands above the top {top}", m.to);
+                if m.to[2] > 13.5 {
+                    cap += 1;
+                }
+                if (m.to[2] - top).abs() < TOL {
+                    on_top += 1;
+                }
+            }
+            at = Some(m.to);
+        }
+        assert!(cap > 20, "only {cap} moves on the cap under the top (band {band:?})");
+        // Without a Blend band the parallel passes run on across the top and are cut on it.
+        assert!(band.is_some() || on_top > 0, "no pass ends on the top");
+        // Above the top the passes stop on purpose: the coverage check names no gap there.
+        for f in &plan.findings {
+            assert!(!(matches!(f.kind, FindingKind::Unreached) && f.at[2] > top + TOL), "a gap named above the top: {f:?} (band {band:?})");
+        }
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    }
+}
