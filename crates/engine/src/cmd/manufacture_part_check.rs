@@ -227,7 +227,7 @@ fn library_fixtures(s: &Session, st: &solidcraft_doc::ModelState, su: &Setup, ca
             if hidden.contains(&world) {
                 continue;
             }
-            if let Some(link) = su.fixture_links.iter().find(|l| path.iter().any(|o| l.occurrences.contains(o))) {
+            if let Some(link) = su.fixture_links.iter().find(|l| path.first().is_some_and(|o| l.occurrences.contains(o))) {
                 in_design.push((link.use_id.as_str(), source, world));
             }
         }
