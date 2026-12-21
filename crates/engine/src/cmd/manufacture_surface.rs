@@ -609,8 +609,8 @@ const USE_STEP: f64 = 0.5;
 const USE_MOST: usize = 4096;
 
 /// The farthest the edge's curve stands from the face's surface at the use's pcurve, at the same
-/// parameter, and the edge's vertices (`ends`: at the interval's start and end) from that surface
-/// point there; `None` where either does not evaluate.
+/// parameter, and each of the edge's vertices (`ends`, in either order) from that surface point at
+/// the end it is nearer; `None` where either does not evaluate.
 fn use_off_face(
     surface: &solidcraft_kernel::probe::SurfaceEval,
     edge: &solidcraft_kernel_api::record::brep::Edge,
@@ -633,6 +633,7 @@ fn use_off_face(
     let mut worst: f64 = 0.0;
     let mut length = 0.0;
     let mut last: Option<[f64; 3]> = None;
+    let mut boundary_ends = [[0.0; 3]; 2];
     for k in 0..=USE_FIRST {
         let (c, q) = at(param(k, USE_FIRST))?;
         worst = worst.max(dist(c, q));
@@ -640,17 +641,16 @@ fn use_off_face(
             length += dist(l, c);
         }
         last = Some(c);
-        // The vertex at this end against the face's boundary point there.
-        let end = if k == 0 {
-            ends[0]
+        if k == 0 {
+            boundary_ends[0] = q;
         } else if k == USE_FIRST {
-            ends[1]
-        } else {
-            None
-        };
-        if let Some(v) = end {
-            worst = worst.max(dist(v, q));
+            boundary_ends[1] = q;
         }
+    }
+    // Each vertex against the face's boundary point at the nearer end of the use: the edge's
+    // vertices need not run the way its interval does.
+    for v in ends.into_iter().flatten() {
+        worst = worst.max(dist(v, boundary_ends[0]).min(dist(v, boundary_ends[1])));
     }
     let n = ((length / USE_STEP).ceil() as usize).clamp(USE_FIRST, USE_MOST);
     if n > USE_FIRST {
