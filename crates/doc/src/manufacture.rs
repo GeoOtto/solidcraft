@@ -193,8 +193,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 }
 
 /// Why a setup's fixture link can't be kept beside the ones already kept, if it can't: a use id
-/// that is not a fixture's name, no design part (component 0), a use linked twice, or more links
-/// than a setup may hold fixtures. Two uses may share a design part (three of one vise).
+/// that is not a fixture's name, no design part (component 0), a jaw set name that can't be one,
+/// a use linked twice to one file (the same jaw set), more placements than a setup may hold, or
+/// more links than a setup may hold fixtures. Two uses may share a design part (three of one
+/// vise).
 fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) -> Option<&'static str> {
     if kept.len() >= MAX_WORKHOLDING {
         Some("more links than a setup holds fixtures")
@@ -202,7 +204,11 @@ fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) 
         Some("not a fixture's name")
     } else if link.component == 0 {
         Some("no design part")
-    } else if kept.iter().any(|k| k.use_id == link.use_id) {
+    } else if link.jaw_set.as_ref().is_some_and(|n| !name_is_valid(n)) {
+        Some("not a jaw set's name")
+    } else if link.occurrences.len() > MAX_WORKHOLDING || link.occurrences.contains(&0) {
+        Some("placements that can't be right")
+    } else if kept.iter().any(|k| k.use_id == link.use_id && k.jaw_set == link.jaw_set) {
         Some("fixture linked twice")
     } else {
         None
@@ -2196,17 +2202,20 @@ mod tests {
             "fixture_links": [{"use": "", "component": 7}, {"use": "haas-2", "component": 8},
                               {"use": "haas-3", "component": 0}, {"use": "haas-2", "component": 9},
                               {"use": "haas-4", "component": 7}, {"use": " ", "component": 10},
-                              {"use": long, "component": 11}]}]});
+                              {"use": long, "component": 11},
+                              {"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]},
+                              {"use": "haas-5", "component": 12, "occurrences": [0]}]}]});
         let mut m: Manufacture = match serde_json::from_value(json) {
             Ok(m) => m,
             Err(e) => panic!("{e}"),
         };
         let dropped = drop_bad_names(&mut m);
-        assert_eq!(dropped.len(), 4, "{dropped:?}");
+        assert_eq!(dropped.len(), 5, "{dropped:?}");
         let kept: Vec<(&str, u64)> = m.setups[0].fixture_links.iter().map(|l| (l.use_id.as_str(), l.component)).collect();
-        assert_eq!(kept, [("", 7), ("haas-2", 8), ("haas-4", 7)]);
+        assert_eq!(kept, [("", 7), ("haas-2", 8), ("haas-4", 7), ("haas-2", 9)]);
         assert!(drop_bad_names(&mut m).is_empty());
         let saved = serde_json::to_value(&m.setups[0]).unwrap_or_default();
         assert_eq!(saved["fixture_links"][1], serde_json::json!({"use": "haas-2", "component": 8}));
+        assert_eq!(saved["fixture_links"][3], serde_json::json!({"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]}));
     }
 }

@@ -5,12 +5,22 @@ use serde::{Deserialize, Serialize};
 use crate::Vec3;
 
 /// A library fixture of a setup shown in the design: its use (by [`crate::FixtureUse::use_id`])
-/// and the design component that holds its bodies.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// and the design component, linked to one of its model files, that holds its bodies. A fitted
+/// jaw set drawn in its own file has a link of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixtureLink {
     #[serde(rename = "use")]
     pub use_id: String,
     pub component: u64,
+    /// The jaw set whose own model (`JawSet::model`) the component links; `None`: the fixture's
+    /// model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_set: Option<String>,
+    /// The component's placements that show this use, each one group of bodies that move
+    /// together (the base and fixed jaw, the moving jaw), placed by the setup. Empty in a link
+    /// that records only which component is workholding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occurrences: Vec<u64>,
 }
 
 /// One setup (one clamping of the part). Its name carries the shop's `OP<n>` so setup sheets and

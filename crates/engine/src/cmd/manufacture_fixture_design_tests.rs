@@ -32,7 +32,7 @@ fn part_and_vise() -> (Session, tempfile::TempDir, u64) {
     let vise = dir.path().join("vise.step");
     let comp = insert_linked(&mut s, &vise);
     run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp }];
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp, ..FixtureLink::default() }];
     (s, dir, comp)
 }
 
@@ -131,7 +131,7 @@ fn vise_linked_from(file: &std::path::Path, sha256: &str) -> (Session, u64) {
     run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
     let setup = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
     setup.workholding = vec![FixtureUse { id: String::new(), def: vise(sha256), config: plain(), at: None, offset: None }];
-    setup.fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp }];
+    setup.fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp, ..FixtureLink::default() }];
     (s, comp)
 }
 
@@ -194,4 +194,132 @@ fn a_design_opened_finds_its_fixtures_in_this_pcs_library_and_names_a_missing_on
     assert!(solids.solids.is_empty());
     assert_eq!(solids.unchecked.len(), 1);
     assert_eq!(solids.unchecked[0].fixture, "vise");
+}
+
+/// A design with a part box and a setup holding a stock box in the test vise of `library`.
+fn held_in_vise(library: &std::path::Path, hash: &str, width: f64) -> Session {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use solidcraft_doc::manufacture::model::{FixtureUse, Stock};
+    let mut s = Session { cam_fixture_folder: Some(library.to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [-20, 0, 300], "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
+    let setup = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+    setup.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, width, 0.0], tenon: None };
+    setup.workholding = vec![FixtureUse { id: String::new(), def: vise(hash), config: plain(), at: None, offset: None }];
+    s
+}
+
+/// Each placed body of the setup's fixtures: its placement's transform in the design is where the
+/// setup puts it, it is shown there and nowhere else, and the shown body stands where the
+/// setup's own (toolpath and check) solid stands.
+fn assert_design_follows_setup(s: &Session, library: &std::path::Path) {
+    use crate::cmd::manufacture_fixture_solids::{fixture_solids, frame_matrix};
+    use crate::cmd::manufacture_fixture_view::wcs_to_design;
+    let setup = &s.doc.manufacture.setups[0];
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).unwrap();
+    let solids = fixture_solids(setup, Some(library), None, &|| false).unwrap();
+    let to_design = wcs_to_design(&setup.wcs);
+    let frames = s.placed_document().body_frames_with_source(&s.model.state());
+    let world = s.world_state().unwrap();
+    let hidden = &s.doc.visibility.hidden_bodies;
+    let links: Vec<u64> = setup.fixture_links.iter().flat_map(|l| l.occurrences.iter().copied()).collect();
+    for b in &placed.bodies {
+        let expected = solidcraft_doc::mat_mul(&to_design, &frame_matrix(&b.frame));
+        let shown: Vec<_> = frames
+            .iter()
+            .filter(|(world, source, _, path, _)| *source == b.body && path.first().is_some_and(|o| links.contains(o)) && !hidden.contains(world))
+            .collect();
+        assert_eq!(shown.len(), 1, "{} shown once: {shown:?} hidden {hidden:?}", b.body);
+        let (name, _, _, path, _) = shown[0];
+        let occ = s.doc.occurrences.iter().find(|o| Some(&o.id) == path.first()).unwrap();
+        for (x, y) in occ.transform.iter().flatten().zip(expected.iter().flatten()) {
+            assert!((x - y).abs() < 1e-6, "{}: {:?} vs {:?}", b.body, occ.transform, expected);
+        }
+        // Where the toolpaths' solid is (the default WCS is the design's).
+        let solid = solids.solids.iter().find(|x| x.body == b.body).unwrap().solid.exact_bounds().unwrap();
+        let drawn = world.body(name).unwrap().body.exact_bounds().unwrap();
+        for (p, q) in [(solid.min, drawn.min), (solid.max, drawn.max)] {
+            assert!((p.x - q.x).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6 && (p.z - q.z).abs() < 1e-6, "{}: {solid:?} vs {drawn:?}", b.body);
+        }
+    }
+}
+
+#[test]
+fn a_setups_fixture_is_shown_in_the_design_where_the_setup_puts_it_and_follows_it() {
+    let library = folder();
+    let hash = write_vise(library.path());
+    let mut s = held_in_vise(library.path(), &hash, 40.0);
+    let id = s.doc.manufacture.setups[0].id.clone();
+    let links_before = s.doc.links.len();
+    let out = run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": id}));
+    assert_eq!(out["unshown"], json!([]), "{out}");
+    let link = s.doc.manufacture.setups[0].fixture_links[0].clone();
+    assert_eq!(s.doc.manufacture.setups[0].fixture_links.len(), 1);
+    // The base with its fixed jaw, and the moving jaw: two placements of one linked model.
+    assert_eq!(link.occurrences.len(), 2, "{out}");
+    assert_eq!(s.doc.links.len(), links_before + 1);
+    assert_eq!(s.doc.links[&link.component].path, library.path().join("vise.step").to_string_lossy());
+    assert_design_follows_setup(&s, library.path());
+    // The fixture is never the part.
+    let mut names: Vec<String> = super::fixture_body_names(&s).into_iter().collect();
+    names.sort();
+    assert!(!names.iter().any(|n| n == "Part"), "{names:?}");
+
+    // A wider stock opens the jaws: the moving jaw follows, nothing else is made.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock =
+        solidcraft_doc::manufacture::model::Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 70.0, 0.0], tenon: None };
+    let before_move: Vec<_> = s.doc.occurrences.iter().map(|o| (o.id, o.transform)).collect();
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": id}));
+    assert_eq!(s.doc.manufacture.setups[0].fixture_links, vec![link.clone()]);
+    assert_eq!(s.doc.links.len(), links_before + 1);
+    assert_design_follows_setup(&s, library.path());
+    // One undo step puts the jaw back.
+    run(&mut s, "edit.undo", json!({}));
+    let after_undo: Vec<_> = s.doc.occurrences.iter().map(|o| (o.id, o.transform)).collect();
+    assert_eq!(after_undo, before_move);
+
+    // A second setup holding the same vise places the same model again: no second link.
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let first = s.doc.manufacture.setups[0].clone();
+    if let Some(x) = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setup_mut(&second) {
+        x.stock = first.stock.clone();
+        x.workholding = first.workholding.clone();
+    }
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": second}));
+    let other = s.doc.manufacture.setup(&second).unwrap().fixture_links.clone();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].component, link.component);
+    assert!(other[0].occurrences.iter().all(|o| !link.occurrences.contains(o)));
+    assert_eq!(s.doc.links.len(), links_before + 1);
+
+    // The vise taken off the first setup: its placements go, the model stays for the second.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding.clear();
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": id}));
+    assert!(s.doc.manufacture.setups[0].fixture_links.is_empty());
+    assert!(link.occurrences.iter().all(|o| !s.doc.occurrences.iter().any(|x| x.id == *o)));
+    assert!(s.doc.links.contains_key(&link.component));
+    // Off the second too: the model goes.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setup_mut(&second).unwrap().workholding.clear();
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": second}));
+    assert!(!s.doc.links.contains_key(&link.component));
+    assert_eq!(s.doc.links.len(), links_before);
+}
+
+#[test]
+fn a_fixture_whose_model_is_not_in_the_library_is_named_never_dropped_silently() {
+    let library = folder();
+    let hash = write_vise(library.path());
+    let mut s = held_in_vise(library.path(), &hash, 40.0);
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let id = s.doc.manufacture.setups[0].id.clone();
+    let out = run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": id}));
+    assert_eq!(out["unshown"][0]["fixture"], "vise", "{out}");
+    assert!(out["unshown"][0]["reason"].as_str().unwrap().contains("not in the fixture library"), "{out}");
+    assert!(s.doc.manufacture.setups[0].fixture_links.is_empty());
+    // No library folder at all: refused, with the reason.
+    let mut bare = held_in_vise(library.path(), &hash, 40.0);
+    bare.cam_fixture_folder = None;
+    let id = bare.doc.manufacture.setups[0].id.clone();
+    let refused = bare.execute("cam.setup.fixtures_in_design", &json!({"setup": id})).unwrap_err().to_string();
+    assert!(refused.contains("folder"), "{refused}");
 }

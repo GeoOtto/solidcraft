@@ -1022,6 +1022,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
+    v.extend(manufacture_fixture_design::COMMANDS.iter());
     v.extend(manufacture_heights::COMMANDS.iter());
     v.extend(manufacture_import_compare::COMMANDS.iter());
     v.extend(manufacture_inspect::COMMANDS.iter());
