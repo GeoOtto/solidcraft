@@ -46,7 +46,7 @@ use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -858,7 +858,7 @@ impl<'a> Haas<'a> {
             }
             let base = index;
             let count = s.toolpaths.len();
-            let visits = run_visits(order.get(base..base + count).unwrap_or_default(), runs.len(), s.setup.run_order);
+            let visits = visits_of(order.get(base..base + count).unwrap_or_default(), runs.len(), s.setup.run_order);
             for (k, &(j, run)) in visits.iter().enumerate() {
                 let (Some(tp), Some((offset, label))) = (s.toolpaths.get(j), runs.get(run)) else { continue };
                 index = base + j;
@@ -2295,43 +2295,20 @@ pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
-/// The order a setup's operations are cut in over its runs, as (operation, run) pairs (plan
-/// "Several parts per run", the INTERFACES run order rule). By tool: each operation in every run
-/// before the next operation, in snake order: run 1 to n, then n to 1, reversing after each
-/// operation that cuts, as the shop's own several-vise programs do. By part: every operation in
-/// run 1, then in run 2, and so on. An operation left out, and a Manual NC entry under by tool,
-/// is visited once (Verify Vera's rulings on #608: typed lines run once by tool, per run by part).
-fn run_visits(order: &[Result<Option<&Tool>, String>], runs: usize, by: solidcraft_cam_model::RunOrder) -> Vec<(usize, usize)> {
-    let runs = runs.max(1);
-    let mut out = Vec::new();
-    match by {
-        solidcraft_cam_model::RunOrder::ByPart => {
-            for run in 0..runs {
-                for (j, slot) in order.iter().enumerate() {
-                    if run == 0 || slot.is_ok() {
-                        out.push((j, run));
-                    }
-                }
-            }
-        }
-        solidcraft_cam_model::RunOrder::ByTool => {
-            let mut forward = true;
-            for (j, slot) in order.iter().enumerate() {
-                match slot {
-                    Ok(Some(_)) => {
-                        if forward {
-                            out.extend((0..runs).map(|r| (j, r)));
-                        } else {
-                            out.extend((0..runs).rev().map(|r| (j, r)));
-                        }
-                        forward = !forward;
-                    }
-                    _ => out.push((j, 0)),
-                }
-            }
-        }
-    }
-    out
+/// The order a setup's operations are cut in over its runs, as (operation, run) pairs: the
+/// shared [`solidcraft_cam_model::run_visits`], so the post and Simulate cut in one order. An
+/// operation with a tool cuts in every run, a Manual NC entry is typed, an operation left out is
+/// said once.
+fn visits_of(order: &[Result<Option<&Tool>, String>], runs: usize, by: solidcraft_cam_model::RunOrder) -> Vec<(usize, usize)> {
+    let slots: Vec<Visit> = order
+        .iter()
+        .map(|slot| match slot {
+            Ok(Some(_)) => Visit::Cuts,
+            Ok(None) => Visit::Typed,
+            Err(_) => Visit::LeftOut,
+        })
+        .collect();
+    solidcraft_cam_model::run_visits(&slots, runs, by)
 }
 
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.

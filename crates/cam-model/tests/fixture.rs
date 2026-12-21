@@ -816,3 +816,27 @@ fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
     let back: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
     assert_eq!(back, op);
 }
+
+/// The one posted order (plan #608), as the Haas post wrote it on #624: probe op first, then
+/// two cutting ops, a typed entry and a left-out op, over three vises.
+#[test]
+fn several_runs_are_visited_by_tool_in_snake_order_or_by_part() {
+    use solidcraft_cam_model::{Visit, run_visits};
+    let slots = [Visit::Cuts, Visit::Cuts, Visit::Typed, Visit::Cuts, Visit::LeftOut, Visit::Cuts];
+    // By tool: 0,1,2 then 2,1,0 then 0,1,2 ...; the typed and left-out slots once, not turning it.
+    assert_eq!(
+        run_visits(&slots, 3, RunOrder::ByTool),
+        [(0, 0), (0, 1), (0, 2), (1, 2), (1, 1), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (4, 0), (5, 2), (5, 1), (5, 0)]
+    );
+    // By part: every slot in run 0, then each cutting and typed slot in runs 1 and 2.
+    assert_eq!(
+        run_visits(&slots, 3, RunOrder::ByPart),
+        [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 1), (1, 1), (2, 1), (3, 1), (5, 1), (0, 2), (1, 2), (2, 2), (3, 2), (5, 2)]
+    );
+    // One run (or none) is the plain order, either way.
+    for by in [RunOrder::ByTool, RunOrder::ByPart] {
+        for runs in [0, 1] {
+            assert_eq!(run_visits(&slots, runs, by), (0..slots.len()).map(|j| (j, 0)).collect::<Vec<_>>());
+        }
+    }
+}

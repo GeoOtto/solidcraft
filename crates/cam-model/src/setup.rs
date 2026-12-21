@@ -522,6 +522,64 @@ impl RunOrder {
     }
 }
 
+/// What one slot of a setup's posted order does over its runs (for [`run_visits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    /// An operation that cuts with a tool: once in every run.
+    Cuts,
+    /// A typed (Manual NC) entry: once by tool, in every run by part (Verify Vera's ruling 4 on
+    /// plan #608).
+    Typed,
+    /// An operation left out of the program: said once, at its place.
+    LeftOut,
+}
+
+/// The order a setup's slots (its operations, in order) are cut over `runs` runs, as
+/// `(slot, run)` pairs with run 0 the holding vise. The one order the post writes and the
+/// simulation plays (plan #608; the INTERFACES run order rule).
+///
+/// - [`RunOrder::ByTool`]: each cutting slot in every run before the next slot, in snake order:
+///   runs 0..n for the first cutting slot, then n..0, reversing after each cutting slot, as the
+///   shop's own several-vise programs do (a probe op first probes every vise; the next tool
+///   starts in the vise the last one ended in). A typed or left-out slot is visited once, as
+///   run 0, and does not turn the snake.
+/// - [`RunOrder::ByPart`]: every slot in run 0, then every cutting and typed slot in run 1, and
+///   so on; a left-out slot only in run 0.
+///
+/// With one run (or none) each slot is visited once, as run 0.
+#[must_use]
+pub fn run_visits(slots: &[Visit], runs: usize, by: RunOrder) -> Vec<(usize, usize)> {
+    let runs = runs.max(1);
+    let mut out = Vec::new();
+    match by {
+        RunOrder::ByPart => {
+            for run in 0..runs {
+                for (j, slot) in slots.iter().enumerate() {
+                    if run == 0 || *slot != Visit::LeftOut {
+                        out.push((j, run));
+                    }
+                }
+            }
+        }
+        RunOrder::ByTool => {
+            let mut forward = true;
+            for (j, slot) in slots.iter().enumerate() {
+                if *slot == Visit::Cuts {
+                    if forward {
+                        out.extend((0..runs).map(|r| (j, r)));
+                    } else {
+                        out.extend((0..runs).rev().map(|r| (j, r)));
+                    }
+                    forward = !forward;
+                } else {
+                    out.push((j, 0));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// One run of a setup: the vise it cuts in and the work offset it posts in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
