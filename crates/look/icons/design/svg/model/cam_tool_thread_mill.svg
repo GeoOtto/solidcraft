@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Thread mill</title>
+  <path d="M24 7L40 7L40 29L24 29Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 29L36 29L36 37L28 37Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M26 37L21 39.5L26 42L21 44.5L26 47L21 49.5L26 52L21 54.5L26 57L38 57L43 54.5L38 52L43 49.5L38 47L43 44.5L38 42L43 39.5L38 37Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

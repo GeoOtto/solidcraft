@@ -685,3 +685,41 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
     assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
     assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
 }
+
+/// Every tool type has its own picture of its shape (George, 2026-12-20), and a tool row picks
+/// it from the command's `kind` tag; a type the build doesn't know shows the plain tool.
+#[test]
+fn every_tool_type_has_its_own_shape_icon() {
+    use solidcraft_engine::doc::manufacture::model::ToolKind as K;
+    let kinds = [
+        K::FlatEndMill,
+        K::BallEndMill,
+        K::BullNoseEndMill,
+        K::ChamferMill,
+        K::FaceMill,
+        K::SlotMill,
+        K::LollipopMill,
+        K::TaperedMill,
+        K::DovetailMill,
+        K::ThreadMill,
+        K::Drill,
+        K::SpotDrill,
+        K::CenterDrill,
+        K::CounterSink,
+        K::CounterBore,
+        K::Reamer,
+        K::BoringBar,
+        K::Tap,
+        K::Probe,
+        K::Other,
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for kind in kinds {
+        let icon = tool_kind_icon(kind);
+        assert!(seen.insert(icon), "{kind:?}: {icon} twice");
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{kind:?}: no artwork for {icon}");
+    }
+    assert_eq!(tool_icon(&json!({"kind": "ball_end_mill"})), "cam_tool_ball_end_mill");
+    assert_eq!(tool_icon(&json!({"kind": "garbled"})), "cam_tool");
+    assert_eq!(tool_icon(&json!({})), "cam_tool");
+}
