@@ -87,6 +87,10 @@ pub enum ZeroGeometry {
     /// `at` (design coordinates), which must still lie on the face when the picks are solved
     /// again, or the pick no longer resolves.
     OnFace { name: String, at: Vec3 },
+    /// A kind of geometry a newer version wrote. It can not be resolved here, so the zero counts
+    /// as not checked (Verify Vera on #633: a newer geometry inside a known pick still reads).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One of the setup's own axes.
@@ -135,6 +139,9 @@ impl ZeroPick {
         }
         if matches!(**pick, Self::Axes { .. }) {
             return Err("a pick for some axes holds another such pick".into());
+        }
+        if matches!(**pick, Self::Side { .. }) {
+            return Err("a side of a box already names its own axis: it is not held in a pick for some axes".into());
         }
         Ok(())
     }

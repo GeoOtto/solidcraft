@@ -247,6 +247,11 @@ fn a_pick_that_can_not_set_its_axes_is_refused_in_words() {
     assert!(none.check().is_err());
     let nested = ZeroPick::Axes { axes: vec![SetupAxis::Z], pick: Box::new(ok.clone()) };
     assert!(nested.check().is_err());
+    // A box side names its own axis: wrapping it to set another one is refused (Verify Vera, #633).
+    let side = ZeroPick::Side { of: BoxOf::Stock, axis: SetupAxis::Y, side: BoxSide::Min };
+    assert_eq!(side.check(), Ok(()));
+    let wrapped = ZeroPick::Axes { axes: vec![SetupAxis::X], pick: Box::new(side) };
+    assert!(wrapped.check().unwrap_err().contains("own axis"));
 }
 
 #[test]
@@ -269,6 +274,9 @@ fn a_pick_kind_from_a_newer_version_reads_as_unknown_and_a_point_may_set_z_alone
     // Verify Vera on #630: a design with a kind this build does not know still opens.
     let picks: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"some_later_kind","x":1},{"on":"side","of":"part","axis":"x","side":"mid"}]"#).unwrap();
     assert_eq!(picks[0], ZeroPick::Unknown);
+    // A later geometry kind inside a pick this build knows reads too (Verify Vera on #633).
+    let later: ZeroPick = serde_json::from_str(r#"{"on":"part","body":"Part","geometry":{"kind":"some_later_geometry","u":0.5}}"#).unwrap();
+    assert_eq!(later, ZeroPick::Part { body: "Part".into(), geometry: ZeroGeometry::Unknown });
     assert_eq!(picks[1], ZeroPick::Side { of: BoxOf::Part, axis: SetupAxis::X, side: BoxSide::Mid });
     let rules = on_axes(ZeroRule::Point([4.0, 5.0, 6.0]), &[Z]).unwrap();
     assert_eq!(rules, vec![plane([4.0, 5.0, 6.0], Z)]);
