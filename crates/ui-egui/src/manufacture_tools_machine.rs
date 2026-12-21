@@ -109,8 +109,11 @@ pub fn change_lines(read: &Value, job_tools: &[Value]) -> Vec<String> {
                 tr!("ui.cam_tools_mark_swap", number = &number, old = &old, tool = &tool).to_string()
             }
             Some("edited") => {
-                let fields: Vec<String> =
-                    m["fields"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.replace('_', " ")).collect();
+                // The engine's own words for each change (lengths in inches), else the field names.
+                let words =
+                    |key: &str| m[key].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.replace('_', " ")).collect::<Vec<_>>();
+                let changes = words("changes");
+                let fields = if changes.is_empty() { words("fields") } else { changes };
                 tr!("ui.cam_tools_mark_edited", number = &number, fields = &fields.join(", ")).to_string()
             }
             Some("left_out") => {

@@ -27,7 +27,8 @@ fn the_jobs_changes_on_the_machine_are_listed_in_shop_words() {
     let read = json!({
         "tools": [{"id": "b", "number": 2, "description": "EM .25"}],
         "marks": [
-            {"tool": "j1", "number": 1, "mark": "edited", "fields": ["body_length"]},
+            {"tool": "j1", "number": 1, "mark": "edited", "fields": ["body_length"], "changes": ["stick-out 1.2500 -> 1.3750 in"]},
+            {"tool": "j4", "number": 4, "mark": "edited", "fields": ["flute_length"]},
             {"tool": "j2", "number": 2, "mark": "swap", "replaces": "b", "fields": []},
             {"tool": "j3", "number": 3, "mark": "same", "fields": []},
             {"tool": "j5", "number": 5, "mark": "load", "fields": []},
@@ -43,7 +44,8 @@ fn the_jobs_changes_on_the_machine_are_listed_in_shop_words() {
     assert_eq!(
         change_lines(&read, &job),
         vec![
-            tr!("ui.cam_tools_mark_edited", number = "1", fields = "body length").to_string(),
+            tr!("ui.cam_tools_mark_edited", number = "1", fields = "stick-out 1.2500 -> 1.3750 in").to_string(),
+            tr!("ui.cam_tools_mark_edited", number = "4", fields = "flute length").to_string(),
             tr!("ui.cam_tools_mark_swap", number = "2", old = "EM .25", tool = "EM .375").to_string(),
             tr!("ui.cam_tools_mark_load", number = "5", tool = "SPOT .5").to_string(),
             tr!("ui.cam_tools_mark_left_out", number = "6", tool = "j6", why = "loaded by hand").to_string(),
