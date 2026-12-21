@@ -286,7 +286,14 @@ pub(crate) fn fold_may_touch(
     let mut lines = lines.into_iter().map(|(i, _)| i);
     let mut first = lines.next()?;
     let rest: Vec<SimulationIssue> = lines.collect();
+    // In stock no cut has reached, the figure is how far along the move the tool runs through the
+    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
+    // 2026-12-20: the detail line read "0.4099 in deep").
+    let depth = (!uncut).then_some(deepest);
     if rest.is_empty() {
+        if uncut {
+            first.depth = None;
+        }
         return Some(first);
     }
     let n = rest.len() + 1;
@@ -304,7 +311,7 @@ pub(crate) fn fold_may_touch(
             length_words(deepest, units)
         )
     };
-    first.depth = Some(deepest);
+    first.depth = depth;
     first.also_at = rest.iter().filter_map(|i| i.move_index).collect();
     Some(first)
 }

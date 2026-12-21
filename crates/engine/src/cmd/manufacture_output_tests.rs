@@ -1169,12 +1169,15 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // said as how far along the move, not how deep (Iggy, 2026-12-20).
     assert!(one.message.contains("may touch stock no cut has reached on 1200 moves, from move 11"), "{}", one.message);
     assert!(one.message.contains("along up to") && !one.message.contains("own extra material"), "{}", one.message);
-    assert!((one.depth.unwrap() - (0.01 + 1199.0 * 1e-5)).abs() < 1e-12);
+    // Its figure is a length along the move, in the words: no depth for a panel to call deep.
+    assert_eq!(one.depth, None);
+    assert!(one.message.contains(&super::length_words(0.01 + 1199.0 * 1e-5, DisplayUnits::Inches)), "{}", one.message);
     assert_eq!(one.kind, "holder_hits_stock");
     // A lone one stays as it was.
     let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
-    assert_eq!(crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches), Some(lone));
+    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
+    assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, ..lone }));
     assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
@@ -1187,6 +1190,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
         .collect();
     let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, 0.21, DisplayUnits::Millimetres).unwrap();
     assert!(m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"), "{}", m.message);
+    assert_eq!(m.depth, Some(0.1));
 }
 
 #[test]
