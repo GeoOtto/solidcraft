@@ -3,7 +3,7 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::zero::{on_axes, solve, zero_moved};
 use solidcraft_cam_model::{
-    BoxOf, BoxSide, DatumKind, FixtureDatum, Frame, MAX_ZERO_PICKS, Setup, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick,
+    BoxOf, BoxSide, DatumKind, FixtureDatum, Frame, MAX_ZERO_RULES, Setup, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick,
     ZeroRule, ZeroSolve,
 };
 
@@ -126,7 +126,7 @@ fn two_parallel_faces_apart_clash_and_nearly_parallel_faces_are_refused() {
 
 #[test]
 fn hostile_rules_are_refused_in_words_and_never_panic() {
-    let many = vec![plane([0.0; 3], Z); MAX_ZERO_PICKS + 1];
+    let many = vec![plane([0.0; 3], Z); MAX_ZERO_RULES + 1];
     assert!(solve(&many).unwrap_err().contains("at most"));
     for bad in [
         plane([0.0; 3], [0.0; 3]),

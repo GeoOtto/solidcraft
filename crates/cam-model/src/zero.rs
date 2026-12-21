@@ -17,6 +17,10 @@ use crate::Vec3;
 /// The most picks one zero may hold: bounds hostile input; three planes are the most a real one
 /// needs, and a few more may agree with them.
 pub const MAX_ZERO_PICKS: usize = 8;
+
+/// The most rules [`solve`] takes: a pick that sets only some axes gives one plane per axis, so
+/// [`MAX_ZERO_PICKS`] picks can give up to three times as many rules.
+pub const MAX_ZERO_RULES: usize = 3 * MAX_ZERO_PICKS;
 /// Two picks pin the same direction when their directions are within this angle (0.5°, the seat
 /// and chamfer picks' angle): they must then agree in position, or they clash.
 pub const ZERO_SAME_DIRECTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -383,10 +387,10 @@ fn off(rule: &ZeroRule, p: Vec3) -> f64 {
 /// refused as nearly parallel.
 ///
 /// # Errors
-/// More than [`MAX_ZERO_PICKS`] rules, a value that is not finite, or a normal or direction of
+/// More than [`MAX_ZERO_RULES`] rules, a value that is not finite, or a normal or direction of
 /// no length: in words, naming the pick by its place in the list from 1.
 pub fn solve(rules: &[ZeroRule]) -> Result<ZeroSolve, String> {
-    if rules.len() > MAX_ZERO_PICKS {
+    if rules.len() > MAX_ZERO_RULES {
         return Err(format!("a zero takes at most {MAX_ZERO_PICKS} picks"));
     }
     let mut pinned = Pinned { pins: Vec::with_capacity(3) };
