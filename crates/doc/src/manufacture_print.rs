@@ -81,6 +81,19 @@ pub struct PrintRow {
     /// Why a scan row has no crop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_crop: Option<String>,
+    /// The op a person picked to check it on the feature list (`print.check_op`). A pick always
+    /// wins over the suggested op; a setup id the design no longer has reads as no pick, with a
+    /// warning naming it, never an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_op: Option<CheckOp>,
+}
+
+/// The op that checks a print row: a setup (a ProShop op) or final inspection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckOp {
+    Setup { id: String },
+    FinalInspection,
 }
 
 /// A scan row's crop of its page's picture.
@@ -204,6 +217,9 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             if let Some(why) = row.no_crop.as_mut() {
                 cut(why, &mut changed);
             }
+            if let Some(CheckOp::Setup { id }) = row.check_op.as_mut() {
+                cut(id, &mut changed);
+            }
             if row.area.is_some_and(|a| a.iter().any(|v| !(0.0..=1.0).contains(v))) {
                 row.area = None;
                 changed.push(format!("print {}: F{}'s place on the print was not on a page, cleared", p.part, row.number));
@@ -248,5 +264,34 @@ fn cut(text: &mut String, changed: &mut Vec<String>) {
     if text.chars().count() > MAX_PRINT_TEXT {
         *text = text.chars().take(MAX_PRINT_TEXT).collect();
         changed.push("a print's text was cut to its longest".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rows_check_op_reads_back_and_an_older_row_has_none() {
+        let mut row = PrintRow { number: 4, check_op: Some(CheckOp::Setup { id: "s2".into() }), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""check_op":{"kind":"setup","id":"s2"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        row.check_op = Some(CheckOp::FinalInspection);
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""check_op":{"kind":"final_inspection"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
+        assert_eq!(older.check_op, None);
+        assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
+    }
+
+    #[test]
+    fn a_long_check_op_setup_id_is_cut() {
+        let row = PrintRow { number: 1, check_op: Some(CheckOp::Setup { id: "x".repeat(MAX_PRINT_TEXT + 50) }), ..PrintRow::default() };
+        let mut prints = vec![PrintRecord { part: "P".into(), plane: 1, rows: vec![row], ..PrintRecord::default() }];
+        assert!(!tidy_prints(&mut prints).is_empty());
+        let Some(CheckOp::Setup { id }) = &prints[0].rows[0].check_op else { panic!("kept") };
+        assert_eq!(id.chars().count(), MAX_PRINT_TEXT);
     }
 }

@@ -300,6 +300,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
             source: if c.scan { FeatureSource::Scan } else { FeatureSource::Text },
             accepted_by_person: false,
             operation: None,
+            final_inspection: false,
             picture: None,
         });
         chosen_sizes.push(matches!(row.status.as_str(), "matched" | "several" | "outside").then(|| Matched {
