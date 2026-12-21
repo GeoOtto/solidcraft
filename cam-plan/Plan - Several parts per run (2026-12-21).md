@@ -39,6 +39,7 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 1. **`FixtureUse.runs_copy: bool`** (serde default false, left out when false). Felix is asked whether he would rather own it.
    - It means: this vise holds its own copy of the setup's stock and part, cut by the same operations, in its own `offset`.
    - The holding vise (`holding_use`) always runs. A use with `runs_copy` must have an `offset`, a seat (no `config.on`) and the same fixture definition and jaw choice as the holder. Otherwise doc refuses the setup, naming the vise.
+   - **Translation only (Vera):** a copy's vise must face the same way as the holder's. A turned vise is refused by name.
    - **A copy's place relative to the holder (Wren 2026-12-21):**
      - When the setup's zero comes from picks on the holding vise (`Setup.zero_from` with `ZeroPick::Fixture` on the holder's use id), the copy's origin is the same rule solved on the copy's own vise datums (#277 solver). Its place is that origin less the holder's.
      - Otherwise its place is `use.at - holder.at` in the WCS.
@@ -119,6 +120,17 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
   - ByTool: one `T M06` per tool, three offset codes in each operation, probe S1./S2./S3.;
   - ByPart: the program three times with offsets switched.
 - One copy left out (its offset is in use twice): the others still post, with a warning.
+
+## Vera's rulings (2026-12-21, review 6443336506)
+
+- **Contract shape: OK.** Rule 1 adds the same orientation (translation only; a turned vise is refused by name).
+- **ByTool:**
+  1. The move across between vises goes at clearance height only when the whole-table fixture check clears it. Otherwise it is `G53 Z0.`. This is never a guess, and the shop's files do not override it.
+  2. Write `G80`/`G40` before the offset change, then rapid XY, then Z. Pre-stage only on an operation's last run.
+  3. Travel is checked per run. A run that goes `OutOfTravel` is left out.
+  4. Manual NC runs once, in place, under ByTool, and once per run under ByPart. Typed lines that name an offset get a warning. The tool-break check runs after the last run.
+  5. A warning when a vise is cut before its probe has run (probe first, per vise). Protected moves follow rule 1.
+  6. Leaving out is the same across runs: an operation left out in one run is left out in every run.
 
 ## Open questions
 
