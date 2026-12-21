@@ -1379,7 +1379,7 @@ fn shallow_passes(
         for (pieces, held) in followed.into_iter().flatten() {
             let mut held = held;
             for f in pieces {
-                runs.extend(runs_of(&f, held.take(), s.floor, out));
+                runs.extend(runs_of(&f, held.take(), s.floor, s.top + s.tolerance, out));
             }
         }
         clock.lap("Blend passes followed over the part");
@@ -1411,7 +1411,7 @@ fn shallow_passes(
         let mut held = held;
         for f in pieces {
             kept.push(f.points.iter().filter(|p| p[2] > s.floor).map(|p| [p[0], p[1]]).collect());
-            runs.extend(runs_of(&f, held.take(), s.floor, out));
+            runs.extend(runs_of(&f, held.take(), s.floor, s.top + s.tolerance, out));
         }
     }
     clock.lap("parallel passes followed over the part");
@@ -1684,8 +1684,12 @@ fn touching_pieces(
 }
 
 /// A followed pass's stretches where the tip is above the floor (on the floor, or with nothing
-/// under the tool, it touches nothing), each a pass; its findings go into `out`.
-fn runs_of(f: &crate::path::Followed, held: Option<Finding>, floor: f64, out: &mut Planned) -> Vec<Vec<[f64; 3]>> {
+/// under the tool, it touches nothing) and no higher than `top` (the operation's top height, as
+/// the steep contours keep to it: Verify Vera, 2026-12-21, passes above the top break the heights
+/// the person set), each a pass; its findings go into `out`. A stretch is cut where it crosses
+/// the top, at the crossing on the chord between the two points either side (the chord is cut
+/// anyway, so a point on it is as good as they are).
+fn runs_of(f: &crate::path::Followed, held: Option<Finding>, floor: f64, top: f64, out: &mut Planned) -> Vec<Vec<[f64; 3]>> {
     if let Some(&p) = f.unsettled.first() {
         out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
     }
@@ -1694,15 +1698,40 @@ fn runs_of(f: &crate::path::Followed, held: Option<Finding>, floor: f64, out: &m
     }
     let mut runs = Vec::new();
     let mut run: Vec<[f64; 3]> = Vec::new();
+    let mut before: Option<[f64; 3]> = None;
+    // Where the chord from `a` to `b` crosses the top.
+    let crossing = |a: [f64; 3], b: [f64; 3]| {
+        let t = ((top - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0);
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), top]
+    };
     for &p in &f.points {
-        if p[2] > floor {
+        let under = p[2] <= top;
+        if p[2] > floor && under {
+            // Coming down through the top: the stretch starts where it crosses.
+            if run.is_empty()
+                && let Some(b) = before
+                && b[2] > top
+            {
+                run.push(crossing(b, p));
+            }
             run.push(p);
-        } else if !run.is_empty() {
-            runs.push(std::mem::take(&mut run));
+        } else {
+            // Going up through the top: the stretch ends where it crosses.
+            if !under && let Some(&last) = run.last() {
+                run.push(crossing(last, p));
+            }
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
         }
+        before = Some(p);
     }
     if !run.is_empty() {
         runs.push(run);
+    }
+    // A crossing on a point already there leaves a repeat.
+    for r in &mut runs {
+        r.dedup();
     }
     runs
 }
