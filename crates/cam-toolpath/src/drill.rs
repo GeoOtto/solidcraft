@@ -11,13 +11,88 @@ use crate::ToolpathError;
 /// A hole to drill: its axis position in the frame's XY plane, the Z of its top and how deep it
 /// goes below that (mm, positive), and its diameter where known (mm; read by a hole chamfer
 /// given as a width).
+///
+/// `open_depth` (mm): how deep the part's air runs on under the hole's floor across the hole
+/// (a countersink or counterbore from below, a bigger bore), 0 for a blind hole. A cycle that
+/// goes deeper than the floor by no more than this cuts only air there (Verify Vera, 2026-12-21,
+/// after Paul's 2-10865 check).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,
     pub top: f64,
     pub depth: f64,
     pub diameter: Option<f64>,
+    pub open_depth: f64,
 }
+
+/// How much deeper than each hole the cycle goes (mm): the tool's point length
+/// `(diameter / 2) / tan(tip_angle / 2)` when `tip_through` (not for a tap, whose depth is the
+/// thread's), plus `break_through`.
+///
+/// # Errors
+/// A `break_through` that is negative or not finite, or `tip_through` with a tool that has no
+/// usable tip angle (`Parameter`, as a chamfer names it).
+pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, tool: &Tool) -> Result<f64, ToolpathError> {
+    if !(break_through.is_finite() && break_through >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "break through", value: break_through });
+    }
+    let point = if tip_through && !matches!(cycle, DrillCycle::Tap { .. }) {
+        let Some(tip) = tool.tip_angle else {
+            return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
+        };
+        if !(tip.is_finite() && tip > 1e-3 && tip <= std::f64::consts::PI) {
+            return Err(ToolpathError::Parameter { name: "tool tip angle", value: tip });
+        }
+        (tool.diameter / 2.0) / (tip / 2.0).det_tan()
+    } else {
+        0.0
+    };
+    if !point.is_finite() {
+        return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
+    }
+    Ok(point + break_through)
+}
+
+/// Notes for a cycle that goes `extra` mm past each hole's floor (Verify Vera and Bench Ben,
+/// #166), whichever setting the extra came from (the point length, the break through, or a
+/// tap's break through). The R plane and peck counts follow the new depth; these only name what
+/// the deeper cycle may reach, one note per hole at most:
+/// - a hole whose floor is above `stock_bottom` and whose `open_depth` is less than `extra`:
+///   the cycle goes on into the part under the floor. At the hole's floor; when some air runs
+///   on under it, the note says how deep it is.
+/// - else a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
+///   false): it drills through into what is under the part, and nothing under it is modelled.
+///   At the cycle's bottom.
+pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
+    let mut found = Vec::new();
+    // A flat-bottom (180°) tool's point length rounds to a hair above 0: not deeper.
+    if extra <= THROUGH_TOL {
+        return found;
+    }
+    for h in holes {
+        let floor = h.top - h.depth;
+        let bottom = floor - extra;
+        let open = if h.open_depth.is_finite() { h.open_depth.max(0.0) } else { 0.0 };
+        if floor > stock_bottom + THROUGH_TOL && extra > open + THROUGH_TOL {
+            let kind = if open > THROUGH_TOL {
+                FindingKind::note("Drilled {} past the floor; the opening below is only {} deep", &[extra, open])
+            } else {
+                FindingKind::note("Drilled {} past the floor of a blind hole", &[extra])
+            };
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind });
+        } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
+            let through = stock_bottom - bottom;
+            found.push(Finding {
+                at: [h.at.x, h.at.y, bottom],
+                kind: FindingKind::note("Drills {} through the bottom of the stock; nothing under the part is modelled", &[through]),
+            });
+        }
+    }
+    found
+}
+
+/// How far a hole's floor may sit from the stock's bottom and still count as through (mm).
+pub const THROUGH_TOL: f64 = 1e-3;
 
 /// Clearance plane above the stock top when the operation names none (mm).
 pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;
