@@ -48,7 +48,7 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let floor = floor_face(&s);
     // A Manual NC entry before it cuts nothing and is passed over without a note.
     let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
-    run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
+    let stop = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
@@ -61,6 +61,9 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     assert!((volume(&shown) - (full - pocket)).abs() < slack, "{} vs {}", volume(&shown), full - pocket);
     // The box's 12 edges and the pocket's rim and floor at least.
     assert!(shown.edges.len() >= 12 + 8, "{}", shown.edges.len());
+    // Asked at the Manual NC entry itself: the stock at that point, the whole uncut box.
+    let at_stop = begin_stock_view(&s, &stop).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(at_stop.notes.is_empty() && (volume(&at_stop) - full).abs() < 1e-6, "{:?} {} vs {full}", at_stop.notes, volume(&at_stop));
 }
 
 #[test]
