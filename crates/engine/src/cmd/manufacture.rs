@@ -788,6 +788,9 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         setup.fixture_avoid = avoid;
     }
     setup.clear_settled_findings();
+    // The vises it also runs in, checked against the workholding as it now is (Verify Vera, #616):
+    // one turned or set up another way is left out of the runs and named, never refused.
+    mfg::refresh_run_findings(&mut setup);
     Ok((i, setup, was))
 }
 
