@@ -452,9 +452,13 @@ pub struct OperationForm {
     /// A contour's picked start (design coordinates, mm), carried as the operation has it until
     /// the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
-    /// Contour: cut only the picked edges as open chains (kept as the operation has it; the
-    /// tick box is Fern's to add).
+    /// Contour: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
+    /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
+    /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
     pub contour_open_chain: bool,
+    /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
+    /// longer tick it.
+    pub open_chain_set: bool,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -763,6 +767,7 @@ impl OperationForm {
             contour_tabs: None,
             contour_entry: None,
             contour_open_chain: false,
+            open_chain_set: false,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -940,6 +945,7 @@ impl OperationForm {
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
@@ -2908,7 +2914,16 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !fresh {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
+        if form.strategy == StrategyChoice::Contour && edges && !form.open_chain_set {
+            form.contour_open_chain = open_picks(&form.shown.rows);
+        }
     }
+}
+
+/// Whether a contour's picks leave open ends: a chain that doesn't close, or an edge picked
+/// alone. Loops (and smooth chains that close) keep the whole-loop meaning.
+pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -3714,8 +3729,23 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            let mut open = form.contour_open_chain;
+            tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
+            if open != form.contour_open_chain {
+                form.contour_open_chain = open;
+                form.open_chain_set = true;
+            }
+            if form.contour_open_chain {
+                // An open chain is cut on its air side or on the edge; the metal side would put the
+                // tool in the part (Verify Vera on #577), so it isn't offered.
+                let sides = [tr!("ui.cam_op_side_air"), tr!("ui.cam_op_side_on_edge")];
+                let mut at = usize::from(form.side == 2);
+                tip(ui, tr!("ui.cam_op_tip_side_open"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side_open", &mut at, &sides));
+                form.side = if at == 1 { 2 } else { 0 };
+            } else {
+                let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+                tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            }
             // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
             tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
             tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
