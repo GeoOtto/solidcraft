@@ -390,11 +390,47 @@ fn a_model_sought_in_the_library_is_sought_once_a_session_until_the_library_is_s
     std::fs::write(&back, &bytes).unwrap();
     assert_eq!(super::library_model_file(library.path(), &model), None);
     assert!(!super::seeking(library.path(), &model));
-    // ...until the library is saved.
-    super::forget_library_finds(library.path());
+    // ...until the library is saved (named with or without a separator at its end).
+    super::forget_library_finds(&std::path::PathBuf::from(format!("{}{}", library.path().display(), std::path::MAIN_SEPARATOR)));
     assert_eq!(super::library_model_file(library.path(), &model), None);
     super::wait_for_searches();
     assert_eq!(super::library_model_file(library.path(), &model), Some(back.clone()));
     // A found file is taken again while it keeps its size and time.
     assert_eq!(super::library_model_file(library.path(), &model), Some(back));
+}
+
+#[test]
+fn one_fixture_that_cannot_be_shown_never_stops_the_others() {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame};
+    let library = folder();
+    let hash = write_vise(library.path());
+    // A second vise stands on the table; its model file is damaged.
+    std::fs::write(library.path().join("damaged.step"), b"ISO-10303-21; this is not a model").unwrap();
+    let mut s = held_in_vise(library.path(), &hash, 40.0);
+    let mut bad = vise(&hash);
+    bad.model.path = "damaged.step".into();
+    let at = Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding.push(FixtureUse {
+        id: "vise-2".into(),
+        def: bad,
+        config: plain(),
+        at: Some(at),
+        offset: None,
+    });
+    let id = s.doc.manufacture.setups[0].id.clone();
+    let links_before = s.doc.links.len();
+    let out = run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": id}));
+    // The good vise is shown where the setup holds it...
+    let links = &s.doc.manufacture.setups[0].fixture_links;
+    assert_eq!(links.len(), 1, "{out}");
+    assert_eq!(links[0].use_id, "vise");
+    assert_eq!(links[0].occurrences.len(), 2);
+    // ...and the damaged one is named, with nothing of it left in the design.
+    assert_eq!(out["unshown"].as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!(out["unshown"][0]["fixture"], "vise-2", "{out}");
+    assert!(out["unshown"][0]["reason"].as_str().unwrap().contains("could not be read"), "{out}");
+    assert_eq!(s.doc.links.len(), links_before + 1);
+    let shown: std::collections::BTreeSet<u64> = s.doc.occurrences.iter().map(|o| o.component).collect();
+    assert!(shown.contains(&links[0].component));
 }
