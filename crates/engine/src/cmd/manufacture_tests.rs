@@ -899,7 +899,10 @@ fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
     let mut s = session_with_part();
     let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
     let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
-    let first = run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": corner}}))["setup"].as_str().unwrap().to_string();
+    let first = run(&mut s, "cam.setup.create", json!({"name": "First", "stock_around": around, "wcs": {"origin_at": corner}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(close(origin(&mut s, 0), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 0));
     let create =
         |s: &mut Session, wcs: Value| run(s, "cam.setup.create", json!({"stock_around": around, "wcs": wcs}))["setup"].as_str().unwrap().to_string();
@@ -923,6 +926,12 @@ fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
     let e = s.execute("cam.setup.update", &json!({"setup": second, "wcs": {"origin_at": {"at": "picks", "picks": own}}})).unwrap_err().to_string();
     assert!(e.contains("from itself"), "{e}");
 
+    // An operation in the second setup: its toolpath goes out of date when the zero follows.
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let op = run(&mut s, "cam.operation.create", json!({"setup": second, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let key_before = crate::cmd::manufacture_toolpath::key_of(&s, &op).unwrap().0;
+    let before_move = program(&mut s);
+
     // The first setup's zero moves to the stock's right front bottom: the second and third follow
     // in the same step, the fourth's stock top no longer agrees, so it stays and says why.
     let got = run(&mut s, "cam.setup.update", json!({"setup": first, "wcs": {"origin_at": {"at": "stock", "x": "max", "y": "min", "z": "min"}}}));
@@ -939,6 +948,17 @@ fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
     assert!(followed[2]["why"].as_str().unwrap().contains("do not agree"), "{got}");
     assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
     assert!(matches!(check_setup(&s, &s.doc.manufacture.setups[3]), ZeroCheck::Unresolved(_)));
+    // The followers carry a note naming the setup they followed; saving one again takes it off.
+    assert_eq!(program(&mut s)["setups"][1]["findings"], json!([{"kind": "zero_followed", "from": "First", "by": 44.0}]));
+    assert_ne!(crate::cmd::manufacture_toolpath::key_of(&s, &op).unwrap().0, key_before);
+    run(&mut s, "cam.setup.update", json!({"setup": third, "name": "Flipped"}));
+    assert!(program(&mut s)["setups"][2].get("findings").is_none_or(|f| f.as_array().is_some_and(Vec::is_empty)), "{}", program(&mut s)["setups"][2]);
+    run(&mut s, "edit.undo", json!({}));
+    // Undo of the first setup's edit puts every follower back as it was.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(program(&mut s), before_move);
+    run(&mut s, "edit.redo", json!({}));
+    assert!(close(origin(&mut s, 1), [42.0, -2.0, -0.5]));
     // The stock stayed where it was in the design while the second setup's zero moved.
     let (min, max) = stock_box(&mut s, 1);
     assert!(close(min, [-44.0, 0.0, 0.0]) && close(max, [0.0, 34.0, 21.5]), "{min:?} {max:?}");

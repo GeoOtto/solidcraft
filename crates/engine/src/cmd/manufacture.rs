@@ -419,6 +419,16 @@ fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, part
 /// where the picks pin it and the setup keeps the picks. Any other way of setting or moving zero
 /// in this call drops picks the setup had, so a stored zero and picks that disagree are never
 /// saved together (Verify Vera, on the plan). `before` is the setup's WCS when the call began.
+/// How a machinist names the setup a follower took its zero from: the first named setup that
+/// moved in this step, as "OP 50" or by its name.
+fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String]) -> String {
+    super::manufacture_zero::setups_named(picks)
+        .into_iter()
+        .find(|n| moved.iter().any(|m| m == n))
+        .and_then(|n| setups.iter().find(|s| s.id == n))
+        .map_or_else(|| "an earlier setup".to_string(), |s| s.op_number.map_or_else(|| s.name.clone(), |n| format!("OP {n}")))
+}
+
 /// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
 /// stand, or why they do not, in words.
 fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
@@ -713,7 +723,9 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
-    let (i, setup) = updated_setup(CMD, s, r)?;
+    let (i, mut setup) = updated_setup(CMD, s, r)?;
+    // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -750,8 +762,15 @@ fn follow_zero(cmd: &str, s: &mut Session, from: usize) -> Result<Vec<FollowedZe
                 }
                 let old = next.wcs.clone();
                 move_origin(&mut next.wcs, &mut next.stock, at);
-                mfg::check_wcs(&mut next.wcs).map_err(|e| bad(cmd, e))?;
-                next.follow_moved_zero(&old).map_err(|e| bad(cmd, e))?;
+                // What can not be carried is a finding on the follower, never a refusal of the
+                // edit that moved the first zero (Verify Vera on #630).
+                if let Err(why) = mfg::check_wcs(&mut next.wcs).and_then(|()| next.follow_moved_zero(&old)) {
+                    out.push(FollowedZero { setup: next.id.clone(), by: 0.0, why: Some(why) });
+                    continue;
+                }
+                let from = followed_words(&s.doc.manufacture.setups, &picks, &moved);
+                next.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
+                next.findings.push(model::SetupFinding::ZeroFollowed { from, by });
                 moved.push(next.id.clone());
                 out.push(FollowedZero { setup: next.id.clone(), by, why: None });
                 manufacture(s).setups[j] = next;

@@ -1246,7 +1246,7 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 }
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
-fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
+pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
