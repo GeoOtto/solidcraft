@@ -410,7 +410,7 @@ pub(crate) fn utc_stamp(secs: u64) -> String {
 
 /// Change the library by `change`, which sees the file as it is now, re-reading and redoing it
 /// when another PC saved in between. `change` refuses with the person's words.
-fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(&mut FixtureLibrary) -> std::result::Result<T, String>) -> Result<T> {
+pub(crate) fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(&mut FixtureLibrary) -> std::result::Result<T, String>) -> Result<T> {
     for _ in 0..SAVE_TRIES {
         let read = read_library(cmd, folder, false)?;
         if !read.imported.problems.is_empty() {
@@ -434,7 +434,7 @@ fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(&mut Fixtur
 }
 
 /// `was` against the entry as it is now.
-fn same_as_listed(id: &str, now: Option<&FixtureDef>, was: Option<&str>) -> std::result::Result<(), String> {
+pub(crate) fn same_as_listed(id: &str, now: Option<&FixtureDef>, was: Option<&str>) -> std::result::Result<(), String> {
     match (now, was) {
         (None, None) => Ok(()),
         (Some(_), None) => Err(format!("the library already has a fixture {id:?}; edit that one, or give this one another id")),

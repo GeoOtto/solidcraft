@@ -309,6 +309,7 @@ mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_fixture_keepout;
+pub mod manufacture_fixture_save;
 pub mod manufacture_fixture_solids;
 pub mod manufacture_fixture_view;
 pub mod manufacture_fixture_design;
@@ -1023,6 +1024,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_fixture_design::COMMANDS.iter());
+    v.extend(manufacture_fixture_save::COMMANDS.iter());
     v.extend(manufacture_heights::COMMANDS.iter());
     v.extend(manufacture_import_compare::COMMANDS.iter());
     v.extend(manufacture_inspect::COMMANDS.iter());

@@ -106,6 +106,67 @@ pub struct FixturesInDesign {
     pub unshown: Vec<FixtureUnshown>,
 }
 
+/// How `cam.fixtures.save_from_design` saves: a new library fixture, or a new model of the one
+/// the job's copy came from.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveAs {
+    New,
+    Replace,
+}
+
+/// Save the job's own copy of a fixture (shown in the design, its link broken) to the fixture
+/// library (`cam.fixtures.save_from_design`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureSaveFromDesignParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The fixture's use id in the setup.
+    #[serde(rename = "use")]
+    pub use_id: String,
+    /// `new`: a new fixture with its own `id`; `replace`: a new model of the fixture it came from.
+    #[serde(rename = "as")]
+    pub save_as: SaveAs,
+    /// The new fixture's id (with `new`).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its name; default: the name of the fixture it came from.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// With `replace`: the entry's `hash` as `cam.fixtures.library` listed it. The save is refused
+    /// when the entry has changed since.
+    #[serde(default)]
+    pub was: Option<String>,
+    /// Its ProShop record page (`https://`); default: the replaced entry's, else the one it came
+    /// from.
+    #[serde(default)]
+    pub proshop: Option<String>,
+    /// The fixture library folder. Default: the session's (the user's preference).
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// What `cam.fixtures.save_from_design` saved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureSavedFromDesign {
+    /// The library fixture's id.
+    pub fixture: String,
+    /// True when it replaced the model of the fixture it came from.
+    pub replaced: bool,
+    /// The model file written, inside the library folder.
+    pub model: String,
+    /// The model file's SHA-256.
+    pub sha256: String,
+    /// The saved entry's hash: the `was` of its next save.
+    pub entry: String,
+    /// The ProShop record page it keeps, if any.
+    pub proshop: Option<String>,
+    /// Plain lines to show beside the result (a link not kept, no ProShop record, a note for the
+    /// ProShop side that could not be left).
+    pub notes: Vec<String>,
+}
+
 /// The bodies in a fixture model file, so a fixture's parts can be named.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
