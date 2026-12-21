@@ -1023,6 +1023,8 @@ pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
     ("cam.operation.parallel", "parallel3d", "Parallel"),
     ("cam.operation.steep_shallow", "steep_shallow3d", "Steep and Shallow"),
+    // A stop, dwell, note, typed lines or tool break check: no tool (plan "Manual NC finish").
+    ("cam.operation.manual_nc", "manual_nc", "Manual NC"),
 ];
 
 /// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
@@ -1082,6 +1084,7 @@ typed_operations! {
     "cam.operation.adaptive3d", "3D Adaptive", "cam_adaptive_3d", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", "cam_parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", "cam_steep_shallow", operation_steep_shallow;
+    "cam.operation.manual_nc", "Manual NC", "cam_manual_nc", operation_manual_nc;
 }
 
 fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
