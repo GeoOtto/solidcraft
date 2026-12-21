@@ -132,18 +132,32 @@ fn mark(t: &Tool, library: &str, tools: &[Tool], shared: bool) -> Mark {
     if at.len() > 1 {
         return Mark::LeftOut(format!("the machine's list has {} tools in T{}", at.len(), t.number));
     }
-    // The machine's copy of this tool: the one it was taken from, else one with its id.
-    let mine = t.source.as_ref().filter(|src| src.library == library).map_or(t.id.as_str(), |src| src.tool.as_str());
+    // The machine's copy of this tool: the one it was taken from (the machine's own, or the master
+    // library's id the machine's copy was made with), else one with its id.
+    let mine = t.source.as_ref().map_or(t.id.as_str(), |src| src.tool.as_str());
     if let Some(elsewhere) = tools.iter().find(|x| x.id == mine && x.number != t.number) {
         return Mark::LeftOut(format!("the machine has this tool in T{}", elsewhere.number));
     }
     match at.first() {
         None => Mark::Load,
         Some(there) if there.id == mine => {
-            match t.source.as_ref().filter(|src| src.library == library) {
-                Some(_) => {
+            match t.source.as_ref() {
+                Some(src) if src.library == library => {
                     let fields = Sides::of(t, there).job;
                     if fields.is_empty() { Mark::Same } else { Mark::Edited(fields) }
+                }
+                // Linked to its master library (George 2026-12-08): the master's snapshot is the
+                // base, so the job's own changes are told from the machine's. A setting both
+                // changed is never written.
+                Some(_) => {
+                    let sides = Sides::of(t, there);
+                    if !sides.conflict.is_empty() {
+                        Mark::LeftOut(format!("T{} was changed on the machine's list and in this job: take the machine's first", t.number))
+                    } else if sides.job.is_empty() {
+                        Mark::Same
+                    } else {
+                        Mark::Edited(sides.job)
+                    }
                 }
                 // Not linked: nothing tells this job's changes from another job's, so it is never
                 // written blind (Verify Vera on #592).
@@ -406,9 +420,13 @@ fn current_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     remember(s, record);
     let m = manufacture(s);
     // Each tool written is linked to the machine's copy, so a later edit on either side is told
-    // apart; the job's other linked tools agree with the machine's copies.
+    // apart; one linked to its master library keeps that link (it is matched to the machine's copy
+    // by the master's id). The job's other machine-linked tools agree with the machine's copies.
     for (id, number) in &wrote {
-        if let (Some(t), Some(master)) = (m.tools.iter_mut().find(|t| t.id == *id), after.iter().find(|x| x.number == *number)) {
+        let keeps_master = |t: &&mut Tool| t.source.as_ref().is_some_and(|src| src.library != library);
+        if let (Some(t), Some(master)) =
+            (m.tools.iter_mut().find(|t| t.id == *id).filter(|t| !keeps_master(t)), after.iter().find(|x| x.number == *number))
+        {
             t.source = Some(ToolSource { library: library.clone(), tool: master.id.clone(), synced: snapshot(master) });
         }
     }
