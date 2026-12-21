@@ -369,3 +369,77 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     edited.edits[0].on = false;
     assert!(super::made_against_the_part(&edited));
 }
+
+/// The plate held in the test vise (G54), with the same vise twice more on the table, 200 and
+/// 400 mm along X in G55 and G56, each running a copy (several parts per run, plan #608); a
+/// vise listed that the setup does not have is left out. Returns the session, the setup, the
+/// operation and the holding vise's fixed jaw box (WCS = design).
+fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
+    use solidcraft_doc::manufacture::model::{RunOn, WorkOffset};
+    let (mut s, setup, op) = plate_in_vise(library);
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[i];
+    su.workholding[0].offset = Some(WorkOffset::G54);
+    for (id, number, x) in [("vise-2", 55, 200.0), ("vise-3", 56, 400.0)] {
+        let mut u = su.workholding[0].clone();
+        u.id = id.into();
+        u.at = Some(Frame { origin: [x, 0.0, 0.0], ..Frame::IDENTITY });
+        u.offset = Some(WorkOffset::Standard { number });
+        su.workholding.push(u);
+        su.run_on.push(RunOn { use_id: id.into(), offset_place: None });
+    }
+    su.run_on.push(RunOn { use_id: "gone".into(), offset_place: None });
+    assert_eq!(su.runs().len(), 3, "{:?}", su.run_findings());
+    let su = s.doc.manufacture.setups[i].clone();
+    let solids = crate::cmd::manufacture_fixture_solids::fixture_solids(&su, Some(library), None, &|| false).unwrap();
+    let holder = su.workholding[0].use_id().to_string();
+    let jaw = solids.solids.iter().find(|f| f.fixture == holder && f.body == "Fixed").expect("the holding vise's fixed jaw");
+    let jaw = jaw.solid.exact_bounds().unwrap();
+    (s, setup, op, jaw)
+}
+
+/// Three vises: a rapid down that is clear in the holding vise lands, in the copies, on the
+/// holding vise's jaw (G55) and on vise-2's jaw (G56); each hit is named by its vise and offset,
+/// none in G54, and the vise the setup does not have is never checked or named.
+#[test]
+fn a_rapid_clear_in_the_holding_vise_hits_the_jaws_beside_it_in_the_copies() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0 - 200.0, (jaw.min.y + jaw.max.y) / 2.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    let fixture_hits = |run: &str| {
+        check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && h.run.as_deref() == Some(run)).count()
+    };
+    assert!(fixture_hits("in vise-2 (G55)") > 0, "{check:?}");
+    assert!(fixture_hits("in vise-3 (G56)") > 0, "{check:?}");
+    assert_eq!(fixture_hits("in vise (G54)"), 0, "{check:?}");
+    // Where: on the jaw it meets in the design (the holder's at x, vise-2's 200 further).
+    for (run, at) in [("in vise-2 (G55)", x + 200.0), ("in vise-3 (G56)", x + 400.0)] {
+        assert!(check.hits.iter().filter(|h| h.run.as_deref() == Some(run)).all(|h| (h.at.x - at).abs() <= 1e-6), "{run}: {check:?}");
+    }
+    let said = format!("{check:?}");
+    assert!(!said.contains("gone"), "{said}");
+    // The moves between vises go over the top of every vise and stock, and meet nothing.
+    let over = check.link_height.expect("moves between vises");
+    assert!(over > jaw.max.z, "{over} vs {jaw:?}");
+    assert!(!check.hits.iter().any(|h| h.run.as_deref().is_some_and(|r| r.starts_with("on the way"))), "{check:?}");
+}
+
+/// A rapid across from the holding vise's stock toward the next copy meets that copy's stock,
+/// said as the stock in vise-2 (G55), not as a fixture or the part.
+#[test]
+fn a_rapid_into_the_next_copys_stock_is_named_as_that_stock() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, _) = plate_in_three_vises(library.path());
+    // In the plate's stock box's height (z 0..21), from x 30 to 230 along y 20: into copy 2.
+    let across = Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [100.0, 20.0, 40.0]), mv(MoveKind::Rapid, [100.0, 20.0, 40.0])],
+        ..(*through_the_plate(&op, 0.0)).clone()
+    });
+    let check = coarse(&s, &setup, &[(op.clone(), across.clone())], &never);
+    assert!(!check.hits.iter().any(|h| h.met.is_some()), "40 mm up clears every stock: {check:?}");
+    let low = Arc::new(Toolpath { moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [30.0, 20.0, 10.0]), mv(MoveKind::Rapid, [230.0, 20.0, 10.0])], ..(*across).clone() });
+    let check = coarse(&s, &setup, &[(op.clone(), low)], &never);
+    assert!(check.hits.iter().any(|h| h.met.as_deref() == Some("the stock in vise-2 (G55)") && h.run.as_deref() == Some("in vise (G54)")), "{check:?}");
+}

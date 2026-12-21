@@ -176,7 +176,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
+            // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
+            // and another run's stock said as such, never as the part.
+            let name = match &h.run {
+                Some(run) => format!("{} in {run}", name_of(&h.operation)),
+                None => name_of(&h.operation),
+            };
+            let mut issue = issue_of(&h.operation, &name, &event, display_units(s));
+            if let Some(met) = &h.met {
+                issue.message = issue.message.replace("hits the part", &format!("hits {met}"));
+            }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -201,6 +210,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     if check.cancelled {
         unchecked.push("the part check was stopped before every operation was checked".into());
     }
+    // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    if let Some(h) = check.link_height {
+        warnings.push(format!(
+            "the moves between vises were checked going over at {} on the work Z (just over every vise, stock and pass); the program goes higher, to machine Z home",
+            length_words(h, display_units(s))
+        ));
+    }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
         warnings.push(format!(
@@ -208,27 +224,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             name_of(op)
         ));
     }
-    unchecked.extend(other_runs_unchecked(setup));
     PartIssues { hits: issues, notes: warnings, unchecked }
-}
-
-/// Until each copy is simulated in its own vise, a setup cut in more than one vise says that
-/// only the holding vise's run was checked (Verify Vera, #616): the copies in the other vises are
-/// not checked against their part, stock or fixtures. `setup` as [`the_setup`] gives it, so a
-/// run left out is not counted.
-fn other_runs_unchecked(setup: &Setup) -> Option<String> {
-    let runs = setup.runs();
-    let (first, others) = runs.split_first()?;
-    if others.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = others.iter().map(|r| format!("{} ({})", r.use_id, r.offset.name())).collect();
-    Some(format!(
-        "only the part in the holding vise ({}, {}) was checked against the part and fixtures; the copies in {} are cut by the program but not checked yet",
-        if first.use_id.is_empty() { "no vise" } else { first.use_id.as_str() },
-        first.offset.name(),
-        names.join(", ")
-    ))
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
