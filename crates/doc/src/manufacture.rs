@@ -198,7 +198,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) -> Option<&'static str> {
     if kept.len() >= MAX_WORKHOLDING {
         Some("more links than a setup holds fixtures")
-    } else if (!link.use_id.is_empty() && !name_is_valid(&link.use_id)) || link.use_id.chars().count() > MAX_FIXTURE_USE_ID {
+    } else if link.use_id.is_empty() {
+        // A use's name is never empty (`FixtureUse::use_id` falls back to its fixture's id).
+        Some("no fixture named")
+    } else if !name_is_valid(&link.use_id) || link.use_id.chars().count() > MAX_FIXTURE_USE_ID {
         Some("not a fixture's name")
     } else if link.component == 0 {
         Some("no design part")
@@ -2202,11 +2205,11 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         let dropped = drop_bad_names(&mut m);
-        assert_eq!(dropped.len(), 4, "{dropped:?}");
+        assert_eq!(dropped.len(), 5, "{dropped:?}");
         let kept: Vec<(&str, u64)> = m.setups[0].fixture_links.iter().map(|l| (l.use_id.as_str(), l.component)).collect();
-        assert_eq!(kept, [("", 7), ("haas-2", 8), ("haas-4", 7)]);
+        assert_eq!(kept, [("haas-2", 8), ("haas-4", 7)]);
         assert!(drop_bad_names(&mut m).is_empty());
         let saved = serde_json::to_value(&m.setups[0]).unwrap_or_default();
-        assert_eq!(saved["fixture_links"][1], serde_json::json!({"use": "haas-2", "component": 8}));
+        assert_eq!(saved["fixture_links"][0], serde_json::json!({"use": "haas-2", "component": 8}));
     }
 }

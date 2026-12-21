@@ -152,23 +152,37 @@ fn a_linked_fixture_finds_its_model_in_the_library_by_its_fingerprint() {
     // The library's own path, while its file is the one the setup took.
     assert!(super::find_library_links(s.doc_mut(), Some(&lib)).is_empty());
     assert_eq!(path(&s), library.path().join("vise.step").to_string_lossy());
-    // Moved and renamed in the library, with another file in its old place: found by fingerprint.
+    // Moved and renamed in the library: found by fingerprint, by a search that never holds the
+    // open up; until it ends the fixture is named as being looked for.
     let moved = library.path().join("models").join("vises");
     std::fs::create_dir_all(&moved).unwrap();
     std::fs::rename(library.path().join("vise.step"), moved.join("vise 2.step")).unwrap();
-    std::fs::write(library.path().join("vise.step"), b"ISO-10303-21; another vise").unwrap();
+    let lost = super::find_library_links(s.doc_mut(), Some(&lib));
+    assert!(lost.len() == 1 && lost[0].contains("looking for it"), "{lost:?}");
+    super::wait_for_searches();
     assert!(super::find_library_links(s.doc_mut(), Some(&lib)).is_empty());
     assert_eq!(path(&s), moved.join("vise 2.step").to_string_lossy());
+    // Another file put in its old place: the library's own path wins, in Design as in CAM (the
+    // checks then name the model changed).
+    std::fs::write(library.path().join("vise.step"), b"ISO-10303-21; another vise").unwrap();
+    assert!(super::find_library_links(s.doc_mut(), Some(&lib)).is_empty());
+    assert_eq!(path(&s), library.path().join("vise.step").to_string_lossy());
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
     // Gone from the library: the link is left as it was and the fixture is named.
     std::fs::remove_file(moved.join("vise 2.step")).unwrap();
+    super::find_library_links(s.doc_mut(), Some(&lib));
+    super::wait_for_searches();
     let lost = super::find_library_links(s.doc_mut(), Some(&lib));
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert!(lost[0].contains("\"vise\"") && lost[0].contains("not in the fixture library"), "{lost:?}");
-    assert_eq!(path(&s), moved.join("vise 2.step").to_string_lossy());
+    assert_eq!(path(&s), library.path().join("vise.step").to_string_lossy());
     // A model path out of the library is never followed there.
     let (mut out, comp) = vise_linked_from(&old, &hash);
     std::sync::Arc::make_mut(&mut out.doc_mut().manufacture).setups[0].workholding[0].def.model.path = "../old.step".into();
-    let lost = super::find_library_links(out.doc_mut(), Some(&elsewhere.path().join("lib").to_string_lossy()));
+    let lib = elsewhere.path().join("lib").to_string_lossy().into_owned();
+    super::find_library_links(out.doc_mut(), Some(&lib));
+    super::wait_for_searches();
+    let lost = super::find_library_links(out.doc_mut(), Some(&lib));
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert_eq!(out.doc.links[&comp].path, old.to_string_lossy());
 }
@@ -188,10 +202,66 @@ fn a_design_opened_finds_its_fixtures_in_this_pcs_library_and_names_a_missing_on
     run(&mut opened, "doc.open", json!({"path": design.to_string_lossy()}));
     assert_eq!(opened.doc.links[&comp].path, library.path().join("vise.step").to_string_lossy());
     assert_eq!(opened.doc.manufacture.setups[0].fixture_links.len(), 1);
+    // Pointing its links at this PC's library is no change to save (Verify Vera, #594).
+    assert!(!opened.is_dirty());
+    // Renamed in the library: Design finds it and so does CAM, with no fixture left not checked
+    // (Verify Vera, #594), in the checks and in Generate's keep-out alike.
+    let renamed = library.path().join("vises").join("vise renamed.step");
+    std::fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+    std::fs::rename(library.path().join("vise.step"), &renamed).unwrap();
+    let setup = &opened.doc.manufacture.setups[0];
+    // The first check starts the search and never waits for it: the vise is missing till it ends.
+    let solids = fixture_solids(setup, Some(library.path()), None, &|| false).unwrap();
+    assert_eq!(solids.unchecked.len(), 1);
+    super::wait_for_searches();
+    let solids = fixture_solids(setup, Some(library.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked.iter().map(|u| &u.reason).collect::<Vec<_>>());
+    assert!(!solids.solids.is_empty());
+    let keepout = crate::cmd::manufacture_fixture_keepout::fixture_keepout(
+        setup,
+        &[],
+        Some(library.path()),
+        None,
+        &crate::cmd::manufacture_fixture_keepout::SAME_FRAME,
+        &|| false,
+    );
+    assert!(keepout.unchecked.is_empty(), "{:?}", keepout.unchecked);
+    let mut again = Session { cam_fixture_folder: Some(library.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut again, "doc.open", json!({"path": design.to_string_lossy()}));
+    assert_eq!(again.doc.links[&comp].path, renamed.to_string_lossy());
+    assert!(!again.is_dirty());
+    std::fs::rename(&renamed, library.path().join("vise.step")).unwrap();
     // Its model gone from the library: CAM names that fixture as not checked, never drops it.
     std::fs::remove_file(library.path().join("vise.step")).unwrap();
     let solids = fixture_solids(&opened.doc.manufacture.setups[0], Some(library.path()), None, &|| false).unwrap();
     assert!(solids.solids.is_empty());
     assert_eq!(solids.unchecked.len(), 1);
     assert_eq!(solids.unchecked[0].fixture, "vise");
+}
+
+#[test]
+fn a_model_sought_in_the_library_is_sought_once_a_session_until_the_library_is_saved() {
+    use crate::cmd::manufacture_fixture_solids::tests::vise;
+    let library = folder();
+    let hash = write_vise(library.path());
+    let model = vise(&hash).model;
+    let bytes = std::fs::read(library.path().join("vise.step")).unwrap();
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    assert_eq!(super::library_model_file(library.path(), &model), None);
+    assert!(super::seeking(library.path(), &model));
+    super::wait_for_searches();
+    assert_eq!(super::library_model_file(library.path(), &model), None);
+    // Put back under another name: the "nowhere" answer stands for the session, so a missing
+    // model never searches the library on every open...
+    let back = library.path().join("vise again.step");
+    std::fs::write(&back, &bytes).unwrap();
+    assert_eq!(super::library_model_file(library.path(), &model), None);
+    assert!(!super::seeking(library.path(), &model));
+    // ...until the library is saved.
+    super::forget_library_finds(library.path());
+    assert_eq!(super::library_model_file(library.path(), &model), None);
+    super::wait_for_searches();
+    assert_eq!(super::library_model_file(library.path(), &model), Some(back.clone()));
+    // A found file is taken again while it keeps its size and time.
+    assert_eq!(super::library_model_file(library.path(), &model), Some(back));
 }
