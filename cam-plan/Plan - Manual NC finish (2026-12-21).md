@@ -74,6 +74,16 @@ length offset (p. 3-7), so after it the post forgets the tool in the spindle as 
 lines: the next operation writes `T M06`, `G43 H` and its whole start again. The program never
 moves on with an offset the cycle cancelled.
 
+Bill read the manual on ShopPC-04 (2026-12-21) and confirms all of the above. The cycle does its
+own tool change through O9850 (`G91 G28 Z0`, `G28 Y0`, `G90 G49`, `T M06`), so the call needs
+no `T M06` before it and goes at the end of the tool's work. It starts from anywhere and turns the
+spindle only when `S` is given (we give none). `B1` is length, and also the default. A plain
+`T5.` names the tool and its own offset (`T5.020` would name another register). The shop's
+programs on every machine share Bill could reach (all but Vm3B) hold NO tool-setter lines (no
+P9851-P9854, O985x or G37), so P9853 is new to the shop. Whether the setter macros are loaded on
+each control is checked at the machine (open question 2), and the first program with a break
+check runs single block.
+
 Not written by us: a tool setter calibration, or any check that the machine has a tool setter.
 A Haas with no tool setter macros alarms at that line, which stops the program (safe). Open
 question 2 asks George which machines have one.
