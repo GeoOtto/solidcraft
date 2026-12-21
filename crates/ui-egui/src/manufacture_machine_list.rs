@@ -87,9 +87,14 @@ pub(crate) fn change_lines(loadout: &Value, tool_words: &dyn Fn(&str) -> String)
                 tr!("manufacture.machine_list.swap", number = &number, tool = &tool, replaces = &replaces).to_string()
             }
             "edited" => {
-                let fields: Vec<&str> =
-                    m.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-                tr!("manufacture.machine_list.edited", number = &number, tool = &tool, fields = &fields.join(", ")).to_string()
+                // The engine's shop words, in inches ("stick-out 1.2500 -> 1.3750 in"); the bare
+                // setting names only from an engine that has none.
+                let words = |k: &str| -> Vec<&str> {
+                    m.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+                };
+                let changes = words("changes");
+                let fields = if changes.is_empty() { words("fields").join(", ") } else { changes.join("; ") };
+                tr!("manufacture.machine_list.edited", number = &number, tool = &tool, fields = &fields).to_string()
             }
             "left_out" => tr!("manufacture.machine_list.left_out", number = &number, tool = &tool, why = field("why")).to_string(),
             _ => continue,
