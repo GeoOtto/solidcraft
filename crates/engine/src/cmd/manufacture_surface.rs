@@ -401,25 +401,17 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
 /// made here. Anything larger (an imported body) is measured.
 const STATED_NEGLIGIBLE: f64 = 1e-6;
 
-/// Bodies whose edges were measured against their faces: once a session, not per Generate.
-static EDGE_GAPS: std::sync::Mutex<Vec<(solidcraft_kernel::Body, f64)>> = std::sync::Mutex::new(Vec::new());
-
-/// Most bodies kept in [`EDGE_GAPS`].
-const MAX_EDGE_GAPS: usize = 8;
-
 /// How far the body's edges stand off the faces they bound: the largest distance, over every use
 /// of an edge by a face, from the edge's own curve (where the mesher puts the edge's nodes) to the
-/// face's boundary there (the face's surface at the edge's pcurve, at the same parameter): the
-/// gap between the facets' edge and the true face's edge, its corner with the next face included.
-/// Measured where the edge or one of its vertices states more than [`STATED_NEGLIGIBLE`] (an
-/// imported body: up to its edges' tolerance); elsewhere that stated tolerance (a body made here).
-/// A use that cannot be evaluated counts as its stated tolerance, doubled.
+/// face's boundary there (the face's surface at the edge's pcurve, at the same parameter), and
+/// from each of the edge's vertices to the face's boundary at that end (the mesher may take the
+/// vertex as the end node): the gap between the facets' edge and the true face's edge, its corner
+/// with the next face included. Measured where the edge or one of its vertices states more than
+/// [`STATED_NEGLIGIBLE`] (an imported body: up to its edges' tolerance); elsewhere that stated
+/// tolerance (a body made here). A use that cannot be evaluated counts as its stated tolerance,
+/// doubled. Measured on every Generate (a few milliseconds on a plate), so nothing of the body is
+/// kept after its design closes.
 fn edges_off_faces(body: &solidcraft_kernel::Body) -> f64 {
-    if let Ok(kept) = EDGE_GAPS.lock()
-        && let Some((_, gap)) = kept.iter().find(|(b, _)| b.same_shape(body))
-    {
-        return *gap;
-    }
     let rec = body.record();
     let stated: Vec<f64> = rec
         .edges
@@ -439,40 +431,71 @@ fn edges_off_faces(body: &solidcraft_kernel::Body) -> f64 {
                     worst = worst.max(said);
                     continue;
                 }
+                // The edge's start and end vertices (one for a closed edge), where it has them.
+                let ends = [edge.vertices.first(), edge.vertices.last()].map(|v| v.and_then(|&v| rec.vertices.get(v as usize)).map(|v| v.point));
                 let s = surface.get_or_insert_with(|| solidcraft_kernel::probe::surface_eval(face.parameters()));
-                let off = s.as_ref().and_then(|s| use_off_face(s, edge, &oe.pcurve)).filter(|d| d.is_finite());
+                let off = s.as_ref().and_then(|s| use_off_face(s, edge, &oe.pcurve, ends)).filter(|d| d.is_finite());
                 worst = worst.max(off.unwrap_or(2.0 * said));
             }
         }
     }
-    if let Ok(mut kept) = EDGE_GAPS.lock() {
-        if kept.len() >= MAX_EDGE_GAPS {
-            kept.remove(0);
-        }
-        kept.push((body.clone(), worst));
-    }
     worst
 }
 
-/// Points along an edge use where it is measured, ends included.
-const USE_SAMPLES: usize = 32;
+/// Points first tried along an edge use, ends included; the use is then sampled every
+/// [`USE_STEP`] along its length, from these at least and at most [`USE_MOST`].
+const USE_FIRST: usize = 32;
+/// Spacing (mm) of the points measured along an edge use: the gap between an edge and a face
+/// changes slowly along it (two forms of one boundary), so a peak between points this close is
+/// far below the tolerances it is measured against.
+const USE_STEP: f64 = 0.5;
+/// Most points measured along one edge use.
+const USE_MOST: usize = 4096;
 
 /// The farthest the edge's curve stands from the face's surface at the use's pcurve, at the same
-/// parameter; `None` where either does not evaluate.
+/// parameter, and the edge's vertices (`ends`: at the interval's start and end) from that surface
+/// point there; `None` where either does not evaluate.
 fn use_off_face(
     surface: &solidcraft_kernel::probe::SurfaceEval,
     edge: &solidcraft_kernel_api::record::brep::Edge,
     pcurve: &solidcraft_kernel_api::record::brep::Curve2,
+    ends: [Option<[f64; 3]>; 2],
 ) -> Option<f64> {
     let [t0, t1] = edge.interval;
-    let mut worst: f64 = 0.0;
-    for k in 0..=USE_SAMPLES {
-        let t = if k == USE_SAMPLES { t1 } else { t0 + (t1 - t0) * k as f64 / USE_SAMPLES as f64 };
+    let dist = |a: [f64; 3], b: [f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    // The curve point and the face's boundary point at t.
+    let at = |t: f64| -> Option<([f64; 3], [f64; 3])> {
         let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t)?;
         let [u, v] = solidcraft_kernel::curves::pcurve_eval(pcurve, t)?;
         let (q, _, _) = solidcraft_kernel::probe::surface_derivs(surface, u, v)?;
-        let d = [q[0] - c.x, q[1] - c.y, q[2] - c.z];
-        worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+        Some(([c.x, c.y, c.z], q))
+    };
+    let param = |k: usize, n: usize| if k == n { t1 } else { t0 + (t1 - t0) * k as f64 / n as f64 };
+    let mut worst: f64 = 0.0;
+    let mut length = 0.0;
+    let mut last: Option<[f64; 3]> = None;
+    for k in 0..=USE_FIRST {
+        let (c, q) = at(param(k, USE_FIRST))?;
+        worst = worst.max(dist(c, q));
+        if let Some(l) = last {
+            length += dist(l, c);
+        }
+        last = Some(c);
+        // The vertex at this end against the face's boundary point there.
+        let end = if k == 0 { ends[0] } else if k == USE_FIRST { ends[1] } else { None };
+        if let Some(v) = end {
+            worst = worst.max(dist(v, q));
+        }
+    }
+    let n = ((length / USE_STEP).ceil() as usize).clamp(USE_FIRST, USE_MOST);
+    if n > USE_FIRST {
+        for k in 1..n {
+            let (c, q) = at(param(k, n))?;
+            worst = worst.max(dist(c, q));
+        }
     }
     Some(worst)
 }

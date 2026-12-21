@@ -1118,7 +1118,7 @@ fn on_a_long_body_the_facets_bound_is_the_meshers_floor() {
 /// How far the body's edges stand off the faces they bound (the engine's `edges_off_faces`, as
 /// the test sees it): over every use of an edge by a face, the farthest the edge's curve (where
 /// the mesher puts its nodes) is from the face's surface at the use's pcurve, at the same
-/// parameter; and how many uses were measured.
+/// parameter, and each vertex from that surface point at its end; and how many uses were measured.
 fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
     use solidcraft_kernel_api::record::brep::Loop;
     let rec = body.record();
@@ -1132,13 +1132,23 @@ fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
                 let edge = &rec.edges[oe.edge as usize];
                 let [t0, t1] = edge.interval;
                 n += 1;
-                for k in 0..=32 {
-                    let t = t0 + (t1 - t0) * f64::from(k) / 32.0;
+                let at = |t: f64| {
                     let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t).unwrap();
                     let [u, v] = solidcraft_kernel::curves::pcurve_eval(&oe.pcurve, t).unwrap();
-                    let (q, _, _) = solidcraft_kernel::probe::surface_derivs(&s, u, v).unwrap();
-                    let d = [q[0] - c.x, q[1] - c.y, q[2] - c.z];
-                    worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+                    ([c.x, c.y, c.z], solidcraft_kernel::probe::surface_derivs(&s, u, v).unwrap().0)
+                };
+                let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt();
+                // 4096 points along each use (finer than the engine's one per 0.5 mm on these
+                // parts), and each vertex against the face's boundary at its end.
+                let steps = 4096;
+                for k in 0..=steps {
+                    let (c, q) = at(t0 + (t1 - t0) * f64::from(k) / f64::from(steps));
+                    worst = worst.max(dist(c, q));
+                }
+                for (v, t) in [(edge.vertices.first(), t0), (edge.vertices.last(), t1)] {
+                    if let Some(&v) = v {
+                        worst = worst.max(dist(rec.vertices[v as usize].point, at(t).1));
+                    }
                 }
             }
         }
@@ -1164,9 +1174,28 @@ fn edge_node_timing() {
     let body = through_step(&george_plate(), "0.01", |t| t);
     let t = std::time::Instant::now();
     let (worst, n) = edges_off_faces(&body);
+    let took = t.elapsed().as_secs_f64();
+    // The points the engine measures: one per 0.5 mm of each use, 32 at least.
+    let rec = body.record();
+    let mut points = 0;
+    for face in &rec.faces {
+        for lp in &face.loops {
+            let solidcraft_kernel_api::record::brep::Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let e = &rec.edges[oe.edge as usize];
+                let length = solidcraft_kernel::curves::arc_length(e.parameters(), Some(e.interval)).unwrap();
+                points += ((length / 0.5).ceil() as usize).clamp(32, 4096) + 33;
+            }
+        }
+    }
     #[allow(clippy::print_stderr)]
     {
-        eprintln!("plate via STEP 0.01: {n} edge uses, farthest {worst:e} mm, {:.3} s", t.elapsed().as_secs_f64());
+        eprintln!(
+            "plate via STEP 0.01: {n} edge uses, farthest {worst:e} mm, {:.3} s for {} points; the engine's {points} points about {:.4} s",
+            took,
+            n * 4097,
+            took * points as f64 / (n * 4097) as f64
+        );
     }
 }
 
