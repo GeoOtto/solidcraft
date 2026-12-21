@@ -29,6 +29,8 @@ Nothing here writes to ProShop, and nothing reads a customer print in the repo o
 - `operation {setup_id, op_number}`: see below. Null when no op is found, with a warning per row: "F4: no operation cuts it: pick one on the print card".
 - `nominal`, `upper`, `lower`, `default_*`, `places`, `kind`, `count`, `thread`, `gdt`, `drawing_spec`, `print.box`: as `print.features` already writes them, taken from the row's stored callout.
 
+**Read at save time.** `model_value` and the op are read when the file is saved. The file's existing `created` (UTC) is that time. The design's file name and modified time go into the save's status line, and the card's replace question gives both ("Replace the feature list saved at 3:40 PM from design X, changed since?"). A ProShop reviewer can then tell a stale list. No new field is needed.
+
 Numbering is the card's balloon numbers (F1..Fn). They are the same numbers on the model's notes and dimensions, so the ballooned print, the model and ProShop's `dimTagNumber` all agree.
 
 ## Which op checks a feature
@@ -36,10 +38,11 @@ Numbering is the card's balloon numbers (F1..Fn). They are the same numbers on t
 The op is a ProShop op, so it is a **setup** (`FeatureOp::of(setup)`, the setup sheet's own op number rule). It is chosen in this order:
 
 1. **Picked on the card.** Each row on the print card gets a small op box (the setups' `OP<n>` names, plus "Final inspection (2000)" and "none"). A pick is stored on the row as `PrintRow.check_op: Option<CheckOp>`, a serde-default field with a format-pending file. `CheckOp` is `Setup { id }` or `FinalInspection`. A pick always wins.
-2. **The op whose toolpaths cut it.** The row's candidate faces (`PrintFace {body, index}`) are turned into persistent face names (the same names op geometry refs use, `body::name`).
-   - The first setup in order with an operation whose stored geometry refs name one of those faces is taken. Its picked faces, edges, holes and bottom count.
-   - A drill cycle on a hole counts for the hole's diameter and its position.
-   - When several setups cut the same face, the last one is taken, because it leaves the finished size.
+   - A pick that no longer points anywhere (its setup was deleted) reads as no pick. The rule's suggestion is shown, and the row and the save's warnings say so: "F4: its op OP60 is gone; suggested OP50". It never vanishes silently and never errors. `print.check_op` refuses an unknown setup id plainly.
+2. **The op whose toolpaths cut it, the last one to cut any of its faces** (Vera on #600). The rule looks at every face of the row's picked candidate (else its first one): both ends of a hole-to-face or face-to-face dimension, and every hole of a pattern or bolt circle. Those faces are turned into persistent face names (`PrintFace {body, index}` to the same `body::name` that op geometry refs use). The **latest** setup in order whose operations name any of them is taken, because a hole drilled in OP50 and measured from a face finished in OP60 can only be checked in OP60.
+   - Faces, holes and floors count for every row.
+   - **Edge refs count only for edge rows** (chamfer, edge break, radius). An edge belongs to two faces, so a chamfer or deburr op on a hole's top edge must not take the hole's diameter or position away from the drill's setup.
+   - A drill cycle on a hole counts for that hole.
 3. **The setup that holds the part, when only one does.** If no op names the faces, but exactly one setup's `part_bodies` holds the body, that setup is suggested, and the row's status line says "suggested: OP50 holds the part".
 4. **Otherwise none.** A thread, finish or note row with no face, or a part with several setups and no op naming the face, gets `operation: null`. The ProShop side then puts it on final inspection (op 2000) by its own rule.
 
@@ -66,6 +69,9 @@ The op is a ProShop op, so it is a **setup** (`FeatureOp::of(setup)`, the setup 
   - A second save refuses unless `overwrite`. A card pick wins over the cut rule.
   - `FinalInspection` writes no op with `final_inspection` true.
 - Two setups cutting the same face: the later one is taken.
+- A hole drilled in OP50 and measured from a face finished in OP60 goes to OP60.
+- A chamfer op in a later setup on the hole's edge leaves the hole's diameter on the drill's setup.
+- A pick whose setup was deleted reads as no pick, with the "gone; suggested" warning.
 - A scan row (spans file, as the scan test) stays `accepted_by_person` false until accepted.
 - Hostile params: an unknown plane, row or setup, and a folder that is a file. All are refused plainly.
 - UI: the save button writes through the command, and the op box stores a pick (`manufacture_print_rows`).
