@@ -940,7 +940,11 @@ fn program_view(
     let indent = ui_kit::row_height();
     // The Browser beside the tree, for the prints and annotations (George, 2026-12-21); the
     // choice is kept with the window layout.
-    ui_kit::checkbox(ui, tr!("ui.cam.show_browser"), &mut app.ui.manufacture_browser).on_hover_text(tr!("help.cam.show_browser"));
+    // Ticking it also shows a Browser hidden on the design tabs, or the tick would show nothing.
+    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_browser"), &mut app.ui.manufacture_browser).on_hover_text(tr!("help.cam.show_browser"));
+    if tick.changed() && app.ui.manufacture_browser {
+        app.ui.show_browser = true;
+    }
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
