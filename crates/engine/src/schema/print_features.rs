@@ -385,3 +385,36 @@ pub struct PrintRead {
     /// The design had this part and revision from another print file.
     pub changed_print: bool,
 }
+
+/// `print.find`: where ProShop keeps the part's approved print.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintFindParams {
+    /// The part number (default: the job's, else the part folder the design is saved in).
+    #[serde(default)]
+    pub part: Option<String>,
+    /// The revision wanted (default: the job's).
+    #[serde(default)]
+    pub revision: Option<String>,
+    /// The folder holding the customers' part folders (default `K:\Current Projects`).
+    #[serde(default)]
+    pub customers_folder: Option<String>,
+}
+
+/// What `print.find` found.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct PrintFound {
+    /// The print to read, when one was settled on.
+    pub path: Option<String>,
+    /// How: `revision` (the job's), `newest` (the newest revision) or `only` (the only PDF).
+    pub how: Option<String>,
+    pub part: Option<String>,
+    pub revision: Option<String>,
+    /// The part's approved prints folder, when found.
+    pub folder: Option<String>,
+    /// The prints a person picks from when none was settled on.
+    pub choices: Vec<String>,
+    /// Why none was found, or why the job's revision was not taken.
+    pub why: Option<String>,
+}

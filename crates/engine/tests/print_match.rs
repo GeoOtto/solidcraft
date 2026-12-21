@@ -1204,3 +1204,50 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
         assert!((x_of(&s, name) - was).abs() < 1e-9, "{name}");
     }
 }
+
+/// Read print finds the part's approved print where ProShop files it, with no browsing (George,
+/// 2026-12-21): by the part number in any customer's folder, or from where the design is saved;
+/// the job's revision first, else the newest; a person picks only when two could be the one.
+#[test]
+fn read_print_finds_the_parts_approved_print_by_itself() {
+    let root = std::env::temp_dir().join(format!("print-find-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let part = root.join("SOME_CUSTOMER").join("2-99999");
+    let prints = part.join("Approved_Prints");
+    std::fs::create_dir_all(&prints).unwrap();
+    std::fs::create_dir_all(part.join("CAM_Data")).unwrap();
+    std::fs::create_dir_all(root.join("OTHER_CUSTOMER")).unwrap();
+    for name in ["2-99999_Rev_A.pdf", "2-99999_Rev_B.pdf", "markup.pdf", "2-99999_Rev_C.step"] {
+        std::fs::write(prints.join(name), b"%PDF-1.4").unwrap();
+    }
+    let mut s = Session::default();
+    let customers = root.to_string_lossy().into_owned();
+    let find = |s: &mut Session, p: Value| run(s, "print.find", p);
+    let ends = |v: &Value, tail: &str| v["path"].as_str().is_some_and(|p| p.ends_with(tail));
+
+    let a = find(&mut s, json!({"part": "2-99999", "revision": "a", "customers_folder": customers}));
+    assert!(ends(&a, "2-99999_Rev_A.pdf") && a["how"] == "revision", "{a}");
+    let newest = find(&mut s, json!({"part": "2-99999", "customers_folder": customers}));
+    assert!(ends(&newest, "2-99999_Rev_B.pdf") && newest["how"] == "newest" && newest["why"].is_null(), "{newest}");
+    let gone = find(&mut s, json!({"part": "2-99999", "revision": "D", "customers_folder": customers}));
+    assert!(ends(&gone, "2-99999_Rev_B.pdf") && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+
+    // From where the design is saved, with no job and no part number given.
+    s.path = Some(part.join("CAM_Data").join("2-99999.sc").to_string_lossy().into_owned());
+    let saved = find(&mut s, json!({"customers_folder": "/nowhere"}));
+    assert_eq!(saved["part"], "2-99999", "{saved}");
+    assert!(ends(&saved, "2-99999_Rev_B.pdf"), "{saved}");
+
+    // Two files of the newest revision: a person picks.
+    std::fs::write(prints.join("2-99999_REV_B.pdf"), b"%PDF-1.4").unwrap();
+    let two = find(&mut s, json!({}));
+    if two["path"].is_null() {
+        assert!(two["choices"].as_array().unwrap().len() >= 2, "{two}");
+    }
+
+    // Nothing to find: said plainly.
+    s.path = None;
+    let none = find(&mut s, json!({"part": "NO-SUCH-PART", "customers_folder": customers}));
+    assert!(none["path"].is_null() && none["why"].as_str().unwrap().contains("NO-SUCH-PART"), "{none}");
+    let _ = std::fs::remove_dir_all(&root);
+}

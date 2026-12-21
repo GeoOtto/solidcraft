@@ -9,8 +9,9 @@
 //! - Accept all takes only the rows that fit inside their limits with one size.
 //! - Leave off takes the row's note away and keeps it off (`print.leave_off`).
 //! - Hovering a row lights the faces it was matched to.
-//! - **Read print** picks the part's print PDF and reads it onto the model (`print.read`): every
-//!   row comes on waiting for a person.
+//! - **Read print** finds the part's approved print where ProShop keeps it (`print.find`) and
+//!   reads it onto the model (`print.read`): every row comes on waiting for a person. Only when
+//!   none is found, or two could be it, does it ask for the PDF; **Other print...** always asks.
 //! - **Read scanned print** picks a scanned print and the spans file its numbers were read into
 //!   off its picture (`print.read` with `scan_spans`). Each scan row shows its piece of the
 //!   picture, cut from the PDF (checked by its SHA-256 against the one read; the design keeps no
@@ -40,6 +41,7 @@ const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
+const FIND: &str = "print.find";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// A scan row's picture is drawn at most this tall, points.
@@ -161,6 +163,60 @@ pub fn start(app: &mut SolveApp, _id: &str) {
     CARD.with(|c| *c.borrow_mut() = Some(card));
 }
 
+/// The prints on the model, in the Manufacture panel (George, 2026-12-21: "can we also show the
+/// pmi on the manufacturing panel?"): a box a print to show or hide its callouts and dimensions
+/// (its plane and its top and right planes together), how many are OK'd and waiting, and a button
+/// opening the Print Callouts card. Read straight from the design: no command a frame.
+pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let prints: Vec<(Vec<u64>, String, bool, usize, usize)> = {
+        let doc = &app.session.doc;
+        doc.manufacture
+            .prints
+            .iter()
+            .filter_map(|p| {
+                let main = doc.annotations.plane(p.plane)?;
+                let planes =
+                    std::iter::once(p.plane).chain(p.views.iter().map(|v| v.plane)).filter(|id| doc.annotations.plane(*id).is_some()).collect();
+                let ok = p.rows.iter().filter(|r| r.accepted).count();
+                let noted = |r: &solidcraft_engine::doc::manufacture_print::PrintRow| r.note.is_some_and(|n| doc.notes.iter().any(|x| x.id == n));
+                let waiting = p.rows.iter().filter(|r| !r.accepted && !r.left_off && noted(r)).count();
+                Some((planes, main.name.clone(), !main.hidden, ok, waiting))
+            })
+            .collect()
+    };
+    let mut toggle: Option<(Vec<u64>, bool)> = None;
+    let mut card = false;
+    ui_kit::section(ui, "sc_cam_print", tr!("ui.cam.print"), true, |ui| {
+        if prints.is_empty() {
+            ui_kit::text(ui, tr!("ui.cam.print_none"), ui_kit::Text::Note("cam_print_none"));
+        }
+        for (n, (planes, name, shown, ok, waiting)) in prints.iter().enumerate() {
+            ui.push_id(("cam_print", n), |ui| {
+                let mut on = *shown;
+                if ui_kit::checkbox(ui, name, &mut on).on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
+                    toggle = Some((planes.clone(), !on));
+                }
+                let counts = tr!("ui.cam.print_counts", ok = &ok.to_string(), waiting = &waiting.to_string());
+                ui_kit::text(ui, &counts, ui_kit::Text::Cell);
+            });
+        }
+        if ui_kit::icon_label_button(ui, tr!("cmd.print_rows"), "measure", true, false).clicked() {
+            card = true;
+        }
+    });
+    if let Some((planes, hidden)) = toggle {
+        for plane in planes {
+            if let Err(e) = app.run("annotation.plane.edit", json!({"plane": plane, "set": {"hidden": hidden}})) {
+                app.set_status(e, true);
+                break;
+            }
+        }
+    }
+    if card && !open(app) {
+        start(app, PRINT_ROWS);
+    }
+}
+
 /// Whether the card is open on the open design.
 pub fn open(app: &SolveApp) -> bool {
     CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id))
@@ -228,6 +284,7 @@ enum Ask {
     AcceptAll { plane: u64 },
     LeaveOff { plane: u64, number: u64 },
     ReadPrint,
+    ReadOther,
     ReadScan,
     SpansFor(String),
     ShowPrint { plane: u64 },
@@ -260,6 +317,12 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .show(ctx, true, |ui| {
             if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(!busy)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
                 ask = Some(Ask::ReadPrint);
+            }
+            if ui_kit::button(ui, tr!("ui.print_rows.read_other"), ui_kit::Button::Enabled(!busy))
+                .on_hover_text(tr!("ui.print_rows.read_other_tip"))
+                .clicked()
+            {
+                ask = Some(Ask::ReadOther);
             }
             if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(!busy))
                 .on_hover_text(tr!("ui.print_rows.read_scan_tip"))
@@ -490,6 +553,30 @@ fn row_actions(
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
         Ask::ReadPrint => {
+            // The part's approved print where ProShop keeps it; a person picks only when none
+            // was found or two could be it (George, 2026-12-21).
+            match app.run(FIND, json!({})) {
+                Ok(found) if found["path"].is_string() => {
+                    if let Some(why) = found["why"].as_str() {
+                        app.set_status(why.to_owned(), false);
+                    }
+                    start_read(app, found["path"].as_str().unwrap_or_default().to_owned(), None);
+                    return;
+                }
+                Ok(found) => {
+                    let why = found["why"].as_str().unwrap_or_default().to_owned();
+                    app.set_localized_status(tr!("ui.print_rows.read_pick", why = &why).to_string(), true);
+                }
+                Err(e) => app.set_status(e, true),
+            }
+            app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
+                if let Some(path) = path {
+                    start_read(app, path, None);
+                }
+            });
+            return;
+        }
+        Ask::ReadOther => {
             app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
                 if let Some(path) = path {
                     start_read(app, path, None);
