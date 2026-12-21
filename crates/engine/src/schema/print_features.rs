@@ -244,6 +244,10 @@ pub struct PrintZeroMoved {
     /// The setups carried with the part: their zero, stock and fixtures moved, their toolpaths out
     /// of date until generated again.
     pub setups: Vec<String>,
+    /// The setups on other parts, left exactly as they were.
+    pub setups_left: Vec<String>,
+    /// Bodies a carried setup and a setup left in place both name (a shared fixture): not moved.
+    pub shared: Vec<String>,
 }
 
 /// One balloon.

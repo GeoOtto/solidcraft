@@ -1161,30 +1161,46 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     let back = run(&mut s, "print.rows", json!({"plane": plane}));
     assert!((back["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{back}");
 
-    // With a setup made (the second body as its fixture), the setup goes with the part: its
-    // zero and its fixture body move the same distance, nothing refuses, and one undo puts all
-    // of it back.
-    let setup = run(
+    // With setups made, a setup on the moved part goes with it: its zero, its picked stock
+    // body and its fixture body move the same distance, and nothing refuses. A second part's
+    // setup stays exactly where it was, and so does a fixture both setups use; both are named.
+    // One undo puts all of it back (Vera on #593).
+    for (name, x) in [("Blank", -40), ("Part2", 300), ("Shared", 400)] {
+        run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 7, "corner": [x, 0, 0], "operation": "new", "body_name": name}));
+    }
+    let create = |s: &mut Session, params: Value| run(s, "cam.setup.create", params)["setup"].as_str().unwrap().to_string();
+    let setup = create(
         &mut s,
-        "cam.setup.create",
-        json!({"op_number": 10, "part_bodies": [body], "fixture_bodies": ["Other"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
-    )["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let origin = |s: &Session| s.doc.manufacture.setups.iter().find(|x| x.id == setup).unwrap().wcs.origin;
-    let other_x = |s: &Session| {
+        json!({"op_number": 10, "part_bodies": [body], "fixture_bodies": ["Other", "Shared"], "stock": {"kind": "body", "body": "Blank"}}),
+    );
+    let second = create(
+        &mut s,
+        json!({"op_number": 20, "part_bodies": ["Part2"], "fixture_bodies": ["Shared"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let origin = |s: &Session, id: &str| s.doc.manufacture.setups.iter().find(|x| x.id == id).unwrap().wcs.origin;
+    let name_of = |s: &Session, id: &str| s.doc.manufacture.setups.iter().find(|x| x.id == id).unwrap().name.clone();
+    let x_of = |s: &Session, name: &str| {
         let st = s.world_state().unwrap();
-        let b = st.bodies.iter().find(|b| b.name == "Other").unwrap();
+        let b = st.bodies.iter().find(|b| b.name == name).unwrap();
         b.body.exact_bounds().unwrap().min.x
     };
-    let (zero_before, other_before) = (origin(&s), other_x(&s));
+    let watched = ["Other", "Blank", "Part2", "Shared"];
+    let before: Vec<f64> = watched.iter().map(|n| x_of(&s, n)).collect();
+    let (zero_before, second_before) = (origin(&s, &setup), origin(&s, &second));
     let carried = run(&mut s, "print.zero_move", json!({"plane": plane}));
-    assert_eq!(carried["setups"].as_array().map(Vec::len), Some(1), "{carried}");
-    assert_eq!(carried["left_in_place"], json!([]), "{carried}");
-    assert!((origin(&s)[0] - (zero_before[0] - 5.0)).abs() < 1e-9 && origin(&s)[1] == zero_before[1], "{:?}", origin(&s));
-    assert!((other_x(&s) - (other_before - 5.0)).abs() < 1e-6, "{}", other_x(&s));
+    assert_eq!(carried["setups"], json!([name_of(&s, &setup)]), "{carried}");
+    assert_eq!(carried["setups_left"], json!([name_of(&s, &second)]), "{carried}");
+    assert_eq!(carried["shared"], json!(["Shared"]), "{carried}");
+    assert_eq!(carried["left_in_place"], json!(["Part2", "Shared"]), "{carried}");
+    assert!((origin(&s, &setup)[0] - (zero_before[0] - 5.0)).abs() < 1e-9 && origin(&s, &setup)[1] == zero_before[1], "{:?}", origin(&s, &setup));
+    assert_eq!(origin(&s, &second), second_before);
+    for (n, (name, was)) in watched.iter().zip(&before).enumerate() {
+        let moved = if n < 2 { 5.0 } else { 0.0 };
+        assert!((x_of(&s, name) - (was - moved)).abs() < 1e-6, "{name}: {}", x_of(&s, name));
+    }
     run(&mut s, "edit.undo", json!({}));
-    assert_eq!(origin(&s), zero_before);
-    assert!((other_x(&s) - other_before).abs() < 1e-9);
+    assert_eq!(origin(&s, &setup), zero_before);
+    for (name, was) in watched.iter().zip(&before) {
+        assert!((x_of(&s, name) - was).abs() < 1e-9, "{name}");
+    }
 }

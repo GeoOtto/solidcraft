@@ -31,10 +31,10 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Move Part to Prin
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintZeroMoved>)
     .params(
-        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved), setups. Moves the print's bodies (solid.move) so the print's \
+        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved), setups (carried), setups_left (on other parts), shared (bodies a carried and a staying setup both name, not moved). Moves the print's bodies (solid.move) so the print's \
          zero (the face its ordinate dimensions are measured from, on each axis two or more of them agree on) is the model's \
-         origin; the print's notes go with it. Each setup goes with the part (its zero, picked \
-         stock and design fixture bodies; setups → their names, their toolpaths out of date). Refused when no zero is found or \
+         origin; the print's notes go with it. Each setup on the moved part goes with it (its zero, \
+         all its part bodies, picked stock and design fixture bodies; their toolpaths out of date); setups on other parts stay. Refused when no zero is found or \
          the part is already there. One undo step.",
     )];
 
@@ -129,22 +129,48 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     if bodies.is_empty() {
         return Err(bad(CMD, "the print names no body of the model"));
     }
-    // Setups go with the part (George's rules: nothing in a setup is locked, nothing refuses):
-    // their design stock and fixture bodies move with it, the rest of each setup is carried by
-    // `Setup::carry_with_part`, and their toolpaths go out of date (the setup is in their key).
+    // Setups go with their part (George's rules: nothing in a setup is locked, nothing refuses).
+    // A setup is carried when one of its part bodies moves: all its part bodies, its picked
+    // stock body and its design fixture bodies move too, the rest of it is carried by
+    // `Setup::carry_with_part`, and its toolpaths go out of date (the setup is in their key). A
+    // setup on another part stays exactly as it is, and so does a body it shares with a carried
+    // one (both are named). Vera on #593.
     let names: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect();
-    for setup in &s.doc.manufacture.setups {
+    let named_by = |setup: &solidcraft_doc::manufacture::model::Setup| -> (Vec<String>, Vec<String>) {
+        // Its part bodies (all but its fixtures when it names none), then its stock and fixtures.
+        let part: Vec<String> = if setup.part_bodies.is_empty() {
+            names.iter().filter(|n| !setup.fixture_bodies.contains(n)).cloned().collect()
+        } else {
+            setup.part_bodies.clone()
+        };
         let stock = match &setup.stock {
-            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body),
+            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body.clone()),
             _ => None,
         };
-        for body in setup.fixture_bodies.iter().chain(stock) {
-            if names.contains(body) && !bodies.contains(body) {
-                bodies.push(body.clone());
+        (part, setup.fixture_bodies.iter().cloned().chain(stock).collect())
+    };
+    let voting = bodies.clone();
+    let carried: Vec<bool> = s.doc.manufacture.setups.iter().map(|x| named_by(x).0.iter().any(|b| voting.contains(b))).collect();
+    let mut staying_bodies: Vec<String> = Vec::new();
+    for (setup, carry) in s.doc.manufacture.setups.iter().zip(&carried) {
+        let (part, held) = named_by(setup);
+        if *carry {
+            for body in part.into_iter().chain(held) {
+                if names.contains(&body) && !bodies.contains(&body) {
+                    bodies.push(body);
+                }
             }
+        } else {
+            staying_bodies.extend(part.into_iter().chain(held));
         }
     }
-    let setups: Vec<String> = s.doc.manufacture.setups.iter().map(|x| x.name.clone()).collect();
+    // A body a staying setup also names stays (the print's own bodies always move).
+    let shared: Vec<String> = bodies.iter().filter(|b| !voting.contains(b) && staying_bodies.contains(b)).cloned().collect();
+    bodies.retain(|b| !shared.contains(b));
+    let pick = |want: bool| -> Vec<String> {
+        s.doc.manufacture.setups.iter().zip(&carried).filter(|(_, c)| **c == want).map(|(x, _)| x.name.clone()).collect()
+    };
+    let (setups, setups_left) = (pick(true), pick(false));
     // Every other body stays where it is, and the answer names it.
     let left: Vec<String> = names.into_iter().filter(|n| !bodies.contains(n)).collect();
     let t = zero.move_mm;
@@ -174,9 +200,11 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mfg = super::manufacture::manufacture(s);
     mfg.prints[index] = moved;
-    for setup in &mut mfg.setups {
-        setup.carry_with_part(t);
+    for (setup, carry) in mfg.setups.iter_mut().zip(&carried) {
+        if *carry {
+            setup.carry_with_part(t);
+        }
     }
-    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left, setups })
+    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left, setups, setups_left, shared })
         .map_err(|e| EngineError::Other(e.to_string()))
 }

@@ -46,7 +46,9 @@
     "ui.print_rows.zero_move": "Move part to print zero",
     "ui.print_rows.zero_move_tip": "Moves the part so the corner the print's dimensions are measured from is the model's origin. The print's notes and accepted dimensions go with it, and so do your setups' zero, stock and fixtures (their toolpaths then need generating again). One undo puts it all back.",
     "ui.print_rows.zero_moved": "Moved the part to the print's zero: {by}.",
-    "ui.print_rows.zero_setups": "Setups {setups} moved with it (zero, stock and fixtures): generate their toolpaths again."
+    "ui.print_rows.zero_setups": "Setups {setups} moved with it (zero, stock and fixtures): generate their toolpaths again.",
+    "ui.print_rows.zero_setups_left": "Setups {setups} are on another part and stayed where they were.",
+    "ui.print_rows.zero_shared": "{bodies} stayed where it was: a setup on another part uses it too. Check it against the moved part."
   },
   "ja": {
     "cmd.print_rows": "図面の寸法",

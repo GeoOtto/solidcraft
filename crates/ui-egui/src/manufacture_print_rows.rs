@@ -554,7 +554,15 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             if !setups.is_empty() {
                 text = format!("{text} {}", tr!("ui.print_rows.zero_setups", setups = &setups.join(", ")));
             }
-            app.set_status(text, !left.is_empty() || !setups.is_empty());
+            let words = |key: &str| -> Vec<String> { v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect() };
+            let (setups_left, shared) = (words("setups_left"), words("shared"));
+            if !setups_left.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_setups_left", setups = &setups_left.join(", ")));
+            }
+            if !shared.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_shared", bodies = &shared.join(", ")));
+            }
+            app.set_status(text, !left.is_empty() || !setups.is_empty() || !shared.is_empty());
         }
         Ok(v) => {
             // A row that stayed as it was says why, in the status line.
