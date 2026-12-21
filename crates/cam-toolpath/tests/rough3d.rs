@@ -576,7 +576,7 @@ fn facets_of(bodies: &[&solidcraft_kernel::Body], chord: f64) -> solidcraft_cam_
 }
 
 fn cut_length(moves: &[solidcraft_cam_model::Move]) -> f64 {
-    moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid).map(|w| (0..3).map(|k| (w[1].to[k] - w[0].to[k]).powi(2)).sum::<f64>().sqrt()).sum()
+    moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid).map(|w| (0..3).map(|k| (w[1].to[k] - w[0].to[k]).det_powi(2)).sum::<f64>().sqrt()).sum()
 }
 
 /// Roughing on facets takes each level's outline from every cell at once (the quick way); on the
@@ -600,7 +600,17 @@ fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_
         let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
         eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
         assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
-        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached { .. })).count();
+        let unreached = |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
         assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
+    }
+}
+
+/// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
+fn boss_on_plate(height: f64) -> Part3d {
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, height)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    match Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
     }
 }

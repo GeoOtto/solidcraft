@@ -225,7 +225,7 @@ mod tests {
         let mut out = [0.0; 9];
         envelope(&f, &mut out, &mut Vec::new(), &mut Vec::new());
         for (q, &o) in out.iter().enumerate() {
-            let want = f.iter().enumerate().map(|(p, &v)| (q as f64 - p as f64).powi(2) + v).fold(f64::INFINITY, f64::min);
+            let want = f.iter().enumerate().map(|(p, &v)| (q as f64 - p as f64) * (q as f64 - p as f64) + v).fold(f64::INFINITY, f64::min);
             assert!((o - want).abs() < 1e-12, "at {q}: {o}, want {want}");
         }
         let mut none = [0.0; 3];

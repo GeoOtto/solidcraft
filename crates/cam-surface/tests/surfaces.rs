@@ -1186,12 +1186,13 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64, group: usize) -> solidc
 /// The area inside `loops` (holes run the other way and take theirs off) and their length.
 fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
-    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
+    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
     (area, length)
 }
 
 /// Roughing's quick level (every cell at once from the facets) beside the place-by-place one on
 /// the same facets: it never allows more, and at most about two cells less along the outline.
+#[allow(clippy::print_stderr)]
 fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface, stack: &Stack, z: f64, half: f64, cell: f64, what: &str) -> waterline::Level {
     let by_place = waterline::level(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     let quick = waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
@@ -1223,7 +1224,7 @@ fn farthest_from(loops: &[Vec<[f64; 2]>], to: &[Vec<[f64; 2]>]) -> f64 {
             .map(|(a, b)| {
                 let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
                 let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-300)).clamp(0.0, 1.0);
-                (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+                (p[0] - a[0] - t * dx).det_hypot(p[1] - a[1] - t * dy)
             })
             .fold(f64::INFINITY, f64::min)
     };
@@ -1244,7 +1245,7 @@ fn the_quick_level_on_facets_allows_no_more_than_the_place_by_place_one_on_a_dom
         assert!(a_quick <= a_exact + 1e-6 && a_quick >= a_exact - 2.5 * cell * len, "{name}: {a_quick} on facets, {a_exact} on the exact sphere");
     }
     for p in along_loops(&assert_quick_level_within(&facets, &ball(10.0), 10.0, 40.0, cell, "ball").loops) {
-        assert!(p[0].hypot(p[1]) >= 20.0 - 1e-9, "({}, {}) is inside the true hole", p[0], p[1]);
+        assert!(p[0].det_hypot(p[1]) >= 20.0 - 1e-9, "({}, {}) is inside the true hole", p[0], p[1]);
     }
     // A box boss 20 square and 16 tall on a plate: a flat tool of radius 5 at 4 stays 5 off its
     // walls (the corners rounded), and no more than three cells farther.
@@ -1256,7 +1257,7 @@ fn the_quick_level_on_facets_allows_no_more_than_the_place_by_place_one_on_a_dom
     assert_eq!(hole.len(), 1, "one hole round the boss");
     for p in along_loops(&hole) {
         let (dx, dy) = ((p[0].abs() - 10.0).max(0.0), (p[1].abs() - 10.0).max(0.0));
-        let off = if p[0].abs() <= 10.0 || p[1].abs() <= 10.0 { (p[0].abs() - 10.0).max(p[1].abs() - 10.0) } else { dx.hypot(dy) };
+        let off = if p[0].abs() <= 10.0 || p[1].abs() <= 10.0 { (p[0].abs() - 10.0).max(p[1].abs() - 10.0) } else { dx.det_hypot(dy) };
         assert!(off >= 5.0 - 1e-9 && off <= 5.0 + 3.0 * cell, "({}, {}) stands {off} off the boss", p[0], p[1]);
     }
 }
@@ -1272,7 +1273,7 @@ fn the_quick_level_keeps_each_surface_group_s_own_offset() {
     let reach = |stack: &Stack, group: usize, what: &str| {
         let quick = assert_quick_level_within(&facets_of(&body, 0.002, group), stack, -5.0, 6.0, cell, what);
         assert_eq!(quick.loops.len(), 1, "{what}: one loop in the hole");
-        along_loops(&quick.loops).iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max)
+        along_loops(&quick.loops).iter().map(|p| p[0].det_hypot(p[1])).fold(0.0, f64::max)
     };
     let grouped = Stack::grouped(&t, Offset::stock(0.0), &[Offset { radial: 0.5, axial: 0.2, holder: 0.0 }]).unwrap();
     let kept = reach(&grouped, 1, "group 1");
