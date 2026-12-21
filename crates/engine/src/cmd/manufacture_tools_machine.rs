@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use solidcraft_doc::manufacture::model::{LoadoutStamp, MachineListSeen, PocketSeen, Tool, ToolLibrary};
+use solidcraft_doc::manufacture::model::{LoadoutStamp, MachineListSeen, PocketSeen, Tool, ToolLibrary, ToolSource};
 
 use super::CommandSpec;
 use super::manufacture::manufacture;
@@ -40,11 +40,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; setup: a setup whose machine has a tool library → library, machine, set_by?, tools (the machine's, by pocket), marks: [{tool, number, mark, replaces?, fields, why?}], seen"),
+        .params("folder; setup: a setup whose machine has a tool library → library, machine, set_by?, tools (the machine's, by pocket), marks: [{tool, number, mark, replaces?, fields, changes, why?}] (changes: each edited setting in shop words, lengths in inches), seen"),
     CommandSpec::new("cam.tools.machine_seen", "Remember Machine's Loaded Tools", crate::checked!("cam.tools.machine_seen", seen_cmd))
         .contract(&SEEN)
         .output(output_schema_for::<MachineSeen>)
-        .params("folder; setup → library, pockets, changed. Keeps what the job saw in the machine's library, so a later write never overwrites a pocket changed since"),
+        .noundo()
+        .params("folder; setup → library, pockets, changed. Keeps what the job saw in the machine's library, so a later write never overwrites a pocket changed since. Not an undo step, and a design with no other change stays saved"),
     CommandSpec::new("cam.tools.make_machine_current", "Make Job Tools Machine's Current List", crate::checked!("cam.tools.make_machine_current", current_cmd))
         .contract(&CURRENT)
         .output(output_schema_for::<MachineMadeCurrent>)
@@ -139,11 +140,16 @@ fn mark(t: &Tool, library: &str, tools: &[Tool], shared: bool) -> Mark {
     match at.first() {
         None => Mark::Load,
         Some(there) if there.id == mine => {
-            let fields = match t.source.as_ref().filter(|src| src.library == library) {
-                Some(_) => Sides::of(t, there).job,
-                None => t.settings_differing(there),
-            };
-            if fields.is_empty() { Mark::Same } else { Mark::Edited(fields) }
+            match t.source.as_ref().filter(|src| src.library == library) {
+                Some(_) => {
+                    let fields = Sides::of(t, there).job;
+                    if fields.is_empty() { Mark::Same } else { Mark::Edited(fields) }
+                }
+                // Not linked: nothing tells this job's changes from another job's, so it is never
+                // written blind (Verify Vera on #592).
+                None if t.settings_differing(there).is_empty() => Mark::Same,
+                None => Mark::LeftOut(format!("T{} is not linked to the machine's list: take the machine's or link it", t.number)),
+            }
         }
         Some(there) => Mark::Swap(Box::new((*there).clone())),
     }
@@ -172,9 +178,14 @@ fn loadout_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|t| {
             let m = mark(t, &library, &lib.tools, shared.contains(&t.number));
-            let mut v = json!({"tool": t.id, "number": t.number, "mark": m.word(), "fields": []});
+            let mut v = json!({"tool": t.id, "number": t.number, "mark": m.word(), "fields": [], "changes": []});
             match &m {
-                Mark::Edited(f) => v["fields"] = json!(f),
+                Mark::Edited(f) => {
+                    v["fields"] = json!(f);
+                    if let Some(there) = lib.tools.iter().find(|x| x.number == t.number) {
+                        v["changes"] = json!(f.iter().map(|f| setting_change(f, there, t)).collect::<Vec<_>>());
+                    }
+                }
                 Mark::Swap(old) => v["replaces"] = json!(old.id),
                 Mark::LeftOut(why) => v["why"] = json!(why),
                 Mark::Same | Mark::Load => {}
@@ -211,7 +222,12 @@ fn seen_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let lib = load(CMD, &dir, &library)?.imported.library;
     let seen = seen_now(&library, &lib.tools);
     let pockets = seen.pockets.len();
+    // Remembering what was seen is not an edit: a design with nothing else unsaved stays saved.
+    let clean = !s.document_differs();
     let changed = remember(s, seen);
+    if changed && clean {
+        s.saved = s.doc.clone();
+    }
     Ok(json!({"library": library, "pockets": pockets, "changed": changed}))
 }
 
@@ -349,13 +365,18 @@ fn current_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
     left_out.retain(|v| v["number"] == json!(0));
     let mut written: Vec<String> = Vec::new();
+    let mut wrote: Vec<(String, u32)> = Vec::new();
     let mut after: Vec<Tool> = Vec::new();
     let (out, backup) = rewrite_library(CMD, &dir, &library, |lib: &mut ToolLibrary| {
         written.clear();
+        wrote.clear();
         let mut out = Vec::new();
         for t in &posted {
             match write_one(t, &library, &mut lib.tools, seen.as_ref(), shared.contains(&t.number)) {
-                Ok(Some(line)) => written.push(line),
+                Ok(Some(line)) => {
+                    written.push(line);
+                    wrote.push((t.id.clone(), t.number));
+                }
                 Ok(None) => {}
                 Err(why) => out.push(left(t, why)),
             }
@@ -369,9 +390,28 @@ fn current_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(out)
     })?;
     left_out.extend(out);
-    // The job now sees the list it wrote, and its edited tools agree with the machine's copies.
-    remember(s, seen_now(&library, &after));
+    // The job's record moves only for the pockets it wrote: one left out because another job
+    // changed it keeps what this job saw, so the next Post still leaves it out (Verify Vera on
+    // #592). Only `cam.tools.machine_seen` takes the whole list.
+    let mut record = seen.clone().unwrap_or_else(|| MachineListSeen { library: library.clone(), at: utc_now(), pockets: Vec::new() });
+    for (_, number) in &wrote {
+        record.pockets.retain(|p| p.number != *number);
+        if let Some(now) = after.iter().find(|x| x.number == *number) {
+            record.pockets.push(PocketSeen { number: *number, tool: now.id.clone() });
+        }
+    }
+    record.pockets.sort_by_key(|p| p.number);
+    record.pockets.truncate(solidcraft_doc::manufacture::model::MAX_POCKETS_SEEN);
+    record.at = utc_now();
+    remember(s, record);
     let m = manufacture(s);
+    // Each tool written is linked to the machine's copy, so a later edit on either side is told
+    // apart; the job's other linked tools agree with the machine's copies.
+    for (id, number) in &wrote {
+        if let (Some(t), Some(master)) = (m.tools.iter_mut().find(|t| t.id == *id), after.iter().find(|x| x.number == *number)) {
+            t.source = Some(ToolSource { library: library.clone(), tool: master.id.clone(), synced: snapshot(master) });
+        }
+    }
     for t in m.tools.iter_mut() {
         if let Some(src) = t.source.as_mut().filter(|src| src.library == library)
             && let Some(master) = after.iter().find(|x| x.id == src.tool)
