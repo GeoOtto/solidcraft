@@ -37,6 +37,17 @@ pub struct Setup {
     /// [`OffsetPlace::at`]; nothing asks a person for it, and nothing guesses one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_place: Option<OffsetPlace>,
+    /// More vises this setup runs in, each cutting its own copy of the setup's stock and part
+    /// with the same operations (several parts per run; plan "Several parts per run",
+    /// 2026-12-21). The vise holding the stock ([`crate::holding_use`]) always runs first, in
+    /// `wcs.offset`, and is never listed; each entry names another vise of `workholding` by use
+    /// id and runs in that vise's own [`crate::FixtureUse::offset`]. Empty (the default): the
+    /// setup runs once, as it always did. Readers read [`Setup::runs`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_on: Vec<RunOn>,
+    /// The order a setup with more than one run is cut in. Unused when `run_on` is empty.
+    #[serde(default, skip_serializing_if = "RunOrder::is_by_tool")]
+    pub run_order: RunOrder,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -75,6 +86,23 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The runs this setup cuts, in the order [`Setup::run_on`] gives them: its own first (the
+    /// holding vise, in `wcs.offset`), then each listed vise in its own offset. A listed vise
+    /// that is not in the workholding, or has no offset, is left out here; the document refuses
+    /// such a setup before it is stored, so a stored setup never has one.
+    #[must_use]
+    pub fn runs(&self) -> Vec<Run> {
+        let own = crate::holding_use(&self.workholding).map_or(String::new(), |u| u.use_id().to_string());
+        let mut runs = vec![Run { use_id: own, offset: self.wcs.offset }];
+        for r in &self.run_on {
+            let Some(u) = self.workholding.iter().find(|u| u.use_id() == r.use_id) else { continue };
+            if let Some(offset) = u.offset {
+                runs.push(Run { use_id: r.use_id.clone(), offset });
+            }
+        }
+        runs
+    }
+
     /// Keeps the operations where they were on the part after zero moved from `old` to this
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
@@ -89,7 +117,7 @@ impl Setup {
     /// stock are measured again by the engine either way. The work offset's place on the machine
     /// ([`Setup::offset_place`]) moves with zero, and a turn clears it. The only errors are a
     /// zero that is not a usable point and a moved offset place past its limit, and nothing
-    /// changes then.
+    /// changes then. The other vises' offset places ([`Setup::run_on`]) move and clear the same way.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
         if !same_axes(old, &self.wcs) {
             let ids: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
@@ -97,6 +125,9 @@ impl Setup {
             // The part sits another way on the table: the old register values no longer place
             // this zero.
             self.offset_place = None;
+            for r in &mut self.run_on {
+                r.offset_place = None;
+            }
             return Ok(());
         }
         let d = zero_move(old, &self.wcs)?;
@@ -108,7 +139,19 @@ impl Setup {
             Some(p) => Some(p.moved(d)?),
             None => None,
         };
+        // Each other vise's register moves the same way: its copy of zero sits as far from its
+        // vise as this one does from the holding vise.
+        let mut runs = Vec::with_capacity(self.run_on.len());
+        for r in &self.run_on {
+            runs.push(match &r.offset_place {
+                Some(p) => Some(p.moved(d)?),
+                None => None,
+            });
+        }
         self.offset_place = place;
+        for (r, p) in self.run_on.iter_mut().zip(runs) {
+            r.offset_place = p;
+        }
         let mut left = Vec::new();
         let mut why = None;
         for op in &mut self.operations {
@@ -391,6 +434,48 @@ impl OffsetPlace {
             None => Ok(p),
         }
     }
+}
+
+/// One more vise a setup runs in ([`Setup::run_on`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOn {
+    /// The vise: a [`crate::FixtureUse::use_id`] of the setup's workholding. It holds its own copy
+    /// of the stock, placed in it as the holding vise holds the setup's, and runs in its own
+    /// [`crate::FixtureUse::offset`].
+    pub use_id: String,
+    /// Where that vise's work offset sits on the machine, as [`Setup::offset_place`] is for the
+    /// holding vise's. `None`: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_place: Option<OffsetPlace>,
+}
+
+/// The order a setup with several runs is cut in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOrder {
+    /// Each operation cuts every run before the next operation (one tool change per operation),
+    /// the runs in snake order: the order reverses from one operation to the next, so a tool
+    /// starts where the last one ended. The shop's habit in every multi-vise program it has
+    /// (four read 2026-12-21).
+    #[default]
+    ByTool,
+    /// The whole setup is cut in one run, then the next.
+    ByPart,
+}
+
+impl RunOrder {
+    #[must_use]
+    pub fn is_by_tool(&self) -> bool {
+        *self == RunOrder::ByTool
+    }
+}
+
+/// One run of a setup: the vise it cuts in and the work offset it posts in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// The vise's use id; empty for the setup's own run when no vise holds its stock.
+    pub use_id: String,
+    pub offset: WorkOffset,
 }
 
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.

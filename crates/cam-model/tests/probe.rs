@@ -417,6 +417,8 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
         findings: vec![],
         stock_rule: None,

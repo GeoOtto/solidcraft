@@ -152,6 +152,8 @@ fn setup(offset: u32) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],

@@ -2,7 +2,8 @@
 
 use solidcraft_cam_model::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX, OffsetFrom,
-    OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, RunOn, RunOrder, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs,
+    WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -18,6 +19,8 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding,
         findings: vec![],
         stock_rule: None,
@@ -607,11 +610,14 @@ fn a_moved_zero_moves_the_offset_place_by_the_same_amount_and_a_turn_clears_it()
     let mut s = setup(box_stock(), vec![]);
     let place = OffsetPlace { at: [-400.0, -200.0, -450.0], from: OffsetFrom::Fixture { use_id: "v".into(), mount: [-420.0, -230.0, -500.0] } };
     s.offset_place = Some(place);
+    // A second vise the setup also runs in: its register moves the same way.
+    s.run_on = vec![RunOn { use_id: "v-2".into(), offset_place: Some(OffsetPlace { at: [-200.0, -200.0, -450.0], from: OffsetFrom::Typed }) }];
     let old = s.wcs.clone();
     s.wcs.origin = [-50.0, -25.0, -20.0];
     s.follow_moved_zero(&old).unwrap();
     let moved = s.offset_place.clone().unwrap();
     assert_eq!(moved.at, [-450.0, -225.0, -470.0]);
+    assert_eq!(s.run_on[0].offset_place.as_ref().map(|p| p.at), Some([-250.0, -225.0, -470.0]));
     assert_eq!(moved.from, OffsetFrom::Fixture { use_id: "v".into(), mount: [-420.0, -230.0, -500.0] });
 
     // A move that would take it past the limit is refused, and nothing changes.
@@ -627,6 +633,55 @@ fn a_moved_zero_moves_the_offset_place_by_the_same_amount_and_a_turn_clears_it()
     s.wcs.x_axis = [0.0, 1.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
     assert_eq!(s.offset_place, None);
+    assert_eq!(s.run_on[0].offset_place, None);
+}
+
+#[test]
+fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
+    let one = setup(box_stock(), vec![]);
+    let text = serde_json::to_string(&one).unwrap();
+    assert!(!text.contains("run_on") && !text.contains("run_order"), "{text}");
+    assert_eq!(one.runs().len(), 1);
+    assert_eq!((one.runs()[0].use_id.as_str(), one.runs()[0].offset), ("", WorkOffset::G54));
+
+    // Three vises on a VF-2SS table: the holding one (G54) first, then the listed ones in order,
+    // each in its own offset. A listed vise that is gone is left out.
+    let on_table = |id: &str, number: u8, at: Option<[f64; 3]>| FixtureUse {
+        id: id.into(),
+        def: vise(),
+        config: FixtureConfig {
+            name: String::new(),
+            jaw_set: None,
+            plain_jaws: false,
+            gripper: false,
+            opening: Opening::ToStock,
+            grip: None,
+            turn: QuarterTurn::default(),
+            on: None,
+            parallels: None,
+        },
+        at: at.map(|origin| Frame { origin, ..Frame::IDENTITY }),
+        offset: Some(WorkOffset::Standard { number }),
+    };
+    let mut s = setup(
+        box_stock(),
+        vec![on_table("", 54, None), on_table("vise-6-2", 55, Some([200.0, 0.0, 0.0])), on_table("vise-6-3", 56, Some([400.0, 0.0, 0.0]))],
+    );
+    s.run_on = ["vise-6-3", "vise-6-2", "gone"].iter().map(|id| RunOn { use_id: (*id).into(), offset_place: None }).collect();
+    s.run_order = RunOrder::ByPart;
+    let runs: Vec<(String, WorkOffset)> = s.runs().into_iter().map(|r| (r.use_id, r.offset)).collect();
+    assert_eq!(
+        runs,
+        [
+            ("vise-6".to_string(), WorkOffset::G54),
+            ("vise-6-3".into(), WorkOffset::Standard { number: 56 }),
+            ("vise-6-2".into(), WorkOffset::Standard { number: 55 })
+        ]
+    );
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains(r#""run_order":"by_part""#), "{text}");
+    let back: Setup = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, s);
 }
 
 #[test]

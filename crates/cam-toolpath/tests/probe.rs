@@ -509,6 +509,8 @@ fn probe_setup() -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         operations: vec![],
         material: None,
         material_text: None,

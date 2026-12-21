@@ -654,6 +654,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
         zero_from: None,
         made_by: None,
         offset_place: offset_place(cmd, r.offset_place.as_ref())?.flatten(),
+        run_on: Vec::new(),
+        run_order: Default::default(),
         stock,
         stock_rule,
         fixture_bodies,
