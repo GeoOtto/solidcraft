@@ -1,5 +1,5 @@
 use super::*;
-use solidcraft_cam_model::ToolKind;
+use solidcraft_cam_model::{LoadoutStamp, MAX_LOADOUT_AT, MAX_LOADOUT_CHANGES, ToolKind};
 use std::collections::HashSet;
 
 const INCH: &str = include_str!("../tests/libraries/inch.json");
@@ -225,4 +225,64 @@ fn hostile_bytes_never_panic() {
             let _ = write(&imported.library);
         }
     }
+}
+
+fn stamp() -> LoadoutStamp {
+    LoadoutStamp { job: "2-10865 OP50.solidcraft".into(), at: "2026-12-21T19:04:00Z".into(), changes: vec!["T5: loaded EM .5".into()] }
+}
+
+/// A machine list's stamp (who made it current, when, what changed) reads back as written, and a
+/// library no job made current writes no `set_by` at all (plan #587).
+#[test]
+fn a_machine_lists_stamp_reads_back_and_an_unstamped_library_writes_none() {
+    let mut lib = read_ok(INCH).library;
+    assert!(lib.set_by.is_none());
+    let plain = write(&lib).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!plain.contains("set_by"), "{plain}");
+    lib.set_by = Some(stamp());
+    let text = write(&lib).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read_ok(&text).library.set_by, Some(stamp()));
+}
+
+/// A top-level field this build doesn't know (a newer build's) survives a write from here, and a
+/// field the library has wins over a kept one of the same name (Verify Vera on #587).
+#[test]
+fn a_field_this_build_does_not_know_survives_a_write() {
+    let mut json: Value = serde_json::from_str(INCH).unwrap_or_else(|e| panic!("{e}"));
+    json["machine_notes"] = serde_json::json!({"pockets": 30});
+    let imported = read_ok(&json.to_string());
+    assert_eq!(imported.unknown.get("machine_notes"), Some(&serde_json::json!({"pockets": 30})));
+    let text = write_keeping(&imported.library, &imported.unknown).unwrap_or_else(|e| panic!("{e}"));
+    let again = read_ok(&text);
+    assert_eq!(again.unknown.get("machine_notes"), Some(&serde_json::json!({"pockets": 30})));
+    assert_eq!(again.library, imported.library);
+    let mut clash = Map::new();
+    clash.insert("name".into(), Value::String("not this".into()));
+    let text = write_keeping(&imported.library, &clash).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read_ok(&text).library.name, imported.library.name);
+}
+
+/// A stamp that doesn't read, or is past its limits, never refuses the library: it is named, kept
+/// as it was through a write, and replaced when a job stamps the list again. A stamp past its
+/// limits is never written.
+#[test]
+fn a_stamp_that_does_not_read_is_kept_as_it_was_and_named() {
+    for bad in [serde_json::json!("yesterday"), serde_json::json!({"job": "x", "at": "x".repeat(MAX_LOADOUT_AT + 1)})] {
+        let mut json: Value = serde_json::from_str(INCH).unwrap_or_else(|e| panic!("{e}"));
+        json["set_by"] = bad.clone();
+        let imported = read_ok(&json.to_string());
+        assert!(imported.library.set_by.is_none());
+        assert_eq!(imported.left_out().count(), 0, "{:?}", imported.problems);
+        assert!(imported.problems.iter().any(|p| p.field == "set_by" && p.severity == Severity::Warning), "{:?}", imported.problems);
+        let text = write_keeping(&imported.library, &imported.unknown).unwrap_or_else(|e| panic!("{e}"));
+        let kept: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(kept["set_by"], bad);
+        let mut stamped = imported.library.clone();
+        stamped.set_by = Some(stamp());
+        let text = write_keeping(&stamped, &imported.unknown).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read_ok(&text).library.set_by, Some(stamp()));
+    }
+    let mut lib = read_ok(INCH).library;
+    lib.set_by = Some(LoadoutStamp { changes: vec![String::new(); MAX_LOADOUT_CHANGES + 1], ..stamp() });
+    assert!(matches!(write(&lib), Err(LibraryError::Invalid(_))));
 }

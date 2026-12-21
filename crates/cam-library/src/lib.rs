@@ -30,10 +30,10 @@ pub mod shop_defaults;
 pub mod tool_words;
 
 use serde_json::{Map, Value};
-use solidcraft_cam_model::{Tool, ToolLibrary};
+use solidcraft_cam_model::{LoadoutStamp, Tool, ToolLibrary};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use check::{Problem, Severity, ToolRef, check, check_tool};
+pub use check::{Problem, Severity, ToolRef, check, check_tool, stamp_problem};
 pub use compare::{Changed, Comparison, compare, replace};
 pub use merge::{Conflict, Merged, Side, merge};
 
@@ -104,6 +104,10 @@ pub struct Imported {
     pub problems: Vec<Problem>,
     /// Set when a newer SolidCraft wrote the file: what it holds beyond this build was ignored.
     pub newer: Option<Newer>,
+    /// The file's top-level fields this build doesn't read (a newer build's, or a `set_by` that
+    /// didn't read), as they were: [`write_keeping`] puts them back, so writing the library from
+    /// here never drops what another build wrote.
+    pub unknown: Map<String, Value>,
 }
 
 impl Imported {
@@ -142,10 +146,30 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
         Some(_) => return Err(LibraryError::Damaged("`tools` is not a list".into())),
         None => return Err(LibraryError::Damaged("no `tools`".into())),
     };
+    let mut problems = Vec::new();
+    // The machine-list stamp: one that doesn't read is kept as it was (with the unknown fields)
+    // and named, never a reason to refuse the library.
+    let set_by = match obj.remove("set_by") {
+        None | Some(Value::Null) => None,
+        Some(raw) => match serde_json::from_value::<LoadoutStamp>(raw.clone()) {
+            Ok(stamp) => match check::stamp_problem(&stamp) {
+                None => Some(stamp),
+                Some(why) => {
+                    problems.push(Problem::warning(None, "set_by", format!("{why}; kept as it was, not read")));
+                    obj.insert("set_by".into(), raw);
+                    None
+                }
+            },
+            Err(e) => {
+                problems.push(Problem::warning(None, "set_by", format!("does not read ({e}); kept as it was")));
+                obj.insert("set_by".into(), raw);
+                None
+            }
+        },
+    };
     if entries.len() > MAX_TOOLS {
         return Err(LibraryError::TooLarge(format!("{} tools, the limit is {MAX_TOOLS}", entries.len())));
     }
-    let mut problems = Vec::new();
     let mut tools = Vec::with_capacity(entries.len());
     // Each read tool's place in the file, so a problem names the tool where the file has it.
     let mut file_index = Vec::with_capacity(entries.len());
@@ -159,7 +183,7 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
             Err(e) => problems.push(Problem::error(Some(tool_ref), "", format!("does not read: {e}"))),
         }
     }
-    let library = ToolLibrary { name, source, tools };
+    let library = ToolLibrary { name, source, tools, set_by };
     let (library, mut found) = check::keep_valid(library);
     for problem in &mut found {
         if let Some(tool) = problem.tool.as_mut() {
@@ -167,13 +191,20 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
         }
     }
     problems.extend(found);
-    Ok(Imported { library, problems, newer })
+    Ok(Imported { library, problems, newer, unknown: obj })
 }
 
 /// Write a tool library file: pretty JSON with its format tag. A library holding a tool that
 /// would not read back (an [`Severity::Error`] from [`check`]) is refused, so a saved file
 /// always opens.
 pub fn write(library: &ToolLibrary) -> Result<String, LibraryError> {
+    write_keeping(library, &Map::new())
+}
+
+/// [`write`], putting back the top-level fields a read found but didn't know
+/// ([`Imported::unknown`]) where the library has no field of that name, so a write from this
+/// build keeps what a newer build stored.
+pub fn write_keeping(library: &ToolLibrary, unknown: &Map<String, Value>) -> Result<String, LibraryError> {
     let problems = check(library);
     if problems.iter().any(|p| p.severity == Severity::Error) {
         return Err(LibraryError::Invalid(problems));
@@ -183,6 +214,11 @@ pub fn write(library: &ToolLibrary) -> Result<String, LibraryError> {
     out.insert("format".into(), Value::String(FAMILY.format_string(FAMILY.current())));
     if let Value::Object(fields) = body {
         out.extend(fields);
+    }
+    for (key, value) in unknown {
+        if !out.contains_key(key) {
+            out.insert(key.clone(), value.clone());
+        }
     }
     serde_json::to_string_pretty(&Value::Object(out)).map_err(|e| LibraryError::Damaged(e.to_string()))
 }

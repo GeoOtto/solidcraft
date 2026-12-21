@@ -297,12 +297,14 @@ fn rewrite<R>(cmd: &str, dir: &Path, name: &str, mut change: impl FnMut(&mut Vec
         if let Some(p) = imported.left_out().next() {
             return Err(bad(cmd, format!("the library {name:?} has a tool this version can't read ({p}); writing it would lose that tool")));
         }
+        let unknown = imported.unknown;
         let mut lib = imported.library;
         let answer = change(&mut lib.tools)?;
         if lib.tools.len() > mfg::MAX_TOOLS {
             return Err(bad(cmd, format!("the library {name:?} would hold too many tools")));
         }
-        let text = library::write(&lib).map_err(|e| bad(cmd, e.to_string()))?;
+        // Fields this build doesn't know (a newer build's) go back as they were.
+        let text = library::write_keeping(&lib, &unknown).map_err(|e| bad(cmd, e.to_string()))?;
         // Another PC may have saved the library since it was read: read it again and start over.
         if read_bytes(cmd, &path, name)? != before {
             continue;

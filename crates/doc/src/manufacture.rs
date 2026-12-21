@@ -40,6 +40,11 @@ pub struct Manufacture {
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<Setup>,
+    /// What this job last saw in each machine's tool library, pocket by pocket
+    /// ([`model::MachineListSeen`]), so making its tools a machine's list never overwrites a
+    /// pocket another job changed since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machine_lists: Vec<model::MachineListSeen>,
 }
 
 fn model_version() -> u32 {
@@ -48,7 +53,7 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty()
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.machine_lists.is_empty()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -181,7 +186,36 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
         }
     }
+    let before = m.machine_lists.len();
+    let mut libraries = std::collections::HashSet::new();
+    m.machine_lists.retain(|seen| check_machine_list_seen(seen).is_ok() && libraries.insert(seen.library.clone()));
+    m.machine_lists.truncate(model::MAX_MACHINE_LISTS);
+    if m.machine_lists.len() < before {
+        dropped.push(format!("{} remembered machine tool lists cleared", before - m.machine_lists.len()));
+    }
     dropped
+}
+
+/// Checks what a job remembers of a machine's tool list: a plain library name, a short time, at
+/// most [`model::MAX_POCKETS_SEEN`] pockets, each once, with a tool id.
+pub fn check_machine_list_seen(seen: &model::MachineListSeen) -> Result<(), Refusal> {
+    check_tool_library(Some(&seen.library))?;
+    if seen.at.len() > model::MAX_LOADOUT_AT {
+        return Err("`machine_lists.at` is too long".into());
+    }
+    if seen.pockets.len() > model::MAX_POCKETS_SEEN {
+        return Err(format!("`machine_lists.pockets` holds more than {} pockets", model::MAX_POCKETS_SEEN));
+    }
+    let mut numbers = std::collections::HashSet::new();
+    for p in &seen.pockets {
+        if !numbers.insert(p.number) {
+            return Err(format!("`machine_lists.pockets` lists T{} twice", p.number));
+        }
+        if p.tool.is_empty() || p.tool.chars().count() > MAX_NAME_CHARS {
+            return Err("`machine_lists.pockets.tool` must be a tool id".into());
+        }
+    }
+    Ok(())
 }
 
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
@@ -1345,6 +1379,33 @@ mod tests {
         for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
             assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
         }
+    }
+
+    /// What a job remembers of a machine's tool list reads back, and a damaged entry (a path for a
+    /// name, a pocket twice, a second entry for one library) is cleared on open, never a refusal
+    /// (plan #587).
+    #[test]
+    fn a_remembered_machine_tool_list_reads_back_and_a_bad_one_is_cleared_on_open() {
+        let seen = |library: &str, pockets: &[(u32, &str)]| model::MachineListSeen {
+            library: library.into(),
+            at: "2026-12-21T19:04:00Z".into(),
+            pockets: pockets.iter().map(|(number, tool)| model::PocketSeen { number: *number, tool: (*tool).into() }).collect(),
+        };
+        let mut m = Manufacture::default();
+        m.machine_lists.push(seen("_VF2ss", &[(1, "em-500"), (5, "dr-250")]));
+        let json = serde_json::to_value(&m).unwrap_or_default();
+        assert_eq!(json["machine_lists"][0]["pockets"][1]["tool"], "dr-250");
+        let back: Manufacture = serde_json::from_value(json).unwrap_or_default();
+        assert_eq!(back, m);
+        assert!(drop_bad_names(&mut m.clone()).is_empty());
+        assert!(serde_json::to_value(Manufacture::default()).unwrap_or_default().get("machine_lists").is_none());
+        m.machine_lists.push(seen("../x", &[]));
+        m.machine_lists.push(seen("UMC-750", &[(3, "a"), (3, "b")]));
+        m.machine_lists.push(seen("_VF2ss", &[]));
+        m.machine_lists.push(seen("UMC-500", &[(2, "")]));
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(m.machine_lists, vec![seen("_VF2ss", &[(1, "em-500"), (5, "dr-250")])]);
     }
 
     fn locked() -> solidcraft_cam_model::LockedToolpath {

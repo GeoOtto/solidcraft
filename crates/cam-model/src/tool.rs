@@ -11,6 +11,61 @@ pub struct ToolLibrary {
     /// Where it came from (free text from the exporter), so a re-import can match it.
     pub source: Option<String>,
     pub tools: Vec<Tool>,
+    /// Which job last made this library a machine's current tool list, when, and what it changed
+    /// (`Plan - Machine tool lists that stay true (2026-12-21).md`). Unset on a library no job
+    /// has made current. Left out of the file when unset; an older build reads the file and keeps
+    /// the field when it writes the library (`cam-library` keeps top-level fields it doesn't know).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<LoadoutStamp>,
+}
+
+/// The most machine lists a job remembers ([`MachineListSeen`]).
+pub const MAX_MACHINE_LISTS: usize = 64;
+/// The most pockets a [`MachineListSeen`] holds.
+pub const MAX_POCKETS_SEEN: usize = 2000;
+
+/// What a job last saw in a machine's tool library, pocket by pocket: the list it read when its
+/// Tools list first showed the machine, or the list its last Post made current. Making the job's
+/// tools the machine's list changes only pockets that still hold what the job saw, so a pocket
+/// another job changed in between is left out and named, never overwritten (Verify Vera on #587).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MachineListSeen {
+    /// The machine's library name (`Machine::tool_library`).
+    pub library: String,
+    /// When it was read, RFC 3339 UTC.
+    pub at: String,
+    /// Each pocket that held a tool, by T number, with the library tool's stable id. A pocket
+    /// left out was empty.
+    #[serde(default)]
+    pub pockets: Vec<PocketSeen>,
+}
+
+/// One pocket of a [`MachineListSeen`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PocketSeen {
+    pub number: u32,
+    /// The library tool's stable id ([`Tool::id`]).
+    pub tool: String,
+}
+
+/// The most lines a [`LoadoutStamp`] lists.
+pub const MAX_LOADOUT_CHANGES: usize = 2000;
+/// The longest [`LoadoutStamp::at`], in bytes.
+pub const MAX_LOADOUT_AT: usize = 64;
+
+/// The mark a job leaves on a machine's tool library when its Post makes the job's tools the
+/// machine's current list: the job, the time, and one shop-words line per pocket it changed
+/// ("T5: loaded EM .5", "T3: stick-out 1.250 -> 1.375 in"). For people reading the list; nothing
+/// decides from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoadoutStamp {
+    /// The job's file name (as the design is saved), or its title when it has none.
+    pub job: String,
+    /// When, as RFC 3339 UTC (`2026-12-21T19:04:00Z`).
+    pub at: String,
+    /// What the job changed, one line per pocket, in the order written.
+    #[serde(default)]
+    pub changes: Vec<String>,
 }
 
 /// One cutting tool with its holder and presets.

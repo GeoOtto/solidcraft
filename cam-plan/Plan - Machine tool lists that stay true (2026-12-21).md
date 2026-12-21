@@ -36,7 +36,8 @@ His card answer (2026-12-21 01:36 UTC): **a ticked box at Post, on by default**,
 ## Contract (cam-model, needs Vera)
 
 - `ToolLibrary.set_by: Option<LoadoutStamp>` (serde default, left out of the file when `None`), where `LoadoutStamp { job: String, at: String (RFC 3339 UTC), changes: Vec<String> }`. The job name is the program or file name. `changes` is the Load/Swap/Edited lines as written. Older files read as `None`, and older builds ignore the field (serde unknown-field policy to be confirmed on the library family).
-- One pending format note in `crates/doc/src/format/pending/` for the library file change, plus an `INTERFACES.md` line.
+- An `INTERFACES.md` line and a note in `crates/cam-library/README.md` (the file's description). No design-format pending note: the library is its own file family, not a design. Verify Vera's condition (#587): `cam_library::read` keeps top-level fields it doesn't know (`Imported::unknown`) and `write_keeping` puts them back, so an older build that writes the library never drops the stamp. A stamp that doesn't read is named and kept as it was.
+- `Manufacture.machine_lists: Vec<MachineListSeen>`: what this job last saw in each machine's library, pocket by pocket (T number and the library tool's stable id). Set when the job's Tools list first shows a machine it has no record of, and after its Post makes the list current. This is the job's snapshot for Load and Swap (Vera's condition 4: a tool's `source.synced` covers only Edited). Design format change, pending note `manufacture-machine-lists.rs`.
 - No change to `Tool` or `Setup`. "In the machine" means a tool whose `source.library` is the setup machine's `tool_library`.
 
 ## Engine

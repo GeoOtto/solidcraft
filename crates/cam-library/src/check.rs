@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use serde_json::Value;
-use solidcraft_cam_model::{Tool, ToolKind, ToolLibrary};
+use solidcraft_cam_model::{LoadoutStamp, MAX_LOADOUT_AT, MAX_LOADOUT_CHANGES, Tool, ToolKind, ToolLibrary};
 
 /// The longest text field (description, vendor, ids, names), in bytes.
 pub const MAX_TEXT: usize = 4096;
@@ -107,6 +107,9 @@ pub fn check(library: &ToolLibrary) -> Vec<Problem> {
     if library.source.as_ref().is_some_and(|s| s.len() > MAX_TEXT) {
         out.push(Problem::error(None, "source", format!("is longer than {MAX_TEXT} bytes")));
     }
+    if let Some(why) = library.set_by.as_ref().and_then(stamp_problem) {
+        out.push(Problem::error(None, "set_by", why));
+    }
     for (index, tool) in library.tools.iter().enumerate() {
         out.extend(check_tool(index, tool));
     }
@@ -116,6 +119,23 @@ pub fn check(library: &ToolLibrary) -> Vec<Problem> {
 
 /// A library with every tool that has an error taken out, and every problem found. A library
 /// level error (a name too long) is reported and the library still kept, cut to size.
+/// What is wrong with a machine-list stamp, if anything: text past its limits or too many lines.
+pub fn stamp_problem(stamp: &LoadoutStamp) -> Option<String> {
+    if stamp.job.len() > MAX_TEXT {
+        return Some(format!("job is longer than {MAX_TEXT} bytes"));
+    }
+    if stamp.at.len() > MAX_LOADOUT_AT {
+        return Some(format!("at is longer than {MAX_LOADOUT_AT} bytes"));
+    }
+    if stamp.changes.len() > MAX_LOADOUT_CHANGES {
+        return Some(format!("lists {} changes, the limit is {MAX_LOADOUT_CHANGES}", stamp.changes.len()));
+    }
+    if stamp.changes.iter().any(|c| c.len() > MAX_TEXT) {
+        return Some(format!("has a change line longer than {MAX_TEXT} bytes"));
+    }
+    None
+}
+
 pub(crate) fn keep_valid(mut library: ToolLibrary) -> (ToolLibrary, Vec<Problem>) {
     let problems = check(&library);
     let bad: HashSet<usize> = problems.iter().filter(|p| p.severity == Severity::Error).filter_map(|p| p.tool.as_ref()).map(|t| t.index).collect();
