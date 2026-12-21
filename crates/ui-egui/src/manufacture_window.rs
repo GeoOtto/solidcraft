@@ -61,6 +61,9 @@ pub enum Form {
     Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
     SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
+    /// A Manual NC entry: a stop, dwell, note, typed lines or tool break check (plan "Manual NC
+    /// finish").
+    Manual(Box<crate::manufacture_manual_form::ManualForm>),
 }
 
 /// The open window.
@@ -145,6 +148,17 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 w.form = Some(Form::Setup(Box::new(form)));
             }
         }
+        // A Manual NC entry goes right after the picked operation (plan "Manual NC finish").
+        "cam.operation.manual_nc" => {
+            let p = program(app);
+            let form = new_manual_form(app, &p);
+            if let Some(w) = &mut app.manufacture {
+                match form {
+                    Ok(f) => w.form = Some(Form::Manual(Box::new(f))),
+                    Err(e) => w.error = Some(e),
+                }
+            }
+        }
         _ if id == "cam.operation.create" || operation_type(id).is_some() => {
             let p = program(app);
             let form = new_operation_form(app, &p, operation_type(id));
@@ -199,6 +213,23 @@ pub(crate) fn new_operation_form(
     let shop = shop_defaults(app);
     let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
     Ok(form.seeded(&app.session.doc, program, shop))
+}
+
+/// A new Manual NC entry's form: right after the picked operation, or at the end of the picked
+/// setup (or the last one). Why not when there is no setup yet.
+pub(crate) fn new_manual_form(app: &SolveApp, program: &Value) -> Result<crate::manufacture_manual_form::ManualForm, String> {
+    let pick = app.manufacture.as_ref().and_then(|w| w.pick.clone());
+    let (setup, after) = match &pick {
+        Some(Pick::Setup(id)) => (Some(id.clone()), None),
+        Some(Pick::Operation(id)) => {
+            (operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, _)| text(&s["id"]).to_string()), Some(id.clone()))
+        }
+        None => (None, None),
+    };
+    let setup = setup
+        .or_else(|| program["setups"].as_array().and_then(|s| s.last()).map(|s| text(&s["id"]).to_string()))
+        .ok_or_else(|| tr!("ui.cam.no_setup").to_string())?;
+    Ok(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))
 }
 
 /// How long a read of the shop's file serves the forms before it is read again: the file sits on
@@ -638,6 +669,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
+        Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -686,6 +718,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
             Some(Form::SaveTemplate(mut f)) => {
                 w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+            }
+            Some(Form::Manual(mut f)) => {
+                w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
             }
             None => {}
         }
@@ -807,6 +842,11 @@ pub(crate) enum RowAction {
     EditSetup(String),
     NewOperation(String),
     EditOperation(String),
+    /// A new Manual NC entry in the setup, right after the operation when one is given.
+    NewManual {
+        setup: String,
+        after: Option<String>,
+    },
     SaveTemplate(String),
     Run(&'static str, Value),
     /// Simulate the setup, the playback starting at the operation when one is given.
@@ -821,6 +861,7 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "new"), RowAction::NewOperation(id.into())),
+        (ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "new"), RowAction::NewManual { setup: id.into(), after: None }),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "play"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
@@ -847,6 +888,11 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
             RowAction::Simulate { setup: setup.into(), operation: Some(id.into()) },
         ),
     ];
+    // A stop, note or break check right after this operation (plan "Manual NC finish").
+    menu.push((
+        ui_kit::Item::action("cam:new_manual", tr!("ui.cam.manual.after_this"), "new"),
+        RowAction::NewManual { setup: setup.into(), after: Some(id.into()) },
+    ));
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
     menu.push((
         ui_kit::Item::action("cam:suppress", label, "hide"),
@@ -918,8 +964,20 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 .unwrap_or_default();
             w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
+        RowAction::NewManual { setup, after } => {
+            w.pick = Some(match &after {
+                Some(op) => Pick::Operation(op.clone()),
+                None => Pick::Setup(setup.clone()),
+            });
+            w.form =
+                Some(Form::Manual(Box::new(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))));
+        }
         RowAction::EditOperation(id) => {
-            w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
+            // A Manual NC entry has its own short form.
+            w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
+                Some(f) => Some(Form::Manual(Box::new(f))),
+                None => crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f))),
+            };
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.

@@ -881,7 +881,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
 /// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
-pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
+pub const OPERATION_TYPES: [(&str, &str, &str); 8] = [
     ("cam.operation.face", "face", "Face"),
     ("cam.operation.contour", "contour2d", "2D Contour"),
     ("cam.operation.pocket", "pocket2d", "2D Pocket"),
@@ -889,6 +889,8 @@ pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
     ("cam.operation.chamfer", "chamfer2d", "2D Chamfer"),
     ("cam.operation.drill", "drill", "Drill"),
     ("cam.operation.engrave", "engrave", "Engrave"),
+    // A stop, dwell, note, typed lines or tool break check: no tool (plan "Manual NC finish").
+    ("cam.operation.manual_nc", "manual_nc", "Manual NC"),
 ];
 
 /// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
@@ -939,6 +941,7 @@ typed_operations! {
     "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
     "cam.operation.drill", "Drill", operation_drill;
     "cam.operation.engrave", "Engrave", operation_engrave;
+    "cam.operation.manual_nc", "Manual NC", operation_manual_nc;
 }
 
 fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
