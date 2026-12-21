@@ -25,8 +25,10 @@ pub struct Section {
 /// The sections and what they were read for.
 #[derive(Default)]
 pub struct Sections {
-    /// The design revision and folder they were read at.
-    key: Option<(u64, String)>,
+    /// What they were read for ([`read_key`]) and when: a design edit that leaves the job's tools,
+    /// setups and machines alone never reads the shared folder again (Verify Vera on #595).
+    key: Option<u64>,
+    read_at: Option<web_time::Instant>,
     pub list: Vec<Section>,
     /// The machine tool picked in a section: (setup, tool id).
     pub pick: Option<(String, String)>,
@@ -50,12 +52,37 @@ fn machine_setups(program: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// Reads each machine's section again when the design or the folder changed, and remembers a
-/// machine the job hasn't seen yet.
+/// How often an open Tools list reads the machines' lists again with nothing changed here: another
+/// PC's Post shows up within this.
+pub const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What the sections depend on: the job's tools, setups (each one's machine), machines and the
+/// library folder. Any other edit leaves it alone.
+pub fn read_key(program: &Value, folder: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    program["tools"].to_string().hash(&mut h);
+    program["machines"].to_string().hash(&mut h);
+    for s in program["setups"].as_array().into_iter().flatten() {
+        (s["id"].to_string(), s["machine"].to_string()).hash(&mut h);
+    }
+    program["machine_lists"].to_string().hash(&mut h);
+    folder.hash(&mut h);
+    h.finish()
+}
+
+/// Whether the sections must be read again: asked, never read, what they depend on changed, or
+/// [`READ_AGAIN`] passed.
+pub fn due(sections: &Sections, key: u64, now: web_time::Instant, force: bool) -> bool {
+    force || sections.key != Some(key) || sections.read_at.is_none_or(|at| now.duration_since(at) >= READ_AGAIN)
+}
+
+/// Reads each machine's section again when [`due`], and remembers a machine the job hasn't seen
+/// yet.
 pub fn refresh(app: &mut crate::SolveApp, program: &Value, sections: &mut Sections, force: bool) {
     let folder = app.preferences.cam_tool_library.trim().to_string();
-    let key = (app.session.revision, folder.clone());
-    if !force && sections.key.as_ref() == Some(&key) {
+    let now = web_time::Instant::now();
+    if !due(sections, read_key(program, &folder), now, force) {
         return;
     }
     let mut list = Vec::new();
@@ -71,24 +98,59 @@ pub fn refresh(app: &mut crate::SolveApp, program: &Value, sections: &mut Sectio
         }
         list.push(Section { setup, machine, read });
     }
+    let remembered = !remember.is_empty();
     for setup in remember {
         let _ = app.run("cam.tools.machine_seen", json!({"folder": folder, "setup": setup}));
     }
     sections.list = list;
-    // Remembering changes the design: key on the revision after it, so the next frame doesn't read again.
-    sections.key = Some((app.session.revision, folder));
+    // Remembering changes what the job saw: key on the program after it, so the next frame
+    // doesn't read again.
+    let after = if remembered {
+        app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null)
+    } else {
+        program.clone()
+    };
+    sections.key = Some(read_key(&after, &folder));
+    sections.read_at = Some(now);
 }
 
-/// "Last set by 2-10865 OP50, 2026-12-21 19:04 UTC", or that no job has set it.
+/// "Last set by 2-10865 OP50, 2026-12-21 14:04" in this computer's time, or that no job has set it.
 pub fn stamp_line(set_by: &Value) -> String {
+    stamp_line_in(set_by, crate::revision_dialog::offset_at)
+}
+
+/// [`stamp_line`] with the zone's offset (seconds east of UTC at a time) given; UTC, said so, when
+/// the zone can't be read.
+pub fn stamp_line_in(set_by: &Value, offset: impl Fn(i64) -> Option<i64>) -> String {
     match (set_by["job"].as_str(), set_by["at"].as_str()) {
-        (Some(job), Some(at)) => {
-            let when = at.trim_end_matches('Z').replacen('T', " ", 1);
-            let when = when.get(..16).unwrap_or(&when).to_string();
-            tr!("ui.cam_tools_machine_set_by", job = job, when = &format!("{when} UTC")).to_string()
-        }
+        (Some(job), Some(at)) => tr!("ui.cam_tools_machine_set_by", job = job, when = &local_when(at, offset)).to_string(),
         _ => tr!("ui.cam_tools_machine_never_set").to_string(),
     }
+}
+
+/// An RFC 3339 UTC time ("2026-12-21T19:04:31Z") as "2026-12-21 14:04" in the zone, else as written
+/// with "UTC".
+fn local_when(at: &str, offset: impl Fn(i64) -> Option<i64>) -> String {
+    let utc = || {
+        let when = at.trim_end_matches('Z').replacen('T', " ", 1);
+        format!("{} UTC", when.get(..16).unwrap_or(&when))
+    };
+    let num = |r: std::ops::Range<usize>| at.get(r).and_then(|t| t.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm)) = (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16)) else {
+        return utc();
+    };
+    // Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil).
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let secs = (era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60;
+    let Some(off) = offset(secs) else { return utc() };
+    let local = secs + off;
+    let (y, m, d) = crate::revision_dialog::civil_from_days(local.div_euclid(86_400));
+    let rem = local.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
 /// What this job would change on the machine, one line per job tool that isn't the same.
@@ -113,8 +175,8 @@ pub fn change_lines(read: &Value, job_tools: &[Value]) -> Vec<String> {
                 let words =
                     |key: &str| m[key].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.replace('_', " ")).collect::<Vec<_>>();
                 let changes = words("changes");
-                let fields = if changes.is_empty() { words("fields") } else { changes };
-                tr!("ui.cam_tools_mark_edited", number = &number, fields = &fields.join(", ")).to_string()
+                let fields = if changes.is_empty() { words("fields").join(", ") } else { changes.join("; ") };
+                tr!("ui.cam_tools_mark_edited", number = &number, fields = &fields).to_string()
             }
             Some("left_out") => {
                 tr!("ui.cam_tools_mark_left_out", number = &number, tool = &tool, why = m["why"].as_str().unwrap_or_default()).to_string()
