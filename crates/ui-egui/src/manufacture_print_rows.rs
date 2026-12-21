@@ -537,6 +537,21 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     };
     match reply {
         Err(e) => app.set_status(e, true),
+        Ok(v) if v.get("moved_mm").is_some() => {
+            // How far the part moved, in the design's units, and which bodies stayed put.
+            let unit = crate::length_input::unit(&app.session.doc).to_string();
+            let moved: Vec<String> = ["X", "Y", "Z"]
+                .iter()
+                .zip(v["moved_mm"].as_array().into_iter().flatten())
+                .filter_map(|(axis, mm)| mm.as_f64().filter(|mm| mm.abs() > 0.0).map(|mm| format!("{axis} {}", format_length(mm, &unit, PLACES))))
+                .collect();
+            let mut text = tr!("ui.print_rows.zero_moved", by = &moved.join(", ")).to_string();
+            let left: Vec<&str> = v["left_in_place"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !left.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_left", bodies = &left.join(", ")));
+            }
+            app.set_status(text, !left.is_empty());
+        }
         Ok(v) => {
             // A row that stayed as it was says why, in the status line.
             if let Some(left) = v["left"].as_array().and_then(|l| l.first()) {

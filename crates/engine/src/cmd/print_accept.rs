@@ -387,16 +387,17 @@ fn clear_of_holes(st: &solidcraft_doc::ModelState, view: View, centre: [f64; 3],
     let (x, y) = (arr(plane.x), arr(plane.y));
     let flat = |p: [f64; 3]| [dot(p, x), dot(p, y)];
     let n = view.normal();
-    let mut others: Vec<[f64; 2]> = Vec::new();
+    // Each other hole's centre and radius: the text keeps clear of its edge, not only its centre.
+    let mut others: Vec<([f64; 2], f64)> = Vec::new();
     for b in &st.bodies {
         let topology = b.body.topology();
         for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
             let Some(loops) = topology.face_edge_loops(index) else { continue };
             for (edge, _) in loops.iter().flatten() {
                 let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
-                let EdgeCurveKind::Circle { center, axis, .. } = curve.kind() else { continue };
+                let EdgeCurveKind::Circle { center, axis, radius: r, .. } = curve.kind() else { continue };
                 if parallel(arr(axis.into()), n) && off_axis_sq(centre, n, arr(center)) > SAME_MM * SAME_MM && others.len() < MAX_OTHER_HOLES {
-                    others.push(flat(arr(center)));
+                    others.push((flat(arr(center)), r));
                 }
             }
         }
@@ -409,7 +410,8 @@ fn clear_of_holes(st: &solidcraft_doc::ModelState, view: View, centre: [f64; 3],
     let mut best = ([c[0] + h * reach, c[1] + h * reach], f64::NEG_INFINITY);
     for w in ways {
         let q = [c[0] + w[0] * reach, c[1] + w[1] * reach];
-        let clear = others.iter().map(|o| (q[0] - o[0]) * (q[0] - o[0]) + (q[1] - o[1]) * (q[1] - o[1])).fold(f64::INFINITY, f64::min);
+        let clear =
+            others.iter().map(|(o, r)| ((q[0] - o[0]) * (q[0] - o[0]) + (q[1] - o[1]) * (q[1] - o[1])).sqrt() - r).fold(f64::INFINITY, f64::min);
         if clear > best.1 + 1e-9 {
             best = (q, clear);
         }
@@ -474,7 +476,7 @@ fn hole_to_face(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
                 if dot(n, view.normal()).abs() > 1e-9 {
                     continue;
                 }
-                if let (Some(hole), Some(side)) = (hole_circle(&st, *at, view), side_edge(&st, f, view)) {
+                if let (Some(hole), Some(side)) = (hole_circle(&st, *at, view, &bodies_of(cand)), side_edge(&st, f, view)) {
                     return Ok(Placed { view, entities: vec![centre(hole), json!({"edge": side, "body": f.body})], ty: None, text_at: None });
                 }
             }
@@ -489,7 +491,7 @@ fn hole_spacing(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
     let st = s.world_state().map_err(|e| e.to_string())?;
     for (i, a) in cand.at.iter().enumerate() {
         for b in &cand.at[i + 1..] {
-            if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size) {
+            if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand)) {
                 return Ok(placed);
             }
         }
@@ -505,7 +507,7 @@ fn hole_from_axis(s: &Session, cand: &PrintCandidate) -> std::result::Result<Pla
         check_face(s, f)?;
         let Some((origin, _)) = axis_of(&st, f) else { continue };
         for at in &cand.at {
-            if let Some(placed) = centre_to_centre(&st, origin, *at, cand.size) {
+            if let Some(placed) = centre_to_centre(&st, origin, *at, cand.size, &bodies_of(cand)) {
                 return Ok(placed);
             }
         }
@@ -526,7 +528,7 @@ fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed
                 if off_axis_sq(origin, axis, middle) > SAME_MM * SAME_MM {
                     continue;
                 }
-                if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size) {
+                if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand)) {
                     return Ok(placed);
                 }
             }
@@ -537,7 +539,7 @@ fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed
 
 /// Two centres `size` apart in a view that sees both end on: along the view's across or up when
 /// that is the size, else straight between them.
-fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], size: f64) -> Option<Placed> {
+fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], size: f64, bodies: &[String]) -> Option<Placed> {
     let d = sub(b, a);
     for view in View::ALL {
         let Some(plane) = super::annotation::view_plane(view.word()) else { continue };
@@ -551,7 +553,7 @@ fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], s
         } else {
             continue;
         };
-        if let (Some(ha), Some(hb)) = (hole_circle(st, a, view), hole_circle(st, b, view)) {
+        if let (Some(ha), Some(hb)) = (hole_circle(st, a, view, bodies), hole_circle(st, b, view, bodies)) {
             return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty), text_at: None });
         }
     }
@@ -569,26 +571,49 @@ fn axis_of(st: &solidcraft_doc::ModelState, f: &PrintFace) -> Option<([f64; 3], 
 }
 
 /// A circle edge of the hole whose axis runs through `at`, seen end on in `view`, as an edge
-/// reference (its middle and its body).
-fn hole_circle(st: &solidcraft_doc::ModelState, at: [f64; 3], view: View) -> Option<Value> {
+/// reference (its middle and its body). Only `bodies` are looked at (the part the candidate was
+/// measured on, never a fixture dowel under the hole; all bodies when it names none), and an edge
+/// of the hole's own wall is taken before a counterbore, boss or chamfer ring on the same axis,
+/// so the reference outlives a chamfer taken off (Vera on #581).
+fn hole_circle(st: &solidcraft_doc::ModelState, at: [f64; 3], view: View, bodies: &[String]) -> Option<Value> {
     let n = view.normal();
-    for b in &st.bodies {
+    let mut any: Option<Value> = None;
+    for b in st.bodies.iter().filter(|b| bodies.is_empty() || bodies.contains(&b.name)) {
         let topology = b.body.topology();
         for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
             let Some(loops) = topology.face_edge_loops(index) else { continue };
+            let wall = match solidcraft_kernel::face_surface(&b.body, index) {
+                Some(FaceSurface::Cylinder { axis, radius, .. }) => parallel(arr(axis.into()), n).then_some(radius),
+                _ => None,
+            };
             for (edge, _) in loops.iter().flatten() {
                 let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
-                let EdgeCurveKind::Circle { center, axis, .. } = curve.kind() else { continue };
+                let EdgeCurveKind::Circle { center, axis, radius, .. } = curve.kind() else { continue };
                 if !parallel(arr(axis.into()), n) || off_axis_sq(at, n, arr(center)) > SAME_MM * SAME_MM {
                     continue;
                 }
                 let [t0, t1] = curve.interval();
                 let Some(p) = curve.point(0.5 * (t0 + t1)) else { continue };
-                return Some(json!({"edge": [p.x, p.y, p.z], "body": b.name}));
+                let found = json!({"edge": [p.x, p.y, p.z], "body": b.name});
+                if wall.is_some_and(|r| (r - radius).abs() <= SAME_MM) {
+                    return Some(found);
+                }
+                any.get_or_insert(found);
             }
         }
     }
-    None
+    any
+}
+
+/// The bodies a candidate was measured on.
+fn bodies_of(cand: &PrintCandidate) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in &cand.faces {
+        if !out.contains(&f.body) {
+            out.push(f.body.clone());
+        }
+    }
+    out
 }
 
 /// The middle of a straight edge of `face` lying square to `view` (so the view sees it as a line).

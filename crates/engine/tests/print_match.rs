@@ -1109,11 +1109,14 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     }
     let body = s.world_state().unwrap().bodies[0].name.clone();
     run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["5 mm", "7 mm", "0 mm"]}));
+    // A second body with no rows on the print stays where it is, and the answer names it.
+    run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 7, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"}));
     let params = json!({
         "callouts": [
-            // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face.
-            {"number": 1, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
-            {"number": 2, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face (rows F1 and F2).
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
         ],
         "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
         "part": {"number": "2-99997", "revision": "A"},
@@ -1128,8 +1131,26 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     assert!(zero["zero_mm"][1].is_null() && zero["zero_mm"][2].is_null(), "{zero}");
     assert_eq!(zero["at_origin"], false, "{zero}");
 
+    // A row accepted before the move keeps its value and its tie to the moved edges.
+    let accepted = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let dimension = accepted["accepted"][0]["dimension"].clone();
+    let on = accepted["accepted"][0]["plane"].as_u64().unwrap_or_else(|| panic!("{accepted}"));
+    let dimension_now = |s: &mut Session| {
+        let items = run(s, "annotation.list", json!({"plane": on}));
+        let found = items["items"].as_array().unwrap().iter().find(|i| i["id"] == dimension).cloned();
+        found.unwrap_or_else(|| panic!("{accepted} {items}"))
+    };
+    let before = dimension_now(&mut s);
+
     let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
     assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6 && moved["moved_mm"][1] == 0.0, "{moved}");
+    assert!((moved["moved_in"][0].as_f64().unwrap() + 5.0 / 25.4).abs() < 1e-9, "{moved}");
+    assert_eq!(moved["bodies"], json!([body]), "{moved}");
+    assert_eq!(moved["left_in_place"], json!(["Other"]), "{moved}");
+    let after_move = dimension_now(&mut s);
+    assert_ne!(after_move["status"], "lost", "{after_move}");
+    assert_eq!(after_move["text"], before["text"], "{after_move}");
+    assert_eq!(after_move["references"], before["references"], "{after_move}");
     let after = run(&mut s, "print.rows", json!({"plane": plane}));
     assert_eq!(after["prints"][0]["zero"]["at_origin"], true, "{after}");
     let again = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
@@ -1139,4 +1160,12 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     run(&mut s, "edit.undo", json!({}));
     let back = run(&mut s, "print.rows", json!({"plane": plane}));
     assert!((back["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{back}");
+
+    // Once a setup is made, its zero, stock and fixtures would be left behind: refused, and
+    // nothing moves.
+    run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let refused = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
+    assert!(refused.contains("before making setups"), "{refused}");
+    let still = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!((still["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{still}");
 }

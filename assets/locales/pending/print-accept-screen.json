@@ -42,8 +42,10 @@
     "ui.print_rows.typed_tip": "No tolerance on the print or its title block. Type the plus and minus (one number, the same both ways).",
     "ui.print_rows.use": "Use {size}",
     "ui.print_rows.zero": "The print's zero is not the model's origin: it is at {at}.",
+    "ui.print_rows.zero_left": "Left where they were: {bodies}.",
     "ui.print_rows.zero_move": "Move part to print zero",
-    "ui.print_rows.zero_move_tip": "Moves the part so the corner the print's dimensions are measured from is the model's origin. The print's notes go with it. One undo puts it back."
+    "ui.print_rows.zero_move_tip": "Moves the part so the corner the print's dimensions are measured from is the model's origin. The print's notes and accepted dimensions go with it. Do it before making setups. One undo puts it back.",
+    "ui.print_rows.zero_moved": "Moved the part to the print's zero: {by}."
   },
   "ja": {
     "cmd.print_rows": "図面の寸法",

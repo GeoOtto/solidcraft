@@ -6,7 +6,7 @@
 //! bodies there as one move in the history, with the print's notes and places, one undo step.
 
 use serde_json::{Value, json};
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintRecord};
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintRecord, PrintRow};
 use solidcraft_kernel::FaceSurface;
 
 use super::CommandSpec;
@@ -31,9 +31,10 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Move Part to Prin
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintZeroMoved>)
     .params(
-        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], bodies. Moves the print's bodies (solid.move) so the print's \
+        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved). Moves the print's bodies (solid.move) so the print's \
          zero (the face its ordinate dimensions are measured from, on each axis two or more of them agree on) is the model's \
-         origin; the print's notes go with it. Refused when no zero is found or the part is already there. One undo step.",
+         origin; the print's notes go with it. Refused when no zero is found, the part is already there, or the design has a setup \
+         (its zero, stock and fixtures would be left behind). One undo step.",
     )];
 
 /// The print's zero: on each model axis, the face level its ordinates are measured from (none
@@ -42,12 +43,7 @@ pub(super) fn zero_of(s: &Session, record: &PrintRecord) -> Option<PrintZeroList
     let st = s.world_state().ok()?;
     // (axis, level mm, rows) for each face level a row measures a hole from.
     let mut levels: Vec<(usize, f64, u32)> = Vec::new();
-    for row in &record.rows {
-        let Some(size) = &row.size else { continue };
-        if row.left_off || !matches!(size.status.as_str(), "matched" | "outside") {
-            continue;
-        }
-        let Some(cand) = size.candidates.first().filter(|c| c.what == "hole_to_face") else { continue };
+    for cand in record.rows.iter().filter_map(voting) {
         let mut seen: Vec<(usize, f64)> = Vec::new();
         for (axis, level) in measured_from(&st, cand) {
             if seen.iter().any(|(a, l)| *a == axis && (l - level).abs() <= SAME_MM) {
@@ -77,6 +73,16 @@ pub(super) fn zero_of(s: &Session, record: &PrintRecord) -> Option<PrintZeroList
     Some(PrintZeroListed { zero_mm, at_origin: move_mm.iter().all(|m| m.abs() <= SAME_MM), move_mm })
 }
 
+/// A row's hole-to-face measure, when it is the row's own (first) one and the row counts: matched
+/// or outside its limits, and not left off.
+fn voting(row: &PrintRow) -> Option<&PrintCandidate> {
+    let size = row.size.as_ref()?;
+    if row.left_off || !matches!(size.status.as_str(), "matched" | "outside") {
+        return None;
+    }
+    size.candidates.first().filter(|c| c.what == "hole_to_face")
+}
+
 /// The (axis, level) of each flat face square to a model axis that a hole of `cand` sits its
 /// printed distance from.
 fn measured_from(st: &solidcraft_doc::ModelState, cand: &PrintCandidate) -> Vec<(usize, f64)> {
@@ -103,26 +109,32 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .position(|r| r.plane == request.plane)
         .ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
+    // A setup's zero, stock and fixtures, its heights and its picks would stay where they are
+    // while the part moves (Vera on #590): the move comes before any setup is made.
+    if let Some(setup) = s.doc.manufacture.setups.first() {
+        return Err(bad(CMD, format!("move the part to the print's zero before making setups: setup {} would be left behind", setup.name)));
+    }
     let record = s.doc.manufacture.prints[index].clone();
     let zero = zero_of(s, &record)
         .ok_or_else(|| bad(CMD, "no zero found on the print: fewer than two of its ordinate dimensions are measured from one face"))?;
     if zero.at_origin {
         return Err(bad(CMD, "the part is already at the print's zero"));
     }
-    // The bodies the print's rows were measured on (never a fixture or stock body beside it).
+    // The bodies the zero was found on: those of the rows that measure from it (never a fixture,
+    // stock or other body a later guess of some row happens to name).
     let mut bodies: Vec<String> = Vec::new();
-    for row in &record.rows {
-        for c in row.size.iter().flat_map(|z| z.candidates.iter()) {
-            for f in &c.faces {
-                if !bodies.contains(&f.body) {
-                    bodies.push(f.body.clone());
-                }
+    for c in record.rows.iter().filter_map(voting) {
+        for f in &c.faces {
+            if !bodies.contains(&f.body) {
+                bodies.push(f.body.clone());
             }
         }
     }
     if bodies.is_empty() {
         return Err(bad(CMD, "the print names no body of the model"));
     }
+    // Every other body stays where it is, and the answer names it.
+    let left: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).filter(|n| !bodies.contains(n)).collect();
     let t = zero.move_mm;
     let translate: Vec<String> = t.iter().map(|v| format!("{v} mm")).collect();
     s.execute("solid.move", &json!({"bodies": bodies, "translate": translate}))?;
@@ -149,5 +161,6 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     super::manufacture::manufacture(s).prints[index] = moved;
-    serde_json::to_value(PrintZeroMoved { moved_mm: t, bodies }).map_err(|e| EngineError::Other(e.to_string()))
+    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left })
+        .map_err(|e| EngineError::Other(e.to_string()))
 }

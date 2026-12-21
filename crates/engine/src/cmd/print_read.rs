@@ -64,7 +64,23 @@ struct Reading {
 
 /// The last print read ahead ([`read_ahead`]): `print.read` takes it when the files are the same.
 #[cfg(not(target_arch = "wasm32"))]
-static READ_AHEAD: std::sync::Mutex<Option<(String, Option<String>, std::sync::Arc<Reading>)>> = std::sync::Mutex::new(None);
+static READ_AHEAD: std::sync::Mutex<Option<Ahead>> = std::sync::Mutex::new(None);
+
+/// A reading made ahead on a worker: the print's path, its spans file's, both files' length and
+/// modified time when the read began, and what was read.
+#[cfg(not(target_arch = "wasm32"))]
+type Ahead = (String, Option<String>, Stamps, std::sync::Arc<Reading>);
+/// The print's and its spans file's length and modified time.
+#[cfg(not(target_arch = "wasm32"))]
+type Stamps = (Option<(u64, std::time::SystemTime)>, Option<Option<(u64, std::time::SystemTime)>>);
+
+/// The length and modified time of the files a read takes, taken before they are read, so a file
+/// changed while it is read never matches.
+#[cfg(not(target_arch = "wasm32"))]
+fn stamps(path: &str, scan_spans: Option<&str>) -> Stamps {
+    let stamp = |p: &str| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    (stamp(path), scan_spans.map(stamp))
+}
 
 /// Reads and parses a print (and its spans file) without the session, so the app can do it on a
 /// worker thread while the window keeps drawing; a `print.read` of the same files right after
@@ -72,10 +88,15 @@ static READ_AHEAD: std::sync::Mutex<Option<(String, Option<String>, std::sync::A
 /// same bytes. The error is the one `print.read` would give.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_ahead(path: &str, scan_spans: Option<&str>) -> std::result::Result<(), String> {
+    // An older reading never outlives a read that fails (Vera on #585).
+    if let Ok(mut last) = READ_AHEAD.lock() {
+        *last = None;
+    }
+    let stamped = stamps(path, scan_spans);
     let (bytes, spans) = read_files(path, scan_spans)?;
     let reading = parse(&bytes, spans.as_ref())?;
     if let Ok(mut last) = READ_AHEAD.lock() {
-        *last = Some((path.to_owned(), scan_spans.map(str::to_owned), std::sync::Arc::new(reading)));
+        *last = Some((path.to_owned(), scan_spans.map(str::to_owned), stamped, std::sync::Arc::new(reading)));
     }
     Ok(())
 }
@@ -180,19 +201,30 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     use solidcraft_io::print_crop::crop_rect;
 
     let path = std::path::Path::new(&request.path);
-    let (bytes, spans) = read_files(&request.path, request.scan_spans.as_deref()).map_err(|e| bad(CMD, e))?;
-    // The reading done ahead on a worker, when it is of these very files; else read now.
+    // The reading done ahead on a worker, when it is of these very files: the same length and
+    // modified time take it without reading the files again here (a 50 MB scan would pause the
+    // window); else the files are read, and their SHA-256 must match, or they are read now.
     let ahead = READ_AHEAD.lock().ok().and_then(|mut last| last.take());
+    let ahead = ahead.filter(|(p, sp, _, _)| *p == request.path && *sp == request.scan_spans);
     let reading = match ahead {
-        Some((p, sp, reading))
-            if p == request.path
-                && sp == request.scan_spans
-                && reading.sha == sha256(&bytes)
-                && reading.spans_sha == spans.as_ref().map(|(_, raw)| sha256(raw.as_bytes())) =>
+        Some((_, _, stamped, reading))
+            if stamped.0.is_some()
+                && stamped.1.is_none_or(|spans| spans.is_some())
+                && stamped == stamps(&request.path, request.scan_spans.as_deref()) =>
         {
             reading
         }
-        _ => std::sync::Arc::new(parse(&bytes, spans.as_ref()).map_err(|e| bad(CMD, e))?),
+        ahead => {
+            let (bytes, spans) = read_files(&request.path, request.scan_spans.as_deref()).map_err(|e| bad(CMD, e))?;
+            match ahead {
+                Some((_, _, _, reading))
+                    if reading.sha == sha256(&bytes) && reading.spans_sha == spans.as_ref().map(|(_, raw)| sha256(raw.as_bytes())) =>
+                {
+                    reading
+                }
+                _ => std::sync::Arc::new(parse(&bytes, spans.as_ref()).map_err(|e| bad(CMD, e))?),
+            }
+        }
     };
     let (scan_pages, scanned, callouts) = (&reading.scan_pages, &reading.scanned, &reading.callouts);
     let callouts_read = callouts.len();

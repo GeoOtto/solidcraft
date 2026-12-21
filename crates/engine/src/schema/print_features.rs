@@ -235,8 +235,12 @@ pub struct PrintZeroParams {
 pub struct PrintZeroMoved {
     /// How far the part moved, mm.
     pub moved_mm: [f64; 3],
+    /// The same, inches.
+    pub moved_in: [f64; 3],
     /// The bodies moved.
     pub bodies: Vec<String>,
+    /// The model's other bodies, left where they were.
+    pub left_in_place: Vec<String>,
 }
 
 /// One balloon.
