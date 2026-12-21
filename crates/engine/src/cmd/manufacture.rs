@@ -109,6 +109,15 @@ pub(super) fn body_names(s: &Session) -> Result<Vec<String>> {
     Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
 }
 
+/// A library fixture's body shown in the design is workholding, never the part.
+fn not_fixture_bodies(cmd: &str, s: &Session, part: &[String]) -> Result<()> {
+    let shown = super::manufacture_fixture_design::fixture_body_names(s);
+    match part.iter().find(|b| shown.contains(*b)) {
+        Some(b) => Err(bad(cmd, format!("`{b}` is a fixture's body, so it can't be the part"))),
+        None => Ok(()),
+    }
+}
+
 fn check_bodies(cmd: &str, field: &str, names: &[String], known: &[String]) -> Result<()> {
     if names.len() > 10_000 {
         return Err(bad(cmd, format!("`{field}` names too many bodies")));
@@ -630,9 +639,14 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     let part_bodies = match r.part_bodies {
         Some(b) => {
             check_bodies(cmd, "part_bodies", &b, &known)?;
+            not_fixture_bodies(cmd, s, &b)?;
             b
         }
-        None => known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b)).cloned().collect(),
+        None => {
+            // A library fixture shown in the design is never the part.
+            let shown = super::manufacture_fixture_design::fixture_body_names(s);
+            known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b) && !shown.contains(*b)).cloned().collect()
+        }
     };
     let (mut stock, stock_rule) = match stock_from(cmd, s, (&wcs, &part_bodies, None), r.stock.as_ref(), r.stock_around, r.stock_fixed)? {
         Some(made) => made,
@@ -657,6 +671,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
         stock,
         stock_rule,
         fixture_bodies,
+        fixture_links: vec![],
         workholding,
         findings: Vec::new(),
         part_bodies,
@@ -746,6 +761,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
         check_bodies(cmd, "part_bodies", &b, &known)?;
+        not_fixture_bodies(cmd, s, &b)?;
         setup.part_bodies = b;
     }
     if let Some(b) = r.fixture_bodies {

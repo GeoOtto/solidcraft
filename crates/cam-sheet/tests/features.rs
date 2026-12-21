@@ -165,6 +165,7 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

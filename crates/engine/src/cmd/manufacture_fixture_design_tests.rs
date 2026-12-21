@@ -1,0 +1,197 @@
+//! A library fixture shown in the design is workholding: never exported, weighed, drawn or taken
+//! for the part (plan "Library fixtures linked into Design", Vera's conditions).
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::FixtureLink;
+
+use crate::Session;
+use crate::cmd::manufacture_fixture_solids::tests::{folder, write_vise};
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// Links the STEP file `file` into the design as a new component (as a library fixture is), and
+/// gives that component.
+fn insert_linked(s: &mut Session, file: &std::path::Path) -> u64 {
+    let before: Vec<u64> = s.doc.links.keys().copied().collect();
+    run(s, "file.insert_step", json!({"path": file.to_string_lossy()}));
+    let added: Vec<u64> = s.doc.links.keys().copied().filter(|c| !before.contains(c)).collect();
+    assert_eq!(added.len(), 1, "one link added: {:?}", s.doc.links);
+    added[0]
+}
+
+/// A design of one part box and the test vise linked in from its STEP file, with a setup that
+/// shows the vise. Returns the session, the folder that holds the file, and the vise's component.
+fn part_and_vise() -> (Session, tempfile::TempDir, u64) {
+    let dir = folder();
+    write_vise(dir.path());
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [-20, 0, 300], "body_name": "Part"}));
+    let vise = dir.path().join("vise.step");
+    let comp = insert_linked(&mut s, &vise);
+    run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp }];
+    (s, dir, comp)
+}
+
+#[test]
+fn the_fixtures_bodies_are_known_by_the_setup_that_shows_them() {
+    let (mut s, _dir, _) = part_and_vise();
+    let mut names: Vec<String> = super::fixture_body_names(&s).into_iter().collect();
+    names.sort();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(!names.iter().any(|n| n == "Part"), "{names:?}");
+    // No setup shows a fixture: nothing is a fixture's.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links.clear();
+    assert!(super::fixture_body_names(&s).is_empty());
+}
+
+#[test]
+fn every_export_leaves_the_fixture_out_unless_it_is_named() {
+    let (mut s, dir, _) = part_and_vise();
+    for ext in ["step", "stl", "3mf", "obj"] {
+        let all = dir.path().join(format!("all.{ext}"));
+        let part = dir.path().join(format!("part.{ext}"));
+        run(&mut s, "file.export", json!({"path": all.to_string_lossy()}));
+        run(&mut s, "file.export", json!({"path": part.to_string_lossy(), "bodies": ["Part"]}));
+        let (a, p) = (std::fs::read(&all).unwrap(), std::fs::read(&part).unwrap());
+        if ext == "step" || ext == "obj" {
+            let a = String::from_utf8_lossy(&a);
+            assert!(!a.contains("Moving") && !a.contains("Fixed"), "{ext}: the vise's jaws were written");
+            assert!(a.contains("Part"), "{ext}");
+        } else {
+            assert_eq!(a.len(), p.len(), "{ext}: the export holds more than the part");
+        }
+        // Only what the design shows: the same.
+        let shown = dir.path().join(format!("shown.{ext}"));
+        run(&mut s, "file.export", json!({"path": shown.to_string_lossy(), "visible_only": true}));
+        if ext == "stl" {
+            assert_eq!(std::fs::read(&shown).unwrap().len(), p.len(), "{ext} visible_only");
+        }
+    }
+    // Named, it is written.
+    let named = dir.path().join("named.obj");
+    let fixture: Vec<String> = super::fixture_body_names(&s).into_iter().collect();
+    run(&mut s, "file.export", json!({"path": named.to_string_lossy(), "bodies": fixture}));
+    assert!(std::fs::metadata(&named).unwrap().len() > 0);
+}
+
+#[test]
+fn the_mass_of_the_design_leaves_the_fixture_out() {
+    let (mut s, _dir, _) = part_and_vise();
+    let with = run(&mut s, "assembly.mass_properties", json!({}));
+    let mut alone = Session::default();
+    run(&mut alone, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [-20, 0, 300], "body_name": "Part"}));
+    let part = run(&mut alone, "assembly.mass_properties", json!({}));
+    // Every occurrence weighed, and their sum: the fixture's are not among them.
+    let kg = |v: &Value| -> (usize, f64) {
+        let all = v["occurrences"].as_array().cloned().unwrap_or_default();
+        (all.len(), all.iter().map(|o| o["mass"]["mass_kg"].as_f64().unwrap_or(0.0)).sum())
+    };
+    let (n, m) = kg(&part);
+    assert!(n > 0 && m > 0.0, "{part}");
+    let (nw, mw) = kg(&with);
+    assert_eq!(nw, n, "{with}");
+    assert!((mw - m).abs() < 1e-9, "{mw} vs {m}");
+}
+
+#[test]
+fn no_drawing_view_draws_the_fixture() {
+    let (s, _dir, _) = part_and_vise();
+    let shown = crate::drawing_view::shown(&s).unwrap_or_else(|_| panic!("nothing shown"));
+    let names: Vec<&str> = shown.bodies.iter().map(|b| shown.state.bodies[b.index].name.as_str()).collect();
+    assert_eq!(names, vec!["Part"]);
+}
+
+#[test]
+fn the_part_and_its_stock_never_take_the_fixture() {
+    let (mut s, _dir, _) = part_and_vise();
+    // Left out, the part is the visible bodies but the fixture's: the stock is round the part alone.
+    let id = run(&mut s, "cam.setup.create", json!({"name": "OP60"}))["setup"].as_str().unwrap().to_string();
+    let setup = s.doc.manufacture.setups.iter().find(|x| x.id == id).unwrap();
+    assert_eq!(setup.part_bodies, vec!["Part".to_string()]);
+    // Named as the part, a fixture's body is refused.
+    let jaw = super::fixture_body_names(&s).into_iter().next().unwrap();
+    let err = s.execute("cam.setup.create", &json!({"name": "OP70", "part_bodies": [jaw.clone()]})).unwrap_err().to_string();
+    assert!(err.contains("is a fixture's body"), "{err}");
+    let err = s.execute("cam.setup.update", &json!({"setup": id, "part_bodies": [jaw]})).unwrap_err().to_string();
+    assert!(err.contains("is a fixture's body"), "{err}");
+}
+
+/// A design that links the test vise from `file` and holds it in a setup by the library model of
+/// fingerprint `sha256`. Returns the session and the vise's component.
+fn vise_linked_from(file: &std::path::Path, sha256: &str) -> (Session, u64) {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use solidcraft_doc::manufacture::model::FixtureUse;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [-20, 0, 300], "body_name": "Part"}));
+    let comp = insert_linked(&mut s, file);
+    run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
+    let setup = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: vise(sha256), config: plain(), at: None, offset: None }];
+    setup.fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp }];
+    (s, comp)
+}
+
+#[test]
+fn a_linked_fixture_finds_its_model_in_the_library_by_its_fingerprint() {
+    let library = folder();
+    let hash = write_vise(library.path());
+    // The design was made on another PC: its link names a copy somewhere else.
+    let elsewhere = folder();
+    let old = elsewhere.path().join("old.step");
+    std::fs::copy(library.path().join("vise.step"), &old).unwrap();
+    let (mut s, comp) = vise_linked_from(&old, &hash);
+    let path = |s: &Session| s.doc.links[&comp].path.clone();
+    let lib = library.path().to_string_lossy().into_owned();
+    // No library folder known: nothing moves.
+    assert!(super::find_library_links(s.doc_mut(), None).is_empty());
+    assert_eq!(path(&s), old.to_string_lossy());
+    // The library's own path, while its file is the one the setup took.
+    assert!(super::find_library_links(s.doc_mut(), Some(&lib)).is_empty());
+    assert_eq!(path(&s), library.path().join("vise.step").to_string_lossy());
+    // Moved and renamed in the library, with another file in its old place: found by fingerprint.
+    let moved = library.path().join("models").join("vises");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::rename(library.path().join("vise.step"), moved.join("vise 2.step")).unwrap();
+    std::fs::write(library.path().join("vise.step"), b"ISO-10303-21; another vise").unwrap();
+    assert!(super::find_library_links(s.doc_mut(), Some(&lib)).is_empty());
+    assert_eq!(path(&s), moved.join("vise 2.step").to_string_lossy());
+    // Gone from the library: the link is left as it was and the fixture is named.
+    std::fs::remove_file(moved.join("vise 2.step")).unwrap();
+    let lost = super::find_library_links(s.doc_mut(), Some(&lib));
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].contains("\"vise\"") && lost[0].contains("not in the fixture library"), "{lost:?}");
+    assert_eq!(path(&s), moved.join("vise 2.step").to_string_lossy());
+    // A model path out of the library is never followed there.
+    let (mut out, comp) = vise_linked_from(&old, &hash);
+    std::sync::Arc::make_mut(&mut out.doc_mut().manufacture).setups[0].workholding[0].def.model.path = "../old.step".into();
+    let lost = super::find_library_links(out.doc_mut(), Some(&elsewhere.path().join("lib").to_string_lossy()));
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(out.doc.links[&comp].path, old.to_string_lossy());
+}
+
+#[test]
+fn a_design_opened_finds_its_fixtures_in_this_pcs_library_and_names_a_missing_one() {
+    use crate::cmd::manufacture_fixture_solids::fixture_solids;
+    let library = folder();
+    let hash = write_vise(library.path());
+    let elsewhere = folder();
+    let old = elsewhere.path().join("old.step");
+    std::fs::copy(library.path().join("vise.step"), &old).unwrap();
+    let (mut s, comp) = vise_linked_from(&old, &hash);
+    let design = elsewhere.path().join("job.sc");
+    run(&mut s, "file.save_as", json!({"path": design.to_string_lossy()}));
+    let mut opened = Session { cam_fixture_folder: Some(library.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut opened, "doc.open", json!({"path": design.to_string_lossy()}));
+    assert_eq!(opened.doc.links[&comp].path, library.path().join("vise.step").to_string_lossy());
+    assert_eq!(opened.doc.manufacture.setups[0].fixture_links.len(), 1);
+    // Its model gone from the library: CAM names that fixture as not checked, never drops it.
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let solids = fixture_solids(&opened.doc.manufacture.setups[0], Some(library.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty());
+    assert_eq!(solids.unchecked.len(), 1);
+    assert_eq!(solids.unchecked[0].fixture, "vise");
+}
