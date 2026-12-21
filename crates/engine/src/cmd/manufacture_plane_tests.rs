@@ -612,7 +612,7 @@ fn a_dragged_height_snaps_to_the_floors_and_tops_the_tool_faces() {
 
 /// A straight piece for [`walk_chain`]: from `a` to `b`.
 fn piece(a: [f64; 3], b: [f64; 3]) -> Option<ChainEnds> {
-    Some(ChainEnds { at: [a, b], out: [sub(b, a), sub(a, b)] })
+    Some(ChainEnds { at: [a, b], out: [sub(b, a), sub(a, b)], side: None })
 }
 
 /// A chain runs on through smooth joins (whichever way round each piece is held) and stops at
@@ -621,24 +621,28 @@ fn piece(a: [f64; 3], b: [f64; 3]) -> Option<ChainEnds> {
 fn a_chain_follows_smooth_joins_and_stops_at_corners_forks_and_ends() {
     let mut edges =
         vec![piece([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [20.0, 10.0, 0.0])];
-    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1], "on through the turned piece, then a corner");
-    assert_eq!(walk_chain(&edges, 1, |_| true), vec![0, 1]);
-    assert_eq!(walk_chain(&edges, 0, |e| e != 1), vec![0], "refused");
+    assert_eq!(walk_chain(&edges, 0, |_| true).edges, vec![0, 1], "on through the turned piece, then a corner");
+    assert_eq!(walk_chain(&edges, 1, |_| true).edges, vec![0, 1]);
+    assert_eq!(walk_chain(&edges, 0, |e| e != 1).edges, vec![0], "refused");
     edges.push(piece([20.0, 0.0, 0.0], [30.0, 0.0, 0.0]));
-    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1, 3], "on past the corner");
-    edges.push(Some(ChainEnds { at: [[20.0, 0.0, 0.0], [30.0, 2.0, 0.0]], out: [[1.0, 0.0, 0.0], [-1.0, -0.4, 0.0]] }));
-    assert_eq!(walk_chain(&edges, 0, |_| true), vec![0, 1], "two smooth ways on: a fork stops it");
+    assert_eq!(walk_chain(&edges, 0, |_| true).edges, vec![0, 1, 3], "on past the corner");
+    edges.push(Some(ChainEnds { at: [[20.0, 0.0, 0.0], [30.0, 2.0, 0.0]], out: [[1.0, 0.0, 0.0], [-1.0, -0.4, 0.0]], side: None }));
+    assert_eq!(walk_chain(&edges, 0, |_| true).edges, vec![0, 1], "two smooth ways on: a fork stops it");
     // Four quarter circles: closed, so the walk comes back round to the first.
     let quarter = |k: f64| {
         let (a, b) = (k * std::f64::consts::FRAC_PI_2, (k + 1.0) * std::f64::consts::FRAC_PI_2);
         let p = |t: f64| [10.0 * t.det_cos(), 10.0 * t.det_sin(), 0.0];
         let tan = |t: f64| [-t.det_sin(), t.det_cos(), 0.0];
-        Some(ChainEnds { at: [p(a), p(b)], out: [tan(a), scale(tan(b), -1.0)] })
+        Some(ChainEnds { at: [p(a), p(b)], out: [tan(a), scale(tan(b), -1.0)], side: None })
     };
     let ring: Vec<_> = (0..4).map(|k| quarter(f64::from(k))).collect();
-    let mut round = walk_chain(&ring, 2, |_| true);
-    round.sort_unstable();
-    assert_eq!(round, vec![0, 1, 2, 3]);
+    let round = walk_chain(&ring, 2, |_| true);
+    assert!(round.closed && !round.capped, "{round:?}");
+    let mut taken = round.edges.clone();
+    taken.sort_unstable();
+    assert_eq!(taken, vec![0, 1, 2, 3]);
+    assert!(round.reversed.iter().all(|r| !r), "every quarter runs start to end");
+    assert!(!walk_chain(&edges, 0, |_| true).closed);
 }
 
 /// A 60 x 40 x 20 block with a slot 10 wide and 5 deep cut in from its right side (x = 60), its
@@ -659,7 +663,9 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     let b = st.body("Part").unwrap();
     let pts = b.body.edge_faces_and_points();
     assert_eq!(edge_loop(&st, &s, &setup, None, "Part", edge), vec![edge], "no level face loop through it");
-    let chain = edge_chain(&st, &s, &setup, None, "Part", edge, true);
+    let found = edge_chain(&st, &s, &setup, None, "Part", edge, true);
+    assert!(!found.closed && !found.capped, "{found:?}");
+    let chain = found.edges.clone();
     let all: Vec<Vec3> = chain.iter().flat_map(|e| pts[*e].1.clone()).collect();
     assert!(chain.len() >= 3, "{chain:?}");
     assert!(all.iter().all(|p| (p.z - 19.0).abs() < 1e-6), "level at z 19");
@@ -667,7 +673,27 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     assert!(all.iter().all(|p| p.x <= 60.0 + 1e-6), "stops at the side");
     let near = |x: f64, y: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6);
     assert!(near(60.0, 15.0) && near(60.0, 25.0), "both ends at the side");
-    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", edge, false).len(), chain.len(), "the side's edges turn a corner");
+    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", edge, false).edges.len(), chain.len(), "the side's edges turn a corner");
+    // Either end clicked gives the same chain, in the same order along it.
+    let (first, last) = (chain[0], chain[chain.len() - 1]);
+    for e in [first, last] {
+        let again = edge_chain(&st, &s, &setup, None, "Part", e, true);
+        let mut a = again.edges.clone();
+        let mut b = chain.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b, "clicked on {e}");
+    }
+    // Run along in order: each edge starts where the one before it ended.
+    for w in 0..chain.len() - 1 {
+        let end = |i: usize, start: bool| {
+            let p = &pts[found.edges[i]].1;
+            let at_start = start != found.reversed[i];
+            if at_start { p[0] } else { p[p.len() - 1] }
+        };
+        let (p, q) = (end(w, false), end(w + 1, true));
+        assert!((p.x - q.x).abs() + (p.y - q.y).abs() + (p.z - q.z).abs() < 1e-5, "joined in order at {w}");
+    }
 }
 
 /// A 60 x 40 x 20 block whose top right edge is chamfered 10 into a slope down to x 60 at z 10,
@@ -685,11 +711,75 @@ fn a_trace_chain_climbs_over_a_round() {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let pts = b.body.edge_faces_and_points();
-    let chain = edge_chain(&st, &s, &setup, None, "Part", slope, false);
+    let chain = edge_chain(&st, &s, &setup, None, "Part", slope, false).edges;
     let all: Vec<Vec3> = chain.iter().flat_map(|e| pts[*e].1.clone()).collect();
     assert!(chain.len() >= 3, "slope, round, top: {chain:?}");
     assert!(all.iter().all(|p| p.y.abs() < 1e-6), "along the front");
     let near = |x: f64, z: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.z - z).abs() < 1e-6);
     assert!(near(0.0, 20.0) && near(60.0, 10.0), "from corner to corner");
-    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", slope, true), vec![slope], "a level chain can't climb");
+    assert_eq!(edge_chain(&st, &s, &setup, None, "Part", slope, true).edges, vec![slope], "a level chain can't climb");
+}
+
+/// A piece reversed in the walk (held end to start) still runs on smoothly, and is marked
+/// reversed; a level chain stops where the metal moves to the other side of the walk; a run
+/// of nearly level pieces stops once it has drifted [`LEVEL_MM`] off the first's height; and
+/// a walk stops at [`CHAIN_CAP`] edges (Verify Vera on #566).
+#[test]
+fn a_chain_keeps_its_side_and_height_marks_its_sense_and_stops_at_the_cap() {
+    let sided = |a: [f64; 3], b: [f64; 3], side: i8| Some(ChainEnds { at: [a, b], out: [sub(b, a), sub(a, b)], side: Some(side) });
+    // 0 runs +x with the metal on its left; 1 is held backwards (its own left is the walk's
+    // right), so its -1 is the walk's +1; 2 has the metal on the walk's right.
+    let edges = vec![
+        sided([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 1),
+        sided([20.0, 0.0, 0.0], [10.0, 0.0, 0.0], -1),
+        sided([20.0, 0.0, 0.0], [30.0, 0.0, 0.0], -1),
+    ];
+    let c = walk_chain(&edges, 0, |_| true);
+    assert_eq!(c.edges, vec![0, 1], "the side flips at 2");
+    assert_eq!(c.reversed, vec![false, true]);
+    let from_end = walk_chain(&edges, 1, |_| true);
+    assert_eq!(from_end.edges, vec![0, 1], "the same from its other end");
+    // Each piece falls 0.4 of LEVEL_MM: level on its own, but the third is past LEVEL_MM below
+    // the first's height.
+    let drop = 0.4 * LEVEL_MM;
+    let falling: Vec<Option<ChainEnds>> =
+        (0..20).map(|k| piece([10.0 * f64::from(k), 0.0, -drop * f64::from(k)], [10.0 * f64::from(k + 1), 0.0, -drop * f64::from(k + 1)])).collect();
+    let range = |e: usize| [-drop * (e as f64 + 1.0), -drop * e as f64];
+    assert!(range(0)[1] - range(0)[0] <= LEVEL_MM, "each piece is level on its own");
+    let c = walk_chain(&falling, 0, |e| level_with(range(e), 0.0));
+    assert_eq!(c.edges, vec![0, 1], "stops before drifting off");
+    // A long straight run stops at the cap.
+    let long: Vec<Option<ChainEnds>> = (0..CHAIN_CAP + 10).map(|k| piece([k as f64, 0.0, 0.0], [k as f64 + 1.0, 0.0, 0.0])).collect();
+    let c = walk_chain(&long, 0, |_| true);
+    assert!(c.capped && c.edges.len() == CHAIN_CAP && !c.closed, "{} edges", c.edges.len());
+}
+
+/// A cylinder's seam (one face on both sides) is never taken into a chain: a trace clicked on
+/// a hole's top edge keeps off the seam line running down its wall.
+#[test]
+fn a_chain_never_runs_up_a_seam() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 30, "base": [20, 20, 25], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    let pts = b.body.edge_faces_and_points();
+    let seams: Vec<usize> = (0..pts.len())
+        .filter(|e| {
+            let fs = q.edge_faces(*e);
+            fs.len() == 2 && fs[0] == fs[1]
+        })
+        .collect();
+    let top = (0..pts.len())
+        .find(|e| pts[*e].1.iter().all(|p| (p.z - 20.0).abs() < 1e-6 && ((p.x - 20.0).powi(2) + (p.y - 20.0).powi(2) - 25.0).abs() < 1e-3));
+    let Some(top) = top else { panic!("no hole top edge") };
+    for e in &seams {
+        assert!(!edge_chain(&st, &s, &setup, None, "Part", top, false).edges.contains(e), "seam {e} taken");
+    }
 }
