@@ -39,7 +39,11 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 1. **`FixtureUse.runs_copy: bool`** (serde default false, left out when false). Felix is asked whether he would rather own it.
    - It means: this vise holds its own copy of the setup's stock and part, cut by the same operations, in its own `offset`.
    - The holding vise (`holding_use`) always runs. A use with `runs_copy` must have an `offset`, a seat (no `config.on`) and the same fixture definition and jaw choice as the holder. Otherwise doc refuses the setup, naming the vise.
-   - A copy's place relative to the holder is `use.at - holder.at` in the WCS. Simulate and the keep-out read it. The post never does: the offset carries the place on the machine.
+   - **A copy's place relative to the holder (Wren 2026-12-21):**
+     - When the setup's zero comes from picks on the holding vise (`Setup.zero_from` with `ZeroPick::Fixture` on the holder's use id), the copy's origin is the same rule solved on the copy's own vise datums (#277 solver). Its place is that origin less the holder's.
+     - Otherwise its place is `use.at - holder.at` in the WCS.
+     - Simulate and the keep-out read the place. The post never does: the offset carries the place on the machine.
+   - **Findings are per copy.** `ZeroPicksMoved` and the fixture checks name the copy's use id.
 2. **`Setup.run_order: RunOrder { ByTool, ByPart }`**, serde default `ByTool`, used only when a copy runs.
 3. **Derived, never stored:** `Setup::runs() -> Vec<Run { use_id, offset }>`. It lists the holder first, then the copies in their workholding order. One run (no copies) is exactly today's setup.
 4. **Per-run machine place (`Setup.offset_place`):**
@@ -86,10 +90,15 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 - **Cycle time** is the sum over runs, plus the moves between vises. Part count per cycle: 3.
 - **The ProShop link** sends parts-per-cycle for the work order's time per part.
 
-## Form (Wren / Fern)
+## Form (Wren, 2026-12-21)
 
-- **Workholding section:** a vise that is not holding the stock gets a tick, "Cut a part here too". Ticking it fills the vise's offset from the next free one if it has none.
-- **Setup section:** "Order: by tool / by part", shown only with a copy ticked.
+- **Setup form:** a "Run on" list under the work offset, one row per vise:
+  - the vise, picked from the setup's fixture uses;
+  - its offset, defaulting to the next free G54/G55/G56;
+  - its origin in words.
+- **Setup form:** "Order: by tool / by part", shown only with more than one row.
+- **Tree:** the setup row reads "OP50 x3 (G54, G55, G56)".
+- Wren builds the form on the contract sha.
 
 ## Steps (each its own PR)
 
@@ -99,7 +108,7 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 4. **Haas post:** ByTool, with the between-vise moves and probing per run.
 5. **Haas post:** angle probing (G68) per run.
 6. **Simulate and part check:** copies (Simone).
-7. **Sheet and form rows** (Lou/cam-sheet, Wren/Fern).
+7. **Sheet** (Lou/cam-sheet) and **form rows** (Wren).
 8. **Later, its own plan:** different setups in different vises in one program, ByTool across setups that share tools. That is George's "three different parts at once".
 
 **Nothing runs on a machine before:** George's OK and a first program single-blocked on the VF-2SS, with each offset's probe result read on the offsets page before the first cut in that vise.
