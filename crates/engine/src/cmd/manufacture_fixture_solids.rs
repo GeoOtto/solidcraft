@@ -374,28 +374,38 @@ impl Miss {
 }
 
 /// A model of the library folder read and held to its hash (with `by_stamp`, taken from the kept
-/// models while its file keeps its size and time).
+/// models while its file keeps its size and time). A model missing at its path is taken from
+/// where a search of the library by its fingerprint found it, as the design takes it
+/// ([`super::manufacture_fixture_design::library_model_file`]): a model moved or renamed in the
+/// library reads the same in Design and in CAM (Verify Vera, #594). The search never holds a
+/// check up: until it ends, the model is missing.
 fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
     let path = &model.path;
-    if !solidcraft_cam_fixture::model_path_is_valid(path) {
-        return Err(Miss::Other(format!("path {path:?} is not inside the library folder")));
+    let named = solidcraft_cam_fixture::model_path_is_valid(path).then(|| folder.join(path));
+    match super::manufacture_fixture_design::library_model_file(folder, model) {
+        Some(file) => read_model_file(&file, path, model, by_stamp),
+        None if named.is_none() => Err(Miss::Other(format!("path {path:?} is not inside the library folder"))),
+        None => Err(Miss::Missing(path.clone())),
     }
-    let file = folder.join(path);
-    let stamp = file_stamp(&file);
-    if by_stamp && let Some(i) = stamp.and_then(|st| kept_unchanged(&file, st, &model.sha256)) {
+}
+
+/// The model `model` read from `file` (named `path` in the library) and held to its hash.
+fn read_model_file(file: &Path, path: &str, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
+    let stamp = file_stamp(file);
+    if by_stamp && let Some(i) = stamp.and_then(|st| kept_unchanged(file, st, &model.sha256)) {
         return Ok(i);
     }
-    let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else { return Err(Miss::Missing(path.clone())) };
+    let Some(bytes) = crate::slicer_icon::read_capped(file, MAX_MODEL_TEXT) else { return Err(Miss::Missing(path.to_string())) };
     if sha256_hex(&bytes) != model.sha256 {
-        return Err(Miss::Changed(path.clone()));
+        return Err(Miss::Changed(path.to_string()));
     }
-    let lower = path.to_ascii_lowercase();
+    let lower = file.to_string_lossy().to_ascii_lowercase();
     if !(lower.ends_with(".step") || lower.ends_with(".stp")) {
         return Err(Miss::Other(format!("{path:?} is not a STEP file; only STEP models are read so far")));
     }
-    let i = import_model(&file, &model.sha256, &bytes).map_err(|e| Miss::Other(format!("{path:?} does not read: {e}")))?;
+    let i = import_model(file, &model.sha256, &bytes).map_err(|e| Miss::Other(format!("{path:?} does not read: {e}")))?;
     if let Some(st) = stamp {
-        keep_stamp(&file, st, &model.sha256);
+        keep_stamp(file, st, &model.sha256);
     }
     Ok(i)
 }

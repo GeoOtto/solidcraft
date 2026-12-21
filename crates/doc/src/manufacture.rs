@@ -205,6 +205,14 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             }
         }
         refresh_run_findings(setup);
+        let links = std::mem::take(&mut setup.fixture_links);
+        for link in links {
+            if let Some(why) = fixture_link_problem(&link, &setup.fixture_links) {
+                dropped.push(format!("setup {:?}: fixture link {:?} dropped ({why})", setup.name, link.use_id));
+            } else {
+                setup.fixture_links.push(link);
+            }
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -213,6 +221,32 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
         }
     }
     dropped
+}
+
+/// Why a setup's fixture link can't be kept beside the ones already kept, if it can't: a use id
+/// that is not a fixture's name, no design part (component 0), a jaw set name that can't be one,
+/// a use linked twice to one file (the same jaw set), more placements than a setup may hold, or
+/// more links than a setup may hold fixtures. Two uses may share a design part (three of one
+/// vise).
+fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) -> Option<&'static str> {
+    if kept.len() >= MAX_WORKHOLDING {
+        Some("more links than a setup holds fixtures")
+    } else if link.use_id.is_empty() {
+        // A use's name is never empty (`FixtureUse::use_id` falls back to its fixture's id).
+        Some("no fixture named")
+    } else if !name_is_valid(&link.use_id) || link.use_id.chars().count() > MAX_FIXTURE_USE_ID {
+        Some("not a fixture's name")
+    } else if link.component == 0 {
+        Some("no design part")
+    } else if link.jaw_set.as_ref().is_some_and(|n| !name_is_valid(n)) {
+        Some("not a jaw set's name")
+    } else if link.occurrences.len() > MAX_WORKHOLDING || link.occurrences.contains(&0) {
+        Some("placements that can't be right")
+    } else if kept.iter().any(|k| k.use_id == link.use_id && k.jaw_set == link.jaw_set) {
+        Some("fixture linked twice")
+    } else {
+        None
+    }
 }
 
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
@@ -2366,5 +2400,32 @@ mod tests {
         assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
         let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
         assert!(check_offset_place(Some(&far)).is_err());
+    }
+
+    #[test]
+    fn a_loaded_fixture_link_that_cannot_be_right_is_dropped_and_good_ones_kept() {
+        let long = "v".repeat(MAX_FIXTURE_USE_ID + 1);
+        let json = serde_json::json!({"setups": [{"id": "s", "name": "OP50", "op_number": null, "machine": null,
+            "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+            "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+            "fixture_bodies": [], "part_bodies": [], "operations": [],
+            "fixture_links": [{"use": "", "component": 7}, {"use": "haas-2", "component": 8},
+                              {"use": "haas-3", "component": 0}, {"use": "haas-2", "component": 9},
+                              {"use": "haas-4", "component": 7}, {"use": " ", "component": 10},
+                              {"use": long, "component": 11},
+                              {"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]},
+                              {"use": "haas-5", "component": 12, "occurrences": [0]}]}]});
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 6, "{dropped:?}");
+        let kept: Vec<(&str, u64)> = m.setups[0].fixture_links.iter().map(|l| (l.use_id.as_str(), l.component)).collect();
+        assert_eq!(kept, [("haas-2", 8), ("haas-4", 7), ("haas-2", 9)]);
+        assert!(drop_bad_names(&mut m).is_empty());
+        let saved = serde_json::to_value(&m.setups[0]).unwrap_or_default();
+        assert_eq!(saved["fixture_links"][0], serde_json::json!({"use": "haas-2", "component": 8}));
+        assert_eq!(saved["fixture_links"][2], serde_json::json!({"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]}));
     }
 }

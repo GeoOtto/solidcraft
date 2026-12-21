@@ -414,6 +414,7 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock: Stock::Box { min: [-50.0, -25.0, -20.0], max: [50.0, 25.0, 0.0], tenon: None },
         fixture_bodies: vec![],
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,

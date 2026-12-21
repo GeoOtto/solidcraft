@@ -361,6 +361,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(f) = &j.frame {
             frame("jaw set frame", f)?;
         }
+        if let Some(d) = j.grip_inset {
+            // Below 0 the grip faces stand forward of the jaw faces (stepped soft jaws).
+            length("jaw set's grip inset", d)?;
+        }
         items("replaced bodies", j.replaces.len())?;
         for b in &j.replaces {
             if !def.parts.iter().any(|p| p.bodies.iter().any(|x| x == b)) {

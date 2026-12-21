@@ -20,6 +20,7 @@ fn dt_set() -> JawSet {
         model: None,
         frame: None,
         replaces: vec![],
+        grip_inset: None,
     }
 }
 

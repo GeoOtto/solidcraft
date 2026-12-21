@@ -16,6 +16,7 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock,
         fixture_bodies: vec![],
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
@@ -47,7 +48,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![] }],
+        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![], grip_inset: None }],
         seat: Some(seat),
         mounts: vec![Frame::IDENTITY],
         stations: vec![],
@@ -443,8 +444,9 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         model: None,
         frame: None,
         replaces: vec![],
+        grip_inset: None,
     });
-    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![] });
+    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![], grip_inset: None });
     let mut config = def.configs[0].clone();
     config.gripper = true;
     let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }]);
@@ -550,6 +552,7 @@ fn a_jaw_version_from_its_own_file_round_trips_and_old_sets_write_none_of_it() {
         model: None,
         frame: None,
         replaces: vec![],
+        grip_inset: None,
     };
     let text = serde_json::to_string(&old).unwrap();
     assert!(!text.contains("model") && !text.contains("frame") && !text.contains("replaces"), "{text}");

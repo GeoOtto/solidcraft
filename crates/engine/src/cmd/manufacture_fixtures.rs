@@ -110,6 +110,8 @@ pub(super) fn read_library(cmd: &str, folder: &str, must_exist: bool) -> Result<
 /// lost), was written by a newer SolidCraft, or changed since it was read (another PC saved the
 /// shared folder meanwhile: read it again and redo the change).
 fn write_library(cmd: &str, folder: &str, read: &Read, library: &FixtureLibrary) -> Result<()> {
+    // The library changes: a model it lacked may be in it now.
+    super::manufacture_fixture_design::forget_library_finds(Path::new(folder));
     if !read.imported.problems.is_empty() {
         return Err(bad(
             cmd,

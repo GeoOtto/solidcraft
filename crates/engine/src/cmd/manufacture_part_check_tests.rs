@@ -156,6 +156,98 @@ fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     assert_eq!(check.unchecked, vec![(op, "no part body to check against".to_string())]);
 }
 
+/// The plate held in the boxes vise of `manufacture_fixture_solids::tests`, read from `library`.
+fn plate_in_vise(library: &std::path::Path) -> (crate::Session, String, String) {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise, write_vise};
+    let hash = write_vise(library);
+    let (mut s, setup) = plate();
+    s.cam_fixture_folder = Some(library.to_string_lossy().into_owned());
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding =
+        vec![FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None }];
+    (s, setup, op)
+}
+
+/// The design's box of the vise's fixed jaw where the setup shows it, by its world name.
+fn fixed_jaw_in_design(s: &crate::Session, setup: &str) -> (String, cad_geom::Aabb3) {
+    let su = s.doc.manufacture.setups.iter().find(|x| x.id == setup).unwrap();
+    let links: Vec<u64> = su.fixture_links.iter().flat_map(|l| l.occurrences.iter().copied()).collect();
+    let hidden = &s.doc.visibility.hidden_bodies;
+    let frames = s.placed_document().body_frames_with_source(&s.model.state());
+    let (world, ..) = frames
+        .iter()
+        .find(|(w, source, _, path, _)| source == "Fixed" && path.iter().any(|o| links.contains(o)) && !hidden.contains(w))
+        .expect("the fixed jaw is shown");
+    let bounds = s.world_state().unwrap().body(world).unwrap().body.exact_bounds().unwrap();
+    (world.clone(), bounds)
+}
+
+/// A rapid straight down at (x, y) from `top` to `bottom`, and back up.
+fn plunge(op: &str, x: f64, y: f64, top: f64, bottom: f64) -> Arc<Toolpath> {
+    Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [x, y, top]), mv(MoveKind::Rapid, [x, y, bottom]), mv(MoveKind::Rapid, [x, y, top])],
+        ..(*through_the_plate(op, 0.0)).clone()
+    })
+}
+
+fn hits_fixture(check: &PartCheck, x: f64, y: f64) -> bool {
+    check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && (h.at.x - x).abs() <= 1e-6 && (h.at.y - y).abs() <= 1e-6)
+}
+
+#[test]
+fn a_rapid_into_a_library_vise_is_a_collision_shown_in_the_design_or_not() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup}));
+    let (_, jaw) = fixed_jaw_in_design(&s, &setup);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    // Shown in the design (a linked model): the jaw is hit, and nothing says it went unchecked.
+    let check = coarse(&s, &setup, &[(op.clone(), down.clone())], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+    assert!(!check.partly.iter().any(|(_, why)| why.contains("not checked")), "{check:?}");
+    // The same rapid stopping above the jaw meets nothing.
+    let above = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z + 5.0);
+    assert!(coarse(&s, &setup, &[(op.clone(), above)], &never).hits.is_empty());
+    // Read from the library instead (the links forgotten): the same hit, where the setup puts it.
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].fixture_links.clear();
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+}
+
+#[test]
+fn a_linked_vise_is_checked_where_the_design_has_it() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup}));
+    let (_, jaw) = fixed_jaw_in_design(&s, &setup);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0);
+    // Its library model gone: the jaw shown in the design is still checked and hit.
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let check = coarse(&s, &setup, &[(op.clone(), plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0))], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+    assert!(!check.partly.iter().any(|(_, why)| why.contains("not checked")), "{check:?}");
+}
+
+#[test]
+fn a_library_vise_with_no_model_and_no_design_link_is_named_unchecked_for_every_operation() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    let floor = floor_face(&s);
+    let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let paths = [(op.clone(), through_the_plate(&op, 0.0)), (second.clone(), through_the_plate(&second, 0.0))];
+    let check = coarse(&s, &setup, &paths, &never);
+    for o in [&op, &second] {
+        assert!(check.partly.iter().any(|(x, why)| x == o && why.contains("fixture vise was not checked")), "{o}: {check:?}");
+    }
+    assert!(check.unchecked.is_empty(), "the part WAS checked: {check:?}");
+    assert!(!check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. })), "{check:?}");
+}
+
 #[test]
 fn library_fixtures_are_said_to_be_unchecked() {
     let (mut s, setup) = plate();
@@ -192,7 +284,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
-    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("fixture vise was not checked")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
 }

@@ -62,6 +62,50 @@ pub struct SetupPlacementParams {
     pub check_models: bool,
 }
 
+/// Show a setup's library fixtures in the design (`cam.setup.fixtures_in_design`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixturesInDesignParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The fixture library folder. Default: the session's (the user's preference).
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// The stock's box `[[min x, y, z], [max x, y, z]]` in the WCS, when the stock is a body or an
+    /// earlier setup's result.
+    #[serde(default)]
+    pub stock_box: Option<[[f64; 3]; 2]>,
+}
+
+/// One library fixture's model shown in the design.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureInDesign {
+    /// The fixture's use in the setup.
+    #[serde(rename = "use")]
+    pub use_id: String,
+    /// The jaw set whose own model this is; `null`: the fixture's model.
+    pub jaw_set: Option<String>,
+    /// The linked component that holds the model.
+    pub component: u64,
+    /// Its placements for this use, one per group of bodies that move together.
+    pub occurrences: Vec<u64>,
+}
+
+/// A fixture the setup holds that is not shown, and why.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureUnshown {
+    /// The fixture's use in the setup.
+    pub fixture: String,
+    pub reason: String,
+}
+
+/// What `cam.setup.fixtures_in_design` showed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixturesInDesign {
+    pub fixtures: Vec<FixtureInDesign>,
+    pub unshown: Vec<FixtureUnshown>,
+}
+
 /// The bodies in a fixture model file, so a fixture's parts can be named.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
