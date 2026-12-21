@@ -673,7 +673,7 @@ fn made<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, profile, cusp, .. } => {
             let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
             // Retract and clearance over the stock and over the highest picked edge.
@@ -693,7 +693,14 @@ fn made<K: Regions>(
             // clearance, so the move to the next comes over everything.
             for (top, regions, openings) in &levels {
                 let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
-                match chamfer::chamfer_around(kernel, regions, openings, tool, *width, *tip_offset, heights, keep.as_ref(), &feeds, stop) {
+                // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
+                // 2026-12-21: ball mills, and edge rounds).
+                let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
+                    chamfer::chamfer_around(kernel, regions, openings, tool, *width, *tip_offset, heights, keep.as_ref(), &feeds, stop)
+                } else {
+                    chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, *width, *cusp, heights, keep.as_ref(), &feeds, stop)
+                };
+                match cut {
                     Ok((m, found)) => {
                         moves.extend(m);
                         findings.extend(found);
