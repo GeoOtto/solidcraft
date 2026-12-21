@@ -446,7 +446,11 @@ fn a_right_aligned_hole_count_under_its_note_joins_it() {
     assert_eq!(c.len(), 1, "{c:#?}");
     assert_eq!(c[0].count, Some(3));
     assert_eq!(c[0].value, Some(10.0));
-    // Right-aligned values one over the other stay two callouts.
-    let c = read(vec![span("12.0 [.47] START", 50.0, 100.0, 3.0, 0.0), span("12.0 [.47] REF", 53.0, 95.0, 3.0, 0.0)]);
+    // A right-aligned line with a value of its own stays its own callout.
+    let mut long = span("12.0 [.47] START HERE", 50.0, 100.0, 3.0, 0.0);
+    long.length = 40.0;
+    let mut short = span("8.0 REF", 75.0, 95.0, 3.0, 0.0);
+    short.length = 15.0;
+    let c = read(vec![long, short]);
     assert_eq!(c.len(), 2, "{c:#?}");
 }
