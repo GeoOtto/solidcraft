@@ -95,3 +95,27 @@ fn a_save_keeps_values_a_later_build_added() {
     assert_eq!(write_keeping(&d, Some(b"not json")).unwrap(), write(&d).unwrap());
     assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
 }
+
+/// The drill cart (George 2026-12-21) is named by its library's plain name; a path, a device
+/// name or anything else that could reach outside the library folder is never written and, read
+/// from a hand edited file, stands back to no cart.
+#[test]
+fn the_drill_cart_is_a_plain_library_name_or_none() {
+    assert_eq!(ShopDefaults::default().drill_cart, "");
+    let d = ShopDefaults { drill_cart: "Drill Cart".into(), ..ShopDefaults::default() };
+    assert!(d.problems().is_empty());
+    assert_eq!(read(write(&d).unwrap().as_bytes()).unwrap().defaults, d);
+    let long = "x".repeat(129);
+    for name in ["..\\secrets", "K:\\cart", "a/b", "CON", "lpt1.json", " cart", "cart.", "a\u{7}b", long.as_str()] {
+        let bad = ShopDefaults { drill_cart: name.into(), ..ShopDefaults::default() };
+        assert!(write(&bad).is_err(), "{name:?} written");
+        let text = serde_json::json!({"format": "solidcraft-shop-defaults/1", "drill_cart": name}).to_string();
+        let r = read(text.as_bytes()).unwrap();
+        assert_eq!(r.defaults.drill_cart, "", "{name:?} seeded");
+        assert!(r.bad.iter().any(|b| b.field == "drill_cart"), "{name:?} not named");
+    }
+    let r = read(br#"{"format": "solidcraft-shop-defaults/1", "drill_cart": 3}"#).unwrap();
+    assert_eq!((r.defaults.drill_cart.as_str(), r.bad.len()), ("", 1));
+    let old = read(br#"{"format": "solidcraft-shop-defaults/1"}"#).unwrap();
+    assert_eq!(old.defaults.drill_cart, "", "a file from before the cart reads as no cart");
+}

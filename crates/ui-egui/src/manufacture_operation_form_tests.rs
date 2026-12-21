@@ -10,6 +10,7 @@ use solidcraft_kernel::api::record::Vec3;
 
 use crate::manufacture_operation_form::*;
 use crate::{Services, SolveApp};
+use solidcraft_engine::doc::manufacture::model::Tool;
 
 fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
     app.run(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
@@ -518,6 +519,75 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
     assert_eq!(form.tool, "lib-dr8");
     assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
+}
+
+/// A drill from a library, as `cam.tools.library` gives it.
+fn library_drill(id: &str, number: u32, diameter: f64) -> Value {
+    let mut drill = end_mill();
+    drill["id"] = json!(id);
+    drill["number"] = json!(number);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(diameter);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    drill
+}
+
+/// George 2026-12-21: the drill cart is a library too. A drilling lists the job's tools, then the
+/// cart's, then the machine library's; a tool on both the cart and the machine list shows once,
+/// on the cart. Other operations never offer the cart.
+#[test]
+fn a_drilling_offers_the_drill_cart_after_the_job_and_before_the_machine_library() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.cart = Some(("K\nDrill Cart".into(), vec![library_drill("cart-dr6", 12, 6.35), library_drill("both-dr8", 14, 8.0)]));
+    form.library = Some(("K\nUMC".into(), vec![library_drill("both-dr8", 14, 8.0), library_drill("lib-dr10", 20, 10.0)]));
+    let ids = |v: Vec<Tool>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(cart_tools(&p, &form, StrategyChoice::Drill)), ["cart-dr6", "both-dr8"]);
+    assert_eq!(ids(library_tools(&p, &form, StrategyChoice::Drill)), ["lib-dr10"], "the cart's drill shows once");
+    // Taken from the cart, a drill joins the job like a library tool and leaves both lists.
+    let tool = form.cart.as_ref().unwrap().1[0].clone();
+    take_library_tool(&mut app, &p, &mut form, tool);
+    let p2 = program(&mut app);
+    assert_eq!(form.tool, "cart-dr6");
+    assert_eq!(ids(cart_tools(&p2, &form, StrategyChoice::Drill)), ["both-dr8"]);
+    // Only a drilling reads the cart.
+    let mut pocket = OperationForm::new(&app.session.doc, &p2, &setup, StrategyChoice::Pocket);
+    read_library(&mut app, &mut pocket);
+    assert!(pocket.cart.is_none());
+}
+
+/// Holes picked by hand that the form's tool doesn't fit: the drill that does is looked for in the
+/// job, then on the drill cart, then in the machine's library, and only plain drills count.
+#[test]
+fn a_drill_for_picked_holes_is_looked_for_in_the_job_then_the_cart_then_the_library() {
+    let (app, setup) = job();
+    let doc = &app.session.doc;
+    let tool = |v: Value| serde_json::from_value::<Tool>(v).unwrap();
+    let job_dr = tool(library_drill("job-dr6", 1, 6.35));
+    let cart_dr = tool(library_drill("cart-dr6", 12, 6.355));
+    let lib_dr = tool(library_drill("lib-dr6", 30, 6.35));
+    let mut ream = library_drill("cart-ream", 13, 6.35);
+    ream["kind"] = json!("reamer");
+    let ream = tool(ream);
+    let em = tool(end_mill());
+    let p = Value::Null;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill);
+    form.diameters = vec![("a".into(), 6.35), ("b".into(), 6.3505)];
+    fn found(form: &OperationForm, current: Option<&Tool>, job: &[&Tool], cart: &[&Tool], lib: &[&Tool]) -> Option<(String, FitFrom)> {
+        drill_for_holes(form, current, job, cart, lib).map(|(t, from)| (t.id.clone(), from))
+    }
+    assert_eq!(found(&form, Some(&em), &[&em, &job_dr], &[&cart_dr], &[&lib_dr]), Some(("job-dr6".into(), FitFrom::Job)));
+    assert_eq!(found(&form, Some(&em), &[&em], &[&ream, &cart_dr], &[&lib_dr]), Some(("cart-dr6".into(), FitFrom::Cart)), "a reamer is not a drill");
+    assert_eq!(found(&form, None, &[], &[], &[&lib_dr]), Some(("lib-dr6".into(), FitFrom::Library)));
+    assert_eq!(found(&form, Some(&job_dr), &[&job_dr], &[&cart_dr], &[]), None, "the tool already fits");
+    form.auto_holes = true;
+    assert_eq!(found(&form, Some(&em), &[], &[&cart_dr], &[]), None, "holes picked for the tool's size");
+    form.auto_holes = false;
+    form.diameters.push(("c".into(), 8.0));
+    assert_eq!(found(&form, Some(&em), &[], &[&cart_dr], &[]), None, "holes of two sizes");
+    form.diameters.clear();
+    assert_eq!(found(&form, Some(&em), &[], &[&cart_dr], &[]), None, "no holes");
 }
 
 #[test]

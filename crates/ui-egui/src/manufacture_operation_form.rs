@@ -323,6 +323,10 @@ pub struct OperationForm {
     /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
     /// library name (it reads the shared drive), so the tool list can offer them under the job's.
     pub(crate) library: Option<(String, Vec<Value>)>,
+    /// The shop's drill cart library's tools (George 2026-12-21: a cart set up with drills only,
+    /// kept as a library), read like [`Self::library`]; only drilling offers them, right after
+    /// the job's tools.
+    pub(crate) cart: Option<(String, Vec<Value>)>,
     /// The setup the operation is (or goes) in.
     pub setup: String,
     /// The operation being edited; `None` makes a new one.
@@ -664,6 +668,7 @@ impl OperationForm {
         let mut form = OperationForm {
             shop: None,
             library: None,
+            cart: None,
             setup: setup.to_string(),
             editing: None,
             kept_kind: None,
@@ -2172,14 +2177,26 @@ fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
     (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
 }
 
-/// Read the machine's library once each time its folder or name changes (it reads the shared
-/// drive): never every frame. A library that can't be read offers nothing.
-pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
-    let Some(key) = library_key(app, form) else {
-        form.library = None;
+/// The shop's drill cart library (Preferences > Manufacture), as the library folder and the cart's
+/// name give it; `None` when either is blank or the operation is not a drilling.
+fn cart_key(app: &mut SolveApp, form: &OperationForm) -> Option<String> {
+    if form.strategy != StrategyChoice::Drill || form.kept_kind.is_some() {
+        return None;
+    }
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    let name = crate::manufacture_window::shop_defaults(app)?.drill_cart;
+    (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
+}
+
+/// One library's tools for `key` (`folder\nname`), read only when the key changed since `held`
+/// was read (it reads the shared drive): never every frame. A library that can't be read offers
+/// nothing.
+fn read_once(app: &mut SolveApp, key: Option<String>, held: &mut Option<(String, Vec<Value>)>) {
+    let Some(key) = key else {
+        *held = None;
         return;
     };
-    if form.library.as_ref().is_some_and(|(k, _)| *k == key) {
+    if held.as_ref().is_some_and(|(k, _)| *k == key) {
         return;
     }
     let (folder, name) = key.split_once('\n').unwrap_or_default();
@@ -2189,19 +2206,74 @@ pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
         .ok()
         .and_then(|v| v["library"]["tools"].as_array().cloned())
         .unwrap_or_default();
-    form.library = Some((key, tools));
+    *held = Some((key, tools));
 }
 
-/// The library tools not in the job yet that `strategy` may use, in T order.
-pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
-    let Some((_, lib)) = &form.library else { return Vec::new() };
-    let job: Vec<Value> = program["tools"].as_array().cloned().unwrap_or_default();
+/// Read the machine's library, and for a drilling the drill cart, once each time its folder or
+/// name changes.
+pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
+    let key = library_key(app, form);
+    read_once(app, key, &mut form.library);
+    let key = cart_key(app, form);
+    read_once(app, key, &mut form.cart);
+}
+
+/// `lib`'s tools not in the job yet (nor among `skip`'s ids) that `strategy` may use, in T order.
+fn offered(program: &Value, lib: &[Value], skip: &[Value], strategy: StrategyChoice) -> Vec<Tool> {
+    let mut job: Vec<Value> = program["tools"].as_array().cloned().unwrap_or_default();
+    job.extend(skip.iter().cloned());
     crate::manufacture_tools::job_then_library(&job, lib)
         .into_iter()
         .filter(|c| !c.in_job)
         .filter_map(|c| serde_json::from_value::<Tool>(c.tool).ok())
         .filter(|t| strategy.takes_tool(t))
         .collect()
+}
+
+/// The drill cart's tools not in the job yet that `strategy` may use, in T order.
+pub(crate) fn cart_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
+    form.cart.as_ref().map(|(_, cart)| offered(program, cart, &[], strategy)).unwrap_or_default()
+}
+
+/// The machine library's tools not in the job yet that `strategy` may use, in T order; a tool the
+/// drill cart offers too (same id) shows once, on the cart.
+pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
+    let Some((_, lib)) = &form.library else { return Vec::new() };
+    let cart = form.cart.as_ref().map(|(_, c)| c.as_slice()).unwrap_or_default();
+    offered(program, lib, cart, strategy)
+}
+
+/// Where a drill that fits the picked holes was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FitFrom {
+    Job,
+    Cart,
+    Library,
+}
+
+/// A drill for holes picked by hand, when they are all one size and the form's tool is not that
+/// size: the job's first, then the drill cart's, then the machine library's (George 2026-12-21:
+/// job first, then the cart). Only plain drills are matched; the person presses to use it.
+pub(crate) fn drill_for_holes<'a>(
+    form: &OperationForm,
+    current: Option<&Tool>,
+    job: &[&'a Tool],
+    cart: &[&'a Tool],
+    library: &[&'a Tool],
+) -> Option<(&'a Tool, FitFrom)> {
+    if form.strategy != StrategyChoice::Drill || form.auto_holes || form.hole_chamfer || form.diameters.is_empty() {
+        return None;
+    }
+    let size = form.diameters.first()?.1;
+    if form.diameters.iter().any(|(_, d)| (d - size).abs() > HOLE_SIZE_TOL) {
+        return None;
+    }
+    let fits = |t: &Tool| matches!(t.kind, ToolKind::Drill) && (t.diameter - size).abs() <= DRILL_FITS;
+    if current.is_some_and(fits) {
+        return None;
+    }
+    let find = |tools: &[&'a Tool], from| tools.iter().copied().find(|t| fits(t)).map(|t| (t, from));
+    find(job, FitFrom::Job).or_else(|| find(cart, FitFrom::Cart)).or_else(|| find(library, FitFrom::Library))
 }
 
 /// A library tool into the job at its library number, or the next free one, and into the form.
@@ -3176,10 +3248,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     let (suited, others) = tools_for(&p, strategy);
     // Then the setup's machine's library tools not in the job yet (Tess's job tool list, George
     // 2026-12-07: get the tools ready first, or pick one as you go), suited ones first.
+    // A drilling offers the shop's drill cart between the two (George 2026-12-21).
+    let cart: Vec<Tool> = cart_tools(program, form, strategy);
+    let (cart_suited, cart_others): (Vec<&Tool>, Vec<&Tool>) = cart.iter().partition(|t| strategy.suits(t));
+    let cart_all: Vec<&Tool> = cart_suited.into_iter().chain(cart_others).collect();
     let library: Vec<Tool> = library_tools(program, form, strategy);
     let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
     let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
-    if suited.is_empty() && others.is_empty() && lib_all.is_empty() {
+    if suited.is_empty() && others.is_empty() && cart_all.is_empty() && lib_all.is_empty() {
         let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
         ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
@@ -3198,7 +3274,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                         if group.is_empty() {
                             continue;
                         }
-                        if !suited.is_empty() && (!others.is_empty() || !lib_all.is_empty()) {
+                        if !suited.is_empty() && (!others.is_empty() || !cart_all.is_empty() || !lib_all.is_empty()) {
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
@@ -3207,9 +3283,16 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             }
                         }
                     }
-                    if !lib_all.is_empty() {
-                        ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
-                        for t in &lib_all {
+                    let outside = [
+                        (tr!("ui.cam_op_tools_cart"), "cam_op_tools_cart", &cart_all),
+                        (tr!("ui.cam_op_tools_library"), "cam_op_tools_library", &lib_all),
+                    ];
+                    for (heading, id, group) in outside {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        ui_kit::text(ui, heading, ui_kit::Text::Note(id));
+                        for t in group.iter() {
                             if ui.selectable_label(false, tool_label(doc, t)).clicked() {
                                 from_library = serde_json::to_value(t).ok();
                             }
@@ -3230,6 +3313,28 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 }
             }
             _ => {}
+        }
+        // Holes picked by hand that the tool doesn't fit: say which drill does, looking in the
+        // job, then on the drill cart, then in the machine's library; a press uses it.
+        let job: Vec<&Tool> = suited.iter().chain(&others).copied().collect();
+        if let Some((t, from)) = drill_for_holes(form, current.copied(), &job, &cart_all, &lib_all) {
+            let tool = tool_label(doc, t);
+            let line = match from {
+                FitFrom::Job => tr!("ui.cam_op_drill_fits_job", tool = &tool),
+                FitFrom::Cart => tr!("ui.cam_op_drill_fits_cart", tool = &tool),
+                FitFrom::Library => tr!("ui.cam_op_drill_fits_library", tool = &tool),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::status_line(ui, line, ui_kit::StatusTone::Dim);
+                let use_it = ui_kit::button(ui, tr!("ui.cam_op_drill_fits_use"), ui_kit::Button::Normal);
+                crate::scenario::publish_target("cam_op_drill_fits_use", use_it.rect);
+                if use_it.clicked() {
+                    press = match from {
+                        FitFrom::Job => Press::Tool(t.id.clone()),
+                        FitFrom::Cart | FitFrom::Library => serde_json::to_value(t).map_or(Press::None, Press::LibraryTool),
+                    };
+                }
+            });
         }
     }
 

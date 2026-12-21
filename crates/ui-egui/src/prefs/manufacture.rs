@@ -26,6 +26,9 @@ pub(crate) struct ShopPage {
     /// The tool library folder box had the keyboard last frame: the file is read once the typing
     /// ends (Enter or a click elsewhere), not on every key.
     typing: bool,
+    /// The folder's tool libraries, as `cam.tools.library` lists them when the file is read: the
+    /// drill cart is picked from them.
+    libraries: Vec<String>,
 }
 
 /// The shop's length unit (Design > units for new designs) and mm in one of it. A unit this
@@ -65,6 +68,12 @@ fn refresh(app: &mut SolveApp) {
             },
             Err(e) => page.error = Some(e.to_string()),
         }
+        page.libraries = app
+            .session
+            .execute("cam.tools.library", &serde_json::json!({ "folder": folder }))
+            .ok()
+            .and_then(|v| v["libraries"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()))
+            .unwrap_or_default();
     }
     app.prefs_window.cam_defaults = page;
 }
@@ -157,6 +166,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                         .backing_on_hover_text(tr!(app, "prefs.manufacture.heavy_bite_help"));
                     app.prefs_window.cam_defaults.edit.heavy_bite = u8::from(bite == 1);
                     crate::scenario::publish_target("prefs:cam_heavy_bite", response.rect);
+                    drill_cart_row(ui, app);
                     ui_kit::settings_row_help(
                         ui,
                         tr!(app, "prefs.manufacture.bore_finish_turns"),
@@ -207,6 +217,24 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// The drill cart (George 2026-12-21: a cart set up with drills only, kept as a library): none,
+/// or one of the folder's libraries. A cart the folder no longer lists stays offered, so a save
+/// never drops it unseen.
+fn drill_cart_row(ui: &mut egui::Ui, app: &mut SolveApp) {
+    let page = &app.prefs_window.cam_defaults;
+    let mut names: Vec<String> = page.libraries.clone();
+    if !page.edit.drill_cart.is_empty() && !names.contains(&page.edit.drill_cart) {
+        names.push(page.edit.drill_cart.clone());
+    }
+    let none = tr!(app, "prefs.manufacture.drill_cart_none").to_string();
+    let options: Vec<&str> = std::iter::once(none.as_str()).chain(names.iter().map(String::as_str)).collect();
+    let mut picked = names.iter().position(|n| *n == page.edit.drill_cart).map_or(0, |i| i + 1);
+    let response = ui_kit::choice_row(ui, tr!(app, "prefs.manufacture.drill_cart"), "prefs_cam_drill_cart", &mut picked, &options)
+        .backing_on_hover_text(tr!(app, "prefs.manufacture.drill_cart_help"));
+    crate::scenario::publish_target("prefs:cam_drill_cart", response.rect);
+    app.prefs_window.cam_defaults.edit.drill_cart = picked.checked_sub(1).and_then(|i| names.get(i)).cloned().unwrap_or_default();
 }
 
 /// The help text of a row: its id with `_help`.

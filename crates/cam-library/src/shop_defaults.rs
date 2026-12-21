@@ -71,6 +71,11 @@ pub struct ShopDefaults {
     /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
     /// quarter, as the forms always did).
     pub lead_radius_of_diameter: f64,
+    /// The tool library that is the shop's drill cart (a cart set up with drills only, George
+    /// 2026-12-21), by its name in the tool library folder; empty: no cart. Hole operations offer
+    /// its tools right after the job's, before the machine's library.
+    #[serde(default)]
+    pub drill_cart: String,
 }
 
 impl Default for ShopDefaults {
@@ -99,6 +104,7 @@ impl Default for ShopDefaults {
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
+            drill_cart: String::new(),
         }
     }
 }
@@ -165,11 +171,43 @@ impl ShopDefaults {
         if !(1..=20).contains(&self.bore_finish_turns) {
             bad.push(Bad { field: "bore_finish_turns", why: format!("{} is outside 1 to 20", self.bore_finish_turns) });
         }
+        if let Some(why) = library_name_problem(&self.drill_cart) {
+            bad.push(Bad { field: "drill_cart", why });
+        }
         if self.retract_above > self.clearance_above && !bad.iter().any(|b| b.field == "retract_above" || b.field == "clearance_above") {
             bad.push(Bad { field: "retract_above", why: "is above the clearance".into() });
         }
         bad
     }
+}
+
+/// The longest drill cart library name kept.
+const MAX_NAME: usize = 128;
+
+/// Why `name` can't name a library file in the shared folder, if it can't: the same rule the
+/// design's machine library name obeys (a plain file name, never a path or a Windows device).
+/// Empty is no library, and fine.
+fn library_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |kind: &str| {
+        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
+    };
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT");
+    if name.len() > MAX_NAME
+        || name.trim() != name
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name == "."
+        || name.contains("..")
+        || name.ends_with('.')
+        || name.chars().any(char::is_control)
+        || device
+    {
+        return Some(format!("{name:?} is not a plain library name"));
+    }
+    None
 }
 
 /// Read the file's bytes. Refused only when it isn't a JSON object of this format; anything
@@ -221,6 +259,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
+    take("drill_cart", &mut |v| v.as_str().map(|x| d.drill_cart = x.to_owned()).is_some());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
     for b in d.problems() {
         stand_back(&mut d, &built_in, b.field);
@@ -268,7 +307,8 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        drill_cart
     );
 }
 
