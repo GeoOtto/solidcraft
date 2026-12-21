@@ -448,6 +448,8 @@ fn save(_s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.fixtures.save";
     let r: FixtureSaveParams = crate::schema::read(CMD, p)?;
     let mut def: FixtureDef = serde_json::from_value(r.fixture).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
+    // The library changes: a model it lacked may be in it now.
+    super::manufacture_fixture_design::forget_library_finds(std::path::Path::new(&r.folder));
     let (imported, sha) = load_model(CMD, &r.folder, &def.model.path).map_err(|e| bad(CMD, format!("`fixture.model`: {e}")))?;
     def.model.sha256 = sha;
     jaw_files(CMD, &r.folder, &mut def)?;
