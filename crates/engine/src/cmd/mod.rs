@@ -337,6 +337,7 @@ mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
 mod manufacture_tools;
 mod manufacture_tools_link;
+mod manufacture_tools_machine;
 pub mod manufacture_zero;
 mod markups;
 pub use markups::marked_body;
@@ -1033,6 +1034,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_toolpath_inspect::COMMANDS.iter());
     v.extend(manufacture_tools::COMMANDS.iter());
     v.extend(manufacture_tools_link::COMMANDS.iter());
+    v.extend(manufacture_tools_machine::COMMANDS.iter());
     v.extend(bend_notes::COMMANDS.iter());
     v.extend(annotation::COMMANDS.iter());
     v.extend(annotation_check::COMMANDS.iter());

@@ -168,3 +168,71 @@ pub struct ToolDesignLibrary {
     /// How many tools were left out because they fail the tool checks.
     pub left_out: usize,
 }
+
+/// A setup whose machine has a tool library in the shared folder.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MachineLoadoutParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+    /// The setup's id.
+    pub setup: String,
+}
+
+/// A machine's loaded tools and how each job tool stands against them.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MachineLoadout {
+    /// The machine's library name.
+    pub library: String,
+    /// The machine's name.
+    pub machine: String,
+    /// Which job last made the list current, when, and what it changed.
+    #[schemars(with = "Option<Value>")]
+    pub set_by: Option<Value>,
+    /// The machine's tools.
+    #[schemars(with = "Vec<Value>")]
+    pub tools: Vec<Value>,
+    /// Per job tool: `{tool, number, mark: same|edited|load|swap|left_out, fields, changes, replaces?, why?}`;
+    /// `changes` names each edited setting in shop words, lengths in inches.
+    #[schemars(with = "Vec<Value>")]
+    pub marks: Vec<Value>,
+    /// Whether the job has a record of what it saw in this library.
+    pub seen: bool,
+}
+
+/// What the job now remembers of a machine's list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MachineSeen {
+    pub library: String,
+    /// How many loaded pockets were recorded.
+    pub pockets: usize,
+    /// Whether the record changed.
+    pub changed: bool,
+}
+
+/// Make a posted program's tools the machine's current tool list.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MakeMachineCurrentParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+    /// The setup whose machine's list is written.
+    pub setup: String,
+    /// The posted program's tool ids.
+    pub tools: Vec<String>,
+    /// The job's name, for the stamp.
+    pub job: String,
+}
+
+/// What was written into the machine's list and what was left out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MachineMadeCurrent {
+    pub library: String,
+    /// One line per pocket changed, lengths in inches.
+    pub written: Vec<String>,
+    /// `{tool, number, why}` per tool not written.
+    #[schemars(with = "Vec<Value>")]
+    pub left_out: Vec<Value>,
+    /// The copy of the library as it was before the write; none when nothing was written.
+    pub backup: Option<String>,
+}
