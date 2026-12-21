@@ -1783,6 +1783,59 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
     Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
 }
 
+/// Paul's 2-10865 stand-in check (2026-12-21): a drill deeper than a hole whose wall stops above
+/// the stock's bottom said "past the floor of a blind hole" though the hole runs on into a
+/// countersink from below. Each hole is read open below only where the part is not there just
+/// under its wall's end: a blind hole (flat floor, or a drill point's cone) stays blind.
+#[test]
+fn a_hole_that_runs_into_an_opening_below_is_not_read_as_blind() {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    let (mut s, _) = plate();
+    // A through Ø4 chamfered at its exit: its wall ends 0.5 above the bottom.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[7, 35, 0]], "distance": 0.5, "body": "Part"}));
+    // A Ø4 down to 8 that meets a Ø10 counterbore from below (0 to 8).
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 12, "base": [15, 10, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 8, "base": [15, 10, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    // A Ø4 with a drill point: a 118° cone under its wall.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 6, "base": [30, 10, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let point = 2.0 / (59.0_f64.to_radians()).tan();
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 2, "top_radius": 0, "height": point, "base": [30, 10, 14], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let wall_at = |x: f64, y: f64, r: f64| {
+        face_named(
+            &s,
+            move |f| matches!(f, FaceSurface::Cylinder { origin, radius, .. } if (radius - r).abs() < 1e-9 && (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6),
+        )
+    };
+    let holes = [hole_face(&s), wall_at(5.0, 35.0, 2.0), wall_at(15.0, 10.0, 2.0), wall_at(30.0, 10.0, 2.0)];
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy =
+        Strategy::Drill { holes: holes.to_vec(), cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0 };
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let (g, _, left) = geometry(&st, su, &frame, &strategy, &tool).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    let read: Vec<(f64, bool)> = g.holes.iter().map(|h| (((h.top - h.depth) * 1e9).round() / 1e9, h.open_below)).collect();
+    assert_eq!(read, vec![(10.0, false), (0.5, true), (8.0, true), (14.0, false)]);
+}
+
 /// Sam (2026-12-10): a thread mill on a picked hole said there was no geometry to cut. The hole
 /// (by its wall or its top edge) reaches the strategy as a thread hole with its diameter, and
 /// Generate threads it.
