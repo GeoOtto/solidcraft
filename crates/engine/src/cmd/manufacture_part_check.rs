@@ -592,6 +592,26 @@ impl Runs {
         Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced }
     }
 
+    /// The height (WCS Z) a move between vises goes over at, for drawing it: [`LINK_ABOVE`]
+    /// over `passes` (points in the WCS) moved into every run, and every run's stock. The check
+    /// itself also goes over every fixture.
+    pub(crate) fn link_height(&self, passes: impl Iterator<Item = [f64; 3]>) -> f64 {
+        let mut top = f64::NEG_INFINITY;
+        for p in passes {
+            for (_, m) in &self.runs {
+                top = top.max(m.point_out(p)[2]);
+            }
+        }
+        if let Some((lo, hi)) = self.stock {
+            for (_, m) in &self.runs {
+                for c in [lo, hi] {
+                    top = top.max(m.point_out(c)[2]);
+                }
+            }
+        }
+        top + LINK_ABOVE
+    }
+
     /// The shop names ("vise-2 (G55)") of the copies whose vise could not be placed.
     pub(crate) fn unplaced(&self) -> &[String] {
         &self.unplaced

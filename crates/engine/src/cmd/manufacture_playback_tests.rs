@@ -191,9 +191,16 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     // One tool all through: the copies follow each other with no tool change between them
     // (Verify Vera on #636), each the operation's own length.
     let own = alone.operations()[0].end - alone.operations()[0].start;
-    assert!(ops.windows(2).all(|w| (w[1].start - w[0].end).abs() < 1e-9), "{ops:?}");
     assert!(ops.iter().all(|o| (o.end - o.start - own).abs() < 1e-9), "{ops:?} vs {own}");
-    assert!((player.duration() - (alone.duration() + 2.0 * own)).abs() < 1e-6 * player.duration());
+    // Between vises the tool goes up, across and down at the rapid rate (Verify Vera on #636):
+    // half way it is over the next vise's side of the move, above every copy's stock (top 21).
+    let links: f64 = ops.windows(2).map(|w| w[1].start - w[0].end).sum();
+    assert!(ops.windows(2).all(|w| w[1].start - w[0].end > 0.0), "{ops:?}");
+    for w in ops.windows(2) {
+        let mid = player.pose((w[0].end + w[1].start) / 2.0).unwrap();
+        assert!(mid.pose.rapid && mid.pose.tip.z > 21.0, "{mid:?}");
+    }
+    assert!((player.duration() - (alone.duration() + 2.0 * own + links)).abs() < 1e-6 * player.duration());
     // Half way through vise-2: the first copy cut, the second part cut, the third uncut.
     let mid = player.stock(into(1), &go).unwrap();
     let whole = 2.0 * volume(&start1) + volume(&end1);

@@ -11,6 +11,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use cad_geom::det::DetMath;
+
 use solidcraft_cam_sim::machine::{MachineAt, machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
@@ -351,14 +353,22 @@ impl Player {
         let visit = c.visits.get(v)?;
         let run = c.runs.get(visit.run)?;
         let played = self.playback.pose_at(local)?;
-        let tip = c.moved(run, [played.pose.tip.x, played.pose.tip.y, played.pose.tip.z]);
+        let mut tip = c.moved(run, [played.pose.tip.x, played.pose.tip.y, played.pose.tip.z]);
+        // On the way into the vise: along the move, at the rapid rate.
+        let moving = c.moving(t);
+        if let Some(at) = moving.and_then(|(v, f)| c.along(v, f)) {
+            tip = at;
+        }
         let axis = run.wcs.dir_out(c.wcs.dir_in([played.pose.axis.x, played.pose.axis.y, played.pose.axis.z]));
         let pose = solidcraft_cam_sim::Pose {
             tip: solidcraft_math::Vec3::new(tip[0], tip[1], tip[2]),
             axis: solidcraft_math::Vec3::new(axis[0], axis[1], axis[2]),
             ..played.pose
         };
-        Some(PlayedPose { operation: v, pose, ..played })
+        match moving {
+            Some(_) => Some(PlayedPose { operation: v, pose: solidcraft_cam_sim::Pose { rapid: true, ..pose }, feed: 0.0 }),
+            None => Some(PlayedPose { operation: v, pose, ..played }),
+        }
     }
 
     /// The operation being run at `t`.
@@ -468,6 +478,18 @@ struct CopyVisit {
     from: f64,
     to: f64,
     at: f64,
+    /// The move into this run's vise from the visit before, when that was in another vise:
+    /// straight up, across and down over the top of every copy (design coordinates), and how
+    /// long it takes at the rapid rate, seconds. It comes first, from `at`.
+    path: [[f64; 3]; 4],
+    link: f64,
+}
+
+impl CopyVisit {
+    /// When its cutting stretch starts on the whole clock, after the move into its vise.
+    fn start(&self) -> f64 {
+        self.at + self.link
+    }
 }
 
 /// Every copy of a setup cut in several vises, played in the order the post cuts them (cam-model
@@ -512,6 +534,10 @@ impl Copies {
         if runs.len() < 2 {
             return None;
         }
+        // How high the moves between vises go, WCS Z: over every pass in every copy and every
+        // copy's stock, as Simulate's check takes them (`Runs::link_height`).
+        let tips: Vec<[f64; 3]> = playback.tip_path().iter().map(|p| wcs.point_in([p.x, p.y, p.z])).collect();
+        let top = placed.link_height(tips.iter().copied());
         let ops = playback.operations();
         // The post's own order (one rule with the post and the check, Verify Vera on #636): every
         // live operation as the post takes it, a cutting one played where it was played.
@@ -535,7 +561,7 @@ impl Copies {
             .filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r)))
             .collect();
         let tool = |op: usize| played.get(op).map(|p| p.tool.as_str());
-        let mut visits = Vec::new();
+        let mut visits: Vec<CopyVisit> = Vec::new();
         let mut at = 0.0;
         for (k, &(op, run)) in order.iter().enumerate() {
             let Some(o) = ops.get(op) else { continue };
@@ -548,13 +574,52 @@ impl Copies {
             };
             let last = k + 1 == order.len() && op + 1 == ops.len();
             let to = if last { playback.duration() } else { o.end };
-            visits.push(CopyVisit { op, run, from, to, at });
-            at += (to - from).max(0.0);
+            // Into another vise: up to the height Simulate's check went over at, across, down.
+            let (path, link) = match visits.last() {
+                Some(prev) if prev.run != run => {
+                    let tip = |local: f64, r: usize| -> Option<[f64; 3]> {
+                        let p = playback.pose_at(local)?.pose.tip;
+                        Some(runs.get(r)?.wcs.point_out(wcs.point_in([p.x, p.y, p.z])))
+                    };
+                    match (tip(prev.to, prev.run), tip(from, run)) {
+                        (Some(a), Some(b)) => link_path(&wcs, a, b, top),
+                        _ => ([[0.0; 3]; 4], 0.0),
+                    }
+                }
+                _ => ([[0.0; 3]; 4], 0.0),
+            };
+            visits.push(CopyVisit { op, run, from, to, at, path, link });
+            at += link + (to - from).max(0.0);
         }
         if visits.is_empty() {
             return None;
         }
         Some(Copies { wcs, runs, visits, duration: at })
+    }
+
+    /// The visit whose move into its vise is under way at `t`, and how far along it is (0 to 1).
+    fn moving(&self, t: f64) -> Option<(usize, f64)> {
+        let t = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
+        let v = self.visits.partition_point(|x| x.at <= t).checked_sub(1)?;
+        let visit = self.visits.get(v)?;
+        (visit.link > 0.0 && t < visit.start()).then(|| (v, ((t - visit.at) / visit.link).clamp(0.0, 1.0)))
+    }
+
+    /// Where the tool is a share `f` of the way along visit `v`'s move into its vise.
+    fn along(&self, v: usize, f: f64) -> Option<[f64; 3]> {
+        let path = self.visits.get(v)?.path;
+        let len = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]).det_hypot(b[1] - a[1]).det_hypot(b[2] - a[2]);
+        let total: f64 = path.windows(2).map(|w| len(w[0], w[1])).sum();
+        let mut left = f * total;
+        for w in path.windows(2) {
+            let l = len(w[0], w[1]);
+            if left <= l && l > 0.0 {
+                let k = left / l;
+                return Some([w[0][0] + (w[1][0] - w[0][0]) * k, w[0][1] + (w[1][1] - w[0][1]) * k, w[0][2] + (w[1][2] - w[0][2]) * k]);
+            }
+            left -= l;
+        }
+        path.last().copied()
     }
 
     /// The played operations, one per visit, named by the run they are cut in.
@@ -566,8 +631,8 @@ impl Copies {
                 let run = self.runs.get(v.run)?;
                 Some(PlayerOp {
                     name: format!("{} in {}", o.name, run.name),
-                    start: v.at + (o.start - v.from).max(0.0),
-                    end: v.at + (o.end - v.from).max(0.0),
+                    start: v.start() + (o.start - v.from).max(0.0),
+                    end: v.start() + (o.end - v.from).max(0.0),
                     ..o.clone()
                 })
             })
@@ -580,7 +645,7 @@ impl Copies {
         let t = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
         let v = self.visits.partition_point(|x| x.at <= t).checked_sub(1)?;
         let visit = self.visits.get(v)?;
-        Some((v, (visit.from + (t - visit.at)).min(visit.to)))
+        Some((v, (visit.from + (t - visit.start()).max(0.0)).min(visit.to)))
     }
 
     /// How far each run's own program has come at `t`, on the holding vise's clock: the end of
@@ -611,7 +676,7 @@ impl Copies {
     fn time_of(&self, playback: &Playback, operation: &str, t: f64) -> Option<f64> {
         let op = playback.operations().iter().position(|o| o.operation == operation)?;
         let v = self.visits.iter().find(|v| v.op == op && v.run == 0)?;
-        Some(v.at + (t - v.from).clamp(0.0, v.to - v.from))
+        Some(v.start() + (t - v.from).clamp(0.0, v.to - v.from))
     }
 
     /// One move on or back from `t`, on the whole clock: within a visit, the holding vise's
@@ -621,28 +686,52 @@ impl Copies {
         let same = 1e-9 * self.duration.max(1.0);
         let Some((v, local)) = self.at(t) else { return 0.0 };
         let Some(visit) = self.visits.get(v) else { return 0.0 };
-        let t = visit.at + (local - visit.from);
-        let next = playback.step(local, forward);
-        if forward {
-            if next < visit.to - same && next > local + same {
-                return visit.at + (next - visit.from);
+        let asked = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
+        // On the move into the vise: on, to the cutting's start; back, to the move's start.
+        if asked < visit.start() - same {
+            if forward {
+                return visit.start();
             }
-            return self.visits.get(v + 1).map_or(self.duration, |x| x.at);
-        }
-        if next > visit.from + same && next < local - same {
-            return visit.at + (next - visit.from);
-        }
-        if t > visit.at + same {
-            return visit.at;
+            if asked > visit.at + same {
+                return visit.at;
+            }
+        } else {
+            let next = playback.step(local, forward);
+            if forward {
+                if next < visit.to - same && next > local + same {
+                    return visit.start() + (next - visit.from);
+                }
+                return self.visits.get(v + 1).map_or(self.duration, |x| x.at);
+            }
+            if next > visit.from + same && next < local - same {
+                return visit.start() + (next - visit.from);
+            }
+            if asked > visit.start() + same {
+                return visit.start();
+            }
+            if visit.link > 0.0 {
+                return visit.at;
+            }
         }
         match v.checked_sub(1).and_then(|p| self.visits.get(p)) {
             Some(prev) => {
                 let back = playback.step(prev.to, false).max(prev.from);
-                prev.at + (back - prev.from)
+                prev.start() + (back - prev.from)
             }
             None => 0.0,
         }
     }
+}
+
+/// The move from `a` to `b` (design coordinates) over the top at WCS Z `top`: straight up, across
+/// and straight down, never lower than either end; and how long it takes at the rapid rate,
+/// seconds.
+fn link_path(wcs: &Frame, a: [f64; 3], b: [f64; 3], top: f64) -> ([[f64; 3]; 4], f64) {
+    let (aw, bw) = (wcs.point_in(a), wcs.point_in(b));
+    let h = top.max(aw[2]).max(bw[2]);
+    let path = [a, wcs.point_out([aw[0], aw[1], h]), wcs.point_out([bw[0], bw[1], h]), b];
+    let length = (h - aw[2]) + (bw[0] - aw[0]).det_hypot(bw[1] - aw[1]) + (h - bw[2]);
+    (path, length / RAPID_RATE * 60.0)
 }
 
 #[cfg(test)]
