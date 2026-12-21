@@ -2225,6 +2225,18 @@ fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Too
     p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
 }
 
+/// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
+/// tool types get icons showing what they are).
+fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
+    ui.horizontal(|ui| {
+        let size = ui.text_style_height(&egui::TextStyle::Body);
+        let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
+        ui.selectable_label(selected, label)
+    })
+    .inner
+}
+
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
 /// itself, never its description (George, 2026-12-08).
 fn tool_label(doc: &Document, tool: &Tool) -> String {
@@ -3202,7 +3214,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
-                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                            if tool_choice(ui, t.id == form.tool, t, tool_label(doc, t)).clicked() {
                                 picked = Some(t.id.clone());
                             }
                         }
@@ -3210,7 +3222,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     if !lib_all.is_empty() {
                         ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
                         for t in &lib_all {
-                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                            if tool_choice(ui, false, t, tool_label(doc, t)).clicked() {
                                 from_library = serde_json::to_value(t).ok();
                             }
                         }
