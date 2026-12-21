@@ -72,19 +72,125 @@ pub const MAX_BYTES_SOUGHT: u64 = 2 << 30;
 /// How many folders deep the search goes.
 const MAX_DEPTH_SOUGHT: usize = 8;
 
-/// Where a library model is now: the library's own path when its file still has the setup's
-/// fingerprint (SHA-256), else the first STEP file under `folder` that has it (a model moved or
-/// renamed in the library), sought by name order and never through a link out of the folder.
-/// `None`: no file in the library has it.
+/// Where a library model is now, without waiting: the library's own path when a file is there
+/// (the checks hold it to the model's fingerprint and name it changed when it isn't), else the
+/// STEP file under `folder` with the model's fingerprint (a model moved or renamed in the
+/// library) when a search has found it ([`sought_model_file`]). Design and
+/// CAM take the model from the same file this way (Verify Vera, #594). `None`: not found, or
+/// still being looked for ([`seeking`]).
 pub(crate) fn library_model_file(folder: &Path, model: &ModelRef) -> Option<PathBuf> {
-    if solidcraft_cam_fixture::model_path_is_valid(&model.path) {
-        let named = folder.join(&model.path);
-        if sha_of(&named).as_deref() == Some(model.sha256.as_str()) {
-            return Some(named);
+    let named = solidcraft_cam_fixture::model_path_is_valid(&model.path).then(|| folder.join(&model.path)).filter(|f| f.is_file());
+    named.or_else(|| sought_model_file(folder, model))
+}
+
+/// A file's size and time.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp_of(file: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// What a search of a library folder for a fingerprint found: a file (with its stamp when
+/// found), or nothing; or that the search is running.
+#[derive(Clone)]
+enum Found {
+    At(PathBuf, Option<Stamp>),
+    Nowhere,
+    Seeking,
+}
+
+type FoundKey = (PathBuf, String);
+
+/// The searches' answers, kept for the session by (library folder, fingerprint) so a model that
+/// is gone does not search the library again on every open or every check (Verify Vera, #594).
+/// Saving the library forgets them ([`forget_library_finds`]).
+static FOUND: std::sync::Mutex<Vec<(FoundKey, Found)>> = std::sync::Mutex::new(Vec::new());
+
+/// The most search answers kept.
+const FOUND_KEPT: usize = 256;
+
+/// Forgets every kept search answer of the library in `folder`: it changed, so a model it lacked
+/// may be in it now. A search still running keeps its place, so it is not started twice.
+pub fn forget_library_finds(folder: &Path) {
+    let folder = folder_key(folder);
+    if let Ok(mut f) = FOUND.lock() {
+        f.retain(|((dir, _), found)| *dir != folder || matches!(found, Found::Seeking));
+    }
+}
+
+/// The library folder as the kept answers name it: without separators at its end, so
+/// `K:\Fixtures` and `K:\Fixtures\` are one folder (Verify Vera, #594).
+fn folder_key(folder: &Path) -> PathBuf {
+    let text = folder.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    PathBuf::from(if trimmed.is_empty() { text.as_ref() } else { trimmed })
+}
+
+fn kept_found(key: &FoundKey) -> Option<Found> {
+    FOUND.lock().ok()?.iter().find(|(k, _)| k == key).map(|(_, found)| found.clone())
+}
+
+fn keep_found(key: FoundKey, found: Found) {
+    if let Ok(mut f) = FOUND.lock() {
+        f.retain(|(k, _)| *k != key);
+        f.push((key, found));
+        let over = f.len().saturating_sub(FOUND_KEPT);
+        f.drain(..over);
+    }
+}
+
+/// The STEP file under `folder` with the model's fingerprint, sought once a session
+/// ([`FOUND`]): a kept file is taken again while it keeps its size and time; a kept "nowhere"
+/// is the answer until the library is saved or the app restarts. An unknown answer (or a kept
+/// file whose size or time changed) starts one search beside the caller and answers `None`
+/// until it ends ([`seeking`]): over the shop's network drive one search of the whole library
+/// takes minutes (89 files, 115 MB: 93 s on ShopPC-04, 2026-12-21), so opening a job, drawing
+/// and checking never wait for it (Verify Vera, #594). The library's own path is not looked at
+/// first ([`library_model_file`] does).
+pub(crate) fn sought_model_file(folder: &Path, model: &ModelRef) -> Option<PathBuf> {
+    let key = (folder_key(folder), model.sha256.clone());
+    match kept_found(&key) {
+        Some(Found::Nowhere | Found::Seeking) => return None,
+        Some(Found::At(file, stamp)) => {
+            let now = stamp_of(&file);
+            if now.is_some() && now == stamp {
+                return Some(file);
+            }
+        }
+        None => {}
+    }
+    keep_found(key.clone(), Found::Seeking);
+    let sha = model.sha256.clone();
+    let dir = folder.to_path_buf();
+    let started = std::thread::Builder::new().name("fixture-model-search".into()).spawn(move || {
+        let mut budget = (MAX_FILES_SOUGHT, MAX_BYTES_SOUGHT);
+        let found = seek(&dir, &sha, 0, &mut budget);
+        keep_found(key, found.as_ref().map_or(Found::Nowhere, |f| Found::At(f.clone(), stamp_of(f))));
+    });
+    if started.is_err() {
+        // No thread: the answer stays unknown, and the next caller tries again.
+        if let Ok(mut f) = FOUND.lock() {
+            f.retain(|(k, found)| !(k.0 == folder_key(folder) && k.1 == model.sha256 && matches!(found, Found::Seeking)));
         }
     }
-    let mut budget = (MAX_FILES_SOUGHT, MAX_BYTES_SOUGHT);
-    seek(folder, &model.sha256, 0, &mut budget)
+    None
+}
+
+/// Whether a search of `folder` for the model is running ([`sought_model_file`]).
+pub(crate) fn seeking(folder: &Path, model: &ModelRef) -> bool {
+    matches!(kept_found(&(folder_key(folder), model.sha256.clone())), Some(Found::Seeking))
+}
+
+/// Waits (up to a minute) until no search of the library runs.
+#[cfg(test)]
+pub(crate) fn wait_for_searches() {
+    for _ in 0..600 {
+        if FOUND.lock().is_ok_and(|f| !f.iter().any(|(_, found)| matches!(found, Found::Seeking))) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// A file's SHA-256 (lower-case hex), when it can be read within the model size cap.
@@ -137,9 +243,11 @@ fn link_model<'a>(u: &'a FixtureUse, link: &FixtureLink) -> Option<&'a ModelRef>
 /// Points each library fixture's linked design part at its model in the fixture library
 /// `folder` (on opening a design, before its linked parts are read): a link keeps a whole path,
 /// so a design opened on another PC, or after the library's folder moved, finds the shop's
-/// library again by the model's fingerprint. A model the library no longer has leaves the link
-/// as it was: it then reads as missing, and the fixture is named as not checked. Gives one line
-/// for each fixture whose model was not found; nothing without a folder.
+/// library again ([`library_model_file`]): a search for a model moved or renamed in the library
+/// never holds the open up; its answer is used from the next open, and by the checks once it
+/// ends. A model not found leaves the link as it
+/// was: it then reads as missing, and the fixture is named as not checked. Gives one line for
+/// each fixture whose model was not found (or is still being looked for); nothing without a folder.
 pub fn find_library_links(doc: &mut Document, folder: Option<&str>) -> Vec<String> {
     let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else { return Vec::new() };
     let folder = Path::new(folder);
@@ -159,6 +267,10 @@ pub fn find_library_links(doc: &mut Document, folder: Option<&str>) -> Vec<Strin
                         moves.push((link.component, whole));
                     }
                 }
+                None if seeking(folder, model) => lost.push(format!(
+                    "setup {:?}: fixture {:?}'s model {:?} is not where the fixture library keeps it; looking for it there",
+                    setup.name, link.use_id, model.path
+                )),
                 None => lost.push(format!("setup {:?}: fixture {:?}'s model {:?} is not in the fixture library", setup.name, link.use_id, model.path)),
             }
         }
@@ -223,6 +335,104 @@ fn groups_of(setup: &Setup, stock_box: Option<StockBox>) -> std::result::Result<
     Ok((groups, unshown))
 }
 
+fn alive(s: &Session, o: u64) -> bool {
+    s.doc.occurrences.iter().any(|x| x.id == o)
+}
+
+/// The design commands `cam.setup.fixtures_in_design` runs nested.
+struct Commands {
+    insert: &'static CommandSpec,
+    copy: &'static CommandSpec,
+    mover: &'static CommandSpec,
+    delete: &'static CommandSpec,
+    remove: &'static CommandSpec,
+}
+
+/// What one use's try made, so a try that fails takes it away again.
+#[derive(Default)]
+struct Made {
+    component: Option<u64>,
+    occurrences: Vec<u64>,
+}
+
+impl Made {
+    /// Takes away what a failed try made; what can't be taken away places nothing new.
+    fn undo(&self, s: &mut Session, cmds: &Commands) {
+        let made: Vec<u64> = self.occurrences.iter().copied().filter(|o| alive(s, *o)).collect();
+        if !made.is_empty() {
+            let _ = cmds.delete.run_nested(s, &json!({"occurrences": made}));
+        }
+        if let Some(c) = self.component.filter(|c| !s.doc.occurrences.iter().any(|o| o.component == *c)) {
+            let _ = cmds.remove.run_nested(s, &json!({"component": c}));
+        }
+    }
+}
+
+/// Shows one use (its jaw set's model or its own) in the design: the component (the use's own
+/// from before, else one already linked to the same file, else a new link to `file`), one
+/// placement per group, each moved where the setup puts it. Gives the link and each placement
+/// with the bodies it shows.
+///
+/// # Errors
+/// Why the use can't be shown, in shop words; what this try made is in `made`.
+fn show_use(
+    s: &mut Session,
+    cmds: &Commands,
+    old: Option<&FixtureLink>,
+    use_id: &str,
+    jaw_set: Option<String>,
+    mine: &[&Group],
+    file: &Path,
+    made: &mut Made,
+) -> std::result::Result<(FixtureLink, Vec<(u64, Vec<String>)>), String> {
+    let whole = file.to_string_lossy().into_owned();
+    let component = old.map(|l| l.component).or_else(|| {
+        s.doc.manufacture.setups.iter().flat_map(|x| &x.fixture_links).map(|l| l.component).find(|c| s.doc.links.get(c).is_some_and(|d| d.path == whole))
+    });
+    let mut occurrences: Vec<u64> = old.map(|l| l.occurrences.iter().copied().filter(|o| alive(s, *o)).collect()).unwrap_or_default();
+    let component = match component {
+        Some(c) => c,
+        None => {
+            // Bodies keep the solid names the fixture library reads them by.
+            let reply = cmds
+                .insert
+                .run_nested(s, &json!({"path": whole, "name": format!("{use_id} fixture"), "names": "solid"}))
+                .map_err(|e| format!("its model {whole:?} could not be read: {e}"))?;
+            let c = reply.get("component").and_then(Value::as_u64).ok_or_else(|| format!("its model {whole:?} gave no part to show"))?;
+            made.component = Some(c);
+            if let Some(o) = reply.get("occurrence").and_then(Value::as_u64) {
+                made.occurrences.push(o);
+                occurrences.push(o);
+            }
+            c
+        }
+    };
+    while occurrences.len() < mine.len() {
+        let source = occurrences.first().copied().or_else(|| s.doc.occurrences.iter().find(|o| o.component == component).map(|o| o.id));
+        let reply = match source {
+            Some(o) => cmds.copy.run_nested(s, &json!({"occurrence": o})),
+            None => cmds.copy.run_nested(s, &json!({"component": component})),
+        }
+        .map_err(|e| format!("its moving parts could not be given their own place: {e}"))?;
+        let o = reply.get("occurrence").and_then(Value::as_u64).ok_or("its moving parts could not be given their own place")?;
+        made.occurrences.push(o);
+        occurrences.push(o);
+    }
+    let surplus: Vec<u64> = occurrences.split_off(mine.len());
+    if !surplus.is_empty() {
+        cmds.delete.run_nested(s, &json!({"occurrences": surplus})).map_err(|e| format!("its extra placements could not be taken out: {e}"))?;
+    }
+    let mut placed = Vec::new();
+    for (o, g) in occurrences.iter().zip(mine) {
+        // Where the setup puts it, grounded or not: the setup's placement is the truth.
+        cmds.mover
+            .run_nested(s, &json!({"occurrence": o, "to_matrix": rows(&g.at), "move_grounded": true}))
+            .map_err(|e| format!("it could not be moved to where the setup holds it: {e}"))?;
+        placed.push((*o, g.bodies.clone()));
+    }
+    Ok((FixtureLink { use_id: use_id.to_string(), component, jaw_set, occurrences }, placed))
+}
+
 /// `cam.setup.fixtures_in_design`: shows a setup's library fixtures in the design as linked
 /// components of their model files in the fixture library, placed where the setup puts them, as
 /// one undo step. Each use of a model file gets the occurrences its bodies need (the base and
@@ -243,8 +453,13 @@ pub(crate) fn fixtures_in_design(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (groups, mut unshown) = groups_of(&setup, stock_box).map_err(|e| bad(CMD, e))?;
     let find = |id: &str| super::find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()));
-    let (insert, copy, mover, delete) = (find("file.insert_step")?, find("occurrence.copy")?, find("occurrence.move")?, find("selection.delete")?);
-    let alive = |s: &Session, o: u64| s.doc.occurrences.iter().any(|x| x.id == o);
+    let cmds = Commands {
+        insert: find("file.insert_step")?,
+        copy: find("occurrence.copy")?,
+        mover: find("occurrence.move")?,
+        delete: find("selection.delete")?,
+        remove: find("component.delete")?,
+    };
     let mut links: Vec<FixtureLink> = Vec::new();
     let mut shown: Vec<(u64, Vec<String>)> = Vec::new();
     let mut keys: Vec<(String, Option<String>)> = Vec::new();
@@ -254,62 +469,49 @@ pub(crate) fn fixtures_in_design(s: &mut Session, p: &Value) -> Result<Value> {
             keys.push(key);
         }
     }
+    // Each use is its own try: one that fails is named and keeps its old placements, and the
+    // others are still shown (go-through, Verify Vera #598).
     for (use_id, jaw_set) in keys {
         let mine: Vec<&Group> = groups.iter().filter(|g| g.use_id == use_id && g.jaw_set == jaw_set).collect();
         let Some(first) = mine.first() else { continue };
+        let old = setup.fixture_links.iter().find(|l| l.use_id == use_id && l.jaw_set == jaw_set && s.doc.links.contains_key(&l.component)).cloned();
         let Some(file) = library_model_file(Path::new(&folder), &first.model) else {
-            unshown.push((use_id.clone(), format!("its model {:?} is not in the fixture library", first.model.path)));
+            let why = if seeking(Path::new(&folder), &first.model) {
+                format!("its model {:?} is not where the fixture library keeps it; looking for it there", first.model.path)
+            } else {
+                format!("its model {:?} is not in the fixture library", first.model.path)
+            };
+            unshown.push((use_id.clone(), why));
+            links.extend(old);
             continue;
         };
-        let whole = file.to_string_lossy().into_owned();
-        let old = setup.fixture_links.iter().find(|l| l.use_id == use_id && l.jaw_set == jaw_set && s.doc.links.contains_key(&l.component));
-        // The component: this use's own from before, else one already linked to the same file.
-        let component = old.map(|l| l.component).or_else(|| {
-            s.doc.manufacture.setups.iter().flat_map(|x| &x.fixture_links).map(|l| l.component).find(|c| s.doc.links.get(c).is_some_and(|d| d.path == whole))
-        });
-        let mut occurrences: Vec<u64> = old.map(|l| l.occurrences.iter().copied().filter(|o| alive(s, *o)).collect()).unwrap_or_default();
-        let component = match component {
-            Some(c) => c,
-            None => {
-                // Bodies keep the solid names the fixture library reads them by.
-                let made = insert.run_nested(s, &json!({"path": whole, "name": format!("{use_id} fixture"), "names": "solid"}))?;
-                let c = made.get("component").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "the fixture's model made no component"))?;
-                if let Some(o) = made.get("occurrence").and_then(Value::as_u64) {
-                    occurrences.push(o);
-                }
-                c
+        let mut made = Made::default();
+        match show_use(s, &cmds, old.as_ref(), &use_id, jaw_set.clone(), &mine, &file, &mut made) {
+            Ok((link, placed)) => {
+                shown.extend(placed);
+                links.push(link);
             }
-        };
-        while occurrences.len() < mine.len() {
-            let source = occurrences.first().copied().or_else(|| s.doc.occurrences.iter().find(|o| o.component == component).map(|o| o.id));
-            let made = match source {
-                Some(o) => copy.run_nested(s, &json!({"occurrence": o}))?,
-                None => copy.run_nested(s, &json!({"component": component}))?,
-            };
-            let o = made.get("occurrence").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "the fixture's placement was not made"))?;
-            occurrences.push(o);
+            Err(why) => {
+                made.undo(s, &cmds);
+                unshown.push((use_id.clone(), why));
+                links.extend(old);
+            }
         }
-        let surplus: Vec<u64> = occurrences.split_off(mine.len());
-        if !surplus.is_empty() {
-            delete.run_nested(s, &json!({"occurrences": surplus}))?;
-        }
-        for (o, g) in occurrences.iter().zip(&mine) {
-            // Where the setup puts it, grounded or not: the setup's placement is the truth.
-            mover.run_nested(s, &json!({"occurrence": o, "to_matrix": rows(&g.at), "move_grounded": true}))?;
-            shown.push((*o, g.bodies.clone()));
-        }
-        links.push(FixtureLink { use_id, component, jaw_set, occurrences });
     }
     // What the setup no longer shows goes: its placements, and the component itself once no
-    // setup shows anything through it.
-    let gone: Vec<u64> = setup
-        .fixture_links
-        .iter()
-        .flat_map(|l| l.occurrences.iter().copied())
-        .filter(|o| !links.iter().any(|l| l.occurrences.contains(o)) && alive(s, *o))
-        .collect();
-    if !gone.is_empty() {
-        delete.run_nested(s, &json!({"occurrences": gone}))?;
+    // setup shows anything through it. A placement that can't be removed is named and kept.
+    for old in &setup.fixture_links {
+        if links.iter().any(|l| l.use_id == old.use_id && l.jaw_set == old.jaw_set) {
+            continue;
+        }
+        let gone: Vec<u64> = old.occurrences.iter().copied().filter(|o| alive(s, *o) && !links.iter().any(|l| l.occurrences.contains(o))).collect();
+        if gone.is_empty() {
+            continue;
+        }
+        if let Err(e) = cmds.delete.run_nested(s, &json!({"occurrences": gone})) {
+            unshown.push((old.use_id.clone(), format!("it is no longer in the setup, but its model could not be taken out of the design: {e}")));
+            links.push(old.clone());
+        }
     }
     // Each placement shows only its own group's bodies.
     hide_others(s, &shown);
@@ -325,11 +527,9 @@ pub(crate) fn fixtures_in_design(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|l| l.component)
         .filter(|c| !still.contains(c) && s.doc.links.contains_key(c) && !s.doc.occurrences.iter().any(|o| o.component == *c))
         .collect();
-    if !orphans.is_empty() {
-        let remove = find("component.delete")?;
-        for c in orphans {
-            remove.run_nested(s, &json!({"component": c}))?;
-        }
+    for c in orphans {
+        // Placed nowhere, it shows nothing: one that can't be removed is harmless.
+        let _ = cmds.remove.run_nested(s, &json!({"component": c}));
     }
     Ok(json!({
         "fixtures": reply_links.iter().map(|l| json!({"use": l.use_id, "jaw_set": l.jaw_set, "component": l.component, "occurrences": l.occurrences})).collect::<Vec<_>>(),
