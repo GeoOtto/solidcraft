@@ -772,7 +772,11 @@ fn steep_passes(
     let flag = stop.flag();
     let mut clock = crate::stage_times::Clock::new("steep contours");
     let mut forward = true;
-    let mut levels: Vec<(f64, Option<Finding>, Vec<Vec<Pushed>>)> = Vec::new();
+    // Each level's outline first; then every outline point of every level pushed onto the wall
+    // in one spread over the cores (one spread per loop started the cores' threads afresh for
+    // every hole at every height, which cost more than the pushes on a part with many small
+    // loops). The same points are pushed the same way, so the answer is the same.
+    let mut outlines: Vec<(f64, Option<Finding>, Vec<(Vec<[f64; 2]>, Vec<[f64; 2]>)>)> = Vec::new();
     for k in 1..=count {
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
@@ -781,20 +785,33 @@ fn steep_passes(
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
         clock.lap("waterline levels");
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
+        let loops = level.loops.into_iter().filter(|lp| lp.len() >= 3).map(|lp| (normals(&lp), lp)).collect();
+        outlines.push((z, unsettled, loops));
+    }
+    let points: Vec<(usize, usize, usize)> = outlines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, (_, _, loops))| loops.iter().enumerate().flat_map(move |(lj, (_, lp))| (0..lp.len()).map(move |i| (li, lj, i))))
+        .collect();
+    clock.lap("other");
+    let pushed: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(points.len(), |k| {
+        let Some(&(li, lj, i)) = points.get(k) else { return Ok(None) };
+        let Some((z, _, loops)) = outlines.get(li) else { return Ok(None) };
+        let Some((ns, lp)) = loops.get(lj) else { return Ok(None) };
+        let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
+        Ok(match push(part, &wide, *p, *n, *z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
+            Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n: *n }),
+            _ => None,
+        })
+    })?;
+    clock.lap("push points onto the walls");
+    stop.check()?;
+    let mut levels: Vec<(f64, Option<Finding>, Vec<Vec<Pushed>>)> = Vec::new();
+    let mut next = pushed.into_iter();
+    for (z, unsettled, loops) in outlines {
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
-        for lp in &level.loops {
-            if lp.len() < 3 {
-                continue;
-            }
-            let ns = normals(lp);
-            let pts: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(lp.len(), |i| {
-                let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
-                Ok(match push(part, &wide, *p, *n, z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
-                    Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n: *n }),
-                    _ => None,
-                })
-            })?;
-            clock.lap("push points onto the walls");
+        for (_, lp) in &loops {
+            let pts: Vec<Option<Pushed>> = next.by_ref().take(lp.len()).collect();
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -900,10 +917,14 @@ fn steep_passes(
     })?;
     clock.lap("prove moves between points");
     let mut stretches = stretches.into_iter();
-    let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
+    // Each level's pieces as proved, with the level's findings so far (in the order they are
+    // met); then every piece of every level trimmed and checked for the holder in one spread over
+    // the cores each (not one per level, which started the cores' threads afresh at every
+    // height); then each level's pieces turned for the cut direction.
+    let mut proved_levels: Vec<(Vec<Finding>, Vec<Vec<[f64; 3]>>)> = Vec::new();
     for (z, unsettled, pieces) in levels {
         stop.check()?;
-        out.findings.extend(unsettled);
+        let mut found: Vec<Finding> = unsettled.into_iter().collect();
         let mut proved: Vec<Vec<[f64; 3]>> = Vec::new();
         for piece in pieces {
             let Some(first) = piece.first() else { continue };
@@ -912,7 +933,7 @@ fn steep_passes(
                 match step {
                     Ok(pb) => cur.push(pb),
                     Err((pa, pb)) => {
-                        out.findings.push(Finding { at: pa, kind: FindingKind::Unreached });
+                        found.push(Finding { at: pa, kind: FindingKind::Unreached });
                         if cur.len() >= 2 {
                             proved.push(std::mem::take(&mut cur));
                         }
@@ -924,31 +945,48 @@ fn steep_passes(
                 proved.push(cur);
             }
         }
-        // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
-        // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
-        if let Some(r) = Roll::of(stack, s.tolerance) {
-            let trimmed = solidcraft_cam_par::try_map(proved.len(), |i| {
-                let stop = Stop::quiet(flag);
-                let Some(piece) = proved.get(i) else { return Ok(Vec::new()) };
-                let mut piece = piece.clone();
-                let closed = piece.len() > 2 && piece.first() == piece.last();
-                if closed {
-                    // A closed contour keeps its rolls (they link its faces) unless it only rolls.
-                    let all = piece.iter().try_fold(true, |acc, &p| -> Result<bool, SurfaceError> { Ok(acc && r.rolls(part, stack, p, stop)?) })?;
-                    return Ok(if all { Vec::new() } else { piece });
-                }
-                r.without_rolling_ends(part, stack, &mut piece, stop)?;
-                Ok(piece)
-            })?;
-            proved = trimmed.into_iter().filter(|p| p.len() >= 2).collect();
+        proved_levels.push((found, proved));
+    }
+    // Every piece of every level, by (level, piece).
+    let all: Vec<(usize, usize)> =
+        proved_levels.iter().enumerate().flat_map(|(li, (_, proved))| (0..proved.len()).map(move |pi| (li, pi))).collect();
+    let piece_of = |k: usize| all.get(k).and_then(|&(li, pi)| proved_levels.get(li).and_then(|(_, proved)| proved.get(pi)));
+    // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
+    // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
+    let trimmed: Vec<Vec<[f64; 3]>> = if let Some(r) = Roll::of(stack, s.tolerance) {
+        solidcraft_cam_par::try_map(all.len(), |k| {
+            let stop = Stop::quiet(flag);
+            let Some(piece) = piece_of(k) else { return Ok(Vec::new()) };
+            let mut piece = piece.clone();
+            let closed = piece.len() > 2 && piece.first() == piece.last();
+            if closed {
+                // A closed contour keeps its rolls (they link its faces) unless it only rolls.
+                let all = piece.iter().try_fold(true, |acc, &p| -> Result<bool, SurfaceError> { Ok(acc && r.rolls(part, stack, p, stop)?) })?;
+                return Ok(if all { Vec::new() } else { piece });
+            }
+            r.without_rolling_ends(part, stack, &mut piece, stop)?;
+            Ok(piece)
+        })?
+    } else {
+        (0..all.len()).map(|k| piece_of(k).cloned().unwrap_or_default()).collect()
+    };
+    // Holder or shank held a piece off the wall: named once per piece (read before the
+    // pieces are turned for the cut direction, while the part is on their right).
+    let held = solidcraft_cam_par::try_map(trimmed.len(), |k| match trimmed.get(k) {
+        Some(piece) if piece.len() >= 2 => held_off(part, &flutes, piece, s, Stop::quiet(flag)),
+        _ => Ok(None),
+    })?;
+    let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
+    let mut kept = trimmed.into_iter().zip(held).zip(all.iter().map(|&(li, _)| li)).peekable();
+    for (li, (found, _)) in proved_levels.into_iter().enumerate() {
+        out.findings.extend(found);
+        let mut proved: Vec<Vec<[f64; 3]>> = Vec::new();
+        while let Some(((piece, held), _)) = kept.next_if(|(_, l)| *l == li) {
+            out.findings.extend(held);
+            if piece.len() >= 2 {
+                proved.push(piece);
+            }
         }
-        // Holder or shank held a piece off the wall: named once per piece (read before the
-        // pieces are turned for the cut direction, while the part is on their right).
-        let held = solidcraft_cam_par::try_map(proved.len(), |i| match proved.get(i) {
-            Some(piece) => held_off(part, &flutes, piece, s, Stop::quiet(flag)),
-            None => Ok(None),
-        })?;
-        out.findings.extend(held.into_iter().flatten());
         // Nearest first from where the tool is.
         let towards = match s.direction {
             CutDirection::Climb => true,
