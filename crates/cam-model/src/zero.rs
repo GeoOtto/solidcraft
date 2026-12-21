@@ -69,8 +69,10 @@ pub enum ZeroPick {
     /// The zero point of an earlier setup in the program, by its id (George, 2026-12-21: "being
     /// able to select same origin as previous setup"): read as a spot in design coordinates, one
     /// plane per axis of this setup it sets. It reads that setup's stored `Wcs.origin`, never its
-    /// picks, and never follows it: when that zero moves, this pick no longer agrees and is
-    /// reported. A setup that is gone, this one, or one that is not earlier leaves it unresolved.
+    /// picks. When a command moves that zero, this setup follows in the same step (George: "i
+    /// would like it to follow") and carries a `SetupFinding::ZeroFollowed` note; a zero that
+    /// moves any other way is reported, never followed. A setup that is gone, this one, or one
+    /// that is not earlier leaves it unresolved.
     Setup { setup: String },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.

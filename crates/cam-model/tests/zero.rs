@@ -295,3 +295,11 @@ fn an_earlier_setups_zero_is_written_and_read_by_its_id() {
     assert!(picks.iter().all(|p| p.check().is_ok()));
     assert!(ZeroPick::Setup { setup: String::new() }.check().is_err());
 }
+
+#[test]
+fn a_zero_followed_note_is_written_and_read_by_name() {
+    let f = solidcraft_cam_model::SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 };
+    let text = serde_json::to_string(&f).unwrap();
+    assert_eq!(text, r#"{"kind":"zero_followed","from":"OP 50","by":0.254}"#);
+    assert_eq!(serde_json::from_str::<solidcraft_cam_model::SetupFinding>(&text).unwrap(), f);
+}
