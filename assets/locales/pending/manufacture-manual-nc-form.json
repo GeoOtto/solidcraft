@@ -32,6 +32,8 @@
     "ui.cam.manual.tolerance_tip": "How much shorter than its length offset the tool may read before it counts as broken.",
     "ui.cam.manual.tool": "Tool to check",
     "ui.cam.manual.tool_before": "The tool before it",
+    "ui.cam.manual.tool_hand_loaded": "A hand-loaded tool can't be checked (the check takes the tool from the tool changer): Post leaves this check out. Pick another tool.",
+    "ui.cam.manual.tool_probe": "A probe is never sent to the tool setter: Post leaves this check out. Pick another tool.",
     "ui.cam.manual.tool_tip": "Usually the tool of the operation just before this entry, so moving the entry follows it. Or pick a tool.",
     "ui.cam.manual.typed": "Typed G-code",
     "ui.cam.manual.typed_tip": "Lines of G-code typed by hand, posted as typed. The next operation starts again from Z home.",

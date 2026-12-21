@@ -191,14 +191,31 @@ impl ManualForm {
                     (Some(id), _) | (None, Some(id)) => ops.iter().position(|o| o["id"] == id.as_str()).unwrap_or(ops.len()),
                     (None, None) => ops.len(),
                 };
+                // Probe operations are passed over, as the engine does: a probe never goes to
+                // the tool setter (Vera on #604).
                 ops.iter()
                     .take(end)
                     .rev()
-                    .filter(|o| o["suppressed"] != true && o["kind"]["strategy"] != "manual_nc")
-                    .find_map(|o| o["tool"].as_str().filter(|t| !t.is_empty()).map(str::to_string))
+                    .filter(|o| o["suppressed"] != true && o["kind"]["strategy"] != "manual_nc" && o["kind"]["strategy"] != "probe")
+                    .filter_map(|o| o["tool"].as_str().filter(|t| !t.is_empty()))
+                    .find(|t| !is_probe(program, t))
+                    .map(str::to_string)
             }
         }?;
         program["tools"].as_array()?.iter().find(|t| t["id"] == id.as_str())?["number"].as_u64()
+    }
+
+    /// Why the post leaves out a check of the picked tool, if it does: a probe or a hand-loaded
+    /// tool (cam-post `break_check_tool`).
+    fn left_out_why(&self, program: &Value) -> Option<&'static str> {
+        let id = self.tool.as_deref()?;
+        if is_probe(program, id) {
+            Some(tr!("ui.cam.manual.tool_probe"))
+        } else if is_hand_loaded(program, id) {
+            Some(tr!("ui.cam.manual.tool_hand_loaded"))
+        } else {
+            None
+        }
     }
 
     /// The operation's `kind` as `cam.operation.create` takes it, or why it can't be saved.
@@ -311,6 +328,11 @@ pub fn show(
                 .flatten()
                 .filter_map(|t| {
                     let id = t["id"].as_str()?.to_string();
+                    // Probes and hand-loaded tools can't be checked (#604); one already saved
+                    // stays shown, with why the post leaves it out.
+                    if (is_probe(program, &id) || is_hand_loaded(program, &id)) && f.tool.as_deref() != Some(id.as_str()) {
+                        return None;
+                    }
                     let shown = format!("T{} {}", t["number"].as_u64().unwrap_or_default(), t["description"].as_str().unwrap_or_default());
                     Some((id, shown))
                 })
@@ -324,6 +346,9 @@ pub fn show(
             if f.checked_tool(program).is_none() {
                 ui_kit::status_line(ui, tr!("ui.cam.manual.no_tool_before"), ui_kit::StatusTone::Warning);
             }
+            if let Some(why) = f.left_out_why(program) {
+                ui_kit::status_line(ui, why, ui_kit::StatusTone::Warning);
+            }
         }
     }
     if !f.name_typed {
@@ -335,6 +360,21 @@ pub fn show(
         f.name_typed = true;
     }
     crate::manufacture_window::form_buttons(ui, || f.save(doc), run, error)
+}
+
+/// The program's tool `id`, as `cam.program` lists it.
+fn tool_of<'a>(program: &'a Value, id: &str) -> Option<&'a Value> {
+    program["tools"].as_array()?.iter().find(|t| t["id"] == id)
+}
+
+/// Whether tool `id` is a probe.
+fn is_probe(program: &Value, id: &str) -> bool {
+    tool_of(program, id).is_some_and(|t| t["kind"] == "probe")
+}
+
+/// Whether tool `id` is loaded by hand (no tool changer pocket).
+fn is_hand_loaded(program: &Value, id: &str) -> bool {
+    tool_of(program, id).is_some_and(|t| t["manual_tool_change"] == true)
 }
 
 #[cfg(test)]
