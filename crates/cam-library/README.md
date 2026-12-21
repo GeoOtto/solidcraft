@@ -40,7 +40,9 @@ folder that every seat reads; two people's saves meet in `merge`.
 machine's current list, when (RFC 3339 UTC) and one line per pocket it changed. An exporter
 leaves it out. One that doesn't read is named and kept as it was. A write from SolidCraft keeps
 every top-level field it doesn't know (`write_keeping` with `Imported::unknown`), so an older
-build never drops what a newer one stored.
+build never drops what a newer one stored. Unknown fields inside a *tool* entry are not kept,
+so every change to the tool record's fields must bump the library `format` (a newer format is
+refused, never rewritten).
 
 A file with no `format` reads as format 1 (a bare `ToolLibrary`); an exporter should still write
 the tag.

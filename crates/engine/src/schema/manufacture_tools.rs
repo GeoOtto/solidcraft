@@ -192,7 +192,8 @@ pub struct MachineLoadout {
     /// The machine's tools.
     #[schemars(with = "Vec<Value>")]
     pub tools: Vec<Value>,
-    /// Per job tool: `{tool, number, mark: same|edited|load|swap|left_out, fields, replaces?, why?}`.
+    /// Per job tool: `{tool, number, mark: same|edited|load|swap|left_out, fields, changes, replaces?, why?}`;
+    /// `changes` names each edited setting in shop words, lengths in inches.
     #[schemars(with = "Vec<Value>")]
     pub marks: Vec<Value>,
     /// Whether the job has a record of what it saw in this library.
