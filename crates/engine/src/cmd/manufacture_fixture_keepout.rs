@@ -289,12 +289,11 @@ pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Opti
             crate::slicer_icon::read_capped(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64);
         text.extend(sha256_hex(&library.unwrap_or_default()).as_bytes());
         for u in &setup.workholding {
-            let stamp = if solidcraft_cam_fixture::model_path_is_valid(&u.def.model.path) {
-                std::fs::metadata(folder.join(&u.def.model.path)).ok().map(|m| (m.len(), m.modified().ok()))
-            } else {
-                None
-            };
-            text.extend(format!("{stamp:?}").as_bytes());
+            // The model's file where the checks read it: its library path, else where it was
+            // found by its fingerprint (a model moved or renamed in the library).
+            let file = super::manufacture_fixture_design::library_model_file(folder, &u.def.model);
+            let stamp = file.as_ref().and_then(|f| std::fs::metadata(f).ok()).map(|m| (m.len(), m.modified().ok()));
+            text.extend(format!("{file:?}{stamp:?}").as_bytes());
         }
     }
     sha256_hex(&text)
