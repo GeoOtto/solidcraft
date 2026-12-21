@@ -46,6 +46,9 @@ fn volume(s: &super::ShownStock) -> f64 {
 fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
+    // A Manual NC entry before it cuts nothing and is passed over without a note.
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);

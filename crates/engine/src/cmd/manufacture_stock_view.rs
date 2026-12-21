@@ -197,7 +197,9 @@ pub(crate) fn gather<'a>(
             _ => &su.operations[..],
         };
         let mut runs = Vec::new();
-        for o in ops.iter().filter(|o| !o.suppressed) {
+        // A Manual NC entry cuts nothing and has no tool: passed over without a word (Gus via Iggy,
+        // 2026-12-21: it is not an operation missing its tool).
+        for o in ops.iter().filter(|o| !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o)) {
             if cancel() {
                 return Err(STOPPED.into());
             }
