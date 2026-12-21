@@ -17,7 +17,7 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
-use super::manufacture_part_check::Runs;
+use super::manufacture_part_check::{Runs, post_visit};
 use super::manufacture_stock_view::{STOPPED, ShownStock, gather, joined, moved_stock, shown};
 use super::manufacture_toolpath::Frame;
 use crate::Session;
@@ -163,7 +163,7 @@ impl PlaybackJob {
             let Some(setup) = mfg.setups.get(si) else { return Err(format!("no setup {:?}", self.setup)) };
             // Several parts per run (plan #608): every vise's copy, in the order the post cuts them.
             let setup = &solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
-            let copies = Copies::of(s, setup, &playback, &mut notes);
+            let copies = Copies::of(s, &st, setup, &playback, &ops, &mut notes);
             let ops = match &copies {
                 Some(c) => c.operations(&ops),
                 None => ops,
@@ -484,16 +484,22 @@ struct Copies {
 
 impl Copies {
     /// The copies of `setup` (as readers take it), `None` when it is cut in one place.
-    fn of(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, playback: &Playback, notes: &mut Vec<String>) -> Option<Copies> {
+    fn of(
+        s: &Session,
+        st: &solidcraft_doc::ModelState,
+        setup: &solidcraft_doc::manufacture::model::Setup,
+        playback: &Playback,
+        played: &[PlayerOp],
+        notes: &mut Vec<String>,
+    ) -> Option<Copies> {
         use solidcraft_doc::manufacture::model::{Visit, run_visits};
         if setup.runs().len() < 2 {
             return None;
         }
         let wcs = Frame::of_wcs(&setup.wcs).ok()?;
-        let mut unplaced = Vec::new();
-        let placed = Runs::of(s, setup, &mut unplaced);
+        let placed = Runs::of(s, setup, &mut Vec::new());
         // A copy whose vise could not be placed is not played: said, never quietly dropped.
-        notes.extend(unplaced.iter().map(|n| n.replace("was not checked, nor the moves to and from it", "is not played")));
+        notes.extend(placed.unplaced().iter().map(|n| format!("The copy in {n} is not played: its vise could not be placed")));
         let runs: Vec<CopyRun> = placed
             .placed()
             .map(|(name, id, m)| CopyRun {
@@ -507,14 +513,46 @@ impl Copies {
             return None;
         }
         let ops = playback.operations();
-        let slots = vec![Visit::Cuts; ops.len()];
+        // The post's own order (one rule with the post and the check, Verify Vera on #636): every
+        // live operation as the post takes it, a cutting one played where it was played.
+        let mfg = &s.doc.manufacture;
+        let slots: Vec<(Visit, Option<usize>)> = setup
+            .operations
+            .iter()
+            .filter(|o| !o.suppressed)
+            .map(|o| {
+                let t = super::manufacture_toolpath::toolpath_of(s, st, &o.id).ok().map(|(t, _, _)| t);
+                match (post_visit(mfg, o, t.as_deref()), ops.iter().position(|p| p.operation == o.id)) {
+                    (Visit::Cuts, Some(i)) => (Visit::Cuts, Some(i)),
+                    (Visit::Cuts, None) => (Visit::LeftOut, None),
+                    (kind, _) => (kind, None),
+                }
+            })
+            .collect();
+        let kinds: Vec<Visit> = slots.iter().map(|(k, _)| *k).collect();
+        let order: Vec<(usize, usize)> = run_visits(&kinds, runs.len(), setup.run_order)
+            .into_iter()
+            .filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r)))
+            .collect();
+        let tool = |op: usize| played.get(op).map(|p| p.tool.as_str());
         let mut visits = Vec::new();
         let mut at = 0.0;
-        for (op, run) in run_visits(&slots, runs.len(), setup.run_order) {
-            let from = if op == 0 { 0.0 } else { ops.get(op - 1).map_or(0.0, |o| o.end) };
-            let to = if op + 1 == ops.len() { playback.duration() } else { ops.get(op).map_or(from, |o| o.end) };
+        for (k, &(op, run)) in order.iter().enumerate() {
+            let Some(o) = ops.get(op) else { continue };
+            // The stretch before the operation (its tool change) only where the program changes
+            // tools: under by tool the next vise goes on with the same one (Verify Vera on #636).
+            let from = match k.checked_sub(1).and_then(|p| order.get(p)) {
+                None => 0.0,
+                Some(&(before, _)) if tool(before) == tool(op) => o.start,
+                Some(_) => op.checked_sub(1).and_then(|p| ops.get(p)).map_or(0.0, |p| p.end),
+            };
+            let last = k + 1 == order.len() && op + 1 == ops.len();
+            let to = if last { playback.duration() } else { o.end };
             visits.push(CopyVisit { op, run, from, to, at });
             at += (to - from).max(0.0);
+        }
+        if visits.is_empty() {
+            return None;
         }
         Some(Copies { wcs, runs, visits, duration: at })
     }

@@ -150,10 +150,9 @@ fn in_every_vise(s: &Session, si: usize, one: ShownStock) -> ShownStock {
         return one;
     }
     let Ok(wcs) = Frame::of_wcs(&setup.wcs) else { return one };
-    let mut unplaced = Vec::new();
-    let runs = super::manufacture_part_check::Runs::of(s, &setup, &mut unplaced);
+    let runs = super::manufacture_part_check::Runs::of(s, &setup, &mut Vec::new());
     let mut out = one.clone();
-    out.notes.extend(unplaced.iter().map(|n| n.replace("was not checked, nor the moves to and from it", "is not shown")));
+    out.notes.extend(runs.unplaced().iter().map(|n| format!("the copy in {n} is not shown: its vise could not be placed")));
     for (_, _, m) in runs.placed().skip(1) {
         let to = Frame { origin: wcs.point_out(m.origin), x: wcs.dir_out(m.x), y: wcs.dir_out(m.y), z: wcs.dir_out(m.z) };
         out = joined(out, &moved_stock(&one, &wcs, &to));

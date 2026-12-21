@@ -188,7 +188,12 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     let (start1, end1) = (alone.stock(0.0, &go).unwrap(), alone.stock(alone.duration(), &go).unwrap());
     assert!((volume(&start) - 3.0 * volume(&start1)).abs() < 1e-6 * volume(&start), "{} vs 3 x {}", volume(&start), volume(&start1));
     assert!((volume(&end) - 3.0 * volume(&end1)).abs() < 1e-6 * volume(&end), "{} vs 3 x {}", volume(&end), volume(&end1));
-    assert!((player.duration() - 3.0 * alone.duration()).abs() < 1e-6 * player.duration());
+    // One tool all through: the copies follow each other with no tool change between them
+    // (Verify Vera on #636), each the operation's own length.
+    let own = alone.operations()[0].end - alone.operations()[0].start;
+    assert!(ops.windows(2).all(|w| (w[1].start - w[0].end).abs() < 1e-9), "{ops:?}");
+    assert!(ops.iter().all(|o| (o.end - o.start - own).abs() < 1e-9), "{ops:?} vs {own}");
+    assert!((player.duration() - (alone.duration() + 2.0 * own)).abs() < 1e-6 * player.duration());
     // Half way through vise-2: the first copy cut, the second part cut, the third uncut.
     let mid = player.stock(into(1), &go).unwrap();
     let whole = 2.0 * volume(&start1) + volume(&end1);
@@ -213,7 +218,12 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     let still = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
     assert!((volume(&still) - 3.0 * volume(&still_one)).abs() < 1e-6 * volume(&still), "{} vs 3 x {}", volume(&still), volume(&still_one));
     // By part, with a second operation: each part finished before the next.
+    // A Manual NC entry and an operation with nothing to cut between the two never change the
+    // order: one rule with the post (Verify Vera on #636).
     let floor = crate::cmd::manufacture_toolpath::tests::floor_face(&s);
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    crate::cmd::manufacture_toolpath::tests::run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes(20.0, 15.0)}));
     let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let by_tool = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     let order =
