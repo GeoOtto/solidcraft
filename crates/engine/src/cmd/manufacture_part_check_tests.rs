@@ -233,6 +233,22 @@ fn a_linked_vise_is_checked_where_the_design_has_it() {
 }
 
 #[test]
+fn a_library_vise_with_no_model_and_no_design_link_is_named_unchecked_for_every_operation() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    let floor = floor_face(&s);
+    let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let paths = [(op.clone(), through_the_plate(&op, 0.0)), (second.clone(), through_the_plate(&second, 0.0))];
+    let check = coarse(&s, &setup, &paths, &never);
+    for o in [&op, &second] {
+        assert!(check.partly.iter().any(|(x, why)| x == o && why.contains("fixture vise was not checked")), "{o}: {check:?}");
+    }
+    assert!(check.unchecked.is_empty(), "the part WAS checked: {check:?}");
+    assert!(!check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. })), "{check:?}");
+}
+
+#[test]
 fn library_fixtures_are_said_to_be_unchecked() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

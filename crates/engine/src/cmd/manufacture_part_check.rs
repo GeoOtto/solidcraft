@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Stock, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -242,10 +242,8 @@ fn library_fixtures(s: &Session, st: &solidcraft_doc::ModelState, su: &Setup, ca
         }
     };
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let stock_box = match &su.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.simulate", s, &su.wcs, &su.stock, 0).ok(),
-        _ => None,
-    };
+    // Placed round the same stock box as Generate's, so the check and Generate place the same jaws.
+    let stock_box = super::manufacture_toolpath::fixture_stock_box(s, su);
     let to_design = super::manufacture_fixture_view::wcs_to_design(&su.wcs);
     let solids = match super::manufacture_fixture_solids::fixture_solids(su, folder, stock_box, cancel) {
         Ok(solids) => solids,
