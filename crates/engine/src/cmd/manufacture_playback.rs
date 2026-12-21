@@ -539,9 +539,19 @@ impl Copies {
         let tips: Vec<[f64; 3]> = playback.tip_path().iter().map(|p| wcs.point_in([p.x, p.y, p.z])).collect();
         let top = placed.link_height(tips.iter().copied());
         let ops = playback.operations();
+        // The post goes up to machine Z home (G53 Z0.) between vises (Paul on #624): where the
+        // holding offset's place and the tool's length are known, played there, the WCS Z
+        // taken as the machine's (a vertical); else over the top as the check takes it, said
+        // (Verify Vera on #640).
+        let mfg = &s.doc.manufacture;
+        let home = |op: usize| -> Option<f64> {
+            let place = setup.offset_place.as_ref()?.at[2];
+            let length = tool_length(mfg, &ops.get(op)?.operation)?;
+            Some(-(place + length))
+        };
+        let mut at_home = true;
         // The post's own order (one rule with the post and the check, Verify Vera on #636): every
         // live operation as the post takes it, a cutting one played where it was played.
-        let mfg = &s.doc.manufacture;
         let slots: Vec<(Visit, Option<usize>)> = setup
             .operations
             .iter()
@@ -581,8 +591,15 @@ impl Copies {
                         let p = playback.pose_at(local)?.pose.tip;
                         Some(runs.get(r)?.wcs.point_out(wcs.point_in([p.x, p.y, p.z])))
                     };
+                    let (up, down) = match (home(prev.op), home(op)) {
+                        (Some(u), Some(d)) => (u, d),
+                        _ => {
+                            at_home = false;
+                            (top, top)
+                        }
+                    };
                     match (tip(prev.to, prev.run), tip(from, run)) {
-                        (Some(a), Some(b)) => link_path(&wcs, a, b, top),
+                        (Some(a), Some(b)) => link_path(&wcs, a, b, up, down),
                         _ => ([[0.0; 3]; 4], 0.0),
                     }
                 }
@@ -593,6 +610,14 @@ impl Copies {
         }
         if visits.is_empty() {
             return None;
+        }
+        if !at_home {
+            let place =
+                if setup.offset_place.is_none() { "the holding vise's work offset place is not typed" } else { "a tool's length is not known" };
+            notes.push(format!(
+                "The moves between vises are played going over at {} on the work Z, just over every stock and pass: {place}, and the program goes higher, to machine Z home (G53 Z0.)",
+                super::manufacture_output::length_words(top, super::manufacture_output::display_units(s))
+            ));
         }
         Some(Copies { wcs, runs, visits, duration: at })
     }
@@ -723,15 +748,24 @@ impl Copies {
     }
 }
 
-/// The move from `a` to `b` (design coordinates) over the top at WCS Z `top`: straight up, across
-/// and straight down, never lower than either end; and how long it takes at the rapid rate,
-/// seconds.
-fn link_path(wcs: &Frame, a: [f64; 3], b: [f64; 3], top: f64) -> ([[f64; 3]; 4], f64) {
+/// The move from `a` to `b` (design coordinates): straight up to WCS Z `up`, across to over `b`
+/// at `down` (they differ when the tool changes at Z home, its tip then at another height), and
+/// straight down, never lower than either end; and how long it takes at the rapid rate, seconds.
+fn link_path(wcs: &Frame, a: [f64; 3], b: [f64; 3], up: f64, down: f64) -> ([[f64; 3]; 4], f64) {
     let (aw, bw) = (wcs.point_in(a), wcs.point_in(b));
-    let h = top.max(aw[2]).max(bw[2]);
-    let path = [a, wcs.point_out([aw[0], aw[1], h]), wcs.point_out([bw[0], bw[1], h]), b];
-    let length = (h - aw[2]) + (bw[0] - aw[0]).det_hypot(bw[1] - aw[1]) + (h - bw[2]);
+    let (ha, hb) = (up.max(aw[2]), down.max(bw[2]));
+    let path = [a, wcs.point_out([aw[0], aw[1], ha]), wcs.point_out([bw[0], bw[1], hb]), b];
+    let length = (ha - aw[2]) + (bw[0] - aw[0]).det_hypot(bw[1] - aw[1]).det_hypot(hb - ha) + (hb - bw[2]);
     (path, length / RAPID_RATE * 60.0)
+}
+
+/// Operation `op`'s tool, gauge line to tip (body and holder), mm; `None` when not known.
+fn tool_length(mfg: &solidcraft_doc::manufacture::Manufacture, op: &str) -> Option<f64> {
+    let (a, b) = mfg.find_operation(op)?;
+    let tool = mfg.tool(&mfg.setups.get(a)?.operations.get(b)?.tool)?;
+    let holder: f64 = tool.holder.as_ref().map_or(0.0, |h| h.segments.iter().map(|s| s.height).sum());
+    let l = tool.body_length + holder;
+    (l.is_finite() && l > 0.0).then_some(l)
 }
 
 #[cfg(test)]
