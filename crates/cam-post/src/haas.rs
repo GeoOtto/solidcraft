@@ -390,6 +390,8 @@ struct Haas<'a> {
     rotate: bool,
     /// `G68` is in force (cancelled by `G69`).
     g68: bool,
+    /// The single-block line before the first `G68` is written (once a program).
+    g68_said: bool,
     /// What this program of a split job knows of the others.
     carry: Carry,
     /// The tolerance (degrees) of the angle that turns the current setup, if one does, measured
@@ -444,6 +446,7 @@ impl<'a> Haas<'a> {
             spindle_off: true,
             rotate: false,
             g68: false,
+            g68_said: false,
             carry: Carry::default(),
             turn_tolerance: None,
             check_vacant: false,
@@ -877,6 +880,10 @@ impl<'a> Haas<'a> {
     /// goes first, so X0. Y0. is its zero even at the top of a program.
     fn rotation_on(&mut self, offset: &[String]) {
         if self.rotate && !self.g68 {
+            // Said in the program itself, once, where the operator reads it at the control.
+            if !std::mem::replace(&mut self.g68_said, true) {
+                self.w.comment(ROTATE_FIRST_RUN_LINE);
+            }
             let mut words = vec!["G90".to_string()];
             words.extend(offset.iter().cloned());
             self.w.block(&words);
@@ -2276,6 +2283,10 @@ pub(crate) const ANGLE_VAR: &str = "#520";
 const TOUCH_OFF_LIMIT: f64 = 0.0127;
 
 /// The first-run check for a program that turns by a measured angle.
+/// The program comment before the first `G68` from an angle probe (Iggy, 2026-12-21: the first
+/// real-machine run single-blocks, said in the program).
+pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE";
+
 pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
