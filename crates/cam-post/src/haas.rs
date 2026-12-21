@@ -851,7 +851,8 @@ impl<'a> Haas<'a> {
                     .flatten()
                     .find(|t| t.number != tool.number)
                     .filter(|t| !t.manual_tool_change)
-                    .map(|t| t.number);
+                    .map(|t| t.number)
+                    .or_else(|| probe_for_next_run(order, index, tool));
                 if let Err(e) = self.toolpath(tp, tool, next, &offset) {
                     let why = match e {
                         PostError::Toolpath(_, why) => why,
@@ -2254,6 +2255,23 @@ pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool
 }
 
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
+/// The probe a program starts with, staged by its last tool so the next run's probe is ready
+/// (George, 2026-12-21: "always", as the shop's own programs do). Only after the last tool, only
+/// when the program's first tool is a probe the changer holds, and never the tool in the spindle.
+fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], index: usize, tool: &Tool) -> Option<u32> {
+    // Only the last tool: a later operation on this same tool changes nothing.
+    if order.iter().skip(index + 1).flatten().flatten().any(|t| t.number != tool.number) {
+        return None;
+    }
+    order
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change && t.number != tool.number)
+        .map(|t| t.number)
+}
+
 fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     if !offset.is_valid() {
         return Err(PostError::WorkOffset(format!("{offset:?}")));

@@ -1227,7 +1227,7 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
         ],
     );
     let options = PostOptions { optional_stop: true, ..PostOptions::default() };
-    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead, drill], options, None).unwrap_or_default();
+    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead.clone(), drill.clone()], options, None).unwrap_or_default();
     assert_block(
         &text,
         &[
@@ -1241,6 +1241,14 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
     assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
     assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
+    // The program starts with the probe, so its last tool stages the probe for the next run
+    // (George, 2026-12-21: always, as the shop's programs do).
+    let last = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(last.lines().any(|l| l.trim() == "T24"), "{last}");
+    // A program that doesn't start with a probe stages nothing after its last tool.
+    let (plain, _) = run_warned(&vf2(), &setup(56), &t, &[lead, drill], PostOptions::default(), None).unwrap_or_default();
+    let last = plain.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(!last.lines().any(|l| l.trim().starts_with('T')), "{last}");
 }
 
 #[test]
