@@ -521,6 +521,9 @@ pub struct OperationForm {
     pub spiral: bool,
     pub parallel_angle: String,
     pub slope: String,
+    /// Steep and Shallow's Blend band along the shallow areas' edges, as a percentage of the
+    /// tool's diameter (George, 2026-12-06: 15% by default, editable; 0 is parallel only).
+    pub blend_band: String,
     /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
     /// operation's choice, George 2026-12-08), 1 the stock outline, 2 the silhouette of
     /// `boundary_faces`, 3 a drawn region read back (kept as saved; the form draws none yet).
@@ -830,6 +833,7 @@ impl OperationForm {
             spiral: false,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
+            blend_band: BLEND_BAND.into(),
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
@@ -1113,8 +1117,9 @@ impl OperationForm {
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, spiral, .. } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, spiral, edge_band, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.blend_band = trim_number(edge_band * 100.0);
                 self.spiral = *spiral;
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
@@ -1583,7 +1588,7 @@ impl OperationForm {
                     cusp: None,
                     overlap: None,
                     shallow_angle: None,
-                    edge_band: 0.15,
+                    edge_band: self.blend_band()?,
                     cap_openings: self.cap(doc)?,
                     spiral: self.spiral,
                 }
@@ -2000,6 +2005,25 @@ fn blank_passes() -> Passes {
 }
 
 /// A number as a person would type it: no trailing zeros, no float noise.
+/// A new Steep and Shallow's Blend band, % of the tool's diameter (George, 2026-12-06).
+const BLEND_BAND: &str = "15";
+
+impl OperationForm {
+    /// The Blend band typed (a percentage of the tool's diameter, a `%` after it allowed) as a
+    /// share of the diameter: blank is 0 (parallel only); up to [`MAX_EDGE_BAND`] as a share.
+    fn blend_band(&self) -> Result<f64, String> {
+        let text = self.blend_band.trim().trim_end_matches('%').trim();
+        if text.is_empty() {
+            return Ok(0.0);
+        }
+        let max = solidcraft_engine::doc::manufacture::model::MAX_EDGE_BAND * 100.0;
+        match text.parse::<f64>() {
+            Ok(v) if v.is_finite() && (0.0..=max).contains(&v) => Ok(v / 100.0),
+            _ => Err(tr!("ui.cam_op_bad_blend_band", max = &trim_number(max)).to_string()),
+        }
+    }
+}
+
 fn trim_number(v: f64) -> String {
     let text = format!("{v:.6}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -3872,6 +3896,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
+            if form.strategy == StrategyChoice::SteepShallow {
+                tip(ui, tr!("ui.cam_op_tip_blend_band"), |ui| {
+                    ui_kit::text_row(ui, tr!("ui.cam_op_blend_band"), &mut form.blend_band, tr!("ui.cam_op_blend_band_hint"))
+                });
+            }
         }
         _ => {}
     }
