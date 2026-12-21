@@ -454,6 +454,11 @@ impl<'a> Mazak<'a> {
                 None => s.setup.name.clone(),
             };
             self.w.comment(&op);
+            // Several parts per run is posted by the Haas post only so far: this program cuts the
+            // setup's own vise, and says so (go-through: never silent).
+            if s.setup.runs().len() > 1 {
+                self.warn(None, &format!("{op} also runs in other vises, which this post does not write yet: only its own vise is cut"));
+            }
             let offset = work_offset(s.setup.wcs.offset);
             for tp in s.toolpaths {
                 let tool = order.get(index).copied().flatten();
