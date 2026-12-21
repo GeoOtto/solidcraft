@@ -1343,11 +1343,16 @@ fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_wa
     let mut s = block();
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
-    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
     let about_z = Rigid3::frame(Vec3::new(7.0, -3.0, 2.5), Vec3::new(c, sn, 0.0), Vec3::new(-sn, c, 0.0)).unwrap();
     let quarter = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)).unwrap();
     let over = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
-    for (name, frame) in [("square", Rigid3::IDENTITY), ("about z", about_z), ("quarter turn", quarter), ("turned over", over)] {
+    // Straight up to within 1e-13 but not exactly: the plain way is taken (the quick one asks
+    // for an exactly straight view), and the answer must still be the same.
+    let all_but_square = Rigid3::frame(Vec3::new(2.0, -1.0, 0.5), Vec3::new(1.0, 0.0, 1e-13), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (name, frame) in
+        [("square", Rigid3::IDENTITY), ("about z", about_z), ("quarter turn", quarter), ("turned over", over), ("all but square", all_but_square)]
+    {
         let v = stock.view(&frame);
         let up = frame.inverse();
         for (lo, hi) in [(12.0, 17.5), (16.0, 19.0), (15.0, 15.0), (0.5, 0.5), (19.99, 30.0)] {
