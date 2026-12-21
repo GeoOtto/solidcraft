@@ -1161,11 +1161,30 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     let back = run(&mut s, "print.rows", json!({"plane": plane}));
     assert!((back["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{back}");
 
-    // Once a setup is made, its zero, stock and fixtures would be left behind: refused, and
-    // nothing moves.
-    run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
-    let refused = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
-    assert!(refused.contains("before making setups"), "{refused}");
-    let still = run(&mut s, "print.rows", json!({"plane": plane}));
-    assert!((still["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{still}");
+    // With a setup made (the second body as its fixture), the setup goes with the part: its
+    // zero and its fixture body move the same distance, nothing refuses, and one undo puts all
+    // of it back.
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": [body], "fixture_bodies": ["Other"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let origin = |s: &Session| s.doc.manufacture.setups.iter().find(|x| x.id == setup).unwrap().wcs.origin;
+    let other_x = |s: &Session| {
+        let st = s.world_state().unwrap();
+        let b = st.bodies.iter().find(|b| b.name == "Other").unwrap();
+        b.body.exact_bounds().unwrap().min.x
+    };
+    let (zero_before, other_before) = (origin(&s), other_x(&s));
+    let carried = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert_eq!(carried["setups"].as_array().map(Vec::len), Some(1), "{carried}");
+    assert_eq!(carried["left_in_place"], json!([]), "{carried}");
+    assert!((origin(&s)[0] - (zero_before[0] - 5.0)).abs() < 1e-9 && origin(&s)[1] == zero_before[1], "{:?}", origin(&s));
+    assert!((other_x(&s) - (other_before - 5.0)).abs() < 1e-6, "{}", other_x(&s));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(origin(&s), zero_before);
+    assert!((other_x(&s) - other_before).abs() < 1e-9);
 }

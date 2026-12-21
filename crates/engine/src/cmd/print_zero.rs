@@ -31,10 +31,11 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Move Part to Prin
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintZeroMoved>)
     .params(
-        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved). Moves the print's bodies (solid.move) so the print's \
+        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved), setups. Moves the print's bodies (solid.move) so the print's \
          zero (the face its ordinate dimensions are measured from, on each axis two or more of them agree on) is the model's \
-         origin; the print's notes go with it. Refused when no zero is found, the part is already there, or the design has a setup \
-         (its zero, stock and fixtures would be left behind). One undo step.",
+         origin; the print's notes go with it. Each setup goes with the part (its zero, picked \
+         stock and design fixture bodies; setups → their names, their toolpaths out of date). Refused when no zero is found or \
+         the part is already there. One undo step.",
     )];
 
 /// The print's zero: on each model axis, the face level its ordinates are measured from (none
@@ -109,11 +110,6 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .position(|r| r.plane == request.plane)
         .ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
-    // A setup's zero, stock and fixtures, its heights and its picks would stay where they are
-    // while the part moves (Vera on #590): the move comes before any setup is made.
-    if let Some(setup) = s.doc.manufacture.setups.first() {
-        return Err(bad(CMD, format!("move the part to the print's zero before making setups: setup {} would be left behind", setup.name)));
-    }
     let record = s.doc.manufacture.prints[index].clone();
     let zero = zero_of(s, &record)
         .ok_or_else(|| bad(CMD, "no zero found on the print: fewer than two of its ordinate dimensions are measured from one face"))?;
@@ -133,8 +129,24 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     if bodies.is_empty() {
         return Err(bad(CMD, "the print names no body of the model"));
     }
+    // Setups go with the part (George's rules: nothing in a setup is locked, nothing refuses):
+    // their design stock and fixture bodies move with it, the rest of each setup is carried by
+    // `Setup::carry_with_part`, and their toolpaths go out of date (the setup is in their key).
+    let names: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect();
+    for setup in &s.doc.manufacture.setups {
+        let stock = match &setup.stock {
+            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body),
+            _ => None,
+        };
+        for body in setup.fixture_bodies.iter().chain(stock) {
+            if names.contains(body) && !bodies.contains(body) {
+                bodies.push(body.clone());
+            }
+        }
+    }
+    let setups: Vec<String> = s.doc.manufacture.setups.iter().map(|x| x.name.clone()).collect();
     // Every other body stays where it is, and the answer names it.
-    let left: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).filter(|n| !bodies.contains(n)).collect();
+    let left: Vec<String> = names.into_iter().filter(|n| !bodies.contains(n)).collect();
     let t = zero.move_mm;
     let translate: Vec<String> = t.iter().map(|v| format!("{v} mm")).collect();
     s.execute("solid.move", &json!({"bodies": bodies, "translate": translate}))?;
@@ -160,7 +172,11 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
             note.anchor.z += t[2];
         }
     }
-    super::manufacture::manufacture(s).prints[index] = moved;
-    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left })
+    let mfg = super::manufacture::manufacture(s);
+    mfg.prints[index] = moved;
+    for setup in &mut mfg.setups {
+        setup.carry_with_part(t);
+    }
+    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left, setups })
         .map_err(|e| EngineError::Other(e.to_string()))
 }

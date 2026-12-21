@@ -550,7 +550,11 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             if !left.is_empty() {
                 text = format!("{text} {}", tr!("ui.print_rows.zero_left", bodies = &left.join(", ")));
             }
-            app.set_status(text, !left.is_empty());
+            let setups: Vec<&str> = v["setups"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !setups.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_setups", setups = &setups.join(", ")));
+            }
+            app.set_status(text, !left.is_empty() || !setups.is_empty());
         }
         Ok(v) => {
             // A row that stayed as it was says why, in the status line.

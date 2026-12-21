@@ -241,6 +241,9 @@ pub struct PrintZeroMoved {
     pub bodies: Vec<String>,
     /// The model's other bodies, left where they were.
     pub left_in_place: Vec<String>,
+    /// The setups carried with the part: their zero, stock and fixtures moved, their toolpaths out
+    /// of date until generated again.
+    pub setups: Vec<String>,
 }
 
 /// One balloon.
