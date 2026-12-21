@@ -403,6 +403,9 @@ struct Haas<'a> {
     offset_probed: bool,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
+    /// The work offset said after an operation's name while a setup that runs in several vises
+    /// is written (`Setup::runs`), so the operator sees which part each pass is on.
+    run_label: Option<String>,
 }
 
 impl<'a> Haas<'a> {
@@ -450,6 +453,7 @@ impl<'a> Haas<'a> {
             check_vacant: false,
             offset_probed: false,
             warnings: Vec::new(),
+            run_label: None,
         }
     }
 
@@ -763,7 +767,6 @@ impl<'a> Haas<'a> {
         let paths = job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp)));
         for ((s, tp), slot) in paths.zip(order.iter()) {
             if let Ok(Some(t)) = slot {
-                let at = work_offset(s.setup.wcs.offset).map(|w| w.join(" ")).unwrap_or_default();
                 let z = lowest_z(tp);
                 let tool = match lowest.iter_mut().position(|(n, _)| *n == t.number) {
                     Some(i) => &mut lowest[i].1,
@@ -773,9 +776,13 @@ impl<'a> Haas<'a> {
                         &mut lowest[last].1
                     }
                 };
-                match tool.iter_mut().find(|(o, _)| *o == at) {
-                    Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
-                    None => tool.push((at, z)),
+                // Each run cuts the same numbers in its own offset.
+                for run in s.setup.runs() {
+                    let at = work_offset(run.offset).map(|w| w.join(" ")).unwrap_or_default();
+                    match tool.iter_mut().find(|(o, _)| *o == at) {
+                        Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
+                        None => tool.push((at, z)),
+                    }
                 }
             }
         }
@@ -824,43 +831,58 @@ impl<'a> Haas<'a> {
             self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
             self.offset_probed = false;
             self.w.comment(&op);
-            // Empty only for a setup whose operations are all left out (see above).
-            let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
-            for tp in s.toolpaths {
+            // Each run is the setup's part in one vise, in its own work offset (`Setup::runs`,
+            // plan "Several parts per run"); one run is the setup as it always was. Empty only
+            // for a setup whose operations are all left out (see above).
+            let runs: Vec<(Vec<String>, Option<String>)> = {
+                let runs = s.setup.runs();
+                let several = runs.len() > 1;
+                runs.iter().filter_map(|r| work_offset(r.offset).ok().map(|w| (w.clone(), several.then(|| w.join(" "))))).collect()
+            };
+            let runs = if runs.is_empty() { vec![(work_offset(s.setup.wcs.offset).unwrap_or_default(), None)] } else { runs };
+            if runs.len() > 1
+                && let Some(tp) = s.toolpaths.iter().find(|tp| rotate_tolerance(tp).is_some())
+            {
+                let name = self.name(tp).to_string();
+                self.warn_once(&name, ANGLE_SEVERAL_RUNS.into());
+            }
+            let base = index;
+            let count = s.toolpaths.len();
+            let visits = run_visits(order.get(base..base + count).unwrap_or_default(), runs.len(), s.setup.run_order);
+            for (k, &(j, run)) in visits.iter().enumerate() {
+                let (Some(tp), Some((offset, label))) = (s.toolpaths.get(j), runs.get(run)) else { continue };
+                index = base + j;
                 let tool = match order.get(index) {
                     Some(Ok(Some(t))) => *t,
                     Some(Ok(None)) => {
-                        index += 1;
                         if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
                             self.manual(action);
                         }
                         continue;
                     }
                     Some(Err(why)) => {
-                        index += 1;
                         self.leave_out(tp, left_out_why(tp, why));
                         continue;
                     }
                     None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
                 };
-                // The next tool is staged only if the changer holds it.
-                let next = order
-                    .iter()
-                    .skip(index + 1)
-                    .flatten()
-                    .flatten()
-                    .find(|t| t.number != tool.number)
-                    .filter(|t| !t.manual_tool_change)
-                    .map(|t| t.number);
-                if let Err(e) = self.toolpath(tp, tool, next, &offset) {
+                // The next tool is staged only if the changer holds it: the next visit's in this
+                // setup, else the next operation's after it.
+                let later_here = visits.iter().skip(k + 1).filter_map(|&(j2, _)| order.get(base + j2)).flatten().flatten();
+                let after = order.iter().skip(base + count).flatten().flatten();
+                let next = later_here.chain(after).find(|t| t.number != tool.number).filter(|t| !t.manual_tool_change).map(|t| t.number);
+                self.run_label = label.clone();
+                let done = self.toolpath(tp, tool, next, offset);
+                self.run_label = None;
+                if let Err(e) = done {
                     let why = match e {
                         PostError::Toolpath(_, why) => why,
                         other => other.to_string(),
                     };
                     return Ok(Some((index, why)));
                 }
-                index += 1;
             }
+            index = base + count;
             // The setup's last operation in its last program: the angle is cleared, so a later
             // program can't turn by a part that is no longer there.
             if self.rotate && !self.carry.continues.contains(&si) {
@@ -958,6 +980,15 @@ impl<'a> Haas<'a> {
         'a: 't,
     {
         crate::op_name(&self.job.setups, &tp.operation)
+    }
+
+    /// The operation's name as its comment shows it: with the work offset after it while a setup
+    /// that runs in several vises is written (`FACE - G55`).
+    fn shown_name(&self, tp: &Toolpath) -> String {
+        match &self.run_label {
+            Some(label) => format!("{} - {label}", self.name(tp)),
+            None => self.name(tp).to_string(),
+        }
     }
 
     /// The program's units and safe-start block: written at the top, and again after typed lines,
@@ -1058,9 +1089,9 @@ impl<'a> Haas<'a> {
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
         }
         // Sections before the first move still set the smoothing level.
         let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
@@ -1585,7 +1616,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -1594,7 +1625,7 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
         }
         self.rpm = 0.0;
         self.clamp_noted = false;
@@ -2253,6 +2284,45 @@ pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
 }
 
+/// The order a setup's operations are cut in over its runs, as (operation, run) pairs (plan
+/// "Several parts per run", the INTERFACES run order rule). By tool: each operation in every run
+/// before the next operation, in snake order: run 1 to n, then n to 1, reversing after each
+/// operation that cuts, as the shop's own several-vise programs do. By part: every operation in
+/// run 1, then in run 2, and so on. An operation left out, and a Manual NC entry under by tool,
+/// is visited once (Verify Vera's rulings on #608: typed lines run once by tool, per run by part).
+fn run_visits(order: &[Result<Option<&Tool>, String>], runs: usize, by: solidcraft_cam_model::RunOrder) -> Vec<(usize, usize)> {
+    let runs = runs.max(1);
+    let mut out = Vec::new();
+    match by {
+        solidcraft_cam_model::RunOrder::ByPart => {
+            for run in 0..runs {
+                for (j, slot) in order.iter().enumerate() {
+                    if run == 0 || slot.is_ok() {
+                        out.push((j, run));
+                    }
+                }
+            }
+        }
+        solidcraft_cam_model::RunOrder::ByTool => {
+            let mut forward = true;
+            for (j, slot) in order.iter().enumerate() {
+                match slot {
+                    Ok(Some(_)) => {
+                        if forward {
+                            out.extend((0..runs).map(|r| (j, r)));
+                        } else {
+                            out.extend((0..runs).rev().map(|r| (j, r)));
+                        }
+                        forward = !forward;
+                    }
+                    _ => out.push((j, 0)),
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
 fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     if !offset.is_valid() {
@@ -2278,6 +2348,10 @@ const TOUCH_OFF_LIMIT: f64 = 0.0127;
 
 /// The first-run check for a program that turns by a measured angle.
 pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+
+/// An angle probe set to turn the program, in a setup that runs in several vises: one angle
+/// variable serves the whole program, so every vise would be turned by the last one measured.
+pub(crate) const ANGLE_SEVERAL_RUNS: &str = "this angle turns the program, but the setup runs in several vises and each part needs its own angle: every vise is turned by the last angle measured. Check it, or set the angle probe to check only";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
