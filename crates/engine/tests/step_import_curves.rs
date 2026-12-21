@@ -65,6 +65,49 @@ fn curves_beside_an_inserted_part_are_listed() {
     let e = d.execute("model.curves", &json!({"feature": 999_999})).unwrap_err().to_string();
     assert!(e.contains("not an import"), "{e}");
 
+    // A click finds the curve its ray passes nearest, on the curve itself: straight down over
+    // the arc's middle is the arc, beside the line within reach is the line, far from both is
+    // nothing, and a curve further along the ray than the depth allowed is left out.
+    let k = 2.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let at = |d: &mut Session, x: f64, y: f64, more: Value| {
+        let mut p = json!({"origin": [x, y, 50.0], "direction": [0, 0, -1], "reach": 0.3});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        run(d, "model.curve_at", p)
+    };
+    let on_arc = at(&mut d, 5.0 + k, 5.0 + k, json!({}));
+    assert_eq!(on_arc["curve"]["reference"], arc["reference"], "{on_arc}");
+    assert!(on_arc["distance"].as_f64().unwrap() < 1e-6 && (on_arc["depth"].as_f64().unwrap() - 39.0).abs() < 1e-6, "{on_arc}");
+    let by_line = at(&mut d, 9.0, 5.2, json!({}));
+    assert_eq!(by_line["curve"]["reference"], line["reference"], "{by_line}");
+    assert!((by_line["distance"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{by_line}");
+    assert_eq!(by_line["point"], json!([9.0, 5.0, 11.0]), "{by_line}");
+    assert!(at(&mut d, 9.0, 8.0, json!({})).get("curve").is_none());
+    assert!(at(&mut d, 9.0, 5.2, json!({"max_depth": 30.0})).get("curve").is_none());
+    // Past the line's end only its end counts: 0.5 beyond it is out of reach, though the line
+    // carried on would pass under the ray.
+    assert!(at(&mut d, 10.5, 5.0, json!({})).get("curve").is_none());
+    // The ray does not run backwards: from below the curves, looking down, the line is measured
+    // from the ray's start (11 - 5 = 6 away, depth 0), so it is out of reach.
+    let below = run(&mut d, "model.curve_at", json!({"origin": [9.0, 5.0, 5.0], "direction": [0, 0, -1], "reach": 0.3}));
+    assert!(below.get("curve").is_none(), "{below}");
+    let below = run(&mut d, "model.curve_at", json!({"origin": [9.0, 5.0, 5.0], "direction": [0, 0, -1], "reach": 7.0}));
+    assert!((below["distance"].as_f64().unwrap() - 6.0).abs() < 1e-6 && below["depth"].as_f64().unwrap().abs() < 1e-9, "{below}");
+    // With perspective the pick is judged as it looks, not as it measures. A level ray along +Y
+    // from (6, 4, 11.3) passes 0.3 over the line at depth 1 and 0.3 over the arc at depth
+    // 1 + 2.5 sin(acos 0.4). With no spread both use 0.6 of a reach of 0.5: as near as each
+    // other, so the one nearer the start, the line. With a reach that grows 0.5 a millimetre
+    // the line uses 0.6 of its 0.5 and the arc 0.3 of about 1.65: the arc looks nearer.
+    let level = |d: &mut Session, reach: f64, spread: f64| {
+        run(d, "model.curve_at", json!({"origin": [6.0, 4.0, 11.3], "direction": [0, 1, 0], "reach": reach, "spread": spread}))
+    };
+    assert_eq!(level(&mut d, 0.5, 0.0)["curve"]["reference"], line["reference"]);
+    let far = level(&mut d, 1e-9, 0.5);
+    assert_eq!(far["curve"]["reference"], arc["reference"], "{far}");
+    assert!((far["distance"].as_f64().unwrap() - 0.3).abs() < 1e-6, "{far}");
+    assert!((far["depth"].as_f64().unwrap() - (1.0 + 2.5 * 0.4_f64.acos().sin())).abs() < 1e-6, "{far}");
+    let e = d.execute("model.curve_at", &json!({"origin": [0, 0, 50], "direction": [0, 0, 0], "reach": 0.3})).unwrap_err().to_string();
+    assert!(e.contains("direction"), "{e}");
+
     // The curves are read from the file the design keeps, not kept apart from it: saved,
     // reopened without the STEP file and with no read of it remembered, the same references
     // name the same curves.

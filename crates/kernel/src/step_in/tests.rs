@@ -10441,3 +10441,24 @@ fn an_imported_curve_draws_within_its_chord_tolerance() {
     }
     assert!(near(arc.point(arc.span()[0]).unwrap(), arc.ends[0]));
 }
+
+/// A click's ray finds its nearest point on the curve itself, inside the part the file gives:
+/// over the arc it lands on the arc, past an end it lands on that end.
+#[test]
+fn a_ray_finds_its_nearest_point_on_an_imported_curve() {
+    let imp = step_import(&cube_with_scribe_lines(true)).unwrap();
+    let [line, arc] = imp.curves.as_slice() else { panic!("{:?}", imp.warnings) };
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    let down = [0.0, 0.0, -1.0];
+    let k = 6.35 * std::f64::consts::FRAC_1_SQRT_2;
+    let on = arc.nearest_to_ray([12.7 + k, 12.7 + k, 50.0], down, 1e-6).unwrap();
+    assert!(on.distance < 1e-6 && near(on.point, [12.7 + k, 12.7 + k, 27.94]), "{on:?}");
+    assert!((on.depth - (50.0 - 27.94)).abs() < 1e-6, "{on:?}");
+    // Across the circle from the arc: the arc's nearer end, not the circle under the ray.
+    let off = arc.nearest_to_ray([6.35, 12.7, 50.0], down, 1e-6).unwrap();
+    assert!(near(off.point, arc.ends[1]) && (off.distance - 6.35 * std::f64::consts::SQRT_2).abs() < 1e-6, "{off:?}");
+    let past = line.nearest_to_ray([30.0, 12.7, 50.0], down, 1e-6).unwrap();
+    assert!(near(past.point, line.ends[1]) && (past.distance - 4.6).abs() < 1e-6, "{past:?}");
+    // A ray of no length is no pick.
+    assert!(line.nearest_to_ray([30.0, 12.7, 50.0], [0.0; 3], 1e-6).is_none());
+}

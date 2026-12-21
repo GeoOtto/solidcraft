@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.model_curve_at": "Find Imported Curve",
     "cmd.model_curves": "List Imported Curves"
   }
 }
