@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Vec3;
+use crate::{SetupFinding, Vec3};
 
 /// One setup (one clamping of the part). Its name carries the shop's `OP<n>` so setup sheets and
 /// ProShop's Work Order ops line up.
@@ -86,21 +86,73 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The runs this setup cuts, in the order [`Setup::run_on`] gives them: its own first (the
-    /// holding vise, in `wcs.offset`), then each listed vise in its own offset. A listed vise
-    /// that is not in the workholding, or has no offset, is left out here; the document refuses
-    /// such a setup before it is stored, so a stored setup never has one.
+    /// The runs this setup cuts: its own first, always (the holding vise, in `wcs.offset`), then
+    /// each listed vise in its own offset, in the order [`Setup::run_on`] gives them. Readers cut
+    /// these and never read `run_on` itself. A listed vise that can't run (see
+    /// [`Setup::run_findings`]) or that a stored [`SetupFinding::RunLeftOut`] names is left out,
+    /// never refused (George's go-through rule; Verify Vera, plan #608). The holding vise listed
+    /// again changes nothing: it is run 1 either way.
     #[must_use]
     pub fn runs(&self) -> Vec<Run> {
         let own = crate::holding_use(&self.workholding).map_or(String::new(), |u| u.use_id().to_string());
         let mut runs = vec![Run { use_id: own, offset: self.wcs.offset }];
-        for r in &self.run_on {
-            let Some(u) = self.workholding.iter().find(|u| u.use_id() == r.use_id) else { continue };
-            if let Some(offset) = u.offset {
+        for (i, r) in self.run_on.iter().enumerate() {
+            let stored = self.findings.iter().any(|f| matches!(f, SetupFinding::RunLeftOut { fixture, .. } if *fixture == r.use_id));
+            if stored || self.run_problem(i).is_some() || runs.iter().any(|x| x.use_id == r.use_id) {
+                continue;
+            }
+            if let Some(offset) = self.workholding.iter().find(|u| u.use_id() == r.use_id).and_then(|u| u.offset) {
                 runs.push(Run { use_id: r.use_id.clone(), offset });
             }
         }
         runs
+    }
+
+    /// One red [`SetupFinding::RunLeftOut`] for each listed vise that can't run, in shop words.
+    /// Worked out each time, never stored; a vise turned from the holding one needs the fixtures
+    /// placed, so the document stores that one (`solidcraft_doc::manufacture::refresh_run_findings`).
+    #[must_use]
+    pub fn run_findings(&self) -> Vec<SetupFinding> {
+        (0..self.run_on.len())
+            .filter_map(|i| Some(SetupFinding::RunLeftOut { fixture: self.run_on.get(i)?.use_id.clone(), why: self.run_problem(i)? }))
+            .collect()
+    }
+
+    /// Why `run_on[i]` can't run, if it can't: the vise is gone, listed before, has no work offset
+    /// or one another run uses, isn't standing on the table by itself, or isn't the same vise set
+    /// up the same way as the one holding the stock. The holding vise listed again is no problem.
+    #[must_use]
+    pub fn run_problem(&self, i: usize) -> Option<String> {
+        let r = self.run_on.get(i)?;
+        let name = &r.use_id;
+        let Some(holder) = crate::holding_use(&self.workholding) else {
+            return Some(format!("{name} is left out: no vise holds the stock, so there is no part to copy"));
+        };
+        if holder.use_id() == name {
+            return None;
+        }
+        let Some(u) = self.workholding.iter().find(|u| u.use_id() == name) else {
+            return Some(format!("{name} is left out: the setup has no such vise"));
+        };
+        if self.run_on.get(..i).is_some_and(|before| before.iter().any(|o| &o.use_id == name)) {
+            return Some(format!("{name} is listed twice; it runs once"));
+        }
+        let Some(offset) = u.offset else {
+            return Some(format!("{name} is left out: it has no work offset"));
+        };
+        let earlier = self.run_on.get(..i).unwrap_or_default().iter().filter(|o| o.use_id != holder.use_id());
+        let taken = offset == self.wcs.offset
+            || earlier.filter_map(|o| self.workholding.iter().find(|w| w.use_id() == o.use_id)).any(|w| w.offset == Some(offset));
+        if taken {
+            return Some(format!("{name} is left out: another vise already runs in {}", offset.name()));
+        }
+        if u.def.seat.is_none() || u.config.on.is_some() || u.at.is_none() {
+            return Some(format!("{name} is left out: it must stand on the table by itself, with a place"));
+        }
+        if u.def.id != holder.def.id || u.config != holder.config {
+            return Some(format!("{name} is left out: it must be the same vise, set up the same way, as {}", holder.use_id()));
+        }
+        None
     }
 
     /// Keeps the operations where they were on the part after zero moved from `old` to this
@@ -497,6 +549,14 @@ impl WorkOffset {
         match self {
             WorkOffset::Standard { number } => (54..=59).contains(&number),
             WorkOffset::Extended { p } => (1..=99).contains(&p),
+        }
+    }
+
+    /// The register as the shop says it: `G55`, `G154 P3`.
+    pub fn name(self) -> String {
+        match self {
+            WorkOffset::Standard { number } => format!("G{number}"),
+            WorkOffset::Extended { p } => format!("G154 P{p}"),
         }
     }
 }

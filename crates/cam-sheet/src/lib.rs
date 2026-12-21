@@ -614,6 +614,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
+        SetupFinding::RunLeftOut { fixture: _, why } => ("run_left_out", format!("Not cut in another vise: {why}")),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

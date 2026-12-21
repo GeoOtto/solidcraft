@@ -678,6 +678,12 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
             ("vise-6-2".into(), WorkOffset::Standard { number: 55 })
         ]
     );
+    // "gone" is left out, never refused, and named in a red finding.
+    let said = s.run_findings();
+    assert!(
+        matches!(&said[..], [f @ SetupFinding::RunLeftOut { fixture, why }] if fixture == "gone" && why.contains("no such vise") && f.is_red()),
+        "{said:?}"
+    );
     let text = serde_json::to_string(&s).unwrap();
     assert!(text.contains(r#""run_order":"by_part""#), "{text}");
     let back: Setup = serde_json::from_str(&text).unwrap();
