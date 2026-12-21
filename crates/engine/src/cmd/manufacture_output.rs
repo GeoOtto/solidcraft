@@ -437,9 +437,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // the vises it also runs on checked against the workholding as it is now (Verify Vera, #616):
     // one edited since, say turned, is left out of the runs and named.
     let m = &s.doc.manufacture;
-    let mut setup = m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
-    solidcraft_doc::manufacture::refresh_run_findings(&mut setup);
-    Ok(setup)
+    m.setup(id).map(|x| solidcraft_doc::manufacture::setup_for_readers(&m.setups, x)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:

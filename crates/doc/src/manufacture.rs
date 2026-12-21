@@ -411,6 +411,21 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
 /// other reasons a listed vise can't run need no placing and are worked out each time
 /// ([`Setup::run_findings`]). Called whenever the workholding or `run_on` changes, and on load.
 pub fn refresh_run_findings(setup: &mut Setup) {
+    refresh_stored_run_findings(setup);
+}
+
+/// The copy of `setup` that the sheet, Post and Simulate read: its stored run findings made
+/// fresh ([`refresh_run_findings`]), then the findings worked out each time added
+/// ([`Setup::with_pre_op_findings`]: the pre-op link, the offset, the runs). In that order, so the
+/// refresh never takes off a worked-out run finding (Verify Vera, #616).
+#[must_use]
+pub fn setup_for_readers(setups: &[Setup], setup: &Setup) -> Setup {
+    let mut fresh = setup.clone();
+    refresh_run_findings(&mut fresh);
+    fresh.with_pre_op_findings(setups)
+}
+
+fn refresh_stored_run_findings(setup: &mut Setup) {
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::RunLeftOut { .. }));
     let Some(holder) = solidcraft_cam_model::holding_use(&setup.workholding) else { return };
     let holder = holder.use_id().to_string();
@@ -2064,6 +2079,20 @@ mod tests {
         };
         let (got, said) = left_out(setup(twice, &["vise-2", "vise-3"]));
         assert_eq!((got, said.len()), (vec!["vise".to_string(), "vise-2".into()], 1));
+        // What the sheet, Post and Simulate read names a copy whose holding vise was regripped
+        // after the list was set, and one turned since, each once.
+        let mut regripped = setup(three.clone(), &["vise-2", "vise-3"]);
+        regripped.workholding[0].config.grip = Some(10.0);
+        let read = setup_for_readers(std::slice::from_ref(&regripped), &regripped);
+        let named = |s: &Setup, id: &str| {
+            s.findings.iter().filter(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == id)).count()
+        };
+        assert_eq!((named(&read, "vise-2"), named(&read, "vise-3"), read.runs().len()), (1, 1, 1));
+        let mut turned_later = setup(three.clone(), &["vise-2"]);
+        refresh_run_findings(&mut turned_later);
+        turned_later.workholding[1].at = Some(Frame { origin: [200.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+        let read = setup_for_readers(std::slice::from_ref(&turned_later), &turned_later);
+        assert_eq!((named(&read, "vise-2"), read.runs().len()), (1, 1));
         // A stored file keeps its list: a bad offset place is cleared and said, a turned vise is
         // stored as a finding, and a list past the limit is cut to it.
         let far = solidcraft_cam_model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: solidcraft_cam_model::OffsetFrom::Typed };
