@@ -18,7 +18,7 @@ use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_part_check::Runs;
-use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_stock_view::{STOPPED, ShownStock, gather, joined, moved_stock, shown};
 use super::manufacture_toolpath::Frame;
 use crate::Session;
 
@@ -565,9 +565,7 @@ impl Copies {
 
     /// The holding vise's stock moved into `run`'s vise.
     fn moved_stock(&self, run: &CopyRun, one: &ShownStock) -> ShownStock {
-        let positions: Vec<[f64; 3]> = one.positions.iter().map(|p| self.moved(run, *p)).collect();
-        let edges: Vec<[[f64; 3]; 2]> = one.edges.iter().map(|e| e.map(|p| self.moved(run, p))).collect();
-        ShownStock { positions: positions.into(), edges: edges.into(), ..one.clone() }
+        moved_stock(one, &self.wcs, &run.wcs)
     }
 
     /// When move `t` (on the holding vise's playback) of `operation` comes in the holding vise's
@@ -607,18 +605,6 @@ impl Copies {
             None => 0.0,
         }
     }
-}
-
-/// Two shown stocks as one.
-fn joined(mut all: ShownStock, more: &ShownStock) -> ShownStock {
-    let base = u32::try_from(all.positions.len()).unwrap_or(u32::MAX);
-    let positions: Vec<[f64; 3]> = all.positions.iter().chain(more.positions.iter()).copied().collect();
-    let triangles: Vec<[u32; 3]> = all.triangles.iter().copied().chain(more.triangles.iter().map(|t| t.map(|k| k.saturating_add(base)))).collect();
-    let edges: Vec<[[f64; 3]; 2]> = all.edges.iter().chain(more.edges.iter()).copied().collect();
-    all.positions = positions.into();
-    all.triangles = triangles.into();
-    all.edges = edges.into();
-    all
 }
 
 #[cfg(test)]

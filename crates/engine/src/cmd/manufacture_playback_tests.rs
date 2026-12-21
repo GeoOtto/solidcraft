@@ -183,6 +183,7 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     let kept = std::mem::take(&mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].run_on);
     let alone = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    let still_one = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].run_on = kept;
     let (start1, end1) = (alone.stock(0.0, &go).unwrap(), alone.stock(alone.duration(), &go).unwrap());
     assert!((volume(&start) - 3.0 * volume(&start1)).abs() < 1e-6 * volume(&start), "{} vs 3 x {}", volume(&start), volume(&start1));
@@ -208,6 +209,9 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
         assert!(back < t && back >= 0.0, "{back} before {t}");
         (t, steps) = (back, steps + 1);
     }
+    // "Show in-process stock" shows every copy after the operation too.
+    let still = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
+    assert!((volume(&still) - 3.0 * volume(&still_one)).abs() < 1e-6 * volume(&still), "{} vs 3 x {}", volume(&still), volume(&still_one));
     // By part, with a second operation: each part finished before the next.
     let floor = crate::cmd::manufacture_toolpath::tests::floor_face(&s);
     let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
