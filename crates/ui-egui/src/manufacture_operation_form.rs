@@ -25,9 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
-    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
-    TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, HeavyBite, HoleChamfer,
+    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
+    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -452,6 +452,10 @@ pub struct OperationForm {
     pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
     pub tip_offset: String,
+    /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
+    /// form shows them (Fern).
+    pub chamfer_profile: EdgeProfile,
+    pub chamfer_cusp: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -781,6 +785,8 @@ impl OperationForm {
             contour_entry: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
+            chamfer_profile: EdgeProfile::Chamfer,
+            chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -887,6 +893,7 @@ impl OperationForm {
         self.ramp_angle = deg(d.ramp_angle);
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
+        self.chamfer_cusp = d.chamfer_cusp;
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
@@ -1059,10 +1066,12 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
+                self.chamfer_profile = *profile;
+                self.chamfer_cusp = *cusp;
             }
             Strategy::Drill { holes, cycle, chamfer, .. } => {
                 self.geometry = holes.clone();
@@ -1606,6 +1615,8 @@ impl OperationForm {
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
                 leads: None,
+                profile: self.chamfer_profile,
+                cusp: self.chamfer_cusp,
             },
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
