@@ -9,7 +9,7 @@ use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureS
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
 use solidcraft_doc::manufacture_print::{
-    MAX_CANDIDATE_PARTS, MAX_PRINT_ROWS, MAX_PRINTS, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintSize, ToleranceFrom, is_sha256,
+    MAX_CANDIDATE_PARTS, MAX_PRINT_ROWS, MAX_PRINTS, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintSize, PrintView, ToleranceFrom, is_sha256,
 };
 use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
@@ -69,15 +69,34 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let old_rows: Vec<PrintRow> = found.map(|i| records[i].rows.clone()).unwrap_or_default();
     // A row a person decided on (accepted, or left off) stays as they left it.
     let decided = |n: u32| old_rows.iter().any(|r| r.number == n && (r.accepted || r.left_off));
+    // A note a person pointed at a face ("Point at face") goes back on that face.
+    let mut pointed: Vec<(u32, PrintFace, Vec3)> = Vec::new();
+    for r in old_rows.iter().filter(|r| !(r.accepted || r.left_off)) {
+        if let Some(f) = &r.pointed
+            && let Some(at) = face_point(s, &f.body, f.index)?
+        {
+            pointed.push((r.number, f.clone(), at));
+        }
+    }
+    let pointed_at = |n: u32| pointed.iter().find(|(m, ..)| *m == n);
 
     // Where each row goes, before anything changes. An accepted row keeps what it became.
     let mut wanted: Vec<(u32, Vec3, String, Option<ToleranceFrom>, PrintSize, String)> = Vec::new();
     let mut left_off = Vec::new();
-    // Rows not on the model, kept in the record so the list shows every balloon.
-    let mut off_rows: Vec<PrintRow> = Vec::new();
-    let mut off = |number: u32, text: &str, why: &str| {
-        left_off.push(PrintLeftOff { number, why: why.to_owned() });
-        off_rows.push(PrintRow { number, text: text.to_owned(), why: Some(why.to_owned()), ..PrintRow::default() });
+    // Rows with no face to sit on (a note or GD&T frame on the print, a size the model doesn't
+    // have): notes in a column beside the part on the print's top view, so every row is on the
+    // model to accept (George: "notes should be added as well to the plan view").
+    let mut beside: Vec<(u32, String, String, Option<PrintSize>, String)> = Vec::new();
+    let inch = list.units == PrintUnits::Inches;
+    let mut off = |feature: &Feature, size: Option<&Matched>, why: &str| {
+        let words = match feature.kind {
+            FeatureKind::Note => "",
+            FeatureKind::Gdt => "  GD&T: point it at its face",
+            _ => "  not found on the model",
+        };
+        let text = with_words(&note_text(feature, inch), words);
+        let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(feature, m));
+        beside.push((feature.number, text, feature.nominal_text.clone(), size, why.to_owned()));
     };
     for (feature, size) in list.features.iter().zip(&sizes) {
         if decided(feature.number) {
@@ -91,27 +110,35 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             _ => None,
         };
         if let Some(why) = why {
-            off(feature.number, text, why);
+            off(feature, size.as_ref(), why);
             continue;
         }
         let Some(matched) = size else { continue };
         let Some(best) = matched.candidates.first() else {
-            off(feature.number, text, "nothing on the model matched it");
+            off(feature, Some(matched), "nothing on the model matched it");
             continue;
         };
-        match anchor(s, best)? {
-            Some(at) => wanted.push((
-                feature.number,
-                at,
-                note_text(feature, list.units == PrintUnits::Inches),
-                tolerance_from(feature),
-                print_size(feature, matched),
-                text.to_owned(),
-            )),
-            None => off(feature.number, text, "its face gave no point to put the note on"),
+        let at = match pointed_at(feature.number) {
+            Some((_, _, at)) => Some(*at),
+            None => anchor(s, best)?,
+        };
+        match at {
+            Some(at) => {
+                wanted.push((feature.number, at, note_text(feature, inch), tolerance_from(feature), print_size(feature, matched), text.to_owned()))
+            }
+            None => off(feature, Some(matched), "its face gave no point to put the note on"),
         }
     }
-    if wanted.len() + off_rows.len() + old_rows.len() > MAX_PRINT_ROWS {
+    // The column beside the part, from the model's exact box: none with no solid to go beside.
+    let column = if beside.is_empty() { None } else { column_start(s, p)? };
+    let mut off_rows: Vec<PrintRow> = Vec::new();
+    if column.is_none() {
+        for (number, _, printed, size, why) in beside.drain(..) {
+            left_off.push(PrintLeftOff { number, why: why.clone() });
+            off_rows.push(PrintRow { number, text: printed, why: Some(why), size, ..PrintRow::default() });
+        }
+    }
+    if wanted.len() + beside.len() + off_rows.len() + old_rows.len() > MAX_PRINT_ROWS {
         return Err(bad(CMD, format!("more than {MAX_PRINT_ROWS} rows")));
     }
 
@@ -119,7 +146,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     // refusal leaves it as it was.
     let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
     let staying = s.doc.notes.iter().filter(|n| !old_notes.contains(&n.id)).count();
-    if staying + wanted.len() > super::notes::MAX_NOTES {
+    if staying + wanted.len() + beside.len() > super::notes::MAX_NOTES {
         return Err(bad(CMD, "too many notes"));
     }
     let kept_plane = found.map(|i| s.doc.manufacture.prints[i].plane).filter(|id| s.doc.annotations.plane(*id).is_some());
@@ -130,6 +157,22 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let mut note_ids = Vec::with_capacity(wanted.len());
     for _ in 0..wanted.len() {
         note_ids.push(s.doc_mut().allocate_id()?);
+    }
+    let mut beside_ids = Vec::with_capacity(beside.len());
+    for _ in 0..beside.len() {
+        beside_ids.push(s.doc_mut().allocate_id()?);
+    }
+    // The print's top view plane for the column: its record's while the design still has it.
+    let old_views = found.map(|i| s.doc.manufacture.prints[i].views.clone()).unwrap_or_default();
+    let kept_top = old_views.iter().find(|v| v.view == "top").map(|v| v.plane).filter(|id| s.doc.annotations.plane(*id).is_some());
+    let top_id = match (beside.is_empty(), kept_top) {
+        (true, _) | (false, Some(_)) => None,
+        (false, None) => Some(s.doc_mut().allocate_id()?),
+    };
+    let base_name = kept_plane.and_then(|id| s.doc.annotations.plane(id)).map_or_else(|| plane_name.clone(), |pl| pl.name.clone());
+    let top_name = format!("{base_name} top");
+    if top_id.is_some() {
+        check_name(&top_name).map_err(|e| bad(CMD, e.to_string()))?;
     }
 
     // The print's plane: its record's while the design still has it, else made facing front
@@ -164,6 +207,32 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) => return Err(EngineError::Other("no plane for the print".into())),
     };
     let plane_name = s.doc.annotations.plane(plane).map_or(plane_name, |pl| pl.name.clone());
+    let mut views = old_views;
+    let top = match (kept_top, top_id) {
+        (Some(id), _) => Some(id),
+        (None, Some(id)) => {
+            let name = top_name;
+            let at = super::annotation::view_plane("top").ok_or_else(|| EngineError::Other("no top view plane".into()))?;
+            let made = AnnotationPlane {
+                id,
+                component: 0,
+                name,
+                on: PlaneSource::Plane { plane: PlaneRef::Custom { plane: at } },
+                sketch: solidcraft_sketch::Sketch::new(),
+                frames: Vec::new(),
+                datums: Vec::new(),
+                hidden: false,
+            };
+            let mut probe = s.doc.annotations.clone();
+            probe.planes.push(made.clone());
+            probe.validate().map_err(|e| bad(CMD, e.to_string()))?;
+            s.doc_mut().annotations.planes.push(made);
+            views.retain(|v| v.view != "top");
+            views.push(PrintView { view: "top".into(), plane: id });
+            Some(id)
+        }
+        (None, None) => None,
+    };
 
     // The earlier run's notes come off (an id already gone is simply not on the model).
     let before = s.doc.notes.len();
@@ -175,7 +244,19 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
         notes.push(PrintNote { number, note: id, text });
-        rows.push(PrintRow { number, note: Some(id), tolerance_from: from, size: Some(size), text: printed, ..PrintRow::default() });
+        let pointed = pointed_at(number).map(|(_, f, _)| f.clone());
+        rows.push(PrintRow { number, note: Some(id), tolerance_from: from, size: Some(size), text: printed, pointed, ..PrintRow::default() });
+    }
+    if let (Some(top), Some((start, step))) = (top, column) {
+        for (k, ((number, text, printed, size, why), id)) in beside.into_iter().zip(beside_ids).enumerate() {
+            let (anchor, pointed) = match pointed_at(number) {
+                Some((_, f, at)) => (*at, Some(f.clone())),
+                None => (Vec3::new(start.x, start.y - step * k as f64, start.z), None),
+            };
+            s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(top) });
+            notes.push(PrintNote { number, note: id, text });
+            rows.push(PrintRow { number, note: Some(id), size, text: printed, why: Some(why), pointed, ..PrintRow::default() });
+        }
     }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
@@ -188,7 +269,6 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    let views = found.map(|i| s.doc.manufacture.prints[i].views.clone()).unwrap_or_default();
     let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units) };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
@@ -325,9 +405,15 @@ fn anchor(s: &Session, size: &Cand) -> Result<Option<Vec3>> {
     }
     let Some(face) = size.faces.first() else { return Ok(None) };
     let (Some(body), Some(index)) = (face["body"].as_str(), face["index"].as_u64()) else { return Ok(None) };
+    let Ok(index) = usize::try_from(index) else { return Ok(None) };
+    face_point(s, body, index)
+}
+
+/// A point on face `index` of `body` for a note: the middle of the first edge of its outline,
+/// on the model's exact geometry. None when the body or face is gone or has no edge.
+pub(super) fn face_point(s: &Session, body: &str, index: usize) -> Result<Option<Vec3>> {
     let st = s.world_state()?;
     let Some(body) = st.body(body) else { return Ok(None) };
-    let Ok(index) = usize::try_from(index) else { return Ok(None) };
     let topo = body.body.topology();
     let Some(loops) = topo.face_edge_loops(index) else { return Ok(None) };
     for (edge, _) in loops.iter().flatten() {
@@ -338,4 +424,35 @@ fn anchor(s: &Session, size: &Cand) -> Result<Option<Vec3>> {
         }
     }
     Ok(None)
+}
+
+/// A note's text with `words` put just before [`NOT_OKD`].
+fn with_words(text: &str, words: &str) -> String {
+    match text.strip_suffix(NOT_OKD) {
+        Some(head) if !words.is_empty() => format!("{}{words}  {NOT_OKD}", head.trim_end()),
+        _ => text.to_owned(),
+    }
+}
+
+/// Where the column of notes beside the part starts and how far apart they go, model mm: right
+/// of the part's exact box (the bodies asked for, else every solid), level with its top-back
+/// corner. None with no solid.
+fn column_start(s: &Session, p: &Value) -> Result<Option<(Vec3, f64)>> {
+    let asked: Option<Vec<&str>> = p["bodies"].as_array().map(|b| b.iter().filter_map(Value::as_str).collect());
+    let st = s.world_state()?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for b in st.bodies.iter().filter(|b| !b.body.is_mesh() && asked.as_ref().is_none_or(|a| a.contains(&b.name.as_str()))) {
+        let Ok(bx) = b.body.exact_bounds() else { continue };
+        for (k, (l, h)) in [(bx.min.x, bx.max.x), (bx.min.y, bx.max.y), (bx.min.z, bx.max.z)].into_iter().enumerate() {
+            lo[k] = lo[k].min(l);
+            hi[k] = hi[k].max(h);
+        }
+    }
+    if !(lo.iter().chain(&hi).all(|v| v.is_finite())) {
+        return Ok(None);
+    }
+    let size = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
+    let step = (0.06 * size).clamp(3.0, 25.0);
+    Ok(Some((Vec3::new(hi[0] + 2.0 * step, hi[1], hi[2]), step)))
 }
