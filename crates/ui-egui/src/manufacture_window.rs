@@ -8,6 +8,7 @@
 //! that unit per minute.
 
 use serde_json::{Value, json};
+use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::SolveApp;
 use crate::length_input;
@@ -465,6 +466,39 @@ pub(crate) fn strategy_icon(tag: &str) -> &'static str {
         "manual_nc" => "cam_manual_nc",
         _ => "cam_generate",
     }
+}
+
+/// The icon of a tool type: a side view of its shape (George, 2026-12-20). A type with no
+/// drawing of its own shows the plain cutting tool.
+pub(crate) fn tool_kind_icon(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::FlatEndMill => "cam_tool_flat_end_mill",
+        ToolKind::BallEndMill => "cam_tool_ball_end_mill",
+        ToolKind::BullNoseEndMill => "cam_tool_bull_nose_end_mill",
+        ToolKind::ChamferMill => "cam_tool_chamfer_mill",
+        ToolKind::FaceMill => "cam_tool_face_mill",
+        ToolKind::SlotMill => "cam_tool_slot_mill",
+        ToolKind::LollipopMill => "cam_tool_lollipop_mill",
+        ToolKind::TaperedMill => "cam_tool_tapered_mill",
+        ToolKind::DovetailMill => "cam_tool_dovetail_mill",
+        ToolKind::ThreadMill => "cam_tool_thread_mill",
+        ToolKind::Drill => "cam_tool_drill",
+        ToolKind::SpotDrill => "cam_tool_spot_drill",
+        ToolKind::CenterDrill => "cam_tool_center_drill",
+        ToolKind::CounterSink => "cam_tool_counter_sink",
+        ToolKind::CounterBore => "cam_tool_counter_bore",
+        ToolKind::Reamer => "cam_tool_reamer",
+        ToolKind::BoringBar => "cam_tool_boring_bar",
+        ToolKind::Tap => "cam_tool_tap",
+        ToolKind::Probe => "cam_tool_probe",
+        ToolKind::Other => "cam_tool",
+    }
+}
+
+/// The icon of a tool as a command gives it (its `kind` tag); an unknown kind shows the plain
+/// cutting tool.
+pub(crate) fn tool_icon(tool: &Value) -> &'static str {
+    serde_json::from_value::<ToolKind>(tool["kind"].clone()).map_or("cam_tool", tool_kind_icon)
 }
 
 /// Every operation of the program with the setup holding it.
@@ -1411,7 +1445,7 @@ fn program_view(
                     .horizontal(|ui| {
                         let size = ui_kit::row_height() * 0.8;
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                        crate::icons::paint_icon(ui.painter(), at, "cam_tool", 1.0);
+                        crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
                         ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
                     })
                     .response;

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Tap</title>
+  <path d="M26 6.5L38 6.5L38 26.5L26 26.5Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M26 26.5L22 28.9L26 31.3L22 33.7L26 36.1L22 38.5L26 40.9L22 43.3L26 45.7L22 48.1L26 50.5L29 57.5L35 57.5L38 50.5L42 48.1L38 45.7L42 43.3L38 40.9L42 38.5L38 36.1L42 33.7L38 31.3L42 28.9L38 26.5Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
