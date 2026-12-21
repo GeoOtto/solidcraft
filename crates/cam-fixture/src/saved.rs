@@ -38,7 +38,7 @@ pub struct FixtureSaved {
     pub proshop: Option<String>,
     /// The model file written, relative to the library folder, with `/` between folders.
     pub model: String,
-    /// SHA-256 hex of the model file's bytes.
+    /// SHA-256 of the model file's bytes, 64 lower-case hex digits.
     pub sha256: String,
     /// True when it replaced the entry's model (other jobs see "changed"); false for a new entry.
     pub replaced: bool,
@@ -65,7 +65,7 @@ impl FixtureSaved {
 
     /// Why it can't be written, in plain words, or `None`: a known format and version, short text
     /// with no control characters, a link the library keeps, a plain relative model path and a
-    /// SHA-256 of 64 hex digits.
+    /// SHA-256 of 64 lower-case hex digits.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         let plain = |t: &str| !t.is_empty() && t.chars().count() <= MAX_TEXT_CHARS && !t.chars().any(char::is_control);
@@ -82,63 +82,135 @@ impl FixtureSaved {
         if !plain(&self.model) || self.model.starts_with('/') || !parts_ok {
             return Some(format!("its model path {:?} is not a plain path inside the library folder", self.model));
         }
-        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some("its SHA-256 is not 64 hex digits".into());
+        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) {
+            return Some("its SHA-256 is not 64 lower-case hex digits".into());
         }
         None
     }
 }
 
+/// The ProShop link a fixture saved from a design keeps, and what was passed over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveLink {
+    /// The link kept; `None` means no link, which the caller says (George's rule is that every
+    /// fixture has one).
+    pub link: Option<String>,
+    /// One plain line per stored link passed over because the library would not keep it, for the
+    /// reply to show beside "no ProShop record is linked".
+    pub notes: Vec<String>,
+}
+
 /// The ProShop link a fixture saved from a design keeps: the one `given` with the save when there
 /// is one (it must be a link the library keeps), else the link of the entry it `replaced`, else
-/// the link of the library entry the design's copy came `from`. `Err` names a bad given link.
-/// `Ok(None)` means no link: the caller says so (George's rule is that every fixture has one).
-pub fn proshop_for_save(given: Option<&str>, replaced: Option<&FixtureDef>, from: Option<&FixtureDef>) -> Result<Option<String>, String> {
+/// the link of the library entry the design's copy came `from`. A stored link the library would
+/// not keep is passed over and named in [`SaveLink::notes`]. `Err` names a bad given link.
+pub fn proshop_for_save(given: Option<&str>, replaced: Option<&FixtureDef>, from: Option<&FixtureDef>) -> Result<SaveLink, String> {
     if let Some(link) = given.map(str::trim).filter(|l| !l.is_empty()) {
         return if proshop_link_is_valid(link) {
-            Ok(Some(link.to_string()))
+            Ok(SaveLink { link: Some(link.to_string()), notes: Vec::new() })
         } else {
             Err("the ProShop link must start with https:// and have no spaces".into())
         };
     }
-    let kept = |d: Option<&FixtureDef>| d.and_then(|d| d.proshop.clone()).filter(|l| proshop_link_is_valid(l));
-    Ok(kept(replaced).or_else(|| kept(from)))
+    let mut out = SaveLink::default();
+    for d in [replaced, from].into_iter().flatten() {
+        let Some(stored) = d.proshop.as_deref() else { continue };
+        if proshop_link_is_valid(stored) {
+            if out.link.is_none() {
+                out.link = Some(stored.to_string());
+            }
+        } else {
+            let name: String = d.name.chars().filter(|c| !c.is_control()).take(80).collect();
+            let note = format!("{name}'s ProShop link is not an https:// link, so it was not kept");
+            if !out.notes.contains(&note) {
+                out.notes.push(note);
+            }
+        }
+    }
+    Ok(out)
 }
 
+/// The most names [`write`] tries for one record (`<name>.json`, `<name> 2.json` ...) before it
+/// gives up.
+pub const MAX_SAME_NAME: u32 = 100;
+
 /// The file name a record is written under: its UTC time with `:` taken out, then the fixture id
-/// with anything but letters, digits, `-` and `_` made `_`, so two saves never share a name and
-/// the name is safe on every system.
+/// with anything but letters, digits, `-` and `_` made `_`, so the name is safe on every system.
+/// Two saves of one fixture in the same second share it; [`write`] then adds ` 2`, ` 3` ...
 #[must_use]
 pub fn file_name(record: &FixtureSaved) -> String {
+    numbered_name(record, 1)
+}
+
+fn numbered_name(record: &FixtureSaved, n: u32) -> String {
     let stamp: String = record.saved.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let id: String = record.fixture.chars().take(80).map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    format!("{stamp} {id}.json")
+    if n <= 1 {
+        format!("{stamp} {id}.json")
+    } else {
+        format!("{stamp} {id} {n}.json")
+    }
+}
+
+/// A temporary file's name in `folder`, starting with `.`: unique to this PC, this run of the
+/// program and this call, so two PCs writing into one shared folder at once never share it.
+fn temp_in(folder: &Path, name: &str) -> PathBuf {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pc: String = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(32)
+        .collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    folder.join(format!(".{name}.{pc}-{}-{now:x}-{n}.tmp", std::process::id()))
+}
+
+/// Puts `temp` at `path` only when nothing is there: a hard link refuses a taken name in one
+/// step; where the folder can't hold hard links, a check then a rename. `Ok(false)` = taken.
+fn place_new(temp: &Path, path: &Path) -> Result<bool, std::io::Error> {
+    match std::fs::hard_link(temp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(temp);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(_) if path.exists() => Ok(false),
+        Err(_) => std::fs::rename(temp, path).map(|()| true),
+    }
 }
 
 /// Writes `record` into `library`'s [`PENDING_FOLDER`] (made when missing), whole or not at all
-/// (a temporary file renamed into place), and never over another record. Returns the file
+/// (a temporary file put into place), and never over another record: when its name is taken it
+/// is written as `<name> 2.json`, `<name> 3.json` ... up to [`MAX_SAME_NAME`]. Returns the file
 /// written.
 ///
 /// # Errors
-/// [`FixtureSaved::problem`], an existing record of the same name, or what the file system says.
+/// [`FixtureSaved::problem`], every name up to the cap taken, or what the file system says.
 pub fn write(library: &Path, record: &FixtureSaved) -> Result<PathBuf, String> {
     if let Some(why) = record.problem() {
         return Err(why);
     }
     let folder = library.join(PENDING_FOLDER);
     std::fs::create_dir_all(&folder).map_err(|e| format!("the folder {} could not be made: {e}", folder.display()))?;
-    let path = folder.join(file_name(record));
-    if path.exists() {
-        return Err(format!("{} is already there", path.display()));
-    }
     let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-    let temp = folder.join(format!(".{}.tmp", file_name(record)));
+    let temp = temp_in(&folder, &file_name(record));
     std::fs::write(&temp, text).map_err(|e| format!("{} could not be written: {e}", temp.display()))?;
-    std::fs::rename(&temp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        format!("{} could not be written: {e}", path.display())
-    })?;
-    Ok(path)
+    for n in 1..=MAX_SAME_NAME {
+        let path = folder.join(numbered_name(record, n));
+        match place_new(&temp, &path) {
+            Ok(true) => return Ok(path),
+            Ok(false) => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!("{} could not be written: {e}", path.display()));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&temp);
+    Err(format!("{MAX_SAME_NAME} records named {} are already there", file_name(record)))
 }
 
 #[cfg(test)]

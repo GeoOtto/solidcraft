@@ -11,8 +11,10 @@ proshop-project issue #26: every fixture links to its ProShop record page). The 
 
 `proshop-pending/<UTC time without colons> <fixture id>.json`, for example
 `proshop-pending/2026-12-21T140509Z kurt-dx6.json`. In the id, anything but letters, digits, `-`
-and `_` is written `_`. A file is written whole (a temporary `.<name>.tmp` is renamed into place),
-and never over another one: skip files whose name starts with `.`.
+and `_` is written `_`. Two saves of one fixture in the same second (or from two PCs) are written
+`<name> 2.json`, `<name> 3.json` and so on, so no save is lost. A file is written whole (a
+temporary file whose name starts with `.` and ends `.tmp` is put into place), and never over
+another one: skip files whose name starts with `.`.
 
 ## Fields
 
@@ -24,7 +26,7 @@ and never over another one: skip files whose name starts with `.`.
 | `name` | string | The library entry's name, typed by people: escape it before showing it in HTML. |
 | `proshop` | string or null | The fixture's ProShop record page, `https://` only, as typed in the fixture library (ProShop's `proshopUrl`). `null` when the entry has none: there is no record to attach the model to, so show it as "not linked" and attach nothing. |
 | `model` | string | The model file written, relative to the library folder, `/` between folders, never `..` or a drive. |
-| `sha256` | string | SHA-256 hex of the model file's bytes. Check it before attaching; a file that differs was changed or replaced since. |
+| `sha256` | string | SHA-256 of the model file's bytes, 64 lower-case hex digits, so it compares as text. Check it before attaching; a file that differs was changed or replaced since. |
 | `replaced` | boolean | True when the save replaced the entry's model (a new version of the same fixture), false for a new entry. |
 | `saved` | string | When it was saved, UTC, ISO 8601 (`2026-12-21T14:05:09Z`). |
 
