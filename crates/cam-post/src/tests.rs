@@ -2751,6 +2751,15 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     assert!(!text.contains("#520") && !text.contains("G68"), "{text}");
     assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
     assert!(warnings.iter().any(|w| w.text.contains("travel is not checked") && w.text.contains("G55")), "{warnings:?}");
+    // With every vise's place on the table known, the machine check replays them all: not said.
+    let place = |x: f64| Some(solidcraft_cam_model::OffsetPlace { at: [x, 0.0, -300.0], from: solidcraft_cam_model::OffsetFrom::Typed });
+    s.run_on[0].offset_place = place(250.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked")), "the setup's own place is not known: {warnings:?}");
+    s.offset_place = place(0.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!warnings.iter().any(|w| w.text.contains("travel is not checked")), "{warnings:?}");
+    s.offset_place = None;
     // The setup alone posts as before: no offset after the names.
     s.run_on.clear();
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));

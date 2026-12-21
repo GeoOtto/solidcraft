@@ -1215,7 +1215,8 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     second.at = Some(Frame { origin: [held.origin[0] + 203.2, held.origin[1], held.origin[2]], ..held });
     second.offset = Some(WorkOffset::Standard { number: 55 });
     setup.workholding = vec![holder, second];
-    setup.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }];
+    // A vise listed that the setup does not have is left out: never asked for, never named.
+    setup.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }, RunOn { use_id: "gone".into(), offset_place: None }];
     assert_eq!(setup.runs().len(), 2, "{:?}", setup.run_findings());
     let mid = |a: char| {
         let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
@@ -1229,6 +1230,7 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     // G55's place not typed: every offset gets its range, and the missing place is named.
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.notes.iter().any(|n| n.starts_with("Not checked on the machine as a whole: where G55 sits")), "{found:?}");
+    assert!(!format!("{found:?}").contains("gone"), "{found:?}");
     for offset in ["G54", "G55"] {
         assert!(found.notes.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
     }
@@ -1240,6 +1242,14 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     for offset in ["G54", "G55"] {
         assert!(found.notes.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
     }
+    // Typed where vise-2 stands, 8 in along X from the holding vise: nothing said; 0.002 in off
+    // in Y: said, with both places (Verify Vera on #639).
+    use crate::cmd::manufacture_machine_check::places_off_spacing;
+    assert!(places_off_spacing(&s, &setup, DisplayUnits::Inches).is_empty(), "{:?}", places_off_spacing(&s, &setup, DisplayUnits::Inches));
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1] + 0.0508, at[2]]);
+    let off = places_off_spacing(&s, &setup, DisplayUnits::Inches);
+    assert!(off.len() == 1 && off[0].starts_with("G55 is typed at X ") && off[0].contains("vise-2 (G55) stands where its part needs G55 at X "), "{off:?}");
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
     // G55 typed past X's travel: said in red.
     setup.run_on[0].offset_place = typed([at[0] + 2000.0, at[1], at[2]]);
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);

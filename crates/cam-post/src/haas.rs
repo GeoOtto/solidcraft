@@ -850,10 +850,22 @@ impl<'a> Haas<'a> {
                 self.rotate = false;
                 self.check_vacant = false;
                 self.turn_tolerance = None;
-                let others: Vec<String> = runs.iter().skip(1).filter_map(|(_, label)| label.clone()).collect();
-                let text = format!("{op}: {TRAVEL_NOT_CHECKED} ({})", others.join(", "));
-                if !self.warnings.iter().any(|w| w.text == text) {
-                    self.warnings.push(crate::PostWarning { operation: None, text, left_out: false });
+                // Only the vises whose place on the table isn't known yet (all of them while the
+                // setup's own isn't): with every place known, the machine check replays them all.
+                let own_placed = s.setup.offset_place.is_some();
+                let others: Vec<String> = s
+                    .setup
+                    .runs()
+                    .iter()
+                    .skip(1)
+                    .filter(|r| !own_placed || !s.setup.run_on.iter().any(|o| o.use_id == r.use_id && o.offset_place.is_some()))
+                    .filter_map(|r| work_offset(r.offset).ok().map(|w| w.join(" ")))
+                    .collect();
+                if !others.is_empty() {
+                    let text = format!("{op}: {TRAVEL_NOT_CHECKED} ({})", others.join(", "));
+                    if !self.warnings.iter().any(|w| w.text == text) {
+                        self.warnings.push(crate::PostWarning { operation: None, text, left_out: false });
+                    }
                 }
             }
             let base = index;
@@ -2341,8 +2353,9 @@ pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the 
 /// variable serves the whole program, so the angle is only checked (Verify Vera, #624).
 pub(crate) const ANGLE_SEVERAL_RUNS: &str = "the setup runs in several vises and each part would need its own angle, so turning by the measured angle is left out: the angle is only checked against its tolerance";
 
-/// A setup run in several vises: the other vises' offsets have no place on the table yet, so
-/// nothing checks the program reaches them (Verify Vera, #624).
+/// A setup run in several vises: some vises' offsets have no place on the table yet (or the
+/// setup's own hasn't), so nothing checks the program reaches them (Verify Vera, #624). With every
+/// place typed the engine's machine check replays each offset (Sim Simone, #639) and this is not said.
 pub(crate) const TRAVEL_NOT_CHECKED: &str =
     "travel is not checked in the other vises' work offsets until their places on the table are known: check the program reaches each part";
 

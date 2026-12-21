@@ -157,6 +157,42 @@ fn placed_offsets(setup: &Setup) -> Vec<(WorkOffset, Option<[f64; 3]>)> {
     out
 }
 
+/// In a setup cut in several vises with the holding vise's offset place typed: each other vise
+/// whose typed place is not where its copy stands from the holding vise's (more than 0.001 in
+/// off, along the WCS axes, which the offsets share), said in words (Verify Vera on #639): the
+/// machine check takes the typed places, so the copies would be checked, and cut, off their stock.
+pub(crate) fn places_off_spacing(s: &crate::Session, setup: &Setup, units: DisplayUnits) -> Vec<String> {
+    let mut out = Vec::new();
+    let su = solidcraft_doc::manufacture::setup_for_readers(&s.doc.manufacture.setups, setup);
+    let Some(holder) = su.offset_place.as_ref().map(|p| p.at) else { return out };
+    if su.runs().len() < 2 {
+        return out;
+    }
+    let runs = super::manufacture_part_check::Runs::of(s, &su, &mut Vec::new());
+    let all = su.runs();
+    for (name, id, motion) in runs.placed().skip(1) {
+        let Some(typed) = su.run_on.iter().find(|r| r.use_id == id).and_then(|r| r.offset_place.as_ref()).map(|p| p.at) else { continue };
+        let Some(offset) = all.iter().find(|r| r.use_id == id).map(|r| r.offset) else { continue };
+        let want = [holder[0] + motion.origin[0], holder[1] + motion.origin[1], holder[2] + motion.origin[2]];
+        let off = (0..3).map(|k| (typed[k] - want[k]).abs()).fold(0.0, f64::max);
+        if off > SPACING_TOLERANCE {
+            let xyz = |p: [f64; 3]| format!("X {}, Y {}, Z {}", length_words(p[0], units), length_words(p[1], units), length_words(p[2], units));
+            out.push(format!(
+                "{} is typed at {}, but {name} stands where its part needs {} at {} ({} off): check the typed place or where the vise stands in the setup",
+                offset_name(offset),
+                xyz(typed),
+                offset_name(offset),
+                xyz(want),
+                length_words(off, units)
+            ));
+        }
+    }
+    out
+}
+
+/// How far a typed offset place may be from where its vise's copy stands, mm (0.001 in).
+const SPACING_TOLERANCE: f64 = 0.0254;
+
 /// "Lines 80-95 not checked: <why>".
 fn not_checked_lines(of: &str, stretches: &[NotChecked], out: &mut Vec<String>) {
     for n in stretches {

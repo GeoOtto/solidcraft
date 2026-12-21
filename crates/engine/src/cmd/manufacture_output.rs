@@ -787,6 +787,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
     unchecked.extend(on_machine.unchecked);
+    // A vise's typed offset place that disagrees with where it stands (several parts per run).
+    unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, display_units(s)));
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
