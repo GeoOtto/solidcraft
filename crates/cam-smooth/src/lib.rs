@@ -12,6 +12,7 @@
 //! Arcs lie only in the toolpath frame's XY, XZ or YZ planes, which the post writes as G17, G18
 //! and G19. Their ends are original points and their centres are the same distance from both.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind};
 
 /// A point in the toolpath's frame (mm).
@@ -59,8 +60,8 @@ impl Arc {
     /// never zero and at most a full turn. `None` for an arc with no plane.
     pub fn sweep(&self, from: P) -> Option<f64> {
         let (u, v, _, plus) = self.axes()?;
-        let a = (from[v] - self.center[v]).atan2(from[u] - self.center[u]);
-        let b = (self.to[v] - self.center[v]).atan2(self.to[u] - self.center[u]);
+        let a = (from[v] - self.center[v]).det_atan2(from[u] - self.center[u]);
+        let b = (self.to[v] - self.center[v]).det_atan2(self.to[u] - self.center[u]);
         let ccw = self.ccw == plus;
         let tau = std::f64::consts::TAU;
         let mut s = (b - a).rem_euclid(tau);
@@ -88,15 +89,15 @@ impl Arc {
         let r = self.radius(from);
         let sag = max_sag.max(1.0e-9);
         // A chord over angle phi sags r (1 - cos(phi / 2)).
-        let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).acos() };
+        let phi = if sag >= r { std::f64::consts::PI } else { 2.0 * (1.0 - sag / r).det_acos() };
         let n = if phi > 0.0 { ((sweep.abs() / phi).ceil() as usize).clamp(1, 1 << 20) } else { 1 << 20 };
-        let a = (from[v] - self.center[v]).atan2(from[u] - self.center[u]);
+        let a = (from[v] - self.center[v]).det_atan2(from[u] - self.center[u]);
         let mut out = Vec::with_capacity(n);
         for k in 1..n {
             let t = a + sweep * k as f64 / n as f64;
             let mut p = from;
-            p[u] = self.center[u] + r * t.cos();
-            p[v] = self.center[v] + r * t.sin();
+            p[u] = self.center[u] + r * t.det_cos();
+            p[v] = self.center[v] + r * t.det_sin();
             out.push(p);
         }
         out.push(self.to);
@@ -244,10 +245,10 @@ fn arc_holds(pts: &[P], i: usize, j: usize, c: usize, tol: f64) -> Option<Arc> {
     }
     let ccw = bx * cy - by * cx > 0.0;
     let sign = if ccw { 1.0 } else { -1.0 };
-    let angle = |p: P| (p[v] - center[v]).atan2(p[u] - center[u]);
+    let angle = |p: P| (p[v] - center[v]).det_atan2(p[u] - center[u]);
     let to_circle = |p: P| {
-        let rho = ((p[u] - center[u]).powi(2) + (p[v] - center[v]).powi(2)).sqrt();
-        ((p[c] - w).powi(2) + (rho - r).powi(2)).sqrt()
+        let rho = ((p[u] - center[u]).det_powi(2) + (p[v] - center[v]).det_powi(2)).sqrt();
+        ((p[c] - w).det_powi(2) + (rho - r).det_powi(2)).sqrt()
     };
     let pi = std::f64::consts::PI;
     let mut swept = 0.0;
@@ -273,7 +274,7 @@ fn arc_holds(pts: &[P], i: usize, j: usize, c: usize, tol: f64) -> Option<Arc> {
         let (fx, fy) = (center[u] - prev[u], center[v] - prev[v]);
         let l2 = ex * ex + ey * ey;
         let t = if l2 > 0.0 { ((fx * ex + fy * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
-        let rho_min = ((fx - t * ex).powi(2) + (fy - t * ey).powi(2)).sqrt();
+        let rho_min = ((fx - t * ex).det_powi(2) + (fy - t * ey).det_powi(2)).sqrt();
         if !(rho_min > 0.0) {
             return None;
         }
@@ -387,9 +388,11 @@ fn fits_in_run(m: &Move, from: P) -> bool {
 /// Where the tool is after `m`, starting at `from`, when that is known exactly.
 fn end_of(m: &Move, from: Option<P>) -> Option<P> {
     match m.kind {
-        MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } => Some(m.to),
+        // A probe cycle ends back where it starts (cam-model `ProbeCycle::expanded`).
+        MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => Some(m.to),
         MoveKind::Section { .. } => from,
-        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => None,
+        // After a Manual NC entry the post has sent Z home and forgotten where the tool is.
+        MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::Manual { .. } => None,
     }
 }
 
@@ -438,11 +441,17 @@ pub fn smooth(
                 }
                 Fitted::Line(to) => {
                     fitted += 1;
-                    out.push(Move { kind: MoveKind::Linear, to, axis: m.axis, feed: m.feed });
+                    out.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: m.axis, feed: m.feed });
                 }
                 Fitted::Arc(a) => {
                     fitted += 1;
-                    out.push(Move { kind: MoveKind::Arc { center: a.center, normal: a.normal, ccw: a.ccw }, to: a.to, axis: m.axis, feed: m.feed });
+                    out.push(Move {
+                        role: solidcraft_cam_model::MoveRole::Auto,
+                        kind: MoveKind::Arc { center: a.center, normal: a.normal, ccw: a.ccw },
+                        to: a.to,
+                        axis: m.axis,
+                        feed: m.feed,
+                    });
                 }
             }
         }

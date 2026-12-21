@@ -19,6 +19,7 @@ pub(crate) fn plate() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -45,6 +46,7 @@ fn vise() -> FixtureDef {
         min_grip: Some(5.0),
         dovetail: None,
         configs: vec![],
+        datums: vec![],
     }
 }
 
@@ -126,4 +128,33 @@ fn a_default_fixture_must_be_in_the_library() {
     assert_eq!(back.library.default_fixture.as_deref(), Some("kurt-6"));
     json["default_fixture"] = serde_json::json!(7);
     assert!(read(json.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn datums_are_checked_like_the_rest_of_a_fixture() {
+    use solidcraft_cam_model::{DatumKind, FixtureDatum};
+    let datum = |id: &str| FixtureDatum {
+        id: id.into(),
+        name: "Fixed jaw face".into(),
+        kind: DatumKind::Plane,
+        frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] },
+        moves_with_jaw: false,
+    };
+    let mut v = vise();
+    v.datums = vec![datum("fixed-jaw"), FixtureDatum { moves_with_jaw: true, ..datum("moving-jaw") }];
+    check_fixture(&v).unwrap();
+    v.datums.push(datum("fixed-jaw"));
+    assert!(check_fixture(&v).unwrap_err().contains("used twice"));
+    let mut v = vise();
+    v.datums = vec![FixtureDatum { frame: Frame { origin: [f64::NAN, 0.0, 0.0], ..datum("a").frame }, ..datum("a") }];
+    assert!(check_fixture(&v).is_err(), "a datum that is not a number");
+    v.datums = vec![FixtureDatum { frame: Frame { z_axis: [0.0, 2.0, 0.0], ..datum("a").frame }, ..datum("a") }];
+    assert!(check_fixture(&v).is_err(), "a datum whose axis is not a unit");
+    v.datums = vec![FixtureDatum { id: " ".into(), ..datum("a") }];
+    assert!(check_fixture(&v).is_err(), "a datum with no id");
+    v.datums = (0..=MAX_DATUMS).map(|i| datum(&format!("d{i}"))).collect();
+    assert!(check_fixture(&v).unwrap_err().contains("datums"));
+    let mut p = plate();
+    p.datums = vec![FixtureDatum { moves_with_jaw: true, ..datum("a") }];
+    assert!(check_fixture(&p).unwrap_err().contains("no slide"));
 }

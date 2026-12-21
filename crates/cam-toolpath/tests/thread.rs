@@ -3,6 +3,7 @@
 //! values are worked from the plan (`cam-plan/Plan - Thread milling (2026-12-06).md`) in each
 //! comment.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadHand, Tool, ToolKind};
 use solidcraft_cam_toolpath::thread::{
     INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, Run, ThreadHeights, ThreadSpec, orbit, pass_radius, runs, step_slots, step_slots_up, thread_mill,
@@ -32,6 +33,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         overall_length: 70.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: pitch,
@@ -45,6 +47,7 @@ fn mill(diameter: f64, teeth: u32, pitch: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -97,8 +100,8 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
             continue;
         }
         let from = moves[i - 1].to;
-        let a_from = (from[1] - at.y).atan2(from[0] - at.x);
-        let a_to = (m.to[1] - at.y).atan2(m.to[0] - at.x);
+        let a_from = (from[1] - at.y).det_atan2(from[0] - at.x);
+        let a_to = (m.to[1] - at.y).det_atan2(m.to[0] - at.x);
         let mut sweep = (a_to - a_from).rem_euclid(TAU);
         if !ccw {
             sweep -= TAU;
@@ -106,7 +109,7 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
         if sweep.abs() < 1e-9 {
             sweep = if ccw { TAU } else { -TAU };
         }
-        let r = ((m.to[0] - at.x).powi(2) + (m.to[1] - at.y).powi(2)).sqrt();
+        let r = ((m.to[0] - at.x).det_powi(2) + (m.to[1] - at.y).det_powi(2)).sqrt();
         match out.last_mut() {
             Some(o) if open => {
                 o.z_to = m.to[2];
@@ -119,8 +122,36 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
     out
 }
 
+/// The toolpath and its findings, less the note that a defaulted major was assumed (most specs
+/// here leave the major out; [`a_hole_with_no_major_given_names_the_major_it_assumed`] checks it).
 fn run(holes: &[ThreadHole], s: &ThreadSpec, tool: &Tool) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
-    thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath")
+    let (moves, mut findings) = thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath");
+    findings.retain(|f| !assumed_major(f));
+    (moves, findings)
+}
+
+fn assumed_major(f: &solidcraft_cam_model::Finding) -> bool {
+    matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("tap drill"))
+}
+
+#[test]
+fn a_hole_with_no_major_given_names_the_major_it_assumed() {
+    // M12x1.5 drilled 10.4 with no major: the major is 10.4 + 2 x 0.5413 x 1.5, named once on
+    // each hole at its top (Verify Vera on #437: a hole modelled at 12 would be cut oversize).
+    let holes = [hole(10.4, 12.0), ThreadHole { at: Vec2::new(50.0, 10.0), ..hole(10.4, 12.0) }];
+    let s = spec(true, 1.5);
+    let (_, findings) = thread_mill(&holes, &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap();
+    let notes: Vec<_> = findings.iter().filter(|f| assumed_major(f)).collect();
+    assert_eq!(notes.len(), 2, "{findings:?}");
+    for (f, h) in notes.iter().zip(&holes) {
+        let FindingKind::Note { lengths, .. } = &f.kind else { unreachable!() };
+        assert!((lengths[0] - (10.4 + 2.0 * 0.5413 * 1.5)).abs() < 1e-9 && f.at == [h.at.x, h.at.y, 0.0], "{f:?}");
+    }
+    // A major given, or an outside thread (the boss is its major): nothing said.
+    let given = ThreadSpec { major_diameter: Some(12.0), ..s };
+    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1.is_empty());
+    let boss = thread_mill(&[hole(12.0, 12.0)], &spec(false, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1;
+    assert!(!boss.iter().any(assumed_major), "{boss:?}");
 }
 
 #[test]
@@ -310,12 +341,12 @@ fn inside_nothing_goes_past_the_full_depth_orbit() {
     for m in &moves {
         let below_top = m.to[2] < 0.0;
         if below_top {
-            let d = ((m.to[0] - h.at.x).powi(2) + (m.to[1] - h.at.y).powi(2)).sqrt();
+            let d = ((m.to[0] - h.at.x).det_powi(2) + (m.to[1] - h.at.y).det_powi(2)).sqrt();
             assert!(d <= full + 1e-9, "{m:?}");
             if let MoveKind::Arc { center, .. } = m.kind {
                 // An arc's farthest point from the hole is its centre's distance plus its radius.
-                let rho = ((m.to[0] - center[0]).powi(2) + (m.to[1] - center[1]).powi(2)).sqrt();
-                let c = ((center[0] - h.at.x).powi(2) + (center[1] - h.at.y).powi(2)).sqrt();
+                let rho = ((m.to[0] - center[0]).det_powi(2) + (m.to[1] - center[1]).det_powi(2)).sqrt();
+                let c = ((center[0] - h.at.x).det_powi(2) + (center[1] - h.at.y).det_powi(2)).sqrt();
                 assert!(c + rho <= full + 1e-9, "{m:?}");
             }
             if let (MoveKind::Rapid, Some(p)) = (&m.kind, prev) {
@@ -376,7 +407,7 @@ fn outside_the_tool_starts_and_ends_clear_of_the_boss() {
             && (a.to[0] - b.to[0]).abs() < 1e-12
             && (a.to[1] - b.to[1]).abs() < 1e-12;
         if straight_down_below_top {
-            let d = ((b.to[0] - h.at.x).powi(2) + (b.to[1] - h.at.y).powi(2)).sqrt();
+            let d = ((b.to[0] - h.at.x).det_powi(2) + (b.to[1] - h.at.y).det_powi(2)).sqrt();
             assert!(d >= clear, "{b:?}");
         }
     }

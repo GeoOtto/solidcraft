@@ -1,0 +1,3 @@
+{
+  "en": { "ui.cam.finding.probe_cycle_left_out": "Probe cycle not posted at {feature}: the work offset is not checked there." }
+}

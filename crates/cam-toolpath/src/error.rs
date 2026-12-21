@@ -57,9 +57,16 @@ pub enum ToolpathError {
     /// The kernel refused a region operation.
     #[error("the kernel refused a region operation: {0}")]
     Kernel(String),
+    /// A probing operation's picks do not make the cycle it asks for, or a cycle could not be
+    /// laid out ([`crate::probe`]).
+    #[error("probing: {0}")]
+    Probe(String),
     /// The material left by the operations before could not be read ([`crate::remaining`]).
     #[error("the material left by the operations before could not be read: {0}")]
     Remaining(String),
+    /// The setup's fixtures could not be read ([`crate::fixtures`]).
+    #[error("the setup's fixtures could not be read: {0}")]
+    Fixtures(String),
 }
 
 impl ToolpathError {

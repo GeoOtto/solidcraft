@@ -1,0 +1,366 @@
+//! Simulation playback for the view: one setup's operations as motion in time, the tool where it
+//! is at a moment and the stock as cut up to it (George, 2026-12-07: he expects "simulation" to
+//! show the tool moving and the stock being cut). cam-sim's `playback` does the cutting; this
+//! gathers the setup's toolpaths and tools from the session and turns the answers into things to
+//! draw.
+//!
+//! A picture only: the closest stock (cam-sim's `Centre` model), never used to decide anything,
+//! and a playback with nothing odd in it is not a passed check (Simulate's report is). Building
+//! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
+//! its own; the pose and the tool's outline are cheap.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_cam_sim::machine::{MachineAt, machine_at, nominal_offset, tool_lengths};
+use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
+use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+use solidcraft_doc::manufacture::model::{Machine, Vec3};
+use solidcraft_math::Rigid3;
+
+use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use crate::Session;
+
+/// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
+/// made again many times a second.
+pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
+
+/// About the most triangles one column of a played stock's mesh takes: a top of its own height
+/// and its share of the walls to its neighbours.
+const TRIANGLES_PER_COLUMN: f64 = 6.0;
+
+/// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
+const RAPID_RATE: f64 = 20_000.0;
+
+/// How many straight pieces stand for a ball's quarter circle in the tool's outline.
+const BALL_STEPS: usize = 8;
+
+/// One operation of the played setup.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerOp {
+    /// The operation's id and its name as the list shows it.
+    pub id: String,
+    pub name: String,
+    /// The tool's number and description.
+    pub tool: String,
+    /// When it starts and ends, seconds from the setup's start.
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A live operation of the setup that is not played (no toolpath, no tool, or one that could
+/// not be followed), and where on the setup's clock it would have come.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkippedOp {
+    /// The operation's id and its name as the list shows it.
+    pub id: String,
+    pub name: String,
+    /// The end of the last played operation before it, seconds; 0 when none is.
+    pub at: f64,
+}
+
+/// A tool's shape to draw: for each part, its profile as (height above the tip, radius) points,
+/// tip first, mm. Turned about the tool's axis it is the tool.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolOutline {
+    pub flutes: Vec<[f64; 2]>,
+    pub shank: Vec<[f64; 2]>,
+    pub holder: Vec<[f64; 2]>,
+}
+
+/// Getting a setup ready to play, on any thread.
+pub struct PlaybackJob {
+    session: Session,
+    setup: String,
+}
+
+/// Starts the playback of `setup`: refused at once when there is no such setup or it has no
+/// operation to play.
+///
+/// # Errors
+/// A setup that is not in the program, or one whose operations are all suppressed or missing.
+pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
+    let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
+    if !found.operations.iter().any(|o| !o.suppressed) {
+        return Err("this setup has no operation to play".into());
+    }
+    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
+}
+
+impl PlaybackJob {
+    /// The setup it is for.
+    pub fn setup(&self) -> &str {
+        &self.setup
+    }
+
+    /// Reads the setup for playing; `stop` is asked between operations and while cutting.
+    ///
+    /// # Errors
+    /// Stopped ([`STOPPED`]), a stock that cannot be made, or a setup none of whose operations
+    /// has a toolpath (it says which).
+    pub fn build(self, stop: &AtomicBool) -> Result<Player, String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        let s = &self.session;
+        let st = s.world_state().map_err(|e| e.to_string())?;
+        let mfg = &s.doc.manufacture;
+        let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
+        let gathered = gather(s, &st, si, None, &cancel)?;
+        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let mut notes = gathered.notes.clone();
+        if runs.last().is_none_or(|r| r.operations.is_empty()) {
+            return Err(match notes.first() {
+                Some(first) => format!("nothing to play: {first}"),
+                None => "nothing to play: this setup has no operation with a toolpath".into(),
+            });
+        }
+        let mut cell = None;
+        // A stock too fine to draw many times a second is read again on a grid twice as coarse,
+        // twice at most; the grid then stays the same for the whole playback.
+        for _ in 0..3 {
+            let options = PlaybackOptions {
+                process: ProcessOptions { cell, ..ProcessOptions::default() },
+                rapid_rate: RAPID_RATE,
+                ..PlaybackOptions::default()
+            };
+            let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
+                return Err(STOPPED.into());
+            };
+            let Some(end) = playback.stock_at(playback.duration(), &cancel) else { return Err(STOPPED.into()) };
+            let used = end.dexels.cell();
+            match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
+                Ok(_) => {}
+                Err(SimError::TooMuchWork(_)) => {
+                    // Straight to a grid the mesh fits whatever was cut (a 3D-finished top gives
+                    // each column about six triangles: its top and its share of the walls), so
+                    // the setup is cut at most once more instead of twice (George, 2026-12-09:
+                    // "why does the simulation take so long").
+                    let (nx, ny) = end.dexels.dims();
+                    let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
+                    cell = Some((used * 2.0).max(fits));
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
+            let ops: Vec<PlayerOp> = playback
+                .operations()
+                .iter()
+                .map(|o| {
+                    let found = mfg.find_operation(&o.operation).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b));
+                    let tool = found
+                        .and_then(|x| mfg.tool(&x.tool))
+                        .map_or(String::new(), |t| format!("T{} {}", t.number, t.description).trim().to_string());
+                    PlayerOp {
+                        id: o.operation.clone(),
+                        name: found.map_or(o.operation.clone(), |x| x.name.clone()),
+                        tool,
+                        start: o.start,
+                        end: o.end,
+                    }
+                })
+                .collect();
+            let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
+            let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
+            return Ok(Player { playback, ops, skipped, notes, cell: used, machine });
+        }
+        Err("the stock has too much detail to play".into())
+    }
+}
+
+/// What it takes to draw the setup's machine moving: the machine, the setup's WCS in the design,
+/// where its work offset sits on the machine, and each played operation's tool length.
+struct PlayedMachine {
+    machine: Machine,
+    wcs: Rigid3,
+    offset: Vec3,
+    /// Per played operation, gauge line to tip, mm (0 when the tool's length is not known).
+    lengths: Vec<f64>,
+}
+
+/// The setup's machine for drawing, when it names one whose bodies can be placed. A setup that
+/// does not say where its offset sits is drawn with the offset at a made-up place, and a note
+/// says so; a tool whose length is not known is drawn at 0 and named.
+fn played_machine(
+    mfg: &solidcraft_doc::manufacture::Manufacture,
+    setup: &solidcraft_doc::manufacture::model::Setup,
+    ops: &[PlayerOp],
+    notes: &mut Vec<String>,
+) -> Option<PlayedMachine> {
+    let id = setup.machine.as_deref()?;
+    let Some(machine) = mfg.machines.iter().find(|m| m.id == id) else {
+        notes.push(format!("The machine is not drawn: the setup's machine ({id}) is not in this job"));
+        return None;
+    };
+    if machine.models.is_empty() {
+        notes.push(format!("The {} is not drawn: it has no shapes yet", machine.name));
+        return None;
+    }
+    let Ok(wcs) = wcs_frame(&setup.wcs) else {
+        notes.push(format!("The {} is not drawn: the setup's X and Z directions are not square to each other", machine.name));
+        return None;
+    };
+    let offset = match &setup.offset_place {
+        Some(p) => p.at,
+        None => {
+            notes.push(format!(
+                "The {} is drawn with the work offset at a made-up place: type where it sits in the setup to see the machine where it will be",
+                machine.name
+            ));
+            nominal_offset(machine)
+        }
+    };
+    let (known, _) = tool_lengths(&mfg.tools);
+    let mut lengths = Vec::with_capacity(ops.len());
+    for o in ops {
+        let number =
+            mfg.find_operation(&o.id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)).and_then(|x| mfg.tool(&x.tool)).map(|t| t.number);
+        let length = number.and_then(|n| known.iter().find(|(h, _)| *h == n)).map(|(_, l)| *l);
+        if length.is_none() {
+            notes.push(format!("'{}': the tool's length is not known, so the machine is drawn as if it were 0", o.name));
+        }
+        lengths.push(length.unwrap_or(0.0));
+    }
+    Some(PlayedMachine { machine: machine.clone(), wcs, offset, lengths })
+}
+
+/// The live operations of a setup that are not among the played ones, each at the end of the
+/// last played operation before it in the setup's order.
+fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[PlayerOp]) -> Vec<SkippedOp> {
+    let mut at = 0.0;
+    let mut out = Vec::new();
+    for o in all.iter().filter(|o| !o.suppressed) {
+        match played.iter().find(|p| p.id == o.id) {
+            Some(p) => at = p.end,
+            None => out.push(SkippedOp { id: o.id.clone(), name: o.name.clone(), at }),
+        }
+    }
+    out
+}
+
+/// A cam-sim note, which starts with an operation's id, with the operation's name instead.
+fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
+    let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
+    match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) => format!("'{}': {rest}", op.name),
+        None => note.to_string(),
+    }
+}
+
+/// A setup ready to play. Owns all it needs, so it can be handed between threads.
+pub struct Player {
+    playback: Playback,
+    ops: Vec<PlayerOp>,
+    skipped: Vec<SkippedOp>,
+    notes: Vec<String>,
+    cell: f64,
+    machine: Option<PlayedMachine>,
+}
+
+impl Player {
+    /// The setup's length on the display clock, seconds.
+    #[must_use]
+    pub fn duration(&self) -> f64 {
+        self.playback.duration()
+    }
+
+    /// The operations played, in order.
+    #[must_use]
+    pub fn operations(&self) -> &[PlayerOp] {
+        &self.ops
+    }
+
+    /// The setup's live operations that are not played, in the setup's order. Each is also
+    /// explained in [`Player::notes`].
+    #[must_use]
+    pub fn skipped(&self) -> &[SkippedOp] {
+        &self.skipped
+    }
+
+    /// What is left out of the playback, in shop words.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// When move `move_index` of operation `operation` starts, seconds (where a problem found at
+    /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        self.playback.time_of(operation, move_index)
+    }
+
+    /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
+    /// [`Playback::step`].
+    #[must_use]
+    pub fn step(&self, t: f64, forward: bool) -> f64 {
+        self.playback.step(t, forward)
+    }
+
+    /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design
+    /// coordinates. Cheap.
+    #[must_use]
+    pub fn pose(&self, t: f64) -> Option<PlayedPose> {
+        self.playback.pose_at(t)
+    }
+
+    /// The operation being run at `t`.
+    #[must_use]
+    pub fn operation(&self, t: f64) -> Option<&PlayerOp> {
+        self.ops.get(self.pose(t)?.operation)
+    }
+
+    /// The shape of the tool in the spindle at `t`. Cheap.
+    #[must_use]
+    pub fn tool(&self, t: f64) -> Option<ToolOutline> {
+        let cutter = self.playback.tool_at(t)?;
+        let mut out = ToolOutline::default();
+        for (part, piece) in cutter.pieces() {
+            let into = match part {
+                ToolPart::Flutes => &mut out.flutes,
+                ToolPart::Shank => &mut out.shank,
+                ToolPart::Holder => &mut out.holder,
+            };
+            let (h0, h1) = piece.h_range();
+            let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
+            for k in 0..=steps {
+                let h = h0 + (h1 - h0) * k as f64 / steps as f64;
+                let p = [h, piece.radius_at(h)];
+                if into.last() != Some(&p) {
+                    into.push(p);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The setup's machine around the part at `t` (design coordinates), placed the way the
+    /// control would place it under TCPC; `previous` is the joints of the moment drawn before,
+    /// so the table keeps its turn and C keeps counting. `None` when the setup names no machine
+    /// with bodies. Cheap.
+    ///
+    /// # Errors
+    /// A pose the machine cannot take (a tilted tool on a 3-axis machine), said in words.
+    pub fn machine(&self, t: f64, previous: Option<&[f64]>) -> Option<Result<MachineAt, String>> {
+        let m = self.machine.as_ref()?;
+        let pose = self.pose(t)?;
+        let length = m.lengths.get(pose.operation).copied().unwrap_or(0.0);
+        Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
+    }
+
+    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// cutting. Slow: for a thread of its own.
+    ///
+    /// # Errors
+    /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
+    pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        // Half cut, a stock can have more faces than at its end: it is given twice the room.
+        let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
+        Ok(shown(&operation, &mesh, self.cell, Vec::new()))
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_playback_tests.rs"]
+mod tests;

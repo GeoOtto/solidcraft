@@ -17,6 +17,7 @@
 //! Lengths are mm and angles radians, as everywhere in this crate. Every frame is right-handed with
 //! unit, perpendicular axes and `y = z × x`, as [`crate::Wcs`].
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -86,6 +87,10 @@ pub struct FixtureDef {
     /// Ways the shop sets this fixture up, saved under names.
     #[serde(default)]
     pub configs: Vec<FixtureConfig>,
+    /// Named places a setup's zero can be put on with one click (a vise's fixed jaw face, its
+    /// bed, the middle of its jaws), in the model's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<crate::FixtureDatum>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,8 +251,9 @@ pub enum QuarterTurn {
 /// A station of another fixture in the setup's workholding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
-    /// The other fixture's `FixtureUse.def.id`. A fixture's id is used once in a setup's
-    /// workholding (placing refuses it twice), so this names one fixture.
+    /// The other fixture's [`FixtureUse::use_id`]: its own id in the setup, or its definition's
+    /// id where it has none. A use id is used once in a setup's workholding, so this names one
+    /// fixture even when the same library fixture stands in the setup several times.
     pub fixture: String,
     /// Its station, from 1.
     pub station: u32,
@@ -259,12 +265,29 @@ pub struct Mount {
 /// A fixture in a setup: a copy of its definition and how it is set up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureUse {
+    /// This use's own name within its setup, so that the same library fixture can stand in a
+    /// setup more than once (three of one vise on a table, one per work offset). It never
+    /// changes once given and does not depend on the fixture's place in the list. Left empty by
+    /// files and callers from before it existed: such a use is known by its definition's id, so
+    /// always read it through [`FixtureUse::use_id`]. Two uses in one setup never share one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub def: FixtureDef,
     pub config: FixtureConfig,
     /// For a fixture with no seat that stands on the table (a base plate): where its mount is, in
     /// the setup's WCS. A fixture with a seat is placed by the stock instead.
     #[serde(default)]
     pub at: Option<Frame>,
+}
+
+impl FixtureUse {
+    /// The name this use is known by in its setup: its own [`FixtureUse::id`], or its
+    /// definition's id where it has none (a file from before uses had ids). Zero picks
+    /// ([`crate::ZeroPick`]) name a fixture by this, never by its place in the list.
+    #[must_use]
+    pub fn use_id(&self) -> &str {
+        if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
 }
 
 /// A dovetail tenon on the bottom of box stock, in the stock's frame (the setup's WCS, the frame of
@@ -277,13 +300,24 @@ pub struct FixtureUse {
 /// tenon must honour it or refuse the stock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tenon {
-    /// Width at the top of the tenon (its narrowest), mm.
+    /// Width at the root, where the tenon meets the stock (its narrowest), mm. Held tenon-down
+    /// this is the tenon's top; in the pre-op that cuts it (tenon up) it is at the step floor.
+    /// The far face, away from the stock, is [`Tenon::far_width`] wide.
     pub width: f64,
     pub height: f64,
     /// The flank angle from vertical, radians, at least 0 and below pi/2.
     pub angle: f64,
     /// The axis the tenon runs along; the width is across it.
     pub along: StockAxis,
+}
+
+impl Tenon {
+    /// The width of the far face, away from the stock: the root `width` widened by both flanks
+    /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
+    /// Vera, plan "Dovetail pre-op OP 40").
+    pub fn far_width(&self) -> f64 {
+        self.width + 2.0 * self.height * self.angle.det_tan()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +334,8 @@ pub enum StockAxis {
 pub enum SetupFinding {
     /// The stock sits `grip` mm in the jaws, less than the fixture's `min`.
     GripTooShallow { fixture: String, grip: f64, min: f64 },
-    /// The opening needed is outside what the jaws open to; they are drawn at their limit.
+    /// The opening needed is more than the jaws' listed most opening: a warning only, the jaws are
+    /// still drawn and checked open to what the stock needs.
     OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
     /// The stock's tenon does not match the dovetail fixture: its width, height, angle, or the
     /// axis it runs along against the jaws.
@@ -314,7 +349,49 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
+    /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpMissing { pre_op: String },
+    /// This setup and the one it is linked with by `Setup::made_by` (`other`, by name) do not
+    /// agree on the blank or its tenon: `what` names each difference in words. Said on both
+    /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpDiffers { other: String, what: String },
+    /// The setup was turned, or its zero moved, after these operations (ids) were made, and
+    /// they kept numbers they had (George, 2026-12-09: a setup can be changed at any time). `why`
+    /// says what was not carried over. A warning only: each operation regenerates, and saving one
+    /// again takes it off ([`crate::Setup::operation_checked`]).
+    OperationsNotFollowed { operations: Vec<String>, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
+}
+
+/// How far every toolpath keeps off the setup's fixtures (vise jaws, clamps, plates, parallels and
+/// the design's fixture bodies), beyond the tool's own radius, holder included (mm, never
+/// negative). George, 2026-12-16: fixtures are avoided by default, by distances set in the setup
+/// and tuned per toolpath, as Fusion's Surface Manager does (plan "Fixtures avoided by default").
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureAvoid {
+    /// Sideways, from the fixture's sides.
+    pub radial: f64,
+    /// Below the tool's tip: how far over a fixture's top the tool stays.
+    pub axial: f64,
+}
+
+impl FixtureAvoid {
+    /// The shop's default, .100" both ways (George, 2026-12-16: "Let's default to .1in"; 2.5D
+    /// keep-out used a fixed 1.0 mm before it was a setting).
+    pub const DEFAULT: FixtureAvoid = FixtureAvoid { radial: 2.54, axial: 2.54 };
+
+    /// The distances an operation keeps: its own when set, else its setup's, else the default.
+    #[must_use]
+    pub fn of(setup: Option<FixtureAvoid>, operation: Option<FixtureAvoid>) -> FixtureAvoid {
+        operation.or(setup).unwrap_or(FixtureAvoid::DEFAULT)
+    }
+
+    /// Both distances finite and not negative.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.radial.is_finite() && self.radial >= 0.0 && self.axial.is_finite() && self.axial >= 0.0
+    }
 }

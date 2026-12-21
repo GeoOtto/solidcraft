@@ -58,11 +58,35 @@ pub fn to_clear<K: Regions>(kernel: &K, area: &[Region2], section: &[Region2], r
     if section.is_empty() || area.is_empty() {
         return Ok(Vec::new());
     }
-    let reach = crate::offset::offset_regions(kernel, section, radius)?;
+    let reach = grown(kernel, section, radius)?;
     if reach.is_empty() {
         return Ok(Vec::new());
     }
     kernel.region_boolean(area, &reach, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+}
+
+/// `regions` grown by `distance` (> 0): the points within `distance` of them, the region
+/// [`crate::offset::offset_regions`] gives, made much faster for a section with many sides. That
+/// one unites a band for every side through the kernel, a boolean per side; a section of the
+/// material left has hundreds of sides, and growing it took most of a rest operation's time. Here
+/// the sides are moved outward and cut where they cross, without booleans ([`crate::grow`] where
+/// nothing meets as it grows, [`crate::dilate`] where pieces meet and holes close); the bands
+/// are still the way wherever neither is sure of its answer. A round corner turning under a
+/// thousandth of a radian is its chord there: inside the bands' answer by under a millionth of
+/// the distance.
+///
+/// # Errors
+/// A distance not finite, or the kernel refused a region operation.
+pub fn grown<K: Regions>(kernel: &K, regions: &[Region2], distance: f64) -> Result<Vec<Region2>, ToolpathError> {
+    if distance.is_finite() && distance > 0.0 && crate::geom2::check_regions(regions).is_ok() {
+        if let Some(g) = crate::grow::grow_exactly(regions, distance) {
+            return Ok(g);
+        }
+        if let Some(g) = crate::dilate::grow_any(regions, distance) {
+            return Ok(g);
+        }
+    }
+    crate::offset::offset_regions(kernel, regions, distance)
 }
 
 /// [`Remaining::section`] for the band `low..=high`, its refusal as a [`ToolpathError`] that

@@ -3,6 +3,7 @@
 //! values are worked in each comment from the plan (`cam-plan/Plan - Bore and Trace
 //! (2026-12-06).md`).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::trace::{JOIN_TOL, TraceSpec, join_chains, trace};
 use solidcraft_cam_toolpath::{Feeds, Seg2, Stop, ToolpathError, Vec2};
@@ -29,6 +30,7 @@ fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
         overall_length: 60.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 2,
         thread_pitch: None,
@@ -42,6 +44,7 @@ fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -61,6 +64,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -137,7 +141,7 @@ fn a_chamfer_mill_goes_to_the_chamfer2d_depth() {
     // A 60° spot (tan 30° = 0.57735): 0.5 / 0.57735 = 0.86603 deep.
     let spot = tool(6.0, Some(std::f64::consts::FRAC_PI_3));
     let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &spot);
-    assert!((lowest(&moves) + 0.5 / (std::f64::consts::PI / 6.0).tan()).abs() < 1e-9);
+    assert!((lowest(&moves) + 0.5 / (std::f64::consts::PI / 6.0).det_tan()).abs() < 1e-9);
     // An axial offset of 0.3 takes the last level 0.3 lower: -2.3 without a chamfer.
     let moves = run(&edge, &TraceSpec { axial_offset: 0.3, ..Default::default() }, &passes(), &tool(3.0, None));
     assert!((lowest(&moves) + 2.3).abs() < 1e-9);
@@ -185,8 +189,8 @@ fn a_short_open_chain_ramps_back_and_forth() {
     // Every ramp move descends at 5° or less.
     let mut prev = moves[start].to;
     for m in &feeds[1..] {
-        let run = ((m.to[0] - prev[0]).powi(2) + (m.to[1] - prev[1]).powi(2)).sqrt();
-        assert!(prev[2] - m.to[2] <= run * 5f64.to_radians().tan() + 1e-9, "{m:?}");
+        let run = ((m.to[0] - prev[0]).det_powi(2) + (m.to[1] - prev[1]).det_powi(2)).sqrt();
+        assert!(prev[2] - m.to[2] <= run * 5f64.to_radians().det_tan() + 1e-9, "{m:?}");
         prev = m.to;
     }
     assert!((lowest(&moves) + 2.0).abs() < 1e-9);

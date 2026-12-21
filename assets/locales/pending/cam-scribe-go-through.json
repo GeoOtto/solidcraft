@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ui.cam.finding.scribe_line_left_out": "Scribe line {line} not marked: {why}",
+    "ui.cam.finding.scribe_nothing": "Nothing scribed: {why}"
+  }
+}

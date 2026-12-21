@@ -9,6 +9,7 @@
 //! from tip to shank. Machine data comes from the builder's public specifications.
 #![forbid(unsafe_code)]
 
+mod bodies;
 pub mod frame;
 pub mod haas_vertical;
 pub mod mazak;
@@ -16,7 +17,7 @@ pub mod table_table;
 pub mod umc;
 
 pub use frame::{Mat3, Pose, Vec3};
-pub use haas_vertical::{haas_verticals, super_mini_mill_2, vf_2ss, vf_9, vm_3_2013, vm_3_2017, vm_6};
+pub use haas_vertical::{haas_shop_post_defaults, haas_verticals, super_mini_mill_2, vf_2ss, vf_9, vm_3_2013, vm_3_2017, vm_6};
 pub use mazak::mazak_vc_ez_16x;
 pub use table_table::{
     DEFAULT_SINGULAR_TOLERANCE, KinematicsError, LimitViolation, RotarySolution, TableTable, TiltPreference, TiltedPlane, WorkOffset,

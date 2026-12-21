@@ -36,6 +36,7 @@ fn vise() -> FixtureDef {
         min_grip: None,
         dovetail: None,
         configs: vec![FixtureConfig { name: "Turned".into(), turn: QuarterTurn::R90, ..plain_config() }],
+        datums: vec![],
     }
 }
 
@@ -228,4 +229,26 @@ fn a_new_setup_reads_the_fixture_library_with_the_fixture_part_folded() {
     assert!(f.workholding.read, "the library is read with its part folded");
     assert_eq!(f.workholding.library.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Parallels ticked with no height take the shop's height (Preferences > Manufacture); a typed
+/// one stays through off and on, and with no shop height the row is left to type.
+#[test]
+fn ticking_parallels_fills_in_the_shops_height() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise());
+    u.parallels = false;
+    u.parallel_height.clear();
+    tick_parallels(&mut u, "1.5");
+    assert!(u.parallels);
+    assert_eq!(u.parallel_height, "1.5");
+    u.parallel_height = "2".into();
+    tick_parallels(&mut u, "1.5");
+    tick_parallels(&mut u, "1.5");
+    assert_eq!(u.parallel_height, "2");
+    let mut none = fresh_use(&doc, &vise());
+    none.parallels = false;
+    none.parallel_height.clear();
+    tick_parallels(&mut none, "");
+    assert!(none.parallels && none.parallel_height.is_empty());
 }

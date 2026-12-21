@@ -23,6 +23,8 @@ mod fuzz_range;
 mod help_output;
 #[path = "json_out.rs"]
 mod json_out;
+#[path = "kernel_switch.rs"]
+mod kernel_switch;
 #[path = "kill_mid_save.rs"]
 mod kill_mid_save;
 #[path = "main_stack.rs"]
@@ -45,6 +47,8 @@ mod oracle_cases;
 mod plugin_tools;
 #[path = "rebuild_topology.rs"]
 mod rebuild_topology;
+#[path = "reference_print.rs"]
+mod reference_print;
 #[path = "run_results.rs"]
 mod run_results;
 #[path = "run_strict.rs"]
