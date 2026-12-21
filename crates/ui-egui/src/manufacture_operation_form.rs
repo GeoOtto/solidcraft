@@ -529,6 +529,9 @@ pub struct OperationForm {
     pub measured: bool,
     /// Why the last Use Selection or OK did not go through.
     pub note: Option<String>,
+    /// A line under the tool list about the tool just taken from a library (its T number changed
+    /// in the job), said while that tool is the form's: the tool's id and the words.
+    pub(crate) tool_note: Option<(String, String)>,
     /// The name the form last filled in by itself, and the tool and type it was made for: while
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
@@ -792,6 +795,7 @@ impl OperationForm {
             ask_again: None,
             measured: false,
             note: None,
+            tool_note: None,
             auto_name: String::new(),
             named_for: None,
             filled: Filled::default(),
@@ -2236,7 +2240,8 @@ pub(crate) fn cart_tools(program: &Value, form: &OperationForm, strategy: Strate
 }
 
 /// The machine library's tools not in the job yet that `strategy` may use, in T order; a tool the
-/// drill cart offers too (same id) shows once, on the cart.
+/// drill cart offers too shows once, on the cart. Tools are matched by id only: two libraries
+/// that reuse an id for different tools show the cart's.
 pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
     let Some((_, lib)) = &form.library else { return Vec::new() };
     let cart = form.cart.as_ref().map(|(_, c)| c.as_slice()).unwrap_or_default();
@@ -2276,15 +2281,33 @@ pub(crate) fn drill_for_holes<'a>(
     find(job, FitFrom::Job).or_else(|| find(cart, FitFrom::Cart)).or_else(|| find(library, FitFrom::Library))
 }
 
-/// A library tool into the job at its library number, or the next free one, and into the form.
-/// Its id stays the library's, so adding it from the library again refreshes the same tool.
-pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
+/// The library name of a held library (`folder\nname`).
+fn held_name(held: &Option<(String, Vec<Value>)>) -> String {
+    held.as_ref().and_then(|(k, _)| k.split_once('\n')).map(|(_, n)| n.to_string()).unwrap_or_default()
+}
+
+/// A tool from `library` (the drill cart's or the machine's, by name) into the job at its library
+/// number, or the next free one, and into the form. Its id stays the library's, so adding it
+/// again refreshes the same tool, and it stays linked to that library as its master (George
+/// 2026-12-08: job tools stay linked, so changes to either side are seen). A number taken in the
+/// job is said, since the library's number is where the tool sits (Verify Vera on #635).
+pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value, library: &str) {
     let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
-    tool["number"] = json!(crate::manufacture_tools::free_number(program, wanted));
+    let number = crate::manufacture_tools::free_number(program, wanted);
+    if let (false, Some(id), Some(o)) = (library.is_empty(), tool["id"].as_str().map(str::to_string), tool.as_object_mut()) {
+        let mut master = Value::Object(o.clone());
+        master["source"] = Value::Null;
+        o.insert("source".into(), json!({"library": library, "tool": id, "synced": master}));
+    }
+    tool["number"] = json!(number);
     match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
         Ok(_) => {
             if let Ok(t) = serde_json::from_value::<Tool>(tool) {
                 form.take_tool(&app.session.doc, &t);
+                form.tool_note = (number != wanted).then(|| {
+                    let words = tr!("ui.cam_op_tool_renumbered", from = &wanted.to_string(), library = library, to = &number.to_string());
+                    (t.id.clone(), words.to_string())
+                });
             }
         }
         Err(e) => form.note = Some(e),
@@ -2451,7 +2474,7 @@ pub(crate) fn show(
                 form.take_tool(&app.session.doc, tool);
             }
         }
-        Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
+        Press::LibraryTool(tool, library) => take_library_tool(app, program, form, tool, &library),
         Press::Orientation(o) => {
             form.plane_note = None;
             form.take_plane(&app.session.doc, o, None);
@@ -3178,7 +3201,8 @@ enum Press {
     PickInto(PickInto),
     Tool(String),
     /// A tool from the setup's machine's library, to bring into the job and use.
-    LibraryTool(Value),
+    /// With the library's name, which the tool stays linked to.
+    LibraryTool(Value, String),
     Strategy(StrategyChoice),
     AddGroup,
     RemoveGroup(usize),
@@ -3255,6 +3279,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     let library: Vec<Tool> = library_tools(program, form, strategy);
     let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
     let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
+    let (cart_name, lib_name) = (held_name(&form.cart), held_name(&form.library));
     if suited.is_empty() && others.is_empty() && cart_all.is_empty() && lib_all.is_empty() {
         let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
         ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
@@ -3284,17 +3309,17 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                         }
                     }
                     let outside = [
-                        (tr!("ui.cam_op_tools_cart"), "cam_op_tools_cart", &cart_all),
-                        (tr!("ui.cam_op_tools_library"), "cam_op_tools_library", &lib_all),
+                        (tr!("ui.cam_op_tools_cart"), "cam_op_tools_cart", &cart_all, &cart_name),
+                        (tr!("ui.cam_op_tools_library"), "cam_op_tools_library", &lib_all, &lib_name),
                     ];
-                    for (heading, id, group) in outside {
+                    for (heading, id, group, name) in outside {
                         if group.is_empty() {
                             continue;
                         }
                         ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         for t in group.iter() {
                             if ui.selectable_label(false, tool_label(doc, t)).clicked() {
-                                from_library = serde_json::to_value(t).ok();
+                                from_library = serde_json::to_value(t).ok().map(|v| (v, name.clone()));
                             }
                         }
                     }
@@ -3302,8 +3327,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             })
         });
         let first = suited.first().or(others.first());
-        if let Some(t) = from_library {
-            press = Press::LibraryTool(t);
+        if let Some((t, name)) = from_library {
+            press = Press::LibraryTool(t, name);
         }
         match picked {
             Some(id) if id != form.tool => press = Press::Tool(id),
@@ -3313,6 +3338,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 }
             }
             _ => {}
+        }
+        if let Some((_, words)) = form.tool_note.as_ref().filter(|(id, _)| *id == form.tool) {
+            ui_kit::status_line(ui, words, ui_kit::StatusTone::Warning);
         }
         // Holes picked by hand that the tool doesn't fit: say which drill does, looking in the
         // job, then on the drill cart, then in the machine's library; a press uses it.
@@ -3331,7 +3359,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 if use_it.clicked() {
                     press = match from {
                         FitFrom::Job => Press::Tool(t.id.clone()),
-                        FitFrom::Cart | FitFrom::Library => serde_json::to_value(t).map_or(Press::None, Press::LibraryTool),
+                        FitFrom::Cart => serde_json::to_value(t).map_or(Press::None, |v| Press::LibraryTool(v, cart_name.clone())),
+                        FitFrom::Library => serde_json::to_value(t).map_or(Press::None, |v| Press::LibraryTool(v, lib_name.clone())),
                     };
                 }
             });

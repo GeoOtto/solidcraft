@@ -49,7 +49,7 @@ pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, angle_probe_not_first, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate};
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
-pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
+pub use tool::{Holder, HolderSegment, LIBRARY_NAME_MAX, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource, library_name_problem};
 pub use toolpath::{Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, engrave_left_out_text, note_text};
 pub use zero::{
     DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,

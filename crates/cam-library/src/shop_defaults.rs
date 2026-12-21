@@ -181,33 +181,10 @@ impl ShopDefaults {
     }
 }
 
-/// The longest drill cart library name kept.
-const MAX_NAME: usize = 128;
-
-/// Why `name` can't name a library file in the shared folder, if it can't: the same rule the
-/// design's machine library name obeys (a plain file name, never a path or a Windows device).
-/// Empty is no library, and fine.
+/// Why `name` can't name the drill cart, if it can't: empty is no cart; anything else follows the
+/// one library name rule a machine's library follows too.
 fn library_name_problem(name: &str) -> Option<String> {
-    if name.is_empty() {
-        return None;
-    }
-    let stem = name.split('.').next().unwrap_or_default().trim_end();
-    let numbered = |kind: &str| {
-        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
-    };
-    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT");
-    if name.len() > MAX_NAME
-        || name.trim() != name
-        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name == "."
-        || name.contains("..")
-        || name.ends_with('.')
-        || name.chars().any(char::is_control)
-        || device
-    {
-        return Some(format!("{name:?} is not a plain library name"));
-    }
-    None
+    if name.is_empty() { None } else { solidcraft_cam_model::library_name_problem(name) }
 }
 
 /// Read the file's bytes. Refused only when it isn't a JSON object of this format; anything

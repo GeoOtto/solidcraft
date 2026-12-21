@@ -513,11 +513,19 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let ids: Vec<String> = library_tools(&p, &form, StrategyChoice::Drill).into_iter().map(|t| t.id).collect();
     assert_eq!(ids, vec!["lib-dr8".to_string()]);
     let tool = form.library.as_ref().unwrap().1[0].clone();
-    take_library_tool(&mut app, &p, &mut form, tool);
+    take_library_tool(&mut app, &p, &mut form, tool, "UMC");
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
     assert_eq!(form.tool, "lib-dr8");
+    // It stays linked to the machine's library, the master as taken (its own number) remembered.
+    assert_eq!((added["source"]["library"].clone(), added["source"]["tool"].clone()), (json!("UMC"), json!("lib-dr8")));
+    assert_eq!(added["source"]["synced"]["number"], 3);
+    assert!(added["source"]["synced"]["source"].is_null());
+    // The number change is said, while that tool is the form's.
+    let (id, words) = form.tool_note.clone().expect("renumber said");
+    assert_eq!(id, "lib-dr8");
+    assert!(words.contains('3') && words.contains('4') && words.contains("UMC"), "{words}");
     assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
 }
 
@@ -540,16 +548,23 @@ fn a_drilling_offers_the_drill_cart_after_the_job_and_before_the_machine_library
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
-    form.cart = Some(("K\nDrill Cart".into(), vec![library_drill("cart-dr6", 12, 6.35), library_drill("both-dr8", 14, 8.0)]));
+    form.cart = Some(("K\nDrill Cart".into(), vec![library_drill("cart-dr6", 3, 6.35), library_drill("both-dr8", 14, 8.0)]));
     form.library = Some(("K\nUMC".into(), vec![library_drill("both-dr8", 14, 8.0), library_drill("lib-dr10", 20, 10.0)]));
     let ids = |v: Vec<Tool>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
     assert_eq!(ids(cart_tools(&p, &form, StrategyChoice::Drill)), ["cart-dr6", "both-dr8"]);
     assert_eq!(ids(library_tools(&p, &form, StrategyChoice::Drill)), ["lib-dr10"], "the cart's drill shows once");
     // Taken from the cart, a drill joins the job like a library tool and leaves both lists.
     let tool = form.cart.as_ref().unwrap().1[0].clone();
-    take_library_tool(&mut app, &p, &mut form, tool);
+    take_library_tool(&mut app, &p, &mut form, tool, "Drill Cart");
     let p2 = program(&mut app);
     assert_eq!(form.tool, "cart-dr6");
+    // The cart is its master (Verify Vera on #635), and its cart pocket T3, taken in the job by
+    // the end mill, is said to have moved.
+    let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "cart-dr6").cloned().expect("in the job");
+    assert_eq!((added["source"]["library"].clone(), added["source"]["tool"].clone()), (json!("Drill Cart"), json!("cart-dr6")));
+    assert_eq!((added["number"].clone(), added["source"]["synced"]["number"].clone()), (json!(4), json!(3)));
+    let words = form.tool_note.clone().map(|(_, w)| w).unwrap_or_default();
+    assert!(words.contains("T3") && words.contains("T4") && words.contains("Drill Cart"), "{words}");
     assert_eq!(ids(cart_tools(&p2, &form, StrategyChoice::Drill)), ["both-dr8"]);
     // Only a drilling reads the cart.
     let mut pocket = OperationForm::new(&app.session.doc, &p2, &setup, StrategyChoice::Pocket);

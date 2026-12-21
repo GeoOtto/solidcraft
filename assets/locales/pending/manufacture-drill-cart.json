@@ -7,6 +7,7 @@
     "ui.cam_op_drill_fits_job": "{tool} in this job fits these holes.",
     "ui.cam_op_drill_fits_library": "{tool} in the machine's library fits these holes.",
     "ui.cam_op_drill_fits_use": "Use it",
+    "ui.cam_op_tool_renumbered": "T{from} in the {library} library is T{to} in this job.",
     "ui.cam_op_tools_cart": "From the drill cart"
   },
   "ar": {
@@ -17,6 +18,7 @@
     "ui.cam_op_drill_fits_job": "{tool} في هذه المهمة يناسب هذه الثقوب.",
     "ui.cam_op_drill_fits_library": "{tool} في مكتبة الماكينة يناسب هذه الثقوب.",
     "ui.cam_op_drill_fits_use": "استخدمه",
+    "ui.cam_op_tool_renumbered": "T{from} في مكتبة {library} هو T{to} في هذه المهمة.",
     "ui.cam_op_tools_cart": "من عربة المثاقب"
   },
   "de": {
@@ -27,6 +29,7 @@
     "ui.cam_op_drill_fits_job": "{tool} in diesem Auftrag passt zu diesen Bohrungen.",
     "ui.cam_op_drill_fits_library": "{tool} in der Maschinenbibliothek passt zu diesen Bohrungen.",
     "ui.cam_op_drill_fits_use": "Verwenden",
+    "ui.cam_op_tool_renumbered": "T{from} in der Bibliothek {library} ist T{to} in diesem Auftrag.",
     "ui.cam_op_tools_cart": "Vom Bohrerwagen"
   },
   "he": {
@@ -37,6 +40,7 @@
     "ui.cam_op_drill_fits_job": "{tool} בעבודה זו מתאים לחורים האלה.",
     "ui.cam_op_drill_fits_library": "{tool} בספריית המכונה מתאים לחורים האלה.",
     "ui.cam_op_drill_fits_use": "השתמש בו",
+    "ui.cam_op_tool_renumbered": "T{from} בספרייה {library} הוא T{to} בעבודה זו.",
     "ui.cam_op_tools_cart": "מעגלת המקדחים"
   },
   "ja": {
@@ -47,6 +51,7 @@
     "ui.cam_op_drill_fits_job": "このジョブの {tool} がこれらの穴に合います。",
     "ui.cam_op_drill_fits_library": "機械のライブラリの {tool} がこれらの穴に合います。",
     "ui.cam_op_drill_fits_use": "使う",
+    "ui.cam_op_tool_renumbered": "ライブラリ {library} の T{from} は、このジョブでは T{to} です。",
     "ui.cam_op_tools_cart": "ドリルカートから"
   },
   "ko": {
@@ -57,6 +62,7 @@
     "ui.cam_op_drill_fits_job": "이 작업의 {tool}이(가) 이 구멍에 맞습니다.",
     "ui.cam_op_drill_fits_library": "기계 라이브러리의 {tool}이(가) 이 구멍에 맞습니다.",
     "ui.cam_op_drill_fits_use": "사용",
+    "ui.cam_op_tool_renumbered": "{library} 라이브러리의 T{from}은(는) 이 작업에서 T{to}입니다.",
     "ui.cam_op_tools_cart": "드릴 카트에서"
   },
   "vi": {
@@ -67,6 +73,7 @@
     "ui.cam_op_drill_fits_job": "{tool} trong công việc này vừa các lỗ này.",
     "ui.cam_op_drill_fits_library": "{tool} trong thư viện của máy vừa các lỗ này.",
     "ui.cam_op_drill_fits_use": "Dùng nó",
+    "ui.cam_op_tool_renumbered": "T{from} trong thư viện {library} là T{to} trong công việc này.",
     "ui.cam_op_tools_cart": "Từ xe đẩy mũi khoan"
   },
   "zh": {
@@ -77,6 +84,7 @@
     "ui.cam_op_drill_fits_job": "此作业中的 {tool} 适合这些孔。",
     "ui.cam_op_drill_fits_library": "机床刀具库中的 {tool} 适合这些孔。",
     "ui.cam_op_drill_fits_use": "使用",
+    "ui.cam_op_tool_renumbered": "{library} 刀具库中的 T{from} 在此作业中为 T{to}。",
     "ui.cam_op_tools_cart": "来自钻头车"
   }
 }

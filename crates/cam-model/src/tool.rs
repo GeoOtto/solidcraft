@@ -348,3 +348,29 @@ pub struct Preset {
     pub stepover: Option<f64>,
     pub coolant: crate::toolpath::Coolant,
 }
+
+/// The longest library name kept, in characters (the design's name limit).
+pub const LIBRARY_NAME_MAX: usize = 200;
+
+/// Why `name` can't name a tool library file in the shared library folder, if it can't: blank,
+/// longer than [`LIBRARY_NAME_MAX`], padded, a path or a wildcard, `.`/`..`, ending in a dot, a
+/// control character, or a Windows device name (a write on a shared Windows folder would reach
+/// the device). The one rule for every field that names a library: a machine's library, the
+/// shop's drill cart.
+pub fn library_name_problem(name: &str) -> Option<String> {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |kind: &str| {
+        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
+    };
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT");
+    let bad = name.trim().is_empty()
+        || name.chars().count() > LIBRARY_NAME_MAX
+        || name.trim() != name
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name == "."
+        || name.contains("..")
+        || name.ends_with('.')
+        || name.chars().any(char::is_control)
+        || device;
+    bad.then(|| format!("{name:?} is not a plain library file name, not a path"))
+}
