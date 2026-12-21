@@ -1299,7 +1299,14 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
             .as_array()
             .into_iter()
             .flatten()
-            .map(|g| run(&mut s, "cam.toolpath", json!({"operation": g["operation"], "moves": true})))
+            .map(|g| {
+                let mut t = run(&mut s, "cam.toolpath", json!({"operation": g["operation"], "moves": true}));
+                // The toolpath's own stats carry the clock too.
+                if let Some(stats) = t.get_mut("stats").and_then(Value::as_object_mut) {
+                    stats.remove("generate_time_s");
+                }
+                t
+            })
             .collect();
         let path = dir.join(name);
         run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
