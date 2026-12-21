@@ -1660,7 +1660,7 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
     // A tool break check reads the tool of the operation before it.
     if is_break_check(&op) {
-        let before = tool_before(setup, oi);
+        let before = tool_before(mfg, setup, oi);
         before.hash(&mut h);
         serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(&mut h);
     }
@@ -1987,16 +1987,23 @@ fn is_break_check(op: &Operation) -> bool {
 }
 
 /// The tool of the nearest operation before operation `oi` in `setup` that runs and has a tool:
-/// the one a tool break check with no tool of its own checks (plan "Manual NC finish").
-pub(crate) fn tool_before(setup: &Setup, oi: usize) -> Option<&str> {
+/// the one a tool break check with no tool of its own checks (plan "Manual NC finish"). Probe
+/// operations are passed over: a probe is never sent to the tool setter (Vera on #604).
+pub(crate) fn tool_before<'a>(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &'a Setup, oi: usize) -> Option<&'a str> {
     setup
         .operations
         .iter()
         .take(oi)
         .rev()
-        .filter(|o| !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !o.tool.is_empty())
+        .filter(|o| !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !o.tool.is_empty() && !is_probe_op(mfg, o))
         .map(|o| o.tool.as_str())
         .next()
+}
+
+/// Whether `op` probes: a probe operation, or any operation whose tool is a probe.
+fn is_probe_op(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
+        || mfg.tool(&op.tool).is_some_and(|t| t.kind == solidcraft_doc::manufacture::model::ToolKind::Probe)
 }
 
 /// A tool break check naming a tool the program doesn't have: a finding, so Post leaves the entry
@@ -2429,7 +2436,7 @@ fn strategy_toolpath(
     // A tool break check takes the tool of the operation before it (plan "Manual NC finish").
     if matches!(strategy, Strategy::ManualNc(_)) {
         let mut tp = solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?;
-        solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, tool_before(setup, oi));
+        solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, tool_before(mfg, setup, oi));
         break_check_tool_known(mfg, &mut tp);
         return Ok((Arc::new(tp), Vec::new(), None));
     }

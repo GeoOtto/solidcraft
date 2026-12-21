@@ -2408,4 +2408,16 @@ fn a_tool_break_check_checks_the_tool_before_it_and_follows_a_move() {
 
     run(&mut s, "cam.operation.move", json!({"operation": entry}));
     assert_eq!(checked(&mut s).as_deref(), Some("T1"));
+
+    // A probe between them is passed over: the probe never goes to the tool setter (Vera on
+    // #604); the check still checks the face's tool.
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "before": entry, "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    assert_eq!(checked(&mut s).as_deref(), Some("T1"));
 }
