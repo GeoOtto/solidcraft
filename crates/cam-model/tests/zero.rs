@@ -263,3 +263,13 @@ fn axis_picks_box_sides_and_face_spots_are_written_and_read_by_name() {
     assert!(text.contains(r#""axes":["x","y"]"#) && text.contains(r#""kind":"on_face""#), "{text}");
     assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
 }
+
+#[test]
+fn a_pick_kind_from_a_newer_version_reads_as_unknown_and_a_point_may_set_z_alone() {
+    // Verify Vera on #630: a design with a kind this build does not know still opens.
+    let picks: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"some_later_kind","x":1},{"on":"side","of":"part","axis":"x","side":"mid"}]"#).unwrap();
+    assert_eq!(picks[0], ZeroPick::Unknown);
+    assert_eq!(picks[1], ZeroPick::Side { of: BoxOf::Part, axis: SetupAxis::X, side: BoxSide::Mid });
+    let rules = on_axes(ZeroRule::Point([4.0, 5.0, 6.0]), &[Z]).unwrap();
+    assert_eq!(rules, vec![plane([4.0, 5.0, 6.0], Z)]);
+}
