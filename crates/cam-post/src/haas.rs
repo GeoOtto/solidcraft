@@ -242,7 +242,7 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
-/// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
+/// The first tool a run uses (Manual NC entries, which have none, are passed over).
 fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
     run.ranges.iter().find_map(|(si, from, to)| {
         let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
@@ -250,6 +250,7 @@ fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
     })
 }
 
+/// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
 fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     run.ranges.iter().rev().find_map(|(si, from, to)| {
         let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
