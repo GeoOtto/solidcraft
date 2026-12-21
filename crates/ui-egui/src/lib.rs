@@ -647,6 +647,10 @@ pub struct UiState {
     #[serde(skip)]
     pub ribbon_context: Option<String>,
     pub show_browser: bool,
+    /// The Browser (the design tree, with its prints and annotations) stays shown on the
+    /// MANUFACTURE tab beside the program tree (George, 2026-12-21: "have a way to show the main
+    /// panel when in the manufacturing stuff"). Off: the program tree stands in its place.
+    pub manufacture_browser: bool,
     pub show_timeline: bool,
     pub show_grid: bool,
     pub show_navigation_bar: bool,
@@ -743,6 +747,7 @@ impl Default for UiState {
             spline_degree_last: 3,
             blend_curve_continuity: 1,
             show_browser: true,
+            manufacture_browser: false,
             show_timeline: true,
             show_grid: true,
             show_navigation_bar: true,
