@@ -1096,3 +1096,47 @@ fn a_scanned_print_is_read_in_the_app_from_its_spans_and_its_rows_wait_for_a_per
     assert!(err.contains("text of its own"), "{err}");
     assert!(s.doc.manufacture.prints.is_empty());
 }
+
+/// A print dimensioned from a corner of the part that is not the model's origin: `print.rows`
+/// names the print's zero and `print.zero_move` moves the part (and the print's notes) there as
+/// one undo step (George, 2026-12-21: a button on the print card, never by itself).
+#[test]
+fn the_part_moves_to_the_prints_zero_on_a_press() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    for x in [10.0, 25.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["5 mm", "7 mm", "0 mm"]}));
+    let params = json!({
+        "callouts": [
+            // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face.
+            {"number": 1, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    assert!((zero["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{listed}");
+    assert!(zero["zero_mm"][1].is_null() && zero["zero_mm"][2].is_null(), "{zero}");
+    assert_eq!(zero["at_origin"], false, "{zero}");
+
+    let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6 && moved["moved_mm"][1] == 0.0, "{moved}");
+    let after = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert_eq!(after["prints"][0]["zero"]["at_origin"], true, "{after}");
+    let again = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
+    assert!(again.contains("already"), "{again}");
+
+    // One undo puts the part and the print back.
+    run(&mut s, "edit.undo", json!({}));
+    let back = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!((back["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{back}");
+}

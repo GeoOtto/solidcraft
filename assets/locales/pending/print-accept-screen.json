@@ -5,6 +5,7 @@
     "cmd.print_read": "Read Print",
     "cmd.print_rows": "Print Callouts",
     "cmd.print_to_model": "Print Callouts to Model",
+    "cmd.print_zero_move": "Move Part to Print Zero",
     "help.print.rows": "Lists every balloon of the customer's print that was put on the model, as printed. Accept makes it a real dimension with the print's tolerance; Leave off takes it off the model.",
     "ui.print_rows.accept": "Accept",
     "ui.print_rows.accept_all": "Accept all ({count})",
@@ -39,7 +40,10 @@
     "ui.print_rows.spans_file": "Scan spans file",
     "ui.print_rows.too_big": "the PDF is larger than {size} MB",
     "ui.print_rows.typed_tip": "No tolerance on the print or its title block. Type the plus and minus (one number, the same both ways).",
-    "ui.print_rows.use": "Use {size}"
+    "ui.print_rows.use": "Use {size}",
+    "ui.print_rows.zero": "The print's zero is not the model's origin: it is at {at}.",
+    "ui.print_rows.zero_move": "Move part to print zero",
+    "ui.print_rows.zero_move_tip": "Moves the part so the corner the print's dimensions are measured from is the model's origin. The print's notes go with it. One undo puts it back."
   },
   "ja": {
     "cmd.print_rows": "図面の寸法",

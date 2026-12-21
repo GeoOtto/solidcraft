@@ -65,6 +65,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
                 sha256: r.sha256.clone(),
                 confirmed: rows.iter().filter(|row| row.confirmed).count(),
                 rows,
+                zero: super::print_zero::zero_of(s, r),
             }
         })
         .collect();

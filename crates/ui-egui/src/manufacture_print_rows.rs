@@ -38,6 +38,7 @@ use crate::{SolveApp, ui_kit};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
@@ -230,6 +231,7 @@ enum Ask {
     ReadScan,
     SpansFor(String),
     ShowPrint { plane: u64 },
+    ZeroMove { plane: u64 },
 }
 
 /// The card; `false` once it is closed.
@@ -288,6 +290,23 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     if ui_kit::button(ui, label, ui_kit::Button::Enabled(confirmed > 0)).on_hover_text(tr!("ui.print_rows.accept_all_tip")).clicked()
                     {
                         ask = Some(Ask::AcceptAll { plane });
+                    }
+                    // Where the print's dimensions are measured from, when that is not the
+                    // model's origin, and the press that moves the part there.
+                    let zero = &print["zero"];
+                    if zero["at_origin"] == false {
+                        let at: Vec<String> = ["X", "Y", "Z"]
+                            .iter()
+                            .zip(zero["zero_mm"].as_array().into_iter().flatten())
+                            .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
+                            .collect();
+                        ui_kit::text(ui, tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
+                        if ui_kit::button(ui, tr!("ui.print_rows.zero_move"), ui_kit::Button::Enabled(!busy))
+                            .on_hover_text(tr!("ui.print_rows.zero_move_tip"))
+                            .clicked()
+                        {
+                            ask = Some(Ask::ZeroMove { plane });
+                        }
                     }
                     for row in print["rows"].as_array().into_iter().flatten() {
                         let Some(number) = row["number"].as_u64() else { continue };
@@ -514,6 +533,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
+        Ask::ZeroMove { plane } => app.run(ZERO_MOVE, json!({"plane": plane})),
     };
     match reply {
         Err(e) => app.set_status(e, true),
