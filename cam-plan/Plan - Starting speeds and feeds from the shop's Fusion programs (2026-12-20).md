@@ -93,3 +93,13 @@ What the trial changed:
 2. ~~UMCs apart from the verticals?~~ Answered 12-20: "mix the machines", so all machines count together.
 3. ~~Should older jobs count less?~~ Answered 12-20: last two years count double.
 4. May the shop's speeds and feeds ever be public, for example committed in the repo? Until George says yes, they stay on K: (Vera 1).
+
+## Keeping it current (George, 2026-12-21)
+
+George: "leave provisions in this to adjust the speeds and feeds over time as we do more parts."
+
+- Every part file on K: records each design's Fusion version and date. A later run reads a part again only when it is new or a design has a newer version. It needs a fresh ProShop part list (#42's query) and the same read-only script, and it runs on ShopPC-04 overnight.
+- Repeat it on a schedule (weekly to start, George can change that), plus after any big batch of new jobs. The run takes minutes for the changed parts only.
+- The table is rebuilt every time from all the part files on K:, with the same rules (outliers out, last 2 years count double, part counts). A part that is dropped, or a design that was re-programmed, simply replaces its old lines. The 2-year window keeps moving, so old habits fade out by themselves.
+- Each rebuild keeps the previous table beside it (`starting-feeds.<date>.json`) and writes a short "what moved" list (group, tool size, old vs new, parts behind it). That list goes to George before the new numbers are used, until he says they can update by themselves.
+- Later: when Millmold programs real jobs, their posted programs can feed in the same way (source = Millmold), counted only after George trusts them.
