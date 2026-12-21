@@ -2539,6 +2539,68 @@ fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
     }
 }
 
+/// Vera on #604: a probe is never sent to the tool setter, and a hand-loaded tool can't be checked
+/// (the cycle's O9850 takes the tool from the changer): each is left out with why; the rest posts.
+#[test]
+fn a_tool_break_check_of_a_probe_or_a_hand_loaded_tool_is_left_out() {
+    use solidcraft_cam_model::ManualAction;
+    let mut ts = probe_tools();
+    if let Some(em) = ts.iter_mut().find(|t| t.id == "em") {
+        em.manual_tool_change = true;
+    }
+    for (tool, says) in [("probe", "can't check a probe (T24)"), ("em", "can't check a hand-loaded tool (T1)")] {
+        let paths = [
+            cut("Spot", "drill"),
+            manual_nc("Check", ManualAction::BreakCheck { tool: Some(tool.into()), tolerance: 0.254 }),
+            cut("Spot 2", "drill"),
+        ];
+        let (nc, warnings) = run_warned(&vf2(), &setup(54), &ts, &paths, PostOptions::default(), None).unwrap_or_default();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 1, "{warnings:?}");
+        assert!(left[0].operation.as_deref() == Some("Check") && left[0].text.contains(says), "{}", left[0].text);
+        assert!(!nc.contains("P9853") && nc.contains("(SPOT 2)"), "{nc}");
+    }
+}
+
+/// Vera on #604: "Probe cycles cannot be used while co-ordinate rotation is in force": a break
+/// check in a setup turned by an angle probe writes `G69` before `G65 P9853`, and the next
+/// operation turns again from #520.
+#[test]
+fn a_tool_break_check_in_a_turned_setup_turns_back_first() {
+    use solidcraft_cam_model::{AngleUse, ManualAction};
+    let paths = [
+        angle_probe("Probe angle", 2.0, AngleUse::Rotate),
+        cut("Spot", "drill"),
+        manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }),
+        face("Face B"),
+    ];
+    let (text, _) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let all = |l: &str| lines.iter().enumerate().filter(|(_, x)| x.starts_with(l)).map(|(i, _)| i).collect::<Vec<_>>();
+    let (g68, g69, check) = (all("G68 X0. Y0. R#520"), all("G69"), all("G65 P9853"));
+    assert_eq!(check.len(), 1, "{text}");
+    // Turned for the spot, turned back before the check, turned again for the face.
+    assert!(g68.len() == 2 && g68[0] < check[0] && g68[1] > check[0], "{text}");
+    assert!(g69.iter().any(|&i| g68[0] < i && i < check[0]), "{text}");
+}
+
+/// Vera on #604: O9850 homes only Z and Y, so on a UMC the table stays tilted from a 3+2
+/// operation: the break check says so (the post never moves B on its own).
+#[test]
+fn a_tool_break_check_after_a_tilted_operation_warns_that_the_table_is_tilted() {
+    use solidcraft_cam_model::ManualAction;
+    let check = || manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 });
+    let mut side = cut("Side", "em");
+    side.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let tilted = |w: &crate::PostWarning| w.operation.as_deref() == Some("Check") && w.text.contains("the table is tilted");
+    let (text, warnings) = run_warned(&umc(), &setup(54), &tools(), &[side, check()], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(text.contains("G65 P9853") && warnings.iter().any(tilted), "{warnings:?}\n{text}");
+    // Level, nothing said.
+    let (_, warnings) =
+        run_warned(&umc(), &setup(54), &tools(), &[cut("Top", "em"), check()], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(!warnings.iter().any(tilted), "{warnings:?}");
+}
+
 /// George's go-through rule (2026-12-08): a post lists what the programmer must know beside the
 /// program, and the comment for a left-out operation says which one and why.
 #[test]
