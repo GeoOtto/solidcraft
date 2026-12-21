@@ -39,8 +39,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .contract(&SETUP_UPDATE)
-        .output(output_schema_for::<SetupId>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id"),
+        .output(output_schema_for::<SetupUpdated>)
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id; followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it)"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .contract(&SETUP_REFIT)
         .output(output_schema_for::<SetupId>)
@@ -419,6 +419,27 @@ fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, part
 /// where the picks pin it and the setup keeps the picks. Any other way of setting or moving zero
 /// in this call drops picks the setup had, so a stored zero and picks that disagree are never
 /// saved together (Verify Vera, on the plan). `before` is the setup's WCS when the call began.
+/// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
+/// stand, or why they do not, in words.
+fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let context = super::manufacture_zero::ZeroContext {
+        wcs: &setup.wcs,
+        stock: &setup.stock,
+        stock_box,
+        part_bodies: &setup.part_bodies,
+        fixture_bodies: &setup.fixture_bodies,
+        workholding: &setup.workholding,
+        setups: &s.doc.manufacture.setups,
+        this: &setup.id,
+    };
+    super::manufacture_zero::solve(&st, &context, picks)
+}
+
 fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut Setup, before: Option<&Wcs>) -> Result<()> {
     let Some(OriginAt::Picks { picks }) = p.and_then(|w| w.origin_at.as_ref()) else {
         let moved = before.is_some_and(|b| (b.origin, b.x_axis, b.z_axis) != (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis));
@@ -438,22 +459,7 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
                 .and_then(|p| p.check().map(|()| p).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
         })
         .collect::<Result<_>>()?;
-    let st = s.world_state()?;
-    let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
-        _ => None,
-    };
-    let context = super::manufacture_zero::ZeroContext {
-        wcs: &setup.wcs,
-        stock: &setup.stock,
-        stock_box,
-        part_bodies: &setup.part_bodies,
-        fixture_bodies: &setup.fixture_bodies,
-        workholding: &setup.workholding,
-        setups: &s.doc.manufacture.setups,
-        this: &setup.id,
-    };
-    let point = super::manufacture_zero::solve(&st, &context, &picks).map_err(|e| bad(cmd, e))?;
+    let point = solve_picks(cmd, s, setup, &picks).map_err(|e| bad(cmd, e))?;
     let point = to_wcs(&setup.wcs, point);
     if !point.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
         return Err(bad(cmd, "`wcs.origin_at.picks` gives no usable point"));
@@ -715,8 +721,45 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         super::manufacture_machines::ensure(CMD, s, m)?;
     }
     let id = setup.id.clone();
+    let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     manufacture(s).setups[i] = setup;
-    Ok(json!({ "setup": id }))
+    let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
+    Ok(serde_json::to_value(SetupUpdated { setup: id, followed }).map_err(|e| bad(CMD, e.to_string()))?)
+}
+
+/// The later setups whose zero was taken from setup `from`'s (or from one that followed it), solved
+/// again and moved there in this same step, each with its operations and table fixtures staying
+/// where they were on the part (George, 2026-12-21: "i would like it to follow"). A setup whose
+/// picks no longer give a point stays where it was, named with why, and reports as moved.
+fn follow_zero(cmd: &str, s: &mut Session, from: usize) -> Result<Vec<FollowedZero>> {
+    let mut moved: Vec<String> = s.doc.manufacture.setups.get(from).map(|f| f.id.clone()).into_iter().collect();
+    let mut out = Vec::new();
+    for j in from + 1..s.doc.manufacture.setups.len() {
+        let Some(setup) = s.doc.manufacture.setups.get(j) else { break };
+        let Some(picks) = setup.zero_from.clone() else { continue };
+        if !super::manufacture_zero::setups_named(&picks).iter().any(|n| moved.iter().any(|m| m == n)) {
+            continue;
+        }
+        let mut next = setup.clone();
+        match solve_picks(cmd, s, &next, &picks) {
+            Ok(point) => {
+                let at = to_wcs(&next.wcs, point);
+                let by = (0..3).map(|k| at[k] * at[k]).sum::<f64>().sqrt();
+                if by <= model::zero::ZERO_MOVED_TOL {
+                    continue;
+                }
+                let old = next.wcs.clone();
+                move_origin(&mut next.wcs, &mut next.stock, at);
+                mfg::check_wcs(&mut next.wcs).map_err(|e| bad(cmd, e))?;
+                next.follow_moved_zero(&old).map_err(|e| bad(cmd, e))?;
+                moved.push(next.id.clone());
+                out.push(FollowedZero { setup: next.id.clone(), by, why: None });
+                manufacture(s).setups[j] = next;
+            }
+            Err(why) => out.push(FollowedZero { setup: next.id.clone(), by: 0.0, why: Some(why) }),
+        }
+    }
+    Ok(out)
 }
 
 /// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can

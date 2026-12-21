@@ -889,45 +889,60 @@ fn a_zero_is_set_axis_by_axis_from_a_clicked_spot_and_box_sides() {
     assert_eq!(program(&mut s), before);
 }
 
-/// George (2026-12-21): "being able to select same origin as previous setup". An earlier setup's
-/// zero is read as a spot, never followed, and reported when it moves, goes away or is put later
-/// (Verify Vera's ruling on #630).
+/// George (2026-12-21): "being able to select same origin as previous setup", and "i would like
+/// it to follow". An earlier setup's zero is read as a spot; moving that zero by a command moves
+/// every setup that took it in the same step, operations staying put on the part. One that can not
+/// follow stays and says why. A setup gone or put later leaves it unresolved (Verify Vera on #630).
 #[test]
-fn a_zero_can_be_taken_from_an_earlier_setup() {
+fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
     use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
     let mut s = session_with_part();
     let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
     let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
     let first = run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": corner}}))["setup"].as_str().unwrap().to_string();
     assert!(close(origin(&mut s, 0), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 0));
+    let create =
+        |s: &mut Session, wcs: Value| run(s, "cam.setup.create", json!({"stock_around": around, "wcs": wcs}))["setup"].as_str().unwrap().to_string();
     // X and Y the same as the first setup's, Z from the bottom of this setup's stock.
     let picks = json!([
         {"on": "axes", "axes": ["x", "y"], "pick": {"on": "setup", "setup": first}},
         {"on": "side", "of": "stock", "axis": "z", "side": "min"},
     ]);
-    let second = run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}))["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let second = create(&mut s, json!({"origin_at": {"at": "picks", "picks": picks}}));
     assert!(close(origin(&mut s, 1), [-2.0, -2.0, -0.5]), "{:?}", origin(&mut s, 1));
     // The whole zero, in a setup turned over: the same point in the design.
     let all = json!([{"on": "setup", "setup": first}]);
-    let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": all}});
-    run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": flipped}));
+    let third = create(&mut s, json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": all}}));
     assert!(close(origin(&mut s, 2), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 2));
+    // The whole zero and its own stock top, which agree now.
+    let with_top = json!([{"on": "setup", "setup": first}, {"on": "side", "of": "stock", "axis": "z", "side": "max"}]);
+    let fourth = create(&mut s, json!({"origin_at": {"at": "picks", "picks": with_top}}));
     assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
     // Its own zero is refused in words.
     let own = json!([{"on": "setup", "setup": second}]);
     let e = s.execute("cam.setup.update", &json!({"setup": second, "wcs": {"origin_at": {"at": "picks", "picks": own}}})).unwrap_err().to_string();
     assert!(e.contains("from itself"), "{e}");
-    // The first setup's zero moves: the second stays where it was and says so, in its finding.
-    run(&mut s, "cam.setup.update", json!({"setup": first, "wcs": {"origin_at": {"at": "stock", "x": "max", "y": "min", "z": "max"}}}));
-    assert!(close(origin(&mut s, 1), [-2.0, -2.0, -0.5]));
-    assert!(
-        matches!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Moved { by } if (by - 44.0).abs() < 1e-6),
-        "{:?}",
-        check_setup(&s, &s.doc.manufacture.setups[1])
-    );
+
+    // The first setup's zero moves to the stock's right front bottom: the second and third follow
+    // in the same step, the fourth's stock top no longer agrees, so it stays and says why.
+    let got = run(&mut s, "cam.setup.update", json!({"setup": first, "wcs": {"origin_at": {"at": "stock", "x": "max", "y": "min", "z": "min"}}}));
+    assert!(close(origin(&mut s, 0), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 0));
+    assert!(close(origin(&mut s, 1), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 1));
+    assert!(close(origin(&mut s, 2), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 2));
+    assert!(close(origin(&mut s, 3), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 3));
+    let followed = got["followed"].as_array().unwrap();
+    assert_eq!(followed.len(), 3, "{got}");
+    assert_eq!(followed[0]["setup"], second.as_str());
+    assert!((followed[0]["by"].as_f64().unwrap() - 44.0).abs() < 1e-6, "{got}");
+    assert_eq!(followed[1]["setup"], third.as_str());
+    assert_eq!(followed[2]["setup"], fourth.as_str());
+    assert!(followed[2]["why"].as_str().unwrap().contains("do not agree"), "{got}");
+    assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
+    assert!(matches!(check_setup(&s, &s.doc.manufacture.setups[3]), ZeroCheck::Unresolved(_)));
+    // The stock stayed where it was in the design while the second setup's zero moved.
+    let (min, max) = stock_box(&mut s, 1);
+    assert!(close(min, [-44.0, 0.0, 0.0]) && close(max, [0.0, 34.0, 21.5]), "{min:?} {max:?}");
+
     // Put later than the setup that reads it: unresolved, the order is never refused.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.swap(0, 1);
     match check_setup(&s, &s.doc.manufacture.setups[0]) {
@@ -941,7 +956,7 @@ fn a_zero_can_be_taken_from_an_earlier_setup() {
         ZeroCheck::Unresolved(why) => assert!(why.contains("no longer in the program"), "{why}"),
         other => panic!("{other:?}"),
     }
-    assert!(close(origin(&mut s, 0), [-2.0, -2.0, -0.5]));
+    assert!(close(origin(&mut s, 0), [42.0, -2.0, -0.5]));
 }
 
 /// Verify Vera on #630: a side of the stock carried from an earlier setup is refused, top and
