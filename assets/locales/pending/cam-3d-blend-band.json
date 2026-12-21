@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_bad_blend_band": "Blend band: type a percentage of the tool diameter from 0 to {max} (0 is parallel passes only)",
+    "ui.cam_op_blend_band": "Blend band",
+    "ui.cam_op_blend_band_hint": "% of tool diameter",
+    "ui.cam_op_tip_blend_band": "How wide a band along the edges of the shallow areas is finished first with passes that follow the edge, around fillets and corners, as a percentage of the tool diameter. Parallel passes then finish the middle. 0 is parallel passes only."
+  },
+  "ar": {
+    "ui.cam_op_bad_blend_band": "شريط المزج: اكتب نسبة مئوية من قطر الأداة من 0 إلى {max} (0 يعني مرورات متوازية فقط)",
+    "ui.cam_op_blend_band": "شريط المزج",
+    "ui.cam_op_blend_band_hint": "% من قطر الأداة",
+    "ui.cam_op_tip_blend_band": "عرض الشريط على حواف المناطق المنبسطة الذي يُشطَّب أولًا بمرورات تتبع الحافة حول التقويسات والزوايا، كنسبة مئوية من قطر الأداة. ثم تُشطِّب المرورات المتوازية الوسط. 0 يعني مرورات متوازية فقط."
+  },
+  "de": {
+    "ui.cam_op_bad_blend_band": "Übergangsband: Prozent des Werkzeugdurchmessers von 0 bis {max} eingeben (0 heißt nur parallele Bahnen)",
+    "ui.cam_op_blend_band": "Übergangsband",
+    "ui.cam_op_blend_band_hint": "% des Werkzeugdurchmessers",
+    "ui.cam_op_tip_blend_band": "Wie breit das Band entlang der Ränder der flachen Bereiche ist, das zuerst mit randfolgenden Bahnen um Verrundungen und Ecken geschlichtet wird, in Prozent des Werkzeugdurchmessers. Danach schlichten parallele Bahnen die Mitte. 0 heißt nur parallele Bahnen."
+  },
+  "he": {
+    "ui.cam_op_bad_blend_band": "רצועת מעבר: הקלד אחוז מקוטר הכלי בין 0 ל־{max} (0 פירושו מעברים מקבילים בלבד)",
+    "ui.cam_op_blend_band": "רצועת מעבר",
+    "ui.cam_op_blend_band_hint": "% מקוטר הכלי",
+    "ui.cam_op_tip_blend_band": "רוחב הרצועה לאורך שולי האזורים השטוחים שמגומרת קודם במעברים העוקבים אחרי השוליים, סביב עיגולים ופינות, באחוזים מקוטר הכלי. אחר כך מעברים מקבילים מגמרים את המרכז. 0 פירושו מעברים מקבילים בלבד."
+  },
+  "ja": {
+    "ui.cam_op_bad_blend_band": "ブレンド帯: 工具径に対する割合を0から{max}の範囲で入力してください(0は平行パスのみ)",
+    "ui.cam_op_blend_band": "ブレンド帯",
+    "ui.cam_op_blend_band_hint": "工具径の%",
+    "ui.cam_op_tip_blend_band": "緩斜面の縁に沿って、フィレットや角を回り込む縁沿いのパスで先に仕上げる帯の幅を、工具径に対する割合で指定します。その後、平行パスで中央を仕上げます。0は平行パスのみです。"
+  },
+  "ko": {
+    "ui.cam_op_bad_blend_band": "블렌드 띠: 공구 지름의 백분율을 0부터 {max}까지 입력하세요 (0은 평행 패스만)",
+    "ui.cam_op_blend_band": "블렌드 띠",
+    "ui.cam_op_blend_band_hint": "공구 지름의 %",
+    "ui.cam_op_tip_blend_band": "완만한 영역의 가장자리를 따라 필렛과 모서리를 돌아가는 가장자리 추종 패스로 먼저 정삭하는 띠의 폭을 공구 지름의 백분율로 지정합니다. 그다음 평행 패스가 가운데를 정삭합니다. 0은 평행 패스만입니다."
+  },
+  "vi": {
+    "ui.cam_op_bad_blend_band": "Dải chuyển tiếp: nhập phần trăm đường kính dao từ 0 đến {max} (0 là chỉ đường song song)",
+    "ui.cam_op_blend_band": "Dải chuyển tiếp",
+    "ui.cam_op_blend_band_hint": "% đường kính dao",
+    "ui.cam_op_tip_blend_band": "Độ rộng của dải dọc theo mép các vùng thoải được hoàn thiện trước bằng các đường chạy theo mép, vòng qua góc lượn và góc, tính theo phần trăm đường kính dao. Sau đó các đường song song hoàn thiện phần giữa. 0 là chỉ đường song song."
+  },
+  "zh": {
+    "ui.cam_op_bad_blend_band": "过渡带:请输入刀具直径的百分比,范围 0 到 {max}(0 表示只走平行刀路)",
+    "ui.cam_op_blend_band": "过渡带",
+    "ui.cam_op_blend_band_hint": "刀具直径的%",
+    "ui.cam_op_tip_blend_band": "沿平缓区域边缘、绕过圆角和拐角先用沿边刀路精加工的带宽,以刀具直径的百分比表示。随后由平行刀路精加工中间部分。0 表示只走平行刀路。"
+  }
+}

@@ -1126,7 +1126,25 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert!((kind["slope"].as_f64().unwrap() - 40f64.to_radians()).abs() < 1e-12);
     assert_eq!(kind["direction"], "both");
     assert_eq!(kind["surfaces"][0]["role"], json!({"role": "cut", "radial_stock_to_leave": 0.2, "axial_stock_to_leave": 0.1}));
-    run(&mut app, "cam.operation.update", params);
+    // The Blend band starts at George's 15% of the tool and is his to change; blank or 0 is
+    // parallel only, past the most it is refused.
+    assert_eq!(form.blend_band, "15");
+    assert!((kind["edge_band"].as_f64().unwrap() - 0.15).abs() < 1e-12);
+    for (typed, share) in [("25 %", Some(0.25)), ("", Some(0.0)), ("0", Some(0.0)), ("250", None), ("-5", None), ("abc", None)] {
+        form.blend_band = typed.into();
+        match (form.command(&app.session.doc), share) {
+            (Ok((_, p)), Some(v)) => assert!((p["kind"]["edge_band"].as_f64().unwrap() - v).abs() < 1e-12, "{typed}"),
+            (Err(e), None) => assert!(e.contains("200"), "{typed}: {e}"),
+            (r, _) => panic!("{typed}: {r:?}"),
+        }
+    }
+    form.blend_band = "25".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, "cam.operation.update", params)["operation"].as_str().map(str::to_string);
+    let p = program(&mut app);
+    let id = op.unwrap_or_else(|| p["setups"][0]["operations"][0]["id"].as_str().unwrap().to_string());
+    let back = OperationForm::edit(&app.session.doc, &p, &id).unwrap();
+    assert_eq!(back.blend_band, "25");
 }
 
 #[test]
