@@ -2,7 +2,7 @@
 //! model", piece 2 screen): every balloon of a print put on the model, as printed, with
 //! **Accept** and **Leave off** (George's words, via Iggy 2026-12-20).
 //!
-//! - Accept turns the row's "(from print, not OK'd)" note into a toleranced dimension
+//! - Accept turns the row's "(not OK'd)" note into a toleranced dimension
 //!   (`print.accept`). A row the model is outside of shows both values and asks "Accept anyway",
 //!   by itself; a row more than one size fits shows each size to pick; a row with no tolerance on
 //!   the print or its title block takes a typed ±.
@@ -501,8 +501,11 @@ fn row_actions(
     let key = (plane, number);
     // A typed ± when the print gives none.
     let mut tolerance = None;
-    if !has_tolerance && !sizes.is_empty() {
+    // A thread is checked with a gauge, not a ± (it goes on as its note).
+    let thread = row["kind"].as_str() == Some("thread");
+    if !has_tolerance && !sizes.is_empty() && !thread {
         let text = typed.entry(key).or_default();
+        ui_kit::text(ui, tr!("ui.print_rows.typed_label"), ui_kit::Text::Inline);
         ui.allocate_ui(egui::vec2(80.0, ui.spacing().interact_size.y), |ui| {
             ui_kit::text_field_tip(ui, text, "±", tr!("ui.print_rows.typed_tip"));
         });
@@ -552,10 +555,19 @@ fn row_actions(
                 (Some(n), Some(u), Some(l)) => Some((n + l, n + u)),
                 _ => None,
             };
+            // One button a size: the sizes inside the print's limits when any are (the ones
+            // outside would only be wrong), each size once however many places have it.
+            let outside_of = |mm: f64| limits.is_some_and(|(lo, hi)| mm < lo - LIMIT_SLACK_MM || mm > hi + LIMIT_SLACK_MM);
+            let any_inside = sizes.iter().filter_map(|s| s["model_mm"].as_f64()).any(|mm| !outside_of(mm));
+            let mut shown: Vec<String> = Vec::new();
             for (k, size) in sizes.iter().enumerate() {
                 let Some(mm) = size["model_mm"].as_f64() else { continue };
                 let label = tr!("ui.print_rows.use", size = &len(mm)).to_string();
-                if limits.is_some_and(|(lo, hi)| mm < lo - LIMIT_SLACK_MM || mm > hi + LIMIT_SLACK_MM) {
+                if (any_inside && outside_of(mm)) || shown.contains(&label) {
+                    continue;
+                }
+                shown.push(label.clone());
+                if outside_of(mm) {
                     if outside(ui, Some(k), Some(mm), label) {
                         accept(Some(k), true);
                     }
@@ -566,7 +578,9 @@ fn row_actions(
         }
         _ => {
             if let Some(m) = model {
-                ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Inline);
+                let text =
+                    if status == "matched" { tr!("ui.print_rows.model_ok", model = &len(m)) } else { tr!("ui.print_rows.model", model = &len(m)) };
+                ui_kit::text(ui, &text, ui_kit::Text::Inline);
             }
             if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(true)).clicked() {
                 accept(None, false);

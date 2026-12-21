@@ -223,7 +223,15 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
         let angle = kind == FeatureKind::Angle;
         // A callout in the other unit ("Ø6.0 MM" on an inch print) is written in the print's.
         let to_print = if angle { 1.0 } else { callout_scale(&c, scale) / scale };
-        let value = if angle { c.degrees.or(c.value) } else { c.value.or(c.radius) };
+        // A thread's size is its designation's (M6x1: 6), never the depth read beside it
+        // ("M6x1 TAP DEPTH 12.0").
+        let value = if angle {
+            c.degrees.or(c.value)
+        } else if c.kind == "thread" {
+            row.value_mm.map(|mm| mm / scale)
+        } else {
+            c.value.or(c.radius)
+        };
         // A zero ordinate is the origin of the others, not a size to inspect.
         if kind == FeatureKind::Linear && c.kind == "dimension" && value == Some(0.0) && c.deviations.is_none() {
             continue;

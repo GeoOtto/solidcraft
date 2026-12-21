@@ -1,6 +1,6 @@
 //! `print.to_model`: the print's numbered feature list put on the 3D model, each row as a note
 //! beside the face it was matched to, on one annotation plane for the print, every one read
-//! "from print, not OK'd" (cam-plan "Print callouts onto the model", piece 1). A note is never
+//! "not OK'd" (cam-plan "Print callouts onto the model", piece 1). A note is never
 //! semantic PMI, so no unaccepted row reaches an exported STEP; accepting a row (piece 2) turns its
 //! note into a dimension, frame or datum.
 
@@ -32,7 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
     .params(
         "as print.features (callouts, pages?, part, print, bodies?, units?) → plane, plane_name, notes: [{number, note, text}], replaced, \
          left_off: [{number, why}], changed_print. Each matched row becomes a note on the annotation plane `Print <part> Rev <rev>` (made the first \
-         time, facing front), anchored on the face it was matched to and reading `F<n>  <callout>  ... (from print, not OK'd)`; \
+         time, facing front), anchored on the face it was matched to and reading `F<n>  <callout>  ... (not OK'd)`; \
          the design keeps a record of the print (part, revision, file, SHA-256) and each row's note and tolerance source beside its \
          Manufacture data. A second run on the same print replaces its unaccepted notes; the same part and revision with another \
          SHA-256 is a changed print and gets a plane of its own (changed_print). Notes are not semantic PMI: nothing reaches an exported \
@@ -40,7 +40,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
     )];
 
 /// What every note says until a person accepts its row.
-pub(crate) const NOT_OKD: &str = "(from print, not OK'd)";
+pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let (list, sizes) = feature_list(s, p, CMD)?;
@@ -354,24 +354,23 @@ fn note_text(f: &Feature, inch: bool) -> String {
     {
         // The way the title block writes it: ".xxx tol ±.005" for three places (George).
         let pattern = match f.places {
-            Some(0) => "x".to_owned(),
-            Some(p) => format!(".{}", "x".repeat(p.min(6) as usize)),
-            None => "title block".to_owned(),
+            Some(0) => "x tol".to_owned(),
+            Some(p) => format!(".{} tol", "x".repeat(p.min(6) as usize)),
+            None => "tol".to_owned(),
         };
         if (u + l).abs() <= 1e-9 {
-            text.push_str(&format!("  {pattern} tol \u{00B1}{}", number(u, inch)));
+            text.push_str(&format!("  {pattern} \u{00B1}{}", number(u, inch)));
         } else {
-            text.push_str(&format!("  {pattern} tol +{}/{}", number(u, inch), number(l, inch)));
+            text.push_str(&format!("  {pattern} +{}/{}", number(u, inch), number(l, inch)));
         }
     }
-    match f.status {
-        FeatureStatus::NeedsReview if f.in_tolerance == Some(false) => {
-            if let Some(v) = f.model_value {
-                text.push_str(&format!("  model {}, outside", number(v, inch)));
-            }
-        }
-        FeatureStatus::NeedsReview => text.push_str("  check which face"),
-        _ => {}
+    // Which face to use is asked on the Print Callouts card, not in the view: one short label per
+    // callout, so they don't pile on each other.
+    if f.status == FeatureStatus::NeedsReview
+        && f.in_tolerance == Some(false)
+        && let Some(v) = f.model_value
+    {
+        text.push_str(&format!("  model {}, outside", number(v, inch)));
     }
     text.push_str("  ");
     text.push_str(NOT_OKD);

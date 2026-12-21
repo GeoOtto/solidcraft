@@ -1,6 +1,6 @@
 //! `print.read`: the customer's print PDF read in the app and put on the model in one press, as
 //! `solidcraft-cli print-callouts` + `print.to_model` do: the callouts off the PDF's text, matched to
-//! the model, each row a "(from print, not OK'd)" note waiting for a person on the Print Callouts
+//! the model, each row a "(not OK'd)" note waiting for a person on the Print Callouts
 //! card (cam-plan "Print callouts onto the model"). The PDF is only read, never written or kept:
 //! the design keeps its file name and SHA-256. A scanned page has no text to read here; it is named
 //! in the reply and read through the CLI's scan route.

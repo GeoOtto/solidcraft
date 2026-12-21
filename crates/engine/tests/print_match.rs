@@ -399,7 +399,7 @@ fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
 }
 
 /// The print's rows go on the model as notes beside the faces they matched, on the print's own
-/// annotation plane, each "from print, not OK'd"; notes are not PMI, so a STEP export carries none
+/// annotation plane, each "not OK'd"; notes are not PMI, so a STEP export carries none
 /// of them; a second run replaces them, and undo takes the run back.
 #[test]
 fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
@@ -423,11 +423,11 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let notes = reply["notes"].as_array().unwrap();
     let text = |n: u64| notes.iter().find(|r| r["number"] == n).and_then(|r| r["text"].as_str()).unwrap_or_else(|| panic!("no F{n}: {reply}"));
     assert_eq!(notes.len(), 5, "{reply}");
-    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  .xxx tol \u{00B1}.005  (from print, not OK'd)");
-    assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (from print, not OK'd)");
-    assert_eq!(text(3), "F3  2.362  .xxx tol \u{00B1}.005  (from print, not OK'd)");
-    assert_eq!(text(4), "F4  BREAK ALL EDGES  (from print, not OK'd)");
-    assert_eq!(text(5), "F5  5.00  not found on the model  (from print, not OK'd)");
+    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  .xxx tol \u{00B1}.005  (not OK'd)");
+    assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (not OK'd)");
+    assert_eq!(text(3), "F3  2.362  .xxx tol \u{00B1}.005  (not OK'd)");
+    assert_eq!(text(4), "F4  BREAK ALL EDGES  (not OK'd)");
+    assert_eq!(text(5), "F5  5.00  not found on the model  (not OK'd)");
     assert!(reply["left_off"].as_array().unwrap().is_empty(), "every row is on the model: {reply}");
 
     // Each note sits where it matched: F1 at one of the 10 mm holes' centres, at its mouth.
@@ -509,7 +509,7 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     // Any view that shows notes shows each one as not OK'd.
     let listed = run(&mut s, "note.list", json!({}));
     for n in listed["notes"].as_array().unwrap() {
-        assert!(n["text"].as_str().unwrap().ends_with("(from print, not OK'd)"), "{n}");
+        assert!(n["text"].as_str().unwrap().ends_with("(not OK'd)"), "{n}");
     }
 
     // A note someone deleted by hand: a rerun doesn't fail on it, and puts it back.
@@ -860,7 +860,7 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     assert!(f4["kept_as_note"].as_str().unwrap().starts_with("kept as an OK'd note, not a dimension: a note on the print"), "{note}");
     assert_eq!(f4["dimension"], "", "{note}");
     let texts = run(&mut s, "note.list", json!({}));
-    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (from print, OK'd)"), "{texts}");
+    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (OK'd)"), "{texts}");
     let listed = run(&mut s, "print.rows", json!({}));
     assert_eq!(listed["prints"][0]["rows"][3]["state"], "accepted", "{listed}");
     let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
@@ -868,7 +868,7 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     // A rerun keeps it as it is, OK'd.
     run(&mut s, "print.to_model", params_again);
     let texts = run(&mut s, "note.list", json!({}));
-    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (from print, OK'd)"), "{texts}");
+    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (OK'd)"), "{texts}");
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn an_accept_that_fails_late_leaves_no_dimension_behind() {
     assert!(record.views.is_empty() && record.rows[0].accepted && record.rows[0].note.is_none(), "{record:?}");
     let notes = run(&mut s, "note.list", json!({}));
     assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
-    assert!(notes["notes"][0]["text"].as_str().unwrap().ends_with("(from print, OK'd)"), "{notes}");
+    assert!(notes["notes"][0]["text"].as_str().unwrap().ends_with("(OK'd)"), "{notes}");
     let rows = run(&mut s, "print.rows", json!({}));
     assert_eq!(rows["prints"][0]["rows"][0]["state"], "accepted", "{rows}");
     let path = std::env::temp_dir().join(format!("print-accept-late-{}.step", std::process::id()));
@@ -1309,4 +1309,185 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     let none = find(&mut s, json!({"part": "NO-SUCH-PART", "customers_folder": customers}));
     assert!(none["path"].is_null() && none["why"].as_str().unwrap().contains("NO-SUCH-PART"), "{none}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The feature list saved from the model for ProShop's inspection rows (cam-plan "Feature list
+/// from the model for ProShop"): accepted rows are the person's, left-off rows are not written,
+/// and each row's op is the person's pick, else the last setup cutting its faces (a chamfer op on
+/// a hole's edge leaves the hole on the drill's setup), else none.
+#[test]
+fn the_feature_list_is_saved_from_the_model_with_the_op_that_checks_each_row() {
+    use solidcraft_engine::doc::naming::{edge_names, face_names};
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "hole", "count": 2, "value": 0.394, "places": 3, "diameter_sign": true, "thru": true, "lines": ["2X \u{00D8}.394 THRU"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.5752, "places": 4, "deviations": [0.0001, 0.0], "lines": ["1.5752 +.0001 -.0000"]},
+            {"number": 4, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99999", "revision": "B"},
+        "print": {"file": "2-99999_Rev_B.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    // F1 (the holes) and F3 (the 60 mm length) accepted; F2 left off.
+    run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    run(&mut s, "print.leave_off", json!({"plane": plane, "rows": [2]}));
+    assert_eq!(s.doc.manufacture.prints[0].units, Some(solidcraft_cam_sheet::features::PrintUnits::Inches));
+
+    // The faces each row was measured on, as op geometry refs.
+    let record = s.doc.manufacture.prints[0].clone();
+    let faces_of = |s: &Session, number: u32| -> Vec<String> {
+        let st = s.world_state().unwrap();
+        let row = record.rows.iter().find(|r| r.number == number).unwrap();
+        row.size.as_ref().unwrap().candidates[0]
+            .faces
+            .iter()
+            .map(|f| format!("{}::{}", f.body, face_names(st.body(&f.body).unwrap())[f.index]))
+            .collect()
+    };
+    // The hole was found by its centre: its round face of 5 mm radius through (15, 20).
+    let hole = {
+        let st = s.world_state().unwrap();
+        let b = &st.bodies[0];
+        let index = (0..b.body.face_count())
+            .find(|i| {
+                matches!(solidcraft_engine::kernel::face_surface(&b.body, *i), Some(solidcraft_engine::kernel::FaceSurface::Cylinder { origin, radius, .. })
+                    if (radius - 5.0).abs() < 1e-6 && (origin.x - 15.0).abs() < 1e-6 && (origin.y - 20.0).abs() < 1e-6)
+            })
+            .unwrap();
+        format!("{}::{}", b.name, face_names(b)[index])
+    };
+    let end = faces_of(&s, 3)[0].clone();
+    let body = hole.split("::").next().unwrap().to_owned();
+    // An edge of the hole (its top rim): a chamfer there must not take the hole's diameter.
+    let rim = {
+        let st = s.world_state().unwrap();
+        let b = st.body(&body).unwrap();
+        let hole_index = face_names(b).iter().position(|n| hole.ends_with(&format!("::{n}"))).unwrap();
+        let names = edge_names(b);
+        let e = (0..names.len()).find(|e| b.body.topology().edge_faces(*e).contains(&hole_index)).unwrap();
+        format!("{body}::{}", names[e])
+    };
+
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [{
+            "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1,
+            "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,
+            "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+            "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+            "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
+        }]}),
+    );
+    let setup = |s: &mut Session, op: u32| {
+        run(s, "cam.setup.create", json!({"op_number": op, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let passes = json!({"top": 20.0, "bottom": 15.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let add = |s: &mut Session, setup: &str, kind: Value| {
+        run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        );
+    };
+    let op50 = setup(&mut s, 50);
+    let op60 = setup(&mut s, 60);
+    // OP50 drills the holes and cuts the end face; OP60 cuts the end face again (the later
+    // one checks it) and chamfers the hole's rim.
+    add(&mut s, &op50, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    add(&mut s, &op50, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [end], "passes": passes}));
+    add(&mut s, &op60, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [end], "passes": passes}));
+    add(&mut s, &op60, json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim], "width": 0.5, "tip_offset": 0.2}));
+
+    let rows = run(&mut s, "print.rows", json!({"plane": plane}));
+    let listed = |n: u64| rows["prints"][0]["rows"].as_array().unwrap().iter().find(|r| r["number"] == n).unwrap().clone();
+    assert_eq!(listed(1)["suggested_op"]["words"], "OP50", "{rows}");
+    assert_eq!(listed(1)["suggested_op"]["how"], "cut", "{rows}");
+    assert_eq!(listed(3)["suggested_op"]["words"], "OP60", "{rows}");
+
+    let folder = std::env::temp_dir().join(format!("print-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let save = |s: &mut Session, overwrite: bool| {
+        s.execute("print.features.save", &json!({"plane": plane, "folder": folder.to_string_lossy(), "overwrite": overwrite}))
+    };
+    let read = |path: &str| solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let saved = save(&mut s, false).unwrap();
+    let path = saved["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with("2-99999_REVB.features.json"), "{saved}");
+    assert_eq!((saved["rows"].as_u64(), saved["written"].as_u64(), saved["left_off"].as_u64()), (Some(3), Some(2), Some(1)), "{saved}");
+    let list = read(&path);
+    assert!(list.warnings.iter().any(|w| w == "F2: left off on the print card"), "{:?}", list.warnings);
+    let numbers: Vec<u32> = list.features.iter().map(|f| f.number).collect();
+    assert_eq!(numbers, [1, 3]);
+    let (f1, f3) = (&list.features[0], &list.features[1]);
+    assert!(f1.accepted_by_person && f3.accepted_by_person);
+    assert_eq!(
+        f1.operation.as_ref().map(|o| (o.setup_id.as_str(), o.op_number)),
+        Some((op50.as_str(), Some(50))),
+        "the chamfer on its rim leaves the hole on the drill's setup"
+    );
+    assert_eq!(f3.operation.as_ref().and_then(|o| o.op_number), Some(60), "the later of two setups cutting the face");
+    assert!((f1.model_value.unwrap() - 10.0 / 25.4).abs() < 1e-6, "in the print's inches: {:?}", f1.model_value);
+    assert_eq!(list.created.as_deref(), saved["saved_at"].as_str());
+
+    // Never replaced unasked.
+    let again = save(&mut s, false).expect_err("already there").to_string();
+    assert!(again.contains("already there"), "{again}");
+
+    // A person's pick wins: F1 to OP60, F3 to final inspection; one undo takes the last back.
+    let picked = run(&mut s, "print.check_op", json!({"plane": plane, "row": 1, "op": op60}));
+    assert_eq!((picked["op"]["words"].as_str(), picked["op"]["how"].as_str()), (Some("OP60"), Some("picked")), "{picked}");
+    run(&mut s, "print.check_op", json!({"plane": plane, "row": 3, "op": "final"}));
+    save(&mut s, true).unwrap();
+    let list = read(&path);
+    assert_eq!(list.features[0].operation.as_ref().and_then(|o| o.op_number), Some(60));
+    assert!(list.features[1].operation.is_none() && list.features[1].final_inspection);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.manufacture.prints[0].rows.iter().find(|r| r.number == 3).unwrap().check_op, None);
+
+    // A picked setup that is gone reads as no pick, named in a warning.
+    run(&mut s, "cam.setup.delete", json!({"setup": op60}));
+    save(&mut s, true).unwrap();
+    let list = read(&path);
+    assert_eq!(list.features[0].operation.as_ref().and_then(|o| o.op_number), Some(50));
+    assert!(list.warnings.iter().any(|w| w == &format!("F1: its op (setup {op60}) is gone; suggested OP50")), "{:?}", list.warnings);
+
+    // Refused plainly: an unknown plane, row or setup, and a folder that is a file.
+    let refused = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).expect_err("refused").to_string();
+    assert!(refused(&mut s, "print.features.save", json!({"plane": plane + 999})).contains("no print"));
+    assert!(refused(&mut s, "print.check_op", json!({"plane": plane, "row": 99, "op": "final"})).contains("not a row"));
+    assert!(refused(&mut s, "print.check_op", json!({"plane": plane, "row": 1, "op": "nope"})).contains("no setup"));
+    assert!(refused(&mut s, "print.features.save", json!({"plane": plane, "folder": path, "overwrite": true})).contains("not a folder"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A metric print's "30.00" with sizes 30.004 and 30.06 on the model, both inside its ±.13: the
+/// one that reads as written (rounds to 30.00) is the match, not a pick between them; a hole
+/// note's count line set right-aligned is part of the note (George's 102936-1007-0010).
+#[test]
+fn the_size_that_reads_as_written_is_the_match() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    for x in [15.0, 45.004, 30.06] {
+        run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let callouts = json!([
+        {"number": 1, "kind": "dimension", "value": 30.0, "places": 2, "bracketed": 1.181},
+        {"number": 2, "kind": "tolerance_note", "defaults": [{"places": 2, "tolerance": 0.13}]},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "matched", "{r}");
+    assert_eq!(r["candidates"][0]["what"], "hole_spacing", "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 30.004).abs() < 1e-6, "{r}");
+    assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_to_face" && c["within"] == true), "{r}");
 }

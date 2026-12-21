@@ -106,6 +106,12 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         _ => None,
     };
     let size = row.size.as_ref();
+    let found = super::print_list::op_for(s, row);
+    let check_op = match &row.check_op {
+        None => None,
+        Some(solidcraft_doc::manufacture_print::CheckOp::FinalInspection) => Some("final".to_owned()),
+        Some(solidcraft_doc::manufacture_print::CheckOp::Setup { id }) => Some(id.clone()),
+    };
     PrintRowListed {
         number: row.number,
         text: row.text.clone(),
@@ -134,6 +140,9 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         page: row.page,
         crop: row.crop.map(|c| PrintCropListed { picture: c.picture, rect_px: c.rect_px }),
         no_crop: row.no_crop.clone(),
+        suggested_op: super::print_list::listed_op(&found),
+        check_op,
+        final_inspection: found.final_inspection,
     }
 }
 

@@ -26,6 +26,8 @@ use crate::print_read::{PrintPage, TextSpan};
 const LINE_GAP_EMS: f64 = 1.5;
 /// A line this many ems or less under another (baseline to baseline) may continue it.
 const NEXT_LINE_EMS: f64 = 2.2;
+/// Two lines whose right ends (or centres) are this many ems apart or less are set as one.
+const ALIGNED_EMS: f64 = 1.0;
 /// A title block's tolerance line joins its value across this many ems (a drawn ± leaves room).
 const TOLERANCE_GAP_EMS: f64 = 12.0;
 /// Two values one over the other differ by at most this share to be a limit dimension.
@@ -534,6 +536,15 @@ fn has_words(text: &str) -> bool {
     letters >= 1 || symbols
 }
 
+/// Words with no value in them but a count: "(3) HOLES", "4X", "TYP".
+fn no_value(text: &str) -> bool {
+    text.split_whitespace().all(|w| {
+        let up = w.to_ascii_uppercase();
+        let count = up.strip_prefix('(').and_then(|r| r.strip_suffix(')')).or_else(|| up.strip_suffix('X')).unwrap_or(&up);
+        !count.is_empty() && (count.chars().all(|c| c.is_ascii_digit()) || !w.chars().any(|c| c.is_ascii_digit()))
+    })
+}
+
 /// A line just under another continues it when it carries words.
 fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
     lines.sort_by(|a, b| b.v().total_cmp(&a.v()).then(a.u0().total_cmp(&b.u0())));
@@ -545,7 +556,14 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
             let s = last.size().max(line.size());
             let drop = last.v() - line.v();
             let overlap = line.u0() <= last.u1() + 0.5 * s && line.u1() >= last.u0() - 0.5 * s;
-            let near_left = (line.u0() - last.u0()).abs() <= 4.0 * s;
+            // Lined up on the left, on the right or on the centre: a note set right-aligned
+            // ("⌀ 10.0 DRILL THRU" over "(3) HOLES", measured on a shop print) starts its short
+            // line well right of the long one's start.
+            // Only a line with no value of its own, so stacked dimensions stay apart.
+            let aligned = || {
+                (line.u1() - last.u1()).abs() <= ALIGNED_EMS * s || ((line.u0() + line.u1()) - (last.u0() + last.u1())).abs() <= 2.0 * ALIGNED_EMS * s
+            };
+            let near_left = (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
             let continues =
                 drop > 0.5 * s && drop <= NEXT_LINE_EMS * s && overlap && near_left && has_words(&text) && !is_tolerance_note(&last.text());
             continues || (block.len() == 1 && limit_pair(last, &line))

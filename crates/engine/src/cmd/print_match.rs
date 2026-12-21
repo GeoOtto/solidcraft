@@ -83,6 +83,11 @@ const POSITION_KEY_MM: f64 = 1e-4;
 const ACROSS: f64 = 1e-6;
 /// Two sizes are one when this close, mm.
 const SAME_MM: f64 = 1e-6;
+/// Sizes within the limits this close are one size to the person checking (a 34.29 mm width
+/// measured between two face pairs), mm: the first is used, not a pick between equals.
+const SAME_SIZE_MM: f64 = 1e-4;
+/// Says how many places on the model have the matched size.
+pub(crate) const SAME_SIZE_PLACES: &str = "places on the model have this size";
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
 pub(crate) const MM_PER_INCH: f64 = 25.4;
@@ -619,6 +624,31 @@ pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_sca
     }
 }
 
+/// The one size a callout means when the sizes within its limits differ only by where they are:
+/// those with the hole note's count, if any have it; of those, the ones that read as written (they
+/// round to the printed value: 34.2947 for "34.29", not 34.2377), if any do; and all of what is
+/// left one size. The first of them (its index in `found`) and how many of its kind there are.
+fn same_size(found: &[(usize, Candidate)], c: &crate::schema::print_match::CalloutIn, value: f64, scale: f64) -> Option<(usize, usize)> {
+    let mut pool: Vec<usize> = found.iter().enumerate().filter(|(_, (_, f))| f.within).map(|(i, _)| i).collect();
+    if let ("hole" | "thread", Some(n)) = (c.kind.as_str(), c.count) {
+        let counted: Vec<usize> = pool.iter().copied().filter(|i| found[*i].1.count == Some(n as usize)).collect();
+        if !counted.is_empty() {
+            pool = counted;
+        }
+    }
+    if let (Some(places), false, false, None) = (c.places, c.fraction, c.kind == "thread", c.limits) {
+        let half = 0.5 * cad_geom::det::powi(10.0, -i32::from(places)) * callout_scale(c, scale) + LIMIT_SLACK_MM;
+        let written: Vec<usize> = pool.iter().copied().filter(|i| (found[*i].1.size - value).abs() <= half).collect();
+        if !written.is_empty() {
+            pool = written;
+        }
+    }
+    let first = *pool.first()?;
+    // A hole and its own round face are one place: only sizes of the first's kind are counted.
+    let places = pool.iter().filter(|i| found[**i].1.what == found[first].1.what).count();
+    pool.iter().all(|i| (found[*i].1.size - found[first].1.size).abs() <= SAME_SIZE_MM).then_some((first, places))
+}
+
 fn match_one(
     c: &crate::schema::print_match::CalloutIn,
     sizes: &[Size],
@@ -795,6 +825,12 @@ fn match_one(
         // One is clearly nearer than the rest.
         Some(0)
     } else if let Some(i) = by_count {
+        Some(i)
+    } else if let Some((i, n)) = same_size(&found, c, value, scale) {
+        // One size, however many places on the model have it: an answer, not a pick between equals.
+        if n > 1 {
+            row.notes.push(format!("{n} {SAME_SIZE_PLACES}"));
+        }
         Some(i)
     } else if within_best == 1 {
         // The one of the first kind, when it is as near as the nearest.
