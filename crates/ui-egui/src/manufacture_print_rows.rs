@@ -9,8 +9,9 @@
 //! - Accept all takes only the rows that fit inside their limits with one size.
 //! - Leave off takes the row's note away and keeps it off (`print.leave_off`).
 //! - Hovering a row lights the faces it was matched to.
-//! - **Read print** picks the part's print PDF and reads it onto the model (`print.read`): every
-//!   row comes on waiting for a person.
+//! - **Read print** finds the part's approved print where ProShop keeps it (`print.find`) and
+//!   reads it onto the model (`print.read`): every row comes on waiting for a person. Only when
+//!   none is found, or two could be it, does it ask for the PDF; **Other print...** always asks.
 //! - **Read scanned print** picks a scanned print and the spans file its numbers were read into
 //!   off its picture (`print.read` with `scan_spans`). Each scan row shows its piece of the
 //!   picture, cut from the PDF (checked by its SHA-256 against the one read; the design keeps no
@@ -38,7 +39,9 @@ use crate::{SolveApp, ui_kit};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
+const FIND: &str = "print.find";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// A scan row's picture is drawn at most this tall, points.
@@ -72,6 +75,67 @@ thread_local! {
     static PDFS: RefCell<HashMap<(String, u64), String>> = RefCell::new(HashMap::new());
     /// A scanned print picked, waiting for its spans file to be picked.
     static SPANS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A print being read on a worker thread (so the window keeps drawing): its PDF, its spans
+    /// file, and the worker's answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+}
+
+/// Starts reading a print: on a worker thread on the desktop, then (once it is read) put on the
+/// model as one command, which takes the worker's reading.
+fn start_read(app: &mut SolveApp, path: String, spans: Option<String>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if READING.with(|r| r.borrow().is_some()) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p, sp) = (path.clone(), spans.clone());
+        let started = std::thread::Builder::new().name("print-read".into()).spawn(move || {
+            let _ = tx.send(solidcraft_engine::cmd::print_read_ahead(&p, sp.as_deref()));
+        });
+        if started.is_ok() {
+            let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+            // The text carries the file's name: shown as built.
+            app.set_localized_status(tr!("ui.print_rows.reading", file = &file).to_string(), false);
+            READING.with(|r| *r.borrow_mut() = Some((path, spans, rx)));
+            return;
+        }
+    }
+    read_print(app, &path, spans.as_deref());
+}
+
+/// Whether a print is being read on the worker.
+fn reading() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        READING.with(|r| r.borrow().is_some())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Puts a print read on the worker on the model once it is done (asked again shortly until then).
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
+    use std::sync::mpsc::TryRecvError;
+    let done = READING.with(|r| {
+        let mut r = r.borrow_mut();
+        let answer = match r.as_ref().map(|(_, _, rx)| rx.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return None,
+            Some(Ok(answer)) => answer,
+            Some(Err(TryRecvError::Disconnected)) => Err("the print could not be read".to_owned()),
+        };
+        r.take().map(|(path, spans, _)| (path, spans, answer))
+    });
+    match done {
+        Some((path, spans, Ok(()))) => read_print(app, &path, spans.as_deref()),
+        Some((_, _, Err(e))) => app.set_status(e, true),
+        None if reading() => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+        None => {}
+    }
 }
 
 /// Whether `id` is this file's command.
@@ -97,6 +161,60 @@ pub fn start(app: &mut SolveApp, _id: &str) {
     };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
+}
+
+/// The prints on the model, in the Manufacture panel (George, 2026-12-21: "can we also show the
+/// pmi on the manufacturing panel?"): a box a print to show or hide its callouts and dimensions
+/// (its plane and its top and right planes together), how many are OK'd and waiting, and a button
+/// opening the Print Callouts card. Read straight from the design: no command a frame.
+pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let prints: Vec<(Vec<u64>, String, bool, usize, usize)> = {
+        let doc = &app.session.doc;
+        doc.manufacture
+            .prints
+            .iter()
+            .filter_map(|p| {
+                let main = doc.annotations.plane(p.plane)?;
+                let planes =
+                    std::iter::once(p.plane).chain(p.views.iter().map(|v| v.plane)).filter(|id| doc.annotations.plane(*id).is_some()).collect();
+                let ok = p.rows.iter().filter(|r| r.accepted).count();
+                let noted = |r: &solidcraft_engine::doc::manufacture_print::PrintRow| r.note.is_some_and(|n| doc.notes.iter().any(|x| x.id == n));
+                let waiting = p.rows.iter().filter(|r| !r.accepted && !r.left_off && noted(r)).count();
+                Some((planes, main.name.clone(), !main.hidden, ok, waiting))
+            })
+            .collect()
+    };
+    let mut toggle: Option<(Vec<u64>, bool)> = None;
+    let mut card = false;
+    ui_kit::section(ui, "sc_cam_print", tr!("ui.cam.print"), true, |ui| {
+        if prints.is_empty() {
+            ui_kit::text(ui, tr!("ui.cam.print_none"), ui_kit::Text::Note("cam_print_none"));
+        }
+        for (n, (planes, name, shown, ok, waiting)) in prints.iter().enumerate() {
+            ui.push_id(("cam_print", n), |ui| {
+                let mut on = *shown;
+                if ui_kit::checkbox(ui, name, &mut on).on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
+                    toggle = Some((planes.clone(), !on));
+                }
+                let counts = tr!("ui.cam.print_counts", ok = &ok.to_string(), waiting = &waiting.to_string());
+                ui_kit::text(ui, &counts, ui_kit::Text::Cell);
+            });
+        }
+        if ui_kit::icon_label_button(ui, tr!("cmd.print_rows"), "measure", true, false).clicked() {
+            card = true;
+        }
+    });
+    if let Some((planes, hidden)) = toggle {
+        for plane in planes {
+            if let Err(e) = app.run("annotation.plane.edit", json!({"plane": plane, "set": {"hidden": hidden}})) {
+                app.set_status(e, true);
+                break;
+            }
+        }
+    }
+    if card && !open(app) {
+        start(app, PRINT_ROWS);
+    }
 }
 
 /// Whether the card is open on the open design.
@@ -166,14 +284,19 @@ enum Ask {
     AcceptAll { plane: u64 },
     LeaveOff { plane: u64, number: u64 },
     ReadPrint,
+    ReadOther,
     ReadScan,
     SpansFor(String),
     ShowPrint { plane: u64 },
+    ZeroMove { plane: u64 },
 }
 
 /// The card; `false` once it is closed.
 fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    finish_read(app, ctx);
     refresh(app, card);
+    let busy = reading();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let title = tr!("cmd.print_rows").to_string();
@@ -192,10 +315,16 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
-            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(true)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
+            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(!busy)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
                 ask = Some(Ask::ReadPrint);
             }
-            if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(true))
+            if ui_kit::button(ui, tr!("ui.print_rows.read_other"), ui_kit::Button::Enabled(!busy))
+                .on_hover_text(tr!("ui.print_rows.read_other_tip"))
+                .clicked()
+            {
+                ask = Some(Ask::ReadOther);
+            }
+            if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(!busy))
                 .on_hover_text(tr!("ui.print_rows.read_scan_tip"))
                 .clicked()
             {
@@ -224,6 +353,23 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     if ui_kit::button(ui, label, ui_kit::Button::Enabled(confirmed > 0)).on_hover_text(tr!("ui.print_rows.accept_all_tip")).clicked()
                     {
                         ask = Some(Ask::AcceptAll { plane });
+                    }
+                    // Where the print's dimensions are measured from, when that is not the
+                    // model's origin, and the press that moves the part there.
+                    let zero = &print["zero"];
+                    if zero["at_origin"] == false {
+                        let at: Vec<String> = ["X", "Y", "Z"]
+                            .iter()
+                            .zip(zero["zero_mm"].as_array().into_iter().flatten())
+                            .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
+                            .collect();
+                        ui_kit::text(ui, &tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
+                        if ui_kit::button(ui, tr!("ui.print_rows.zero_move"), ui_kit::Button::Enabled(!busy))
+                            .on_hover_text(tr!("ui.print_rows.zero_move_tip"))
+                            .clicked()
+                        {
+                            ask = Some(Ask::ZeroMove { plane });
+                        }
                     }
                     for row in print["rows"].as_array().into_iter().flatten() {
                         let Some(number) = row["number"].as_u64() else { continue };
@@ -407,9 +553,33 @@ fn row_actions(
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
         Ask::ReadPrint => {
+            // The part's approved print where ProShop keeps it; a person picks only when none
+            // was found or two could be it (George, 2026-12-21).
+            match app.run(FIND, json!({})) {
+                Ok(found) if found["path"].is_string() => {
+                    if let Some(why) = found["why"].as_str() {
+                        app.set_status(why.to_owned(), false);
+                    }
+                    start_read(app, found["path"].as_str().unwrap_or_default().to_owned(), None);
+                    return;
+                }
+                Ok(found) => {
+                    let why = found["why"].as_str().unwrap_or_default().to_owned();
+                    app.set_localized_status(tr!("ui.print_rows.read_pick", why = &why).to_string(), true);
+                }
+                Err(e) => app.set_status(e, true),
+            }
             app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
                 if let Some(path) = path {
-                    read_print(app, &path, None);
+                    start_read(app, path, None);
+                }
+            });
+            return;
+        }
+        Ask::ReadOther => {
+            app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
+                if let Some(path) = path {
+                    start_read(app, path, None);
                 }
             });
             return;
@@ -426,7 +596,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::SpansFor(pdf) => {
             app.pick_file(tr!("ui.print_rows.spans_file"), &["json"], move |app, spans| {
                 if let Some(spans) = spans {
-                    read_print(app, &pdf, Some(&spans));
+                    start_read(app, pdf.clone(), Some(spans));
                 }
             });
             return;
@@ -450,9 +620,37 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
+        Ask::ZeroMove { plane } => app.run(ZERO_MOVE, json!({"plane": plane})),
     };
     match reply {
         Err(e) => app.set_status(e, true),
+        Ok(v) if v.get("moved_mm").is_some() => {
+            // How far the part moved, in the design's units, and which bodies stayed put.
+            let unit = crate::length_input::unit(&app.session.doc).to_string();
+            let moved: Vec<String> = ["X", "Y", "Z"]
+                .iter()
+                .zip(v["moved_mm"].as_array().into_iter().flatten())
+                .filter_map(|(axis, mm)| mm.as_f64().filter(|mm| mm.abs() > 0.0).map(|mm| format!("{axis} {}", format_length(mm, &unit, PLACES))))
+                .collect();
+            let mut text = tr!("ui.print_rows.zero_moved", by = &moved.join(", ")).to_string();
+            let left: Vec<&str> = v["left_in_place"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !left.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_left", bodies = &left.join(", ")));
+            }
+            let setups: Vec<&str> = v["setups"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !setups.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_setups", setups = &setups.join(", ")));
+            }
+            let words = |key: &str| -> Vec<String> { v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect() };
+            let (setups_left, shared) = (words("setups_left"), words("shared"));
+            if !setups_left.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_setups_left", setups = &setups_left.join(", ")));
+            }
+            if !shared.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_rows.zero_shared", bodies = &shared.join(", ")));
+            }
+            app.set_status(text, !left.is_empty() || !setups.is_empty() || !shared.is_empty());
+        }
         Ok(v) => {
             // A row that stayed as it was says why, in the status line.
             if let Some(left) = v["left"].as_array().and_then(|l| l.first()) {

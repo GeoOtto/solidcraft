@@ -102,10 +102,12 @@ mod living_hinge;
 mod loft_handles;
 mod print_accept;
 mod print_features;
+mod print_find;
 mod print_match;
 mod print_read;
 mod print_rows;
 mod print_to_model;
+mod print_zero;
 mod tab_slot;
 mod thread_engagement;
 pub use annotation::PlaneNow;
@@ -401,6 +403,8 @@ pub(crate) use measure_shape::Shape;
 pub(crate) use point_cloud::filters as point_cloud_filters;
 #[doc(hidden)]
 pub use print_accept::fail_next_accept_after_dimension;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_read::read_ahead as print_read_ahead;
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
@@ -1003,10 +1007,12 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(holes::COMMANDS.iter());
     v.extend(print_accept::COMMANDS.iter());
     v.extend(print_features::COMMANDS.iter());
+    v.extend(print_find::COMMANDS.iter());
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_read::COMMANDS.iter());
     v.extend(print_rows::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
+    v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
     v.extend(intended_contacts::COMMANDS.iter());

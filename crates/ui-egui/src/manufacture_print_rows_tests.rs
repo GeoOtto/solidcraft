@@ -153,8 +153,9 @@ fn scan_print() -> Vec<u8> {
     pdf
 }
 
-/// A scanned print read with its spans file: its rows say so and show their piece of the
-/// picture, cut from the PDF that was read; another file in its place shows no picture.
+/// A scanned print read with its spans file (on the worker thread, the window drawing meanwhile):
+/// its rows say so and show their piece of the picture, cut from the PDF that was read; another
+/// file in its place shows no picture.
 #[test]
 fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
     let mut h = crate::scenario::Harness::new();
@@ -171,7 +172,18 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
     let span =
         |text: &str, x: f64, y: f64, callout: u32| json!({"page": 1, "text": text, "box_px": [[x, y], [x + 80.0, y + 14.0]], "callout": callout});
     std::fs::write(&spans, json!({"spans": [span("2X \u{00D8}.394 THRU", 40.0, 40.0, 1), span("2.362", 220.0, 120.0, 2)]}).to_string()).unwrap();
-    read_print(&mut h.app, &pdf.to_string_lossy(), Some(&spans.to_string_lossy()));
+    let revision = h.app.session.revision;
+    start_read(&mut h.app, pdf.to_string_lossy().into_owned(), Some(spans.to_string_lossy().into_owned()));
+    assert!(reading(), "read on the worker");
+    for _ in 0..600 {
+        h.frames(1);
+        if !reading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!reading(), "the worker never answered");
+    assert!(h.app.session.revision > revision, "put on the model once read");
     let _ = std::fs::remove_file(&spans);
     assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| !*error), "{:?}", h.app.status);
     h.frames(2);

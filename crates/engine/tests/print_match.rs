@@ -423,9 +423,9 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let notes = reply["notes"].as_array().unwrap();
     let text = |n: u64| notes.iter().find(|r| r["number"] == n).and_then(|r| r["text"].as_str()).unwrap_or_else(|| panic!("no F{n}: {reply}"));
     assert_eq!(notes.len(), 3, "{reply}");
-    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  title block +.005/-.005  (from print, not OK'd)");
+    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  .xxx tol \u{00B1}.005  (from print, not OK'd)");
     assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (from print, not OK'd)");
-    assert_eq!(text(3), "F3  2.362  title block +.005/-.005  (from print, not OK'd)");
+    assert_eq!(text(3), "F3  2.362  .xxx tol \u{00B1}.005  (from print, not OK'd)");
     let left: Vec<u64> = reply["left_off"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
     assert_eq!(left, [4, 5], "the note and the size the model doesn't have stay in the list only: {reply}");
 
@@ -580,6 +580,8 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     // written, .389 / .399, never .3937 +/- .005.
     let hole = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == f1["dimension"].as_str().unwrap()).unwrap().clone();
     assert_eq!(hole.count, Some(2));
+    // Its text is placed next to its own hole, clear of the other one (not left to the default).
+    assert!(hole.text.is_some(), "{hole:?}");
     match hole.tolerance {
         Some(solidcraft_engine::sketch::DimensionTolerance::Limits { upper, lower }) => {
             assert!((upper - 0.399 * 25.4).abs() < 1e-9 && (lower - 0.389 * 25.4).abs() < 1e-9, "{upper} {lower}");
@@ -629,6 +631,111 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     let renoted: Vec<u64> = again["notes"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
     assert_eq!(renoted, [2], "{again}");
     assert_eq!(s.doc.manufacture.prints[0].rows.iter().filter(|r| r.accepted).count(), 2);
+}
+
+/// Hole positions go on as dimensions too: a hole's centre from a flat face (point to the face's
+/// edge line) and the spacing between two holes' centres, both seen end on from the top.
+#[test]
+fn accepted_hole_positions_become_dimensions_from_the_hole_centres() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            // The first hole 15 mm (.591 in) from the left face.
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.591, "places": 3, "lines": [".591"]},
+            // The two holes 30 mm (1.181 in) apart (also the blind hole from the left face).
+            {"number": 3, "page": 1, "kind": "dimension", "value": 1.181, "places": 3, "lines": ["1.181"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let rows = s.doc.manufacture.prints[0].rows.clone();
+    let candidates = |n: u32| rows.iter().find(|r| r.number == n).and_then(|r| r.size.clone()).unwrap().candidates;
+    assert_eq!(candidates(1)[0].what, "hole_to_face", "{:?}", candidates(1));
+    let spacing = candidates(2).iter().position(|c| c.what == "hole_spacing").unwrap_or_else(|| panic!("{:?}", candidates(2)));
+    let to_face = candidates(2).iter().position(|c| c.what == "hole_to_face").unwrap_or_else(|| panic!("{:?}", candidates(2)));
+
+    let measured = |s: &Session, plane: u64, id: &Value| {
+        let c = s.doc.annotations.plane(plane).unwrap().sketch.constraints.iter().find(|c| c.id == id.as_str().unwrap()).unwrap().clone();
+        (serde_json::to_value(&c).unwrap()["value"].as_f64().unwrap(), c.tolerance.is_some())
+    };
+
+    // Rows are numbered by the drawing callouts: F1 the .591, F2 the 1.181.
+    let one = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let f2 = &one["accepted"][0];
+    assert_eq!(f2["number"], 1, "{one}");
+    let top = f2["plane"].as_u64().unwrap();
+    assert_ne!(top, plane, "the holes run along Z: seen end on from the top: {one}");
+    let (value, toleranced) = measured(&s, top, &f2["dimension"]);
+    assert!((value - 15.0).abs() < 1e-6 && toleranced, "{value}");
+
+    let two = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": spacing}]}));
+    let f3 = &two["accepted"][0];
+    assert_eq!(f3["plane"].as_u64(), Some(top), "{two}");
+    let (value, toleranced) = measured(&s, top, &f3["dimension"]);
+    assert!((value - 30.0).abs() < 1e-6 && toleranced, "{value}");
+
+    // The blind hole runs along Y: its 30 mm from the left face is seen from the front.
+    run(&mut s, "edit.undo", json!({}));
+    let front = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2, "pick": to_face}]}));
+    assert_eq!(front["accepted"][0]["plane"].as_u64(), Some(plane), "{front}");
+    let (value, _) = measured(&s, plane, &front["accepted"][0]["dimension"]);
+    assert!((value - 30.0).abs() < 1e-6, "{value}");
+
+    let path = std::env::temp_dir().join(format!("print-accept-holes-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
+}
+
+/// On a round part, a hole's centre from the part's axis and the bolt circle the holes sit on go
+/// on too: centre to centre from the axis, and the bolt circle as the distance between two holes
+/// straight across it (no 2X on it: the count is the holes').
+#[test]
+fn a_round_parts_hole_from_its_axis_and_bolt_circle_are_accepted() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 40, "height": 10, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    for x in [-30.0, 30.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [x, 0, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["TWO PLACE DECIMAL: .13"], "defaults": [{"places": 2, "tolerance": 0.13}]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 30.0, "places": 2, "lines": ["30.00"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 60.0, "places": 2, "diameter_sign": true, "lines": ["\u{00D8}60.00 B.C."]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let rows = s.doc.manufacture.prints[0].rows.clone();
+    let first = |n: u32| rows.iter().find(|r| r.number == n).and_then(|r| r.size.clone()).unwrap().candidates[0].what.clone();
+    assert_eq!((first(1).as_str(), first(2).as_str()), ("hole_from_axis", "bolt_circle"));
+
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2}]}));
+    assert!(all["left"].as_array().unwrap().is_empty(), "{all}");
+    let top = all["accepted"][0]["plane"].as_u64().unwrap();
+    let sketch = s.doc.annotations.plane(top).unwrap().sketch.clone();
+    for (k, want) in [(0, 30.0), (1, 60.0)] {
+        let c = sketch.constraints.iter().find(|c| c.id == all["accepted"][k]["dimension"].as_str().unwrap()).unwrap();
+        let v = serde_json::to_value(c).unwrap();
+        assert!((v["value"].as_f64().unwrap() - want).abs() < 1e-6 && c.tolerance.is_some(), "{v}");
+        if k == 1 {
+            assert_eq!(c.count, None, "{v}");
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("print-accept-round-{}.step", std::process::id()));
+    let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
 }
 
 /// The list a person goes down: every balloon as printed with where it stands, "Leave off" takes
@@ -816,11 +923,25 @@ fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
     assert!(s.doc.manufacture.prints.is_empty());
     assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
 
+    // Read ahead (as the app does on a worker thread), then put on: the same rows. A file changed
+    // after it was read ahead is read again, never taken from the reading ahead.
+    solidcraft_engine::cmd::print_read_ahead(&print.to_string_lossy(), None).unwrap();
+    let ahead = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert_eq!((ahead["callouts_read"].clone(), ahead["notes"].clone()), (read["callouts_read"].clone(), read["notes"].clone()), "{ahead}");
+    run(&mut s, "edit.undo", json!({}));
+    solidcraft_engine::cmd::print_read_ahead(&print.to_string_lossy(), None).unwrap();
+    std::fs::write(&print, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    let changed = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert!(changed["callouts_read"].as_u64() < read["callouts_read"].as_u64(), "{changed}");
+    run(&mut s, "edit.undo", json!({}));
+
     // A PDF with nothing to read, and no file: refused with a plain reason, nothing changed.
     let blank = folder.path().join("blank.pdf");
     std::fs::write(&blank, synthetic_print(&[])).unwrap();
     let err = s.execute("print.read", &json!({"path": blank.to_string_lossy()})).unwrap_err().to_string();
     assert!(err.contains("no text layer"), "{err}");
+    let ahead = solidcraft_engine::cmd::print_read_ahead(&blank.to_string_lossy(), None).unwrap_err();
+    assert!(ahead.contains("no text layer"), "{ahead}");
     assert!(s.execute("print.read", &json!({"path": folder.path().join("none.pdf").to_string_lossy()})).is_err());
     assert!(s.doc.manufacture.prints.is_empty());
 }
@@ -974,4 +1095,159 @@ fn a_scanned_print_is_read_in_the_app_from_its_spans_and_its_rows_wait_for_a_per
     let err = s.execute("print.read", &json!({"path": texted.to_string_lossy(), "scan_spans": spans.to_string_lossy()})).unwrap_err().to_string();
     assert!(err.contains("text of its own"), "{err}");
     assert!(s.doc.manufacture.prints.is_empty());
+}
+
+/// A print dimensioned from a corner of the part that is not the model's origin: `print.rows`
+/// names the print's zero and `print.zero_move` moves the part (and the print's notes) there as
+/// one undo step (George, 2026-12-21: a button on the print card, never by itself).
+#[test]
+fn the_part_moves_to_the_prints_zero_on_a_press() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    for x in [10.0, 25.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["5 mm", "7 mm", "0 mm"]}));
+    // A second body with no rows on the print stays where it is, and the answer names it.
+    run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 7, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"}));
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face (rows F1 and F2).
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "in",
+    });
+    let put = run(&mut s, "print.to_model", params);
+    let plane = put["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    assert!((zero["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{listed}");
+    assert!(zero["zero_mm"][1].is_null() && zero["zero_mm"][2].is_null(), "{zero}");
+    assert_eq!(zero["at_origin"], false, "{zero}");
+
+    // A row accepted before the move keeps its value and its tie to the moved edges.
+    let accepted = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let dimension = accepted["accepted"][0]["dimension"].clone();
+    let on = accepted["accepted"][0]["plane"].as_u64().unwrap_or_else(|| panic!("{accepted}"));
+    let dimension_now = |s: &mut Session| {
+        let items = run(s, "annotation.list", json!({"plane": on}));
+        let found = items["items"].as_array().unwrap().iter().find(|i| i["id"] == dimension).cloned();
+        found.unwrap_or_else(|| panic!("{accepted} {items}"))
+    };
+    let before = dimension_now(&mut s);
+
+    let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6 && moved["moved_mm"][1] == 0.0, "{moved}");
+    assert!((moved["moved_in"][0].as_f64().unwrap() + 5.0 / 25.4).abs() < 1e-9, "{moved}");
+    assert_eq!(moved["bodies"], json!([body]), "{moved}");
+    assert_eq!(moved["left_in_place"], json!(["Other"]), "{moved}");
+    let after_move = dimension_now(&mut s);
+    assert_ne!(after_move["status"], "lost", "{after_move}");
+    assert_eq!(after_move["text"], before["text"], "{after_move}");
+    assert_eq!(after_move["references"], before["references"], "{after_move}");
+    let after = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert_eq!(after["prints"][0]["zero"]["at_origin"], true, "{after}");
+    let again = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
+    assert!(again.contains("already"), "{again}");
+
+    // One undo puts the part and the print back.
+    run(&mut s, "edit.undo", json!({}));
+    let back = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!((back["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 5.0).abs() < 1e-6, "{back}");
+
+    // With setups made, a setup on the moved part goes with it: its zero, its picked stock
+    // body and its fixture body move the same distance, and nothing refuses. A second part's
+    // setup stays exactly where it was, and so does a fixture both setups use; both are named.
+    // One undo puts all of it back (Vera on #593).
+    for (name, x) in [("Blank", -40), ("Part2", 300), ("Shared", 400)] {
+        run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 7, "corner": [x, 0, 0], "operation": "new", "body_name": name}));
+    }
+    let create = |s: &mut Session, params: Value| run(s, "cam.setup.create", params)["setup"].as_str().unwrap().to_string();
+    let setup = create(
+        &mut s,
+        json!({"op_number": 10, "part_bodies": [body], "fixture_bodies": ["Other", "Shared"], "stock": {"kind": "body", "body": "Blank"}}),
+    );
+    let second = create(
+        &mut s,
+        json!({"op_number": 20, "part_bodies": ["Part2"], "fixture_bodies": ["Shared"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let origin = |s: &Session, id: &str| s.doc.manufacture.setups.iter().find(|x| x.id == id).unwrap().wcs.origin;
+    let name_of = |s: &Session, id: &str| s.doc.manufacture.setups.iter().find(|x| x.id == id).unwrap().name.clone();
+    let x_of = |s: &Session, name: &str| {
+        let st = s.world_state().unwrap();
+        let b = st.bodies.iter().find(|b| b.name == name).unwrap();
+        b.body.exact_bounds().unwrap().min.x
+    };
+    let watched = ["Other", "Blank", "Part2", "Shared"];
+    let before: Vec<f64> = watched.iter().map(|n| x_of(&s, n)).collect();
+    let (zero_before, second_before) = (origin(&s, &setup), origin(&s, &second));
+    let carried = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert_eq!(carried["setups"], json!([name_of(&s, &setup)]), "{carried}");
+    assert_eq!(carried["setups_left"], json!([name_of(&s, &second)]), "{carried}");
+    assert_eq!(carried["shared"], json!(["Shared"]), "{carried}");
+    assert_eq!(carried["left_in_place"], json!(["Part2", "Shared"]), "{carried}");
+    assert!((origin(&s, &setup)[0] - (zero_before[0] - 5.0)).abs() < 1e-9 && origin(&s, &setup)[1] == zero_before[1], "{:?}", origin(&s, &setup));
+    assert_eq!(origin(&s, &second), second_before);
+    for (n, (name, was)) in watched.iter().zip(&before).enumerate() {
+        let moved = if n < 2 { 5.0 } else { 0.0 };
+        assert!((x_of(&s, name) - (was - moved)).abs() < 1e-6, "{name}: {}", x_of(&s, name));
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(origin(&s, &setup), zero_before);
+    for (name, was) in watched.iter().zip(&before) {
+        assert!((x_of(&s, name) - was).abs() < 1e-9, "{name}");
+    }
+}
+
+/// Read print finds the part's approved print where ProShop files it, with no browsing (George,
+/// 2026-12-21): by the part number in any customer's folder, or from where the design is saved;
+/// the job's revision first, else the newest; a person picks only when two could be the one.
+#[test]
+fn read_print_finds_the_parts_approved_print_by_itself() {
+    let root = std::env::temp_dir().join(format!("print-find-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let part = root.join("SOME_CUSTOMER").join("2-99999");
+    let prints = part.join("Approved_Prints");
+    std::fs::create_dir_all(&prints).unwrap();
+    std::fs::create_dir_all(part.join("CAM_Data")).unwrap();
+    std::fs::create_dir_all(root.join("OTHER_CUSTOMER")).unwrap();
+    for name in ["2-99999_Rev_A.pdf", "2-99999_Rev_B.pdf", "markup.pdf", "2-99999_Rev_C.step"] {
+        std::fs::write(prints.join(name), b"%PDF-1.4").unwrap();
+    }
+    let mut s = Session::default();
+    let customers = root.to_string_lossy().into_owned();
+    let find = |s: &mut Session, p: Value| run(s, "print.find", p);
+    let ends = |v: &Value, tail: &str| v["path"].as_str().is_some_and(|p| p.ends_with(tail));
+
+    let a = find(&mut s, json!({"part": "2-99999", "revision": "a", "customers_folder": customers}));
+    assert!(ends(&a, "2-99999_Rev_A.pdf") && a["how"] == "revision", "{a}");
+    let newest = find(&mut s, json!({"part": "2-99999", "customers_folder": customers}));
+    assert!(ends(&newest, "2-99999_Rev_B.pdf") && newest["how"] == "newest" && newest["why"].is_null(), "{newest}");
+    let gone = find(&mut s, json!({"part": "2-99999", "revision": "D", "customers_folder": customers}));
+    assert!(ends(&gone, "2-99999_Rev_B.pdf") && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+
+    // From where the design is saved, with no job and no part number given.
+    s.path = Some(part.join("CAM_Data").join("2-99999.sc").to_string_lossy().into_owned());
+    let saved = find(&mut s, json!({"customers_folder": "/nowhere"}));
+    assert_eq!(saved["part"], "2-99999", "{saved}");
+    assert!(ends(&saved, "2-99999_Rev_B.pdf"), "{saved}");
+
+    // Two files of the newest revision: a person picks.
+    std::fs::write(prints.join("2-99999_REV_B.pdf"), b"%PDF-1.4").unwrap();
+    let two = find(&mut s, json!({}));
+    if two["path"].is_null() {
+        assert!(two["choices"].as_array().unwrap().len() >= 2, "{two}");
+    }
+
+    // Nothing to find: said plainly.
+    s.path = None;
+    let none = find(&mut s, json!({"part": "NO-SUCH-PART", "customers_folder": customers}));
+    assert!(none["path"].is_null() && none["why"].as_str().unwrap().contains("NO-SUCH-PART"), "{none}");
+    let _ = std::fs::remove_dir_all(&root);
 }

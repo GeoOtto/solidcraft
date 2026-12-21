@@ -206,6 +206,48 @@ pub struct PrintListed {
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
+    /// The print's zero, when two or more of its ordinate dimensions agree on one (on any axis).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero: Option<PrintZeroListed>,
+}
+
+/// Where a print's zero is on the model: on each model axis the face level its ordinates are
+/// measured from (null where none is found), and how far the part moves to put it on the origin.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PrintZeroListed {
+    pub zero_mm: [Option<f64>; 3],
+    pub move_mm: [f64; 3],
+    /// The model's origin is already the print's zero.
+    pub at_origin: bool,
+}
+
+/// `print.zero_move`: the part moved so the print's zero is the model's origin.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintZeroParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+}
+
+/// What `print.zero_move` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintZeroMoved {
+    /// How far the part moved, mm.
+    pub moved_mm: [f64; 3],
+    /// The same, inches.
+    pub moved_in: [f64; 3],
+    /// The bodies moved.
+    pub bodies: Vec<String>,
+    /// The model's other bodies, left where they were.
+    pub left_in_place: Vec<String>,
+    /// The setups carried with the part: their zero, stock and fixtures moved, their toolpaths out
+    /// of date until generated again.
+    pub setups: Vec<String>,
+    /// The setups on other parts, left exactly as they were.
+    pub setups_left: Vec<String>,
+    /// Bodies a carried setup and a setup left in place both name (a shared fixture): not moved.
+    pub shared: Vec<String>,
 }
 
 /// One balloon.
@@ -342,4 +384,37 @@ pub struct PrintRead {
     pub left_off: usize,
     /// The design had this part and revision from another print file.
     pub changed_print: bool,
+}
+
+/// `print.find`: where ProShop keeps the part's approved print.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintFindParams {
+    /// The part number (default: the job's, else the part folder the design is saved in).
+    #[serde(default)]
+    pub part: Option<String>,
+    /// The revision wanted (default: the job's).
+    #[serde(default)]
+    pub revision: Option<String>,
+    /// The folder holding the customers' part folders (default `K:\Current Projects`).
+    #[serde(default)]
+    pub customers_folder: Option<String>,
+}
+
+/// What `print.find` found.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct PrintFound {
+    /// The print to read, when one was settled on.
+    pub path: Option<String>,
+    /// How: `revision` (the job's), `newest` (the newest revision) or `only` (the only PDF).
+    pub how: Option<String>,
+    pub part: Option<String>,
+    pub revision: Option<String>,
+    /// The part's approved prints folder, when found.
+    pub folder: Option<String>,
+    /// The prints a person picks from when none was settled on.
+    pub choices: Vec<String>,
+    /// Why none was found, or why the job's revision was not taken.
+    pub why: Option<String>,
 }

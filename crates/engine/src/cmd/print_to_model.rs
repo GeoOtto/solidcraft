@@ -183,12 +183,13 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             row.scan = f.source == FeatureSource::Scan;
             row.page = f.print.as_ref().map(|p| p.page);
             row.area = f.print.as_ref().and_then(|p| p.area).filter(|a| a.iter().all(|v| (0.0..=1.0).contains(v)));
+            row.listed = Some(Box::new(f.clone()));
         }
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
     let views = found.map(|i| s.doc.manufacture.prints[i].views.clone()).unwrap_or_default();
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows };
+    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units) };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,
@@ -271,7 +272,17 @@ fn note_text(f: &Feature, inch: bool) -> String {
     if f.default_applied
         && let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
     {
-        text.push_str(&format!("  title block +{}/{}", number(u, inch), number(l, inch)));
+        // The way the title block writes it: ".xxx tol ±.005" for three places (George).
+        let pattern = match f.places {
+            Some(0) => "x".to_owned(),
+            Some(p) => format!(".{}", "x".repeat(p.min(6) as usize)),
+            None => "title block".to_owned(),
+        };
+        if (u + l).abs() <= 1e-9 {
+            text.push_str(&format!("  {pattern} tol \u{00B1}{}", number(u, inch)));
+        } else {
+            text.push_str(&format!("  {pattern} tol +{}/{}", number(u, inch), number(l, inch)));
+        }
     }
     match f.status {
         FeatureStatus::NeedsReview if f.in_tolerance == Some(false) => {

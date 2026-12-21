@@ -1498,6 +1498,7 @@ fn program_view(
             ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
         }
     });
+    crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));

@@ -48,49 +48,114 @@ fn read_and_place(_s: &mut Session, _request: PrintReadParams) -> Result<Value> 
     Err(bad(CMD, "a print is read in the desktop app"))
 }
 
+/// A print read off disk and parsed, before anything goes on the model: the slow part of
+/// `print.read`, which [`read_ahead`] does off the window thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
+struct Reading {
+    /// The print's SHA-256 and its spans file's, which a cached reading must match.
+    sha: String,
+    spans_sha: Option<String>,
+    /// Each page's number and size, mm, and whether it is a scan left unread.
+    pages: Vec<(u32, f64, f64)>,
+    scan_pages: Vec<u32>,
+    scanned: Vec<Scanned>,
+    callouts: Vec<solidcraft_io::print_callouts::Callout>,
+}
+
+/// The last print read ahead ([`read_ahead`]): `print.read` takes it when the files are the same.
+#[cfg(not(target_arch = "wasm32"))]
+static READ_AHEAD: std::sync::Mutex<Option<Ahead>> = std::sync::Mutex::new(None);
+
+/// A reading made ahead on a worker: the print's path, its spans file's, both files' length and
+/// modified time when the read began, and what was read.
+#[cfg(not(target_arch = "wasm32"))]
+type Ahead = (String, Option<String>, Stamps, std::sync::Arc<Reading>);
+/// The print's and its spans file's length and modified time.
+#[cfg(not(target_arch = "wasm32"))]
+type Stamps = (Option<(u64, std::time::SystemTime)>, Option<Option<(u64, std::time::SystemTime)>>);
+
+/// The length and modified time of the files a read takes, taken before they are read, so a file
+/// changed while it is read never matches.
+#[cfg(not(target_arch = "wasm32"))]
+fn stamps(path: &str, scan_spans: Option<&str>) -> Stamps {
+    let stamp = |p: &str| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    (stamp(path), scan_spans.map(stamp))
+}
+
+/// Reads and parses a print (and its spans file) without the session, so the app can do it on a
+/// worker thread while the window keeps drawing; a `print.read` of the same files right after
+/// takes this reading instead of parsing again. The files are read again then and must be the
+/// same bytes. The error is the one `print.read` would give.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_ahead(path: &str, scan_spans: Option<&str>) -> std::result::Result<(), String> {
+    // An older reading never outlives a read that fails (Vera on #585).
+    if let Ok(mut last) = READ_AHEAD.lock() {
+        *last = None;
+    }
+    let stamped = stamps(path, scan_spans);
+    let (bytes, spans) = read_files(path, scan_spans)?;
+    let reading = parse(&bytes, spans.as_ref())?;
+    if let Ok(mut last) = READ_AHEAD.lock() {
+        *last = Some((path.to_owned(), scan_spans.map(str::to_owned), stamped, std::sync::Arc::new(reading)));
+    }
+    Ok(())
+}
+
+/// The print's bytes and, when given, its spans file's text with its name, both capped.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<u8>, Option<(String, String)>), String> {
+    use std::io::Read;
+    // Read at most one byte past the cap, so a file that grows while it is read is still refused.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(MAX_PRINT_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| format!("{path}: {e}"))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
+        return Err(format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20));
+    }
+    let spans = match scan_spans {
+        Some(file) => {
+            let mut raw = String::new();
+            std::fs::File::open(file).and_then(|f| f.take(MAX_SPANS_BYTES + 1).read_to_string(&mut raw)).map_err(|e| format!("{file}: {e}"))?;
+            if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_SPANS_BYTES {
+                return Err(format!("{file}: larger than {} MB", MAX_SPANS_BYTES >> 20));
+            }
+            Some((file.to_owned(), raw))
+        }
+        None => None,
+    };
+    Ok((bytes, spans))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The print's text and callouts; spans read off a scan's pictures (by a person or an assistant,
+/// as the CLI's --scan-spans) stand in for the text those pages lack, each page's pictures kept
+/// for the crops.
+#[cfg(not(target_arch = "wasm32"))]
+fn parse(bytes: &[u8], spans_file: Option<&(String, String)>) -> std::result::Result<Reading, String> {
     use solidcraft_io::print_callouts::print_callouts;
-    use solidcraft_io::print_crop::crop_rect;
     use solidcraft_io::print_read::{page_pictures, read_print_text};
     use solidcraft_io::print_scan::{parse_scan_spans, scan_page};
 
-    use std::io::Read;
-
-    let path = std::path::Path::new(&request.path);
-    // Read at most one byte past the cap, so a file that grows while it is read is still refused.
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_PRINT_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| bad(CMD, format!("{}: {e}", request.path)))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PRINT_BYTES {
-        return Err(bad(CMD, format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20)));
-    }
-    let mut text = read_print_text(&bytes).map_err(|e| bad(CMD, format!("the print could not be read: {e}")))?;
-
-    // Spans read off a scan's pictures (by a person or an assistant, as the CLI's --scan-spans)
-    // stand in for the text those pages lack; each page's pictures are kept for the crops.
+    let mut text = read_print_text(bytes).map_err(|e| format!("the print could not be read: {e}"))?;
     let mut scanned: Vec<Scanned> = Vec::new();
-    if let Some(file) = &request.scan_spans {
-        let mut raw = String::new();
-        std::fs::File::open(file).and_then(|f| f.take(MAX_SPANS_BYTES + 1).read_to_string(&mut raw)).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
-        if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_SPANS_BYTES {
-            return Err(bad(CMD, format!("{file}: larger than {} MB", MAX_SPANS_BYTES >> 20)));
-        }
-        let spans = parse_scan_spans(&raw).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
+    if let Some((file, raw)) = spans_file {
+        let spans = parse_scan_spans(raw).map_err(|e| format!("{file}: {e}"))?;
         let mut numbers: Vec<u32> = spans.spans.iter().map(|sp| sp.page).collect();
         numbers.sort_unstable();
         numbers.dedup();
         for number in numbers {
             let Some(slot) = text.pages.iter_mut().find(|p| p.number == number) else {
-                return Err(bad(CMD, format!("{file}: the print has no page {number}")));
+                return Err(format!("{file}: the print has no page {number}"));
             };
             if !slot.spans.is_empty() {
-                return Err(bad(CMD, format!("{file}: page {number} has text of its own; spans are for a scanned page")));
+                return Err(format!("{file}: page {number} has text of its own; spans are for a scanned page"));
             }
-            let pictures = page_pictures(&bytes, number).map_err(|e| bad(CMD, format!("page {number}: {e}")))?;
-            *slot = scan_page(number, &pictures, &spans.spans).map_err(|e| bad(CMD, format!("{file}: {e}")))?;
+            let pictures = page_pictures(bytes, number).map_err(|e| format!("page {number}: {e}"))?;
+            *slot = scan_page(number, &pictures, &spans.spans).map_err(|e| format!("{file}: {e}"))?;
             let named = spans
                 .spans
                 .iter()
@@ -111,28 +176,67 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     for c in &mut callouts {
         c.scan = scanned.iter().any(|sc| sc.page == c.page);
     }
-    let callouts_read = callouts.len();
     if callouts.is_empty() {
-        return Err(bad(
-            CMD,
-            if !scan_pages.is_empty() {
-                "the print is a scanned picture with no text in it: its numbers must first be read off the picture into a spans file (Read scanned print)".to_owned()
-            } else if text.pages.iter().all(|p| p.spans.is_empty()) {
-                "the print has no text layer (its words are drawn as lines), so it can't be read here".to_owned()
-            } else {
-                "no callouts were found on the print".to_owned()
-            },
-        ));
+        return Err(if !scan_pages.is_empty() {
+            "the print is a scanned picture with no text in it: its numbers must first be read off the picture into a spans file (Read scanned print)"
+                .to_owned()
+        } else if text.pages.iter().all(|p| p.spans.is_empty()) {
+            "the print has no text layer (its words are drawn as lines), so it can't be read here".to_owned()
+        } else {
+            "no callouts were found on the print".to_owned()
+        });
     }
+    Ok(Reading {
+        sha: sha256(bytes),
+        spans_sha: spans_file.map(|(_, raw)| sha256(raw.as_bytes())),
+        pages: text.pages.iter().map(|p| (p.number, p.width_mm, p.height_mm)).collect(),
+        scan_pages,
+        scanned,
+        callouts,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
+    use solidcraft_io::print_crop::crop_rect;
+
+    let path = std::path::Path::new(&request.path);
+    // The reading done ahead on a worker, when it is of these very files: the same length and
+    // modified time take it without reading the files again here (a 50 MB scan would pause the
+    // window); else the files are read, and their SHA-256 must match, or they are read now.
+    let ahead = READ_AHEAD.lock().ok().and_then(|mut last| last.take());
+    let ahead = ahead.filter(|(p, sp, _, _)| *p == request.path && *sp == request.scan_spans);
+    let reading = match ahead {
+        Some((_, _, stamped, reading))
+            if stamped.0.is_some()
+                && stamped.1.is_none_or(|spans| spans.is_some())
+                && stamped == stamps(&request.path, request.scan_spans.as_deref()) =>
+        {
+            reading
+        }
+        ahead => {
+            let (bytes, spans) = read_files(&request.path, request.scan_spans.as_deref()).map_err(|e| bad(CMD, e))?;
+            match ahead {
+                Some((_, _, _, reading))
+                    if reading.sha == sha256(&bytes) && reading.spans_sha == spans.as_ref().map(|(_, raw)| sha256(raw.as_bytes())) =>
+                {
+                    reading
+                }
+                _ => std::sync::Arc::new(parse(&bytes, spans.as_ref()).map_err(|e| bad(CMD, e))?),
+            }
+        }
+    };
+    let (scan_pages, scanned, callouts) = (&reading.scan_pages, &reading.scanned, &reading.callouts);
+    let callouts_read = callouts.len();
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| request.path.clone());
     let (number, revision) = part_from_file(&file);
     let number = request.part.unwrap_or(number);
     let revision = request.revision.or(revision);
-    let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    let pages: Vec<Value> = text
+    let sha = reading.sha.clone();
+    let pages: Vec<Value> = reading
         .pages
         .iter()
-        .map(|p| json!({"number": p.number, "width_mm": p.width_mm, "height_mm": p.height_mm, "scan": scan_pages.contains(&p.number)}))
+        .map(|(number, width, height)| json!({"number": number, "width_mm": width, "height_mm": height, "scan": scan_pages.contains(number)}))
         .collect();
     let mut params = json!({
         "callouts": callouts,
@@ -181,7 +285,7 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
         part: number,
         revision,
         callouts_read,
-        scan_pages,
+        scan_pages: scan_pages.clone(),
         plane,
         plane_name: placed["plane_name"].as_str().unwrap_or_default().to_owned(),
         notes: placed["notes"].as_array().map_or(0, Vec::len),
