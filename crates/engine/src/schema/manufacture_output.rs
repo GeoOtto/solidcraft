@@ -150,6 +150,13 @@ pub struct PostResult {
     /// The lines shown in red at the top of the result, and first on the setup sheet: hits, what
     /// was not checked, operations left out of the program. They hold nothing back.
     pub alerts: Vec<String>,
+    /// The job tools the written programs call, by id, in the order they first cut (operations
+    /// left out of the program left out): what `cam.tools.make_machine_current` makes the
+    /// machine's tool list after the post. Empty when nothing was written.
+    pub tools: Vec<String>,
+    /// The program's name (the files' stem, such as `OP50 ACME-1234 26-1177`): the job a machine
+    /// tool list made current from this post is stamped with. Empty when nothing was written.
+    pub job: String,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

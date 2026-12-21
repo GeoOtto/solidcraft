@@ -39,6 +39,8 @@ pub(crate) struct State {
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
+    /// The box under Post that makes the job's tools the machine's tool list.
+    pub(crate) machine_list: crate::manufacture_machine_list::MachineList,
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -416,7 +418,7 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
             let answer = app.run(command, params);
-            app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
+            finished(&mut app.manufacture_actions, setup, command, answer);
         }
         Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
     }
@@ -432,8 +434,18 @@ pub(crate) fn tick(state: &mut State) {
         Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
     if let Some(r) = state.running.take() {
-        state.last = Some(outcome_of(&r.setup, &r.command, answer));
+        finished(state, &r.setup, &r.command, answer);
     }
+}
+
+/// A run of `command` on `setup` ended with `answer`: its words become the last answer, and a
+/// post's answer waits to be made the machine's tool list ([`crate::manufacture_machine_list`]).
+fn finished(state: &mut State, setup: &str, command: &str, answer: Result<Value, String>) {
+    state.machine_list.posted = match &answer {
+        Ok(v) if command == "cam.post" => Some((setup.to_string(), v.clone())),
+        _ => None,
+    };
+    state.last = Some(outcome_of(setup, command, answer));
 }
 
 /// The playback marks for `cam.simulate`'s answer: each issue at a move, red for a gouge or a
@@ -756,6 +768,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     tick(&mut app.manufacture_actions);
+    crate::manufacture_machine_list::after_post(app);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
@@ -816,9 +829,11 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
+    crate::manufacture_machine_list::show_box(app, ui, setup);
     check_lines(app, ui, setup);
     if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
         outcome_lines(app, ui, &last);
+        crate::manufacture_machine_list::written_lines(app, ui, setup);
     }
 }
 
