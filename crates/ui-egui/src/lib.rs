@@ -232,6 +232,7 @@ mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_tools_machine;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;

@@ -450,11 +450,24 @@ pub struct ToolsWindow {
     /// "Add from library", open over the list.
     pub picker: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
     pub error: Option<String>,
+    /// The setup machines' loaded tools, shown under the job's list.
+    pub machines: crate::manufacture_tools_machine::Sections,
+    /// Refresh pressed on a machine's section: read its library again next frame.
+    machines_refresh: bool,
 }
 
 impl ToolsWindow {
     fn new(app: &crate::SolveApp, floating: bool) -> Self {
-        ToolsWindow { document: app.session.document_id.clone(), floating, pick: None, form: None, picker: None, error: None }
+        ToolsWindow {
+            document: app.session.document_id.clone(),
+            floating,
+            pick: None,
+            form: None,
+            picker: None,
+            error: None,
+            machines: Default::default(),
+            machines_refresh: false,
+        }
     }
 }
 
@@ -712,6 +725,8 @@ fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) 
     {
         w.pick = None;
     }
+    let force = std::mem::take(&mut w.machines_refresh);
+    crate::manufacture_tools_machine::refresh(app, &program, &mut w.machines, force);
     Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
 }
 
@@ -778,6 +793,9 @@ fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass:
             pass.import = true;
         }
     });
+    if let Some(run) = crate::manufacture_tools_machine::show(ui, &mut w.machines, &pass.program, &mut w.machines_refresh) {
+        pass.run = Some(run);
+    }
 }
 
 /// After drawing: open the picker, read the library, keep the order, run the command asked
