@@ -7153,6 +7153,7 @@ dependencies = [
  "sha2 0.10.9",
  "solidcraft-cam-fixture",
  "solidcraft-cam-model",
+ "solidcraft-cam-sheet",
  "solidcraft-color",
  "solidcraft-derive",
  "solidcraft-feature-cam",
