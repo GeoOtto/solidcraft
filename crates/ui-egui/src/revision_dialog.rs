@@ -54,12 +54,12 @@ pub fn set_local_offset_source(source: fn(i64) -> Option<i64>) {
 }
 
 /// Seconds east of UTC at `now`: the app's source when it gave one, else the zone file.
-fn offset_at(now: i64) -> Option<i64> {
+pub(crate) fn offset_at(now: i64) -> Option<i64> {
     LOCAL_OFFSET.get().and_then(|source| source(now)).or_else(|| local_offset(now))
 }
 
 /// (year, month, day) of `days` since 1970-01-01 (Howard Hinnant's civil_from_days).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
