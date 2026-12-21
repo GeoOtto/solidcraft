@@ -16,8 +16,12 @@
 //!   view's across or up when that is what the print gives, else straight between them), the holes
 //!   seen end on, a hole's centre from a round part's axis (the axis seen end on), and a bolt
 //!   circle's diameter as the distance between two holes straight across it (a drawn circle
-//!   would not reach the STEP file; with no hole opposite another it says accept by hand).
-//!   Anything else keeps its note and says why.
+//!   would not reach the STEP file).
+//! - Accept always goes through (George): a row that can't be put on as a dimension yet (a size
+//!   measured some other way, a bolt circle with no hole straight across from another, no
+//!   tolerance on the print or its title block, a size the model doesn't have, a note or GD&T
+//!   frame on the print) keeps its own note, reworded "(from print, OK'd)", with a warning that
+//!   it is a note, not a dimension (`kept_as_note`). A note is never semantic PMI.
 //! - One undo step for the whole call (the command begins an edit; the dimensions it adds are
 //!   inner commands).
 
@@ -111,7 +115,6 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     if row.accepted && standing(s, &row) {
         return Err("already accepted".into());
     }
-    let size = row.size.clone().ok_or("nothing on the model was matched to it")?;
     if row.scan && row.crop.is_none() {
         return Err(format!(
             "it was read from a scan and no picture of it could be cut from the print ({}), so it can't be checked against the print",
@@ -122,6 +125,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     if row.scan && !alone {
         return Err("read from a scan: accept it by itself, looking at its picture".into());
     }
+    let Some(size) = row.size.clone() else {
+        let why = row.why.clone().unwrap_or_else(|| "the model has no size for it".into());
+        return as_note(s, record, i, None, None, why);
+    };
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
@@ -139,7 +146,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         (Some(plus), Some(minus)) => (plus, -minus, ToleranceFrom::Typed),
         (None, None) => match (size.upper, size.lower, row.tolerance_from) {
             (Some(u), Some(l), Some(from)) => (u, l, from),
-            _ => return Err("no tolerance on the print or its title block: type one".into()),
+            _ => {
+                let why = "the print and its title block give no tolerance for it (type one to make it a dimension)".to_owned();
+                return as_note(s, record, i, Some(&cand), size.nominal, why);
+            }
         },
         _ => return Err("a typed tolerance needs both plus_mm and minus_mm".into()),
     };
@@ -157,7 +167,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
 
     // Where it goes on the model, from the exact faces it was measured on.
-    let placed = place(s, &size.kind, &cand)?;
+    let placed = match place(s, &size.kind, &cand) {
+        Ok(placed) => placed,
+        Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why),
+    };
     // From here the plane and dimension are added: any failure puts the annotations and the
     // record's views back, so a row that is not accepted never leaves a dimension (PMI) behind.
     let saved_annotations = s.doc.annotations.clone();
@@ -167,7 +180,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         Err(why) => {
             s.doc_mut().annotations = saved_annotations;
             record.views = saved_views;
-            return Err(why);
+            return as_note(s, record, i, Some(&cand), size.nominal, why);
         }
     };
 
@@ -180,7 +193,84 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     kept.tolerance_from = Some(from);
     kept.accepted = true;
     kept.left_off = false;
-    Ok(AcceptedRow { number: ask.number, plane, dimension, tolerance_from: word(from).into(), model_mm: cand.size, print_mm: size.nominal })
+    Ok(AcceptedRow {
+        number: ask.number,
+        plane,
+        dimension,
+        tolerance_from: word(from).into(),
+        model_mm: cand.size,
+        print_mm: size.nominal,
+        kept_as_note: None,
+    })
+}
+
+/// What a row's note says once a person OK'd it.
+pub(super) const OKD: &str = "(from print, OK'd)";
+
+/// Accepts row `i` as its own note, reworded as OK'd: the way through for a row that can't be a
+/// dimension yet. Refused only when the note itself is gone from the model.
+fn as_note(
+    s: &mut Session,
+    record: &mut PrintRecord,
+    i: usize,
+    cand: Option<&PrintCandidate>,
+    print_mm: Option<f64>,
+    why: String,
+) -> std::result::Result<AcceptedRow, String> {
+    let row = &record.rows[i];
+    let id = row
+        .note
+        .filter(|id| s.doc.notes.iter().any(|n| n.id == *id))
+        .ok_or_else(|| format!("{why}, and its note was deleted from the model: put the print on again"))?;
+    let tolerance_from = row.tolerance_from.map(|f| word(f).to_owned()).unwrap_or_default();
+    let mut plane = record.plane;
+    if let Some(note) = s.doc_mut().notes.iter_mut().find(|n| n.id == id) {
+        note.text = okd_text(&note.text);
+        plane = note.plane.unwrap_or(plane);
+    }
+    let kept = &mut record.rows[i];
+    kept.note = None;
+    kept.annotation = Some(PrintAnnotation::Note { id });
+    kept.accepted = true;
+    kept.left_off = false;
+    Ok(AcceptedRow {
+        number: kept.number,
+        plane,
+        dimension: String::new(),
+        tolerance_from,
+        model_mm: cand.map_or(0.0, |c| c.size),
+        print_mm,
+        kept_as_note: Some(format!("kept as an OK'd note, not a dimension: {why}")),
+    })
+}
+
+/// A note's text with "(from print, not OK'd)" turned into "(from print, OK'd)".
+fn okd_text(text: &str) -> String {
+    let not_okd = super::print_to_model::NOT_OKD;
+    match text.strip_suffix(not_okd) {
+        Some(head) => format!("{head}{OKD}"),
+        None if text.ends_with(OKD) => text.to_owned(),
+        None => format!("{}  {OKD}", text.trim_end()),
+    }
+}
+
+/// How a size was measured on the model, in shop words.
+fn measured_as(kind: &str, what: &str) -> String {
+    let how = match what {
+        "hole_from_axis" => "hole's distance from the part's center line",
+        "hole_to_face" => "hole's distance from a face",
+        "hole_spacing" => "distance between two holes",
+        "edge_distance" => "distance to a round edge",
+        "chamfer" => "chamfer",
+        "counterbore" => "counterbore",
+        "countersink" => "countersink",
+        "angle" => "angle",
+        "cone" => "taper",
+        "distance" => "distance between two faces",
+        "bolt_circle" => "bolt circle",
+        _ => return format!("{kind} measured as {}", what.replace('_', " ")),
+    };
+    how.to_owned()
 }
 
 thread_local! {
@@ -329,7 +419,7 @@ fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<
         ("linear", "hole_spacing") => hole_spacing(s, cand),
         ("linear", "hole_from_axis") => hole_from_axis(s, cand),
         ("diameter" | "linear", "bolt_circle") => bolt_circle(s, cand),
-        _ => Err(format!("a {kind} measured as {} is not put on as a dimension yet: accept it by hand", cand.what.replace('_', " "))),
+        _ => Err(format!("a {} can't be shown as a dimension yet", measured_as(kind, &cand.what))),
     }
 }
 
@@ -534,7 +624,7 @@ fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed
             }
         }
     }
-    Err("no two of its holes are straight across the circle from each other (an odd count): accept it by hand".into())
+    Err("a bolt circle with no hole straight across from another (an odd count) can't be shown as a dimension yet".into())
 }
 
 /// Two centres `size` apart in a view that sees both end on: along the view's across or up when
@@ -715,6 +805,7 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
         Some(PrintAnnotation::Dimension { plane, constraint }) => {
             s.doc.annotations.plane(*plane).is_some_and(|pl| pl.sketch.constraints.iter().any(|c| &c.id == constraint))
         }
+        Some(PrintAnnotation::Note { id }) => s.doc.notes.iter().any(|n| n.id == *id),
         _ => false,
     }
 }

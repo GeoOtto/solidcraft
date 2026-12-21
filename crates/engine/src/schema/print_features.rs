@@ -171,6 +171,10 @@ pub struct AcceptedRow {
     /// shows both.
     pub model_mm: f64,
     pub print_mm: Option<f64>,
+    /// Set when the row was kept as an OK'd note instead of a dimension: why, in shop words
+    /// (`dimension` is then empty, and `model_mm` 0 when the model had no size for it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_as_note: Option<String>,
 }
 
 /// `print.rows`: the prints put on the model and every balloon of each, as the list a person
@@ -325,6 +329,36 @@ pub struct PrintLeaveOffParams {
     pub plane: u64,
     /// The balloon numbers.
     pub rows: Vec<u32>,
+}
+
+/// `print.note_face`: a row's note pointed at a face a person picked ("Point at face").
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintNoteFaceParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon number.
+    pub row: u32,
+    /// The face: its body and index.
+    pub face: PrintFacePick,
+}
+
+/// A face a person picked.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintFacePick {
+    pub body: String,
+    pub index: usize,
+}
+
+/// What `print.note_face` did: the row's note and where it now sits, model mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintNoteFaced {
+    pub number: u32,
+    pub note: u64,
+    pub anchor: [f64; 3],
 }
 
 /// What `print.leave_off` did.

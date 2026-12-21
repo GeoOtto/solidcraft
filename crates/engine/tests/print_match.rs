@@ -422,18 +422,29 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     assert_eq!(reply["plane_name"], "Print 2-99999 Rev B", "{reply}");
     let notes = reply["notes"].as_array().unwrap();
     let text = |n: u64| notes.iter().find(|r| r["number"] == n).and_then(|r| r["text"].as_str()).unwrap_or_else(|| panic!("no F{n}: {reply}"));
-    assert_eq!(notes.len(), 3, "{reply}");
+    assert_eq!(notes.len(), 5, "{reply}");
     assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  .xxx tol \u{00B1}.005  (from print, not OK'd)");
     assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (from print, not OK'd)");
     assert_eq!(text(3), "F3  2.362  .xxx tol \u{00B1}.005  (from print, not OK'd)");
-    let left: Vec<u64> = reply["left_off"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
-    assert_eq!(left, [4, 5], "the note and the size the model doesn't have stay in the list only: {reply}");
+    assert_eq!(text(4), "F4  BREAK ALL EDGES  (from print, not OK'd)");
+    assert_eq!(text(5), "F5  5.00  not found on the model  (from print, not OK'd)");
+    assert!(reply["left_off"].as_array().unwrap().is_empty(), "every row is on the model: {reply}");
 
     // Each note sits where it matched: F1 at one of the 10 mm holes' centres, at its mouth.
     let plane = reply["plane"].as_u64().unwrap();
     let listed = run(&mut s, "note.list", json!({}));
     let ours: Vec<&Value> = listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == plane).collect();
     assert_eq!(ours.len(), 3, "{listed}");
+    // The size the model doesn't have and the print's note: a column beside the block (60 x 40
+    // x 20) on the print's top view, right of it, level with its top.
+    let top = s.doc.manufacture.prints[0].views.iter().find(|v| v.view == "top").map(|v| v.plane).unwrap();
+    assert_eq!(s.doc.annotations.plane(top).unwrap().name, "Print 2-99999 Rev B top");
+    let beside: Vec<&Value> = listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == top).collect();
+    assert_eq!(beside.len(), 2, "{listed}");
+    for n in &beside {
+        assert!(n["anchor"][0].as_f64().unwrap() > 60.0 && (n["anchor"][2].as_f64().unwrap() - 20.0).abs() < 1e-6, "{n}");
+    }
+    assert!(beside[0]["anchor"][1].as_f64().unwrap() > beside[1]["anchor"][1].as_f64().unwrap(), "F4 above F5: {listed}");
     let f1 = ours.iter().find(|n| n["text"].as_str().is_some_and(|t| t.starts_with("F1 "))).unwrap();
     let a = &f1["anchor"];
     let (x, y, z) = (a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap());
@@ -453,9 +464,10 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
 
     // Again on the same print: the plane's notes are replaced, not doubled.
     let again = run(&mut s, "print.to_model", params.clone());
-    assert_eq!((again["plane"].as_u64(), again["replaced"].as_u64()), (Some(plane), Some(3)), "{again}");
+    assert_eq!((again["plane"].as_u64(), again["replaced"].as_u64()), (Some(plane), Some(5)), "{again}");
     let listed = run(&mut s, "note.list", json!({}));
     assert_eq!(listed["notes"].as_array().unwrap().iter().filter(|n| n["plane"] == plane).count(), 3, "{listed}");
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 5, "{listed}");
 
     // One undo step a run.
     run(&mut s, "edit.undo", json!({}));
@@ -491,7 +503,8 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     );
     // Every balloon is in the record, as printed; one not on the model says why.
     assert_eq!(record.rows[0].text, "2X \u{00D8}.394 THRU");
-    assert_eq!((record.rows[3].text.as_str(), record.rows[3].note), ("BREAK ALL EDGES", None));
+    assert_eq!(record.rows[3].text.as_str(), "BREAK ALL EDGES");
+    assert!(record.rows[3].note.is_some());
     assert_eq!(record.rows[3].why.as_deref(), Some("a note on the print, not a size"));
     // Any view that shows notes shows each one as not OK'd.
     let listed = run(&mut s, "note.list", json!({}));
@@ -505,7 +518,7 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let again = run(&mut s, "print.to_model", params.clone());
     assert_eq!(
         (again["plane"].as_u64(), again["replaced"].as_u64(), again["notes"].as_array().map(Vec::len)),
-        (Some(plane), Some(2), Some(3)),
+        (Some(plane), Some(4), Some(5)),
         "{again}"
     );
 
@@ -537,7 +550,7 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     assert_ne!(changed["plane"].as_u64(), Some(plane), "{changed}");
     assert_eq!(s.doc.manufacture.prints.len(), 2);
     let listed = run(&mut s, "note.list", json!({}));
-    assert_eq!(listed["notes"].as_array().unwrap().len(), 6, "{listed}");
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 10, "{listed}");
 }
 
 /// Piece 2: a person OKs rows and each becomes a driven, toleranced dimension that an exported
@@ -769,12 +782,7 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
         rows.iter().map(|r| (r["number"].as_u64().unwrap(), r["text"].as_str().unwrap(), r["state"].as_str().unwrap())).collect();
     assert_eq!(
         states,
-        [
-            (1, "2X \u{00D8}.394 THRU", "waiting"),
-            (2, "1.5752 +.0001 -.0000", "waiting"),
-            (3, "2.362", "waiting"),
-            (4, "BREAK ALL EDGES", "not_on_model")
-        ]
+        [(1, "2X \u{00D8}.394 THRU", "waiting"), (2, "1.5752 +.0001 -.0000", "waiting"), (3, "2.362", "waiting"), (4, "BREAK ALL EDGES", "waiting")]
     );
     assert_eq!((rows[1]["status"].as_str(), rows[1]["confirmed"].as_bool()), (Some("outside"), Some(false)), "{listed}");
     assert!((rows[1]["sizes"][0]["model_mm"].as_f64().unwrap() - 40.0).abs() < 1e-6, "{listed}");
@@ -785,14 +793,15 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     assert_eq!(off["left_off"], json!([2]), "{off}");
     assert_eq!(off["left"][0]["number"], 9, "{off}");
     let notes = |s: &mut Session| run(s, "note.list", json!({}))["notes"].as_array().unwrap().len();
-    assert_eq!(notes(&mut s), 2);
+    assert_eq!(notes(&mut s), 3);
+    let params_again = params.clone();
     run(&mut s, "print.to_model", params);
-    assert_eq!(notes(&mut s), 2, "a rerun leaves a left-off row off");
+    assert_eq!(notes(&mut s), 3, "a rerun leaves a left-off row off");
     let listed = run(&mut s, "print.rows", json!({"plane": plane}));
     assert_eq!(listed["prints"][0]["rows"][1]["state"], "left_off", "{listed}");
     run(&mut s, "edit.undo", json!({}));
     run(&mut s, "edit.undo", json!({}));
-    assert_eq!(notes(&mut s), 3);
+    assert_eq!(notes(&mut s), 4);
 
     // Accept all, then a left-off row can still be accepted alone.
     run(&mut s, "print.leave_off", json!({"plane": plane, "rows": [2]}));
@@ -813,11 +822,53 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     s.doc_mut().annotations.plane_mut(f1_plane).unwrap().sketch.constraints.retain(|c| c.id != f1_dim);
     let listed = run(&mut s, "print.rows", json!({}));
     let f1 = &listed["prints"][0]["rows"][0];
-    assert_eq!((f1["state"].as_str(), f1["why"].as_str()), (Some("not_on_model"), Some("its dimension was deleted: accept it again")), "{listed}");
+    assert_eq!(
+        (f1["state"].as_str(), f1["why"].as_str()),
+        (Some("not_on_model"), Some("it was deleted from the model: accept it again")),
+        "{listed}"
+    );
     assert!(!f1["confirmed"].as_bool().unwrap(), "{listed}");
     let again = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": first["number"]}]}));
     assert_eq!(again["accepted"].as_array().unwrap().len(), 1, "{again}");
     assert_eq!(run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][0]["state"], "accepted");
+
+    // "Point at face": the note goes onto the face picked, off the column beside the part, and a
+    // rerun keeps it there.
+    let anchor_of = |s: &mut Session, id: u64| -> Vec<f64> {
+        let listed = run(s, "note.list", json!({}));
+        let n = listed["notes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap();
+        (0..3).map(|i| n["anchor"][i].as_f64().unwrap()).collect()
+    };
+    let f4_note = s.doc.manufacture.prints[0].rows[3].note.unwrap();
+    assert!(anchor_of(&mut s, f4_note)[0] > 60.0, "in the column");
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    let pointed = run(&mut s, "print.note_face", json!({"plane": plane, "row": 4, "face": {"body": body, "index": 0}}));
+    assert_eq!((pointed["number"].as_u64(), pointed["note"].as_u64()), (Some(4), Some(f4_note)), "{pointed}");
+    let on_face = anchor_of(&mut s, f4_note);
+    assert!(on_face.iter().zip([60.0, 40.0, 20.0]).all(|(v, hi)| *v >= -1e-6 && *v <= hi + 1e-6), "on the block: {on_face:?}");
+    run(&mut s, "print.to_model", params_again.clone());
+    let f4_note = s.doc.manufacture.prints[0].rows[3].note.unwrap();
+    assert_eq!(anchor_of(&mut s, f4_note), on_face, "a rerun keeps it on its face");
+    let bad_face = s.execute("print.note_face", &json!({"plane": plane, "row": 4, "face": {"body": body, "index": 9999}})).unwrap_err();
+    assert!(bad_face.to_string().contains("no face"), "{bad_face}");
+
+    // The print's note: Accept always goes through, keeping it as its note reworded OK'd (George:
+    // "it says accept by hand but wont let me"). Never PMI.
+    let note = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
+    assert!(note["left"].as_array().unwrap().is_empty(), "{note}");
+    let f4 = &note["accepted"][0];
+    assert!(f4["kept_as_note"].as_str().unwrap().starts_with("kept as an OK'd note, not a dimension: a note on the print"), "{note}");
+    assert_eq!(f4["dimension"], "", "{note}");
+    let texts = run(&mut s, "note.list", json!({}));
+    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (from print, OK'd)"), "{texts}");
+    let listed = run(&mut s, "print.rows", json!({}));
+    assert_eq!(listed["prints"][0]["rows"][3]["state"], "accepted", "{listed}");
+    let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
+    assert!(refused["left"][0]["why"].as_str().unwrap().contains("already accepted"), "{refused}");
+    // A rerun keeps it as it is, OK'd.
+    run(&mut s, "print.to_model", params_again);
+    let texts = run(&mut s, "note.list", json!({}));
+    assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (from print, OK'd)"), "{texts}");
 }
 
 #[test]
@@ -840,23 +891,31 @@ fn an_accept_that_fails_late_leaves_no_dimension_behind() {
     let plane = put["plane"].as_u64().unwrap();
     let planes_before = s.doc.annotations.planes.len();
 
-    // The dimension goes on, then the accept fails: the row keeps its note, no plane or
-    // dimension is left, and the STEP has no PMI dimension.
+    // The dimension goes on, then fails: no plane or dimension is left, the STEP has no PMI
+    // dimension, and the accept still goes through, as the row's note reworded OK'd.
     solidcraft_engine::cmd::fail_next_accept_after_dimension();
     let failed = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
-    assert!(failed["accepted"].as_array().unwrap().is_empty(), "{failed}");
-    assert!(failed["left"][0]["why"].as_str().unwrap().contains("did not land"), "{failed}");
+    assert!(failed["left"].as_array().unwrap().is_empty(), "{failed}");
+    let kept = &failed["accepted"][0];
+    assert!(kept["kept_as_note"].as_str().unwrap().contains("did not land"), "{failed}");
+    assert_eq!((kept["dimension"].as_str(), kept["plane"].as_u64()), (Some(""), Some(plane)), "{failed}");
     assert_eq!(s.doc.annotations.planes.len(), planes_before, "the top plane made for it is taken away again");
     assert!(s.doc.annotations.planes.iter().all(|p| !p.sketch.constraints.iter().any(|c| c.kind.is_dimension())));
     let record = s.doc.manufacture.prints[0].clone();
-    assert!(record.views.is_empty() && !record.rows[0].accepted && record.rows[0].note.is_some(), "{record:?}");
-    assert_eq!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().len(), 1);
+    assert!(record.views.is_empty() && record.rows[0].accepted && record.rows[0].note.is_none(), "{record:?}");
+    let notes = run(&mut s, "note.list", json!({}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1);
+    assert!(notes["notes"][0]["text"].as_str().unwrap().ends_with("(from print, OK'd)"), "{notes}");
+    let rows = run(&mut s, "print.rows", json!({}));
+    assert_eq!(rows["prints"][0]["rows"][0]["state"], "accepted", "{rows}");
     let path = std::env::temp_dir().join(format!("print-accept-late-{}.step", std::process::id()));
     let exported = run(&mut s, "file.export_step", json!({"path": path.to_string_lossy(), "pmi": true}));
     let _ = std::fs::remove_file(&path);
     assert_eq!(exported["pmi"]["dimensions"].as_u64().unwrap_or(0), 0, "{exported}");
 
-    // Asked again, it goes on, and a model on the print's size keeps its +/-.
+    // Undone and asked again, it goes on as a dimension, and a model on the print's size keeps its +/-.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(!s.doc.manufacture.prints[0].rows[0].accepted);
     let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
     assert_eq!(done["accepted"].as_array().unwrap().len(), 1, "{done}");
     let top = done["accepted"][0]["plane"].as_u64().unwrap();

@@ -92,6 +92,10 @@ pub struct PrintRow {
     /// warning naming it, never an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_op: Option<CheckOp>,
+    /// The face a person pointed the row's note at ("Point at face", `print.note_face`): its note
+    /// sits on that face, and a rerun of `print.to_model` keeps it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<PrintFace>,
     /// The row as the feature list wrote it when the print was read (`solidcraft-feature-list`
     /// v1, numbers in the record's `units`), kept so the list can be written again from the model
     /// with what a person decided since. Only what was read: acceptance, the op and the model's
@@ -187,13 +191,15 @@ pub enum ToleranceFrom {
 }
 
 /// The annotation an accepted row became: a plane's driven dimension (its constraint id), a
-/// feature control frame or a datum feature (their ids).
+/// feature control frame or a datum feature (their ids), or its own note reworded as OK'd (a row
+/// that can't be put on as a dimension yet, or a note on the print: never semantic PMI).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrintAnnotation {
     Dimension { plane: u64, constraint: String },
     Frame { id: u64 },
     Datum { id: u64 },
+    Note { id: u64 },
 }
 
 /// Keeps what a design read from elsewhere may hold within bounds: past [`MAX_PRINTS`] prints or
@@ -265,6 +271,12 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             if row.crop.is_some_and(|c| c.rect_px.iter().any(|v| !v.is_finite())) {
                 row.crop = None;
                 changed.push(format!("print {}: F{}'s crop was not a box, cleared", p.part, row.number));
+            }
+            if let Some(f) = row.pointed.as_mut() {
+                cut(&mut f.body, &mut changed);
+                if let Some(n) = f.name.as_mut() {
+                    cut(n, &mut changed);
+                }
             }
             if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
                 cut(constraint, &mut changed);

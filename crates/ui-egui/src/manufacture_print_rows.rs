@@ -42,6 +42,7 @@ const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 const FIND: &str = "print.find";
+const NOTE_FACE: &str = "print.note_face";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// A scan row's picture is drawn at most this tall, points.
@@ -67,6 +68,8 @@ struct Card {
     pages: HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
     /// Each scan row's picture, by (plane, balloon).
     pictures: HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
+    /// "Point at face" pressed for (plane, balloon): the next face clicked on the model is the one.
+    pointing: Option<(u64, u64)>,
 }
 
 thread_local! {
@@ -158,6 +161,7 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         hovered: Vec::new(),
         pages: HashMap::new(),
         pictures: HashMap::new(),
+        pointing: None,
     };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
@@ -288,6 +292,7 @@ enum Ask {
     ReadScan,
     SpansFor(String),
     ShowPrint { plane: u64 },
+    PointAt { plane: u64, number: u64 },
     ZeroMove { plane: u64 },
 }
 
@@ -296,6 +301,14 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     finish_read(app, ctx);
     refresh(app, card);
+    // "Point at face" waiting for a face: the first face clicked on the model takes the note.
+    if let Some((plane, number)) = card.pointing
+        && let Some(face) = selected_face(app)
+    {
+        card.pointing = None;
+        point_at(app, card, plane, number, face);
+    }
+    let pointing = card.pointing;
     let busy = reading();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
@@ -381,6 +394,20 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                                 ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Inline);
                             });
                             ui.horizontal_wrapped(|ui| row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask));
+                            // A row's note can be pointed at the face it means ("HARDEN THIS
+                            // FACE"), waiting or not.
+                            if row["state"] == "waiting" {
+                                ui.horizontal(|ui| {
+                                    if pointing == Some((plane, number)) {
+                                        ui_kit::text(ui, tr!("ui.print_rows.point_click"), ui_kit::Text::Inline);
+                                    } else if ui_kit::button(ui, tr!("ui.print_rows.point"), ui_kit::Button::Small)
+                                        .on_hover_text(tr!("ui.print_rows.point_tip"))
+                                        .clicked()
+                                    {
+                                        ask = Some(Ask::PointAt { plane, number });
+                                    }
+                                });
+                            }
                         });
                         if response.response.hovered() || ui.rect_contains_pointer(response.response.rect) {
                             hovered = row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
@@ -492,7 +519,8 @@ fn row_actions(
         }
         *ask = Some(Ask::Accept { plane, row: r });
     };
-    let ready = has_tolerance || tolerance.is_some();
+    // Accept always goes through (George): a row with no tolerance, or one that can't be a
+    // dimension yet, is kept as its note, OK'd, and the status line says so.
     let print = row["print_mm"].as_f64();
     // Outside the print's limits: both values, and a second press "Accept anyway", sent alone.
     // True when "Accept anyway" is pressed.
@@ -500,14 +528,14 @@ fn row_actions(
         let text = tr!("ui.print_rows.outside", model = &mm.map(len).unwrap_or_default(), print = &print.map(len).unwrap_or_default());
         ui_kit::text(ui, &text, ui_kit::Text::Report("print_rows_outside", true));
         if *asking == Some((plane, number, pick)) {
-            if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(ready))
+            if ui_kit::button(ui, tr!("ui.print_rows.accept_anyway"), ui_kit::Button::Enabled(true))
                 .on_hover_text(tr!("ui.print_rows.accept_anyway_tip"))
                 .clicked()
             {
                 *asking = None;
                 return true;
             }
-        } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+        } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(true)).clicked() {
             *asking = Some((plane, number, pick));
         }
         false
@@ -531,7 +559,7 @@ fn row_actions(
                     if outside(ui, Some(k), Some(mm), label) {
                         accept(Some(k), true);
                     }
-                } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(ready)).clicked() {
+                } else if ui_kit::button(ui, label, ui_kit::Button::Enabled(true)).clicked() {
                     accept(Some(k), false);
                 }
             }
@@ -540,7 +568,7 @@ fn row_actions(
             if let Some(m) = model {
                 ui_kit::text(ui, &tr!("ui.print_rows.model", model = &len(m)), ui_kit::Text::Inline);
             }
-            if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(ready && !sizes.is_empty())).clicked() {
+            if ui_kit::button(ui, tr!("ui.print_rows.accept"), ui_kit::Button::Enabled(true)).clicked() {
                 accept(None, false);
             }
         }
@@ -617,6 +645,17 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             });
             return;
         }
+        Ask::PointAt { plane, number } => {
+            // A face already picked is the one; else the next one clicked.
+            match selected_face(app) {
+                Some(face) => point_at(app, card, plane, number, face),
+                None => {
+                    card.pointing = Some((plane, number));
+                    app.set_localized_status(tr!("ui.print_rows.point_click").to_string(), false);
+                }
+            }
+            return;
+        }
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
@@ -652,12 +691,35 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             app.set_status(text, !left.is_empty() || !setups.is_empty() || !shared.is_empty());
         }
         Ok(v) => {
-            // A row that stayed as it was says why, in the status line.
+            // A row that stayed as it was says why, in the status line; else a row kept as an
+            // OK'd note says so (it is a note, not a dimension).
             if let Some(left) = v["left"].as_array().and_then(|l| l.first()) {
                 let text = tr!("ui.print_rows.not_done", number = &left["number"].to_string(), why = left["why"].as_str().unwrap_or_default());
                 app.set_status(text, true);
+            } else if let Some(kept) = v["accepted"].as_array().into_iter().flatten().find(|r| r["kept_as_note"].is_string()) {
+                let text =
+                    tr!("ui.print_rows.kept_as_note", number = &kept["number"].to_string(), why = kept["kept_as_note"].as_str().unwrap_or_default());
+                app.set_status(text, true);
             }
         }
+    }
+    card.read = u64::MAX;
+    refresh(app, card);
+}
+
+/// The face picked on the model, if one is.
+fn selected_face(app: &SolveApp) -> Option<(String, usize)> {
+    app.session.selection.iter().find_map(|s| match s {
+        Sel::Face { body, index, .. } => Some((body.clone(), *index)),
+        _ => None,
+    })
+}
+
+/// Moves row `number`'s note onto `face` and says so in the status line.
+fn point_at(app: &mut SolveApp, card: &mut Card, plane: u64, number: u64, (body, index): (String, usize)) {
+    match app.run(NOTE_FACE, json!({"plane": plane, "row": number, "face": {"body": body, "index": index}})) {
+        Ok(_) => app.set_localized_status(tr!("ui.print_rows.pointed", number = &number.to_string()).to_string(), false),
+        Err(e) => app.set_status(e, true),
     }
     card.read = u64::MAX;
     refresh(app, card);
