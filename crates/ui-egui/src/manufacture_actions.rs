@@ -374,15 +374,19 @@ pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
     if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
-/// One hit as a line: what, how deep and where, in the design's unit.
+/// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
+/// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
+/// words) is said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
-    let depth = hit.depth.map_or_else(|| "–".to_string(), |d| format_length(d, unit, 4));
     let at = hit.at.map_or_else(
         || "–".to_string(),
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
-    tr!("manufacture.output.hit", what = &hit.what, depth = &depth, at = &at).to_string()
+    match hit.depth {
+        Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
+        None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
+    }
 }
 
 /// The box the view frames to show a hit.

@@ -110,6 +110,11 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
+    // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
+    let mut touch = o.hits[0].clone();
+    touch.depth = None;
+    let line = hit_line(&touch, "in");
+    assert!(!line.contains("deep") && line.contains("Pocket 1, move 12") && line.contains("X1.0000 in"), "{line}");
 }
 
 #[test]
