@@ -540,7 +540,7 @@ fn made<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, profile, cusp, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let mut heights = chamfer::ChamferHeights {
                 top: geometry.top.unwrap_or(stock_top),
@@ -553,18 +553,36 @@ fn made<K: Regions>(
                 heights.clearance = heights.clearance.max(heights.retract);
                 fixtures::KeepOut::for_holes(fx, tool, heights.retract)
             });
-            let (moves, found) = chamfer::chamfer_around(
-                kernel,
-                &geometry.regions,
-                &geometry.openings,
-                tool,
-                *width,
-                *tip_offset,
-                heights,
-                keep.as_ref(),
-                &feeds,
-                stop,
-            )?;
+            // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
+            // 2026-12-21: ball mills, and edge rounds).
+            let (moves, found) = if tool.tip_angle.is_some() && profile.is_chamfer() {
+                chamfer::chamfer_around(
+                    kernel,
+                    &geometry.regions,
+                    &geometry.openings,
+                    tool,
+                    *width,
+                    *tip_offset,
+                    heights,
+                    keep.as_ref(),
+                    &feeds,
+                    stop,
+                )?
+            } else {
+                chamfer::chamfer_stepped(
+                    kernel,
+                    &geometry.regions,
+                    &geometry.openings,
+                    tool,
+                    *profile,
+                    *width,
+                    *cusp,
+                    heights,
+                    keep.as_ref(),
+                    &feeds,
+                    stop,
+                )?
+            };
             findings = found;
             moves
         }

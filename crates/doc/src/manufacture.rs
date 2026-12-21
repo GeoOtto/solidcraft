@@ -607,10 +607,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
+        Strategy::Chamfer2d { edges, width, tip_offset, leads, cusp, .. } => {
             refs("edges", edges)?;
             non_negative_length("width", *width)?;
             non_negative_length("tip_offset", *tip_offset)?;
+            positive_length("cusp", *cusp)?;
             match leads {
                 Some(l) => check_leads("leads", l),
                 None => Ok(()),

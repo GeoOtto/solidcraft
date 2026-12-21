@@ -213,8 +213,19 @@ pub enum Strategy {
     /// (#237, integrator 2026-12-07).
     Chamfer2d {
         edges: Vec<String>,
+        /// The chamfer's leg (45°), or the edge radius when `profile` is [`EdgeProfile::Radius`].
         width: f64,
+        /// How far below the chamfer's wall leg a pointed tool's tip runs. Read only for a
+        /// pointed tool cutting a [`EdgeProfile::Chamfer`] in one pass; a stepped cut ignores it.
         tip_offset: f64,
+        /// Chamfer or round (George, 2026-12-21). Older files read as a chamfer.
+        #[serde(default, skip_serializing_if = "EdgeProfile::is_chamfer")]
+        profile: EdgeProfile,
+        /// The largest ridge (mm) left between steps when the edge is cut in steps (any tool but a
+        /// pointed one on a chamfer). `0 < cusp < width`. Radial and axial stock to leave, when
+        /// the operation has them, are taken along the profile's normal.
+        #[serde(default = "default_chamfer_cusp")]
+        cusp: f64,
         /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
         /// goes straight down beside the edge as before; new operations start with
         /// [`Leads::for_tool`].
@@ -949,6 +960,31 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;
+/// the shop sets its own in shop defaults).
+pub const DEFAULT_CHAMFER_CUSP: f64 = 0.0254;
+
+fn default_chamfer_cusp() -> f64 {
+    DEFAULT_CHAMFER_CUSP
+}
+
+/// The shape a [`Strategy::Chamfer2d`] cuts on its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeProfile {
+    /// A 45° chamfer, `width` along each leg.
+    #[default]
+    Chamfer,
+    /// A round of radius `width`, tangent to the top face and the wall.
+    Radius,
+}
+
+impl EdgeProfile {
+    pub fn is_chamfer(&self) -> bool {
+        *self == EdgeProfile::Chamfer
+    }
 }
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
