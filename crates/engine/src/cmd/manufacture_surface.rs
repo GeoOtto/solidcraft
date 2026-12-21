@@ -129,6 +129,33 @@ fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
     }
 }
 
+/// Why a 3D operation cut nothing, in shop words (its lengths `{}`, written in the reader's
+/// units): the picked faces (`picked`, their lowest and highest point) or the part (`part`) lie
+/// outside the heights asked (`top` and `bottom`, the stock's top and the operation's bottom as
+/// set), or the heights left once narrowed to the picked faces (`passes`) leave no room; else no
+/// pass met the part inside the boundary.
+fn nothing_cut(top: f64, bottom: f64, picked: Option<(f64, f64)>, passes: &Passes, part: Option<(f64, f64)>) -> FindingKind {
+    let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
+    match (picked, part) {
+        (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
+            "Nothing cut: the picked faces (from {} to {} high) are outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            &[lo, hi, top, bottom],
+        ),
+        (None, Some((lo, hi))) if lo > top || hi < bottom => not_made(
+            "Nothing cut: the part (from {} to {} high) is outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            &[lo, hi, top, bottom],
+        ),
+        _ if passes.top <= passes.bottom => not_made(
+            "Nothing cut: the top height ({}) is not above the bottom height ({}) once kept to the picked faces; check where the stock is placed and the top and bottom heights",
+            &[passes.top, passes.bottom],
+        ),
+        _ => not_made(
+            "Nothing cut: no pass met the part inside the boundary between the top ({}) and bottom ({}) heights; check the boundary, where the stock is placed and the heights",
+            &[passes.top, passes.bottom],
+        ),
+    }
+}
+
 /// [`generate_3d`]'s work; an error says why nothing could be made.
 #[allow(clippy::too_many_arguments)]
 fn make_3d(
@@ -209,6 +236,9 @@ fn make_3d(
         p
     });
     let narrowed;
+    // The heights as asked, and the picked faces' heights, for saying why nothing was cut.
+    let (asked_top, asked_bottom) = (passes.top, passes.bottom);
+    let picked_heights = picked.as_ref().and_then(Part3d::bounds).map(|b| (b.min[2], b.max[2]));
     let passes = match picked.as_ref().and_then(Part3d::bounds) {
         Some(b) => {
             // The tool's tip stands no higher than the faces' top (and the stock on it), and no
@@ -492,6 +522,18 @@ fn make_3d(
     };
     clock.lap("fixture keep-out");
     clock.report();
+    // Nothing cut and nothing said why (George's go-through rule: an empty operation always says
+    // why, Paul's 2-10865 stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed
+    // wrong gave no moves and no finding): a red NotMade naming what stands in the way.
+    let cuts = moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid));
+    let said = findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
+    if !cuts && !said {
+        let at = [0.0, 0.0, passes.top];
+        findings.insert(
+            0,
+            Finding { at, kind: nothing_cut(asked_top, asked_bottom, picked_heights, passes, part.bounds().map(|b| (b.min[2], b.max[2]))) },
+        );
+    }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     findings.extend(measured.into_iter().map(|(text, lengths)| Finding { at, kind: FindingKind::note(text, &lengths) }));

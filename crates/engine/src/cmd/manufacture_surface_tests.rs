@@ -215,6 +215,41 @@ fn contour3d_on_picked_faces_contours_only_them() {
     assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
 }
 
+/// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
+/// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
+/// and no finding): heights that miss the picked faces, or the whole part, are named red.
+#[test]
+fn a_3d_finish_that_cuts_nothing_says_why() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let not_made = |t: &Toolpath| -> Vec<String> {
+        t.findings.iter().filter_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }).collect()
+    };
+    let cuts = |t: &Toolpath| t.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).count();
+    for (strategy, picked) in [("contour3d", true), ("contour3d", false)] {
+        let mut kind = steep_shallow();
+        kind["strategy"] = json!(strategy);
+        if picked {
+            kind["faces"] = json!(faces.clone());
+        }
+        // Heights well under the part, as a stock placed under it would give.
+        kind["passes"]["top"] = json!(-20.0);
+        kind["passes"]["bottom"] = json!(-30.0);
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        assert_eq!(cuts(&t), 0, "{strategy}: nothing to cut");
+        let why = not_made(&t);
+        let whose = if picked { "picked faces" } else { "the part" };
+        assert!(why.len() == 1 && why[0].starts_with("Nothing cut") && why[0].contains(whose), "{strategy} ({whose}): {why:?}");
+    }
+    // A finish that does cut says nothing of the kind.
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    assert!(cuts(&t) > 0 && not_made(&t).is_empty(), "{:?}", t.findings);
+}
+
 /// Feed length (chords for arcs: enough to compare two toolpaths).
 fn cut_length(t: &Toolpath) -> f64 {
     let mut at: Option<[f64; 3]> = None;
