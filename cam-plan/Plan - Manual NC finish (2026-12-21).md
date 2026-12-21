@@ -137,7 +137,7 @@ stock before it.
   - Dwell: 1 s.
   - Typed lines: one line, `M01`.
   - Break check: tool "The tool before it" (or pick any tool of the job), tolerance **0.010 in**
-    (shown in the document's unit; open question 1).
+    (shown in the document's unit; George's pick).
 - The name follows the action until typed over: "Optional stop", "Stop: CHECK PART", "Dwell 1 s",
   "Note: CHECK PART", "Typed lines (1)", "Break check T5".
 - Hover text on every row (George's rule), in shop words. Typed lines that can move the machine
@@ -155,8 +155,8 @@ stock before it.
 
 ## Open questions for George (through Iggy)
 
-1. A broken-tool check: how much shorter can a tool read before it counts as broken? Fusion's
-   setting reads 0.1 (its unit is not shown in the survey). We start at 0.010 in.
+1. ANSWERED (George's card, 2026-12-21 11:11 AM ET): a tool counts as broken when it reads
+   0.010 in shorter. That is the default.
 2. Which machines have a tool setter (the probe on the table that measures tools)? On one that
    doesn't, the check line alarms and stops the program.
 3. On the Mazak: is a broken-tool check run, and how? (asked on proshop-project #25)
