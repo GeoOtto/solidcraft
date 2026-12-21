@@ -386,6 +386,14 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
     out.warnings = sheet.warnings.clone();
+    // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
+    // "Manual NC finish").
+    for tp in toolpaths {
+        if let Some(note) = manual_note(tp) {
+            let name = out.operations.iter().find(|o| o.operation == tp.operation).map_or(tp.operation.as_str(), |o| o.name.as_str());
+            out.warnings.push(format!("{name}: {note}"));
+        }
+    }
     for o in out.operations.iter().filter(|o| !o.generated) {
         out.issues.push(SimulationIssue {
             operation: o.operation.clone(),
@@ -409,6 +417,22 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         out.warnings.push("no machine is set for this setup, so rapid and cycle times are unknown".into());
     }
     out
+}
+
+/// What Simulate says of a Manual NC entry's toolpath, which it passes over; `None` for any other
+/// toolpath and for a comment, which changes nothing.
+fn manual_note(tp: &Toolpath) -> Option<&'static str> {
+    use solidcraft_doc::manufacture::model::{ManualAction, MoveKind};
+    tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Manual { action } => match action {
+            ManualAction::Comment { .. } => None,
+            ManualAction::Stop { .. } | ManualAction::OptionalStop => Some("not simulated, the machine stops here"),
+            ManualAction::Dwell { .. } => Some("not simulated, the machine waits here (the wait is in the cycle time)"),
+            ManualAction::PassThrough { .. } => Some("typed lines are not simulated, they run on the machine only"),
+            ManualAction::BreakCheck { .. } => Some("the tool break check is not simulated, the tool goes to the tool setter to be measured"),
+        },
+        _ => None,
+    })
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {

@@ -2420,34 +2420,123 @@ fn a_broken_manual_stop_is_left_out_and_says_the_program_does_not_stop() {
     assert!(nc.contains("(CONTOUR)") || nc.to_uppercase().contains("CONTOUR"), "{nc}");
 }
 
-#[test]
-fn the_mazak_post_leaves_out_a_manual_entry_by_name() {
-    use solidcraft_cam_model::ManualAction;
+fn mazak_job_text(paths: &[Toolpath]) -> (String, Vec<crate::PostWarning>) {
     let mut m = vf2();
     m.post = "mazak-smooth".into();
     let s0 = setup(54);
-    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: String::new() })];
+    let tools = tools();
     let job = PostJob {
         program_number: 1001,
         comment: "Plate".into(),
         machine: &m,
-        tools: &tools(),
-        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        tools: &tools,
+        setups: vec![PostSetup { setup: &s0, toolpaths: paths }],
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
     };
-    // George's go-through rule: the typed lines are left out with a warning, the rest posts.
-    let (nc, warnings) = crate::mazak::post_with_warnings(&job).unwrap();
+    crate::mazak::post_with_warnings(&job).unwrap()
+}
+
+/// Plan "Manual NC finish": the Mazak writes each entry after finishing the operation before it
+/// (HA12PB0013E 3-2 M00/M01; HT14PB0100E 8-1 G04 in whole thousandths), and the next operation
+/// states its whole start again.
+#[test]
+fn the_mazak_post_writes_stops_dwells_comments_and_typed_lines() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [
+        cut("Face", "em"),
+        manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }),
+        manual_nc("Look", ManualAction::OptionalStop),
+        manual_nc("Wait", ManualAction::Dwell { seconds: 1.5 }),
+        manual_nc("Note", ManualAction::Comment { text: "check jaws".into() }),
+        manual_nc("Typed", ManualAction::PassThrough { lines: vec![" M50 ".into()] }),
+        cut("Contour", "em"),
+    ];
+    let (nc, warnings) = mazak_job_text(&paths);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_block(
+        &nc,
+        &[
+            "G01 X1. F10.",
+            "M09",
+            "M05",
+            "G00 G53 Z0.",
+            "(FLIP PART)",
+            "M00",
+            "M05",
+            "G00 G53 Z0.",
+            "M01",
+            "M05",
+            "G00 G53 Z0.",
+            "G04 P1500",
+            "(CHECK JAWS)",
+            "M05",
+            "(MANUAL NC - 1 LINES AS TYPED)",
+            "M50",
+        ],
+    );
+    // After typed lines: the safe line again, Z home, and the tool called again.
+    let after: Vec<&str> = nc.lines().skip_while(|l| *l != "M50").collect();
+    assert_block(&after.join("\n"), &["G00 G17 G40 G49 G64 G69 G80 G90 G94 G98", "G00 G53 Z0.", "T1 T0 M06", "(1/2 FLAT EM)", "(CONTOUR)"]);
+    assert!(after.iter().any(|l| l.contains("S5000 M03")), "{nc}");
+    assert!(after.iter().any(|l| l.starts_with("G43 H1")), "{nc}");
+}
+
+/// Plan "Manual NC finish": the Mazak's tool break check is not cited yet, so it is left out by
+/// name and the rest posts.
+#[test]
+fn the_mazak_post_leaves_out_a_tool_break_check_by_name() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Face", "em"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 }), cut("Contour", "em")];
+    let (nc, warnings) = mazak_job_text(&paths);
     let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
     assert_eq!(left.len(), 1, "{warnings:?}");
-    assert_eq!(left[0].operation.as_deref(), Some("Flip"));
-    assert!(left[0].text.contains("Manual NC"), "{}", left[0].text);
-    // A left-out Stop must say plainly the program will not stop there.
-    assert!(left[0].text.contains("does NOT stop"), "{}", left[0].text);
-    assert!(nc.contains("FLIP LEFT OUT"), "{nc}");
-    assert!(!nc.contains("M00") && !nc.contains("M0\n"), "{nc}");
-    assert!(nc.contains("M30"), "{nc}");
+    assert_eq!(left[0].operation.as_deref(), Some("Check"));
+    assert!(left[0].text.contains("tool break check"), "{}", left[0].text);
+    assert!(!nc.contains("P9853"), "{nc}");
+    assert!(nc.contains("(CONTOUR)") && nc.contains("M30"), "{nc}");
+}
+
+/// Plan "Manual NC finish": Renishaw H-2000-6223 (Haas copy) p. 6-2, `G65 P9853 B1. T H` with no
+/// `M` (alarm 1099 on a broken tool). The cycle cancels the length offset (p. 3-7), so the next
+/// operation calls its tool and `G43 H` again even on the same tool.
+#[test]
+fn a_tool_break_check_on_the_haas_measures_the_tool_and_the_next_operation_starts_afresh() {
+    use solidcraft_cam_model::ManualAction;
+    let paths =
+        [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }), cut("Spot 2", "drill")];
+    let text = run(&vf2(), &paths);
+    assert_block(&text, &["M09", "M05", "G00 G53 Z0.", "(BREAK CHECK T2)", "G65 P9853 B1. T2. H0.01"]);
+    let after: Vec<&str> = text.lines().skip_while(|l| !l.starts_with("G65 P9853")).collect();
+    assert_block(&after.join("\n"), &["G00 G53 Z0.", "(SPOT 2)", "T2 M06"]);
+    assert!(after.iter().any(|l| l.starts_with("G43 H2")), "{text}");
+}
+
+/// Plan "Manual NC finish": a break check with no tool before it (or a tool the job doesn't have)
+/// is left out with why; the rest posts.
+#[test]
+fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
+    use solidcraft_cam_model::ManualAction;
+    for (tool, says) in [(None, "no tool before it"), (Some("gone".to_string()), "not in the job's tools")] {
+        let paths = [manual_nc("Check", ManualAction::BreakCheck { tool, tolerance: 0.254 }), cut("Face", "em")];
+        let (m, ts, s0) = (vf2(), tools(), setup(54));
+        let job = PostJob {
+            program_number: 1001,
+            comment: "Plate".into(),
+            machine: &m,
+            tools: &ts,
+            setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+            kinematics: None,
+            options: PostOptions::default(),
+            program_names: Vec::new(),
+        };
+        let (nc, warnings) = crate::haas::post_with_warnings(&job).unwrap();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 1, "{warnings:?}");
+        assert!(left[0].text.contains(says), "{}", left[0].text);
+        assert!(!nc.contains("P9853") && nc.contains("(FACE)"), "{nc}");
+    }
 }
 
 /// George's go-through rule (2026-12-08): a post lists what the programmer must know beside the
