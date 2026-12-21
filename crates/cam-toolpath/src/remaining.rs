@@ -38,6 +38,23 @@ pub trait Remaining: Sync {
     fn floor_skin(&self) -> f64 {
         0.0
     }
+    /// How far out from a wall an earlier tool cut a section may still show material where none
+    /// is left (mm, not negative): the reader's own excess beside a cut wall, as
+    /// [`Remaining::floor_skin`] is above a cut floor. Rest roughing counts the cutter as
+    /// reaching material only where it overlaps a section by more than this, so a wall the
+    /// operation before finished is not gone round again in the air; what it may leave on a wall
+    /// is a layer no thicker than this. 0, the default: any touch counts.
+    /// The reader's own skin only: what its sections add on top is [`Remaining::section_spread`].
+    fn wall_skin(&self) -> f64 {
+        0.0
+    }
+    /// How much farther out than [`Remaining::wall_skin`] a section asked at `tol` may show
+    /// material (mm, not negative): a reader whose section takes each sample square of `tol`
+    /// whole where it touches material says how far that reaches. 0, the default: nothing more.
+    fn section_spread(&self, tol: f64) -> f64 {
+        let _ = tol;
+        0.0
+    }
 }
 
 /// No material left: every section is empty.
@@ -96,6 +113,14 @@ pub fn grown<K: Regions>(kernel: &K, regions: &[Region2], distance: f64) -> Resu
         }
     }
     crate::offset::offset_regions(kernel, regions, distance)
+}
+
+/// [`grown`] only where it needs no booleans; `None` where it would.
+pub fn grown_quick(regions: &[Region2], distance: f64) -> Option<Vec<Region2>> {
+    if !(distance.is_finite() && distance > 0.0) || crate::geom2::check_regions(regions).is_err() {
+        return None;
+    }
+    crate::grow::grow_exactly(regions, distance).or_else(|| crate::dilate::grow_any(regions, distance))
 }
 
 /// [`Remaining::section`] for the band `low..=high`, its refusal as a [`ToolpathError`] that
