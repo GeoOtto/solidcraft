@@ -453,7 +453,11 @@ fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     }
 }
 
-fn operation_line(program: &Value, op: &Value) -> String {
+pub(crate) fn operation_line(program: &Value, op: &Value) -> String {
+    // A Manual NC entry has no tool of its own: its row says what it is, never "T?".
+    if op["kind"]["strategy"] == "manual_nc" {
+        return tr!("ui.cam.operation_line_manual", name = text(&op["name"])).to_string();
+    }
     let tool = program["tools"].as_array().and_then(|tools| tools.iter().find(|t| t["id"] == op["tool"]));
     let number = tool.map_or_else(|| "?".to_string(), |t| t["number"].to_string());
     tr!("ui.cam.operation_line", name = text(&op["name"]), tool = &number).to_string()
