@@ -247,6 +247,10 @@ pub fn rough_among<K: Regions + Sync>(
             *done_at = Some(z);
         }
     };
+    // At once: for each level, the answers worked out on guesses that have not come true (yet),
+    // each with what it was worked out from; and how the last level kept went.
+    let mut held: Vec<Vec<((f64, Option<f64>), Option<LevelDone>)>> = zs.iter().map(|_| Vec::new()).collect();
+    let mut last = Went::Cut;
     let mut k = 0;
     while k < zs.len() {
         stop.check()?;
@@ -260,30 +264,55 @@ pub fn rough_among<K: Regions + Sync>(
             k += 1;
             continue;
         };
-        // All the levels left at once: the first from what is known, the others on the guess
-        // that the level above each was cut and done.
-        let (k0, from0, done0, zs) = (k, from, done_at, &zs[..]);
-        let guess = move |j: usize| if j == k0 { (from0, done0) } else { (zs[j - 1], Some(zs[j - 1])) };
-        let made = spread(zs.len() - k0, &|i| {
-            let (from, done_at) = guess(k0 + i);
+        // All the levels left at once: the first from what is known, the others on a guess of
+        // what the levels above each will have done. The first guess is that each was cut and
+        // done. Once a level has been kept, the guess is that the levels below it go the way it
+        // went: after one that cut nothing and was left, that they are all left too (each then
+        // starts from where this one does); after one with nothing to cut, that none has. A
+        // level's answer is kept only when it was worked out from what really came before it, so
+        // the toolpath is the one made one level after another; an answer worked out on a guess
+        // that has not come true yet is held, and used if it does.
+        let (k0, zs) = (k, &zs[..]);
+        let real = (from, done_at);
+        let guess = move |j: usize| -> (f64, Option<f64>) {
+            if j == k0 {
+                return real;
+            }
+            match last {
+                Went::Cut => (zs[j - 1], Some(zs[j - 1])),
+                Went::NothingToCut => (real.0, Some(zs[j - 1])),
+                Went::Left => real,
+            }
+        };
+        let jobs: Vec<(usize, (f64, Option<f64>))> =
+            (k0..zs.len()).map(|j| (j, guess(j))).filter(|(j, g)| held.get(*j).is_none_or(|h| h.iter().all(|(on, _)| on != g))).collect();
+        let made = spread(jobs.len(), &|i| {
+            let Some(&(j, (from, done_at))) = jobs.get(i) else {
+                return LevelDone(Err(ToolpathError::NoGeometry.into()));
+            };
             let quiet = match flag {
                 Some(f) => solidcraft_cam_surface::Stop::on(f),
                 None => solidcraft_cam_surface::Stop::NEVER,
             };
-            LevelDone(job.level(zs[k0 + i], from, done_at, None, quiet))
+            LevelDone(job.level(zs[j], from, done_at, None, quiet))
         });
-        for (i, got) in made.into_iter().enumerate() {
-            let j = k0 + i;
-            let z = zs[j];
-            if guess(j) != (from, done_at) {
-                break;
+        for (&(j, on), got) in jobs.iter().zip(made) {
+            if let Some(h) = held.get_mut(j) {
+                h.push((on, got));
             }
+        }
+        for j in k0..zs.len() {
+            let z = zs[j];
+            let Some(at) = held.get(j).and_then(|h| h.iter().position(|(on, _)| *on == (from, done_at))) else {
+                break;
+            };
             stop.check()?;
-            let mut o = match got {
+            let mut o = match held[j].swap_remove(at).1 {
                 Some(LevelDone(o)) => o?,
                 // A job that was lost is done here.
                 None => job.level(z, from, done_at, Some(out.moves.last().map(|m| m.to)), surface_stop)?,
             };
+            held[j].clear();
             // The link into the level, from where the tool really is: the one move its own proof
             // could not cover. Not proved, the level is worked out again as one after another
             // would have (it then tries its coarser outline).
@@ -296,6 +325,13 @@ pub fn rough_among<K: Regions + Sync>(
                     Err(e) => return Err(e.into()),
                 }
             }
+            last = if o.cut {
+                Went::Cut
+            } else if o.done {
+                Went::NothingToCut
+            } else {
+                Went::Left
+            };
             keep(o, z, &mut out, &mut from, &mut done_at);
             k = j + 1;
             surface_stop.report(k as f64 / count as f64);
@@ -313,6 +349,17 @@ pub fn rough_among<K: Regions + Sync>(
         _ => true,
     });
     Ok(out)
+}
+
+/// How a level went, for the guess about the levels below it.
+#[derive(Clone, Copy, PartialEq)]
+enum Went {
+    /// Cut (and so done).
+    Cut,
+    /// Done with nothing to cut: the tool stays where it was.
+    NothingToCut,
+    /// Not cleared and left: the next level starts from what this one did.
+    Left,
 }
 
 /// `area` (tool centres at `z`) less every fixture's cover: for each tool part, the fixtures from
