@@ -178,6 +178,26 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.run_on.truncate(MAX_WORKHOLDING);
             dropped.push(format!("setup {:?}: only the first {MAX_WORKHOLDING} other vises it runs on were kept", setup.name));
         }
+        // Entries broken as data go, each named; a vise that no longer matches the holding one
+        // stays and is said as a finding (Verify Vera, #616).
+        let holder = model::holding_use(&setup.workholding).map(|u| u.use_id().to_string());
+        let mut kept: Vec<model::RunOn> = Vec::new();
+        for r in std::mem::take(&mut setup.run_on) {
+            let why = if !setup.workholding.iter().any(|u| u.use_id() == r.use_id) {
+                Some("the setup has no such vise")
+            } else if kept.iter().any(|k| k.use_id == r.use_id) {
+                Some("listed twice")
+            } else if holder.as_deref() == Some(r.use_id.as_str()) {
+                Some("it holds the setup's own stock")
+            } else {
+                None
+            };
+            match why {
+                Some(why) => dropped.push(format!("setup {:?}: vise {:?} taken off the vises it also runs on ({why})", setup.name, r.use_id)),
+                None => kept.push(r),
+            }
+        }
+        setup.run_on = kept;
         for r in &mut setup.run_on {
             if let Some(why) = r.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
                 r.offset_place = None;
@@ -391,6 +411,21 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
 /// other reasons a listed vise can't run need no placing and are worked out each time
 /// ([`Setup::run_findings`]). Called whenever the workholding or `run_on` changes, and on load.
 pub fn refresh_run_findings(setup: &mut Setup) {
+    refresh_stored_run_findings(setup);
+}
+
+/// The copy of `setup` that the sheet, Post and Simulate read: its stored run findings made
+/// fresh ([`refresh_run_findings`]), then the findings worked out each time added
+/// ([`Setup::with_pre_op_findings`]: the pre-op link, the offset, the runs). In that order, so the
+/// refresh never takes off a worked-out run finding (Verify Vera, #616).
+#[must_use]
+pub fn setup_for_readers(setups: &[Setup], setup: &Setup) -> Setup {
+    let mut fresh = setup.clone();
+    refresh_run_findings(&mut fresh);
+    fresh.with_pre_op_findings(setups)
+}
+
+fn refresh_stored_run_findings(setup: &mut Setup) {
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::RunLeftOut { .. }));
     let Some(holder) = solidcraft_cam_model::holding_use(&setup.workholding) else { return };
     let holder = holder.use_id().to_string();
@@ -2044,13 +2079,32 @@ mod tests {
         };
         let (got, said) = left_out(setup(twice, &["vise-2", "vise-3"]));
         assert_eq!((got, said.len()), (vec!["vise".to_string(), "vise-2".into()], 1));
+        // What the sheet, Post and Simulate read names a copy whose holding vise was regripped
+        // after the list was set, and one turned since, each once.
+        let mut regripped = setup(three.clone(), &["vise-2", "vise-3"]);
+        regripped.workholding[0].config.grip = Some(10.0);
+        let read = setup_for_readers(std::slice::from_ref(&regripped), &regripped);
+        let named = |s: &Setup, id: &str| {
+            s.findings.iter().filter(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == id)).count()
+        };
+        assert_eq!((named(&read, "vise-2"), named(&read, "vise-3"), read.runs().len()), (1, 1, 1));
+        let mut turned_later = setup(three.clone(), &["vise-2"]);
+        refresh_run_findings(&mut turned_later);
+        turned_later.workholding[1].at = Some(Frame { origin: [200.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+        let read = setup_for_readers(std::slice::from_ref(&turned_later), &turned_later);
+        assert_eq!((named(&read, "vise-2"), read.runs().len()), (1, 1));
         // A stored file keeps its list: a bad offset place is cleared and said, a turned vise is
         // stored as a finding, and a list past the limit is cut to it.
         let far = solidcraft_cam_model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: solidcraft_cam_model::OffsetFrom::Typed };
         let mut bad_place = setup(three.clone(), &["vise-2"]);
         bad_place.run_on[0].offset_place = Some(far);
-        let mut m = Manufacture { setups: vec![bad_place, setup(turned_again, &["vise-3"])], ..Manufacture::default() };
-        assert_eq!(drop_bad_names(&mut m).len(), 1);
+        let mut m = Manufacture {
+            setups: vec![bad_place, setup(turned_again, &["vise-3"]), setup(three.clone(), &["vise-9", "vise-2", "vise-2", "vise"])],
+            ..Manufacture::default()
+        };
+        // The bad place, then the unknown, repeated and holding vises, each named.
+        assert_eq!(drop_bad_names(&mut m).len(), 4);
+        assert_eq!(m.setups[2].run_on.iter().map(|r| r.use_id.as_str()).collect::<Vec<_>>(), ["vise-2"]);
         assert_eq!(m.setups[0].run_on.len(), 1);
         assert!(m.setups[0].run_on[0].offset_place.is_none());
         assert!(

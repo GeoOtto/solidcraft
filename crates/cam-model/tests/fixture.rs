@@ -684,6 +684,17 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
         matches!(&said[..], [f @ SetupFinding::RunLeftOut { fixture, why }] if fixture == "gone" && why.contains("no such vise") && f.is_red()),
         "{said:?}"
     );
+    // The holding vise edited after the list was set (a new grip): the copies no longer match, so
+    // they drop out of the runs and are named, and the edit itself stands (Verify Vera, #616).
+    let mut regripped = s.clone();
+    regripped.workholding[0].config.grip = Some(10.0);
+    assert_eq!(regripped.runs().len(), 1);
+    let said = regripped.run_findings();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(
+        said.iter().filter(|f| matches!(f, SetupFinding::RunLeftOut { why, .. } if why.contains("set up the same way"))).count() == 2,
+        "{said:?}"
+    );
     let text = serde_json::to_string(&s).unwrap();
     assert!(text.contains(r#""run_order":"by_part""#), "{text}");
     let back: Setup = serde_json::from_str(&text).unwrap();
@@ -804,4 +815,28 @@ fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
     assert!(!text.contains("fixture_avoid") && !text.contains("fixtures_ignored"), "{text}");
     let back: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
     assert_eq!(back, op);
+}
+
+/// The one posted order (plan #608), as the Haas post wrote it on #624: probe op first, then
+/// two cutting ops, a typed entry and a left-out op, over three vises.
+#[test]
+fn several_runs_are_visited_by_tool_in_snake_order_or_by_part() {
+    use solidcraft_cam_model::{Visit, run_visits};
+    let slots = [Visit::Cuts, Visit::Cuts, Visit::Typed, Visit::Cuts, Visit::LeftOut, Visit::Cuts];
+    // By tool: 0,1,2 then 2,1,0 then 0,1,2 ...; the typed and left-out slots once, not turning it.
+    assert_eq!(
+        run_visits(&slots, 3, RunOrder::ByTool),
+        [(0, 0), (0, 1), (0, 2), (1, 2), (1, 1), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (4, 0), (5, 2), (5, 1), (5, 0)]
+    );
+    // By part: every slot in run 0, then each cutting and typed slot in runs 1 and 2.
+    assert_eq!(
+        run_visits(&slots, 3, RunOrder::ByPart),
+        [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 1), (1, 1), (2, 1), (3, 1), (5, 1), (0, 2), (1, 2), (2, 2), (3, 2), (5, 2)]
+    );
+    // One run (or none) is the plain order, either way.
+    for by in [RunOrder::ByTool, RunOrder::ByPart] {
+        for runs in [0, 1] {
+            assert_eq!(run_visits(&slots, runs, by), (0..slots.len()).map(|j| (j, 0)).collect::<Vec<_>>());
+        }
+    }
 }
