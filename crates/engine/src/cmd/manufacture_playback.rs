@@ -17,7 +17,9 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
+use super::manufacture_part_check::Runs;
 use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_toolpath::Frame;
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -158,9 +160,17 @@ impl PlaybackJob {
                     }
                 })
                 .collect();
-            let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-            let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
-            return Ok(Player { playback, ops, skipped, notes, cell: used, machine });
+            let Some(setup) = mfg.setups.get(si) else { return Err(format!("no setup {:?}", self.setup)) };
+            // Several parts per run (plan #608): every vise's copy, in the order the post cuts them.
+            let setup = &solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
+            let copies = Copies::of(s, setup, &playback, &mut notes);
+            let ops = match &copies {
+                Some(c) => c.operations(&ops),
+                None => ops,
+            };
+            let skipped = skipped(&setup.operations, &ops);
+            let machine = played_machine(mfg, setup, &ops, copies.as_ref(), &mut notes);
+            return Ok(Player { playback, ops, skipped, notes, cell: used, machine, copies });
         }
         Err("the stock has too much detail to play".into())
     }
@@ -170,8 +180,9 @@ impl PlaybackJob {
 /// where its work offset sits on the machine, and each played operation's tool length.
 struct PlayedMachine {
     machine: Machine,
-    wcs: Rigid3,
-    offset: Vec3,
+    /// Per run (one when the setup is cut in one place): its WCS in the design and where its
+    /// work offset sits on the machine.
+    places: Vec<(Rigid3, Vec3)>,
     /// Per played operation, gauge line to tip, mm (0 when the tool's length is not known).
     lengths: Vec<f64>,
 }
@@ -183,6 +194,7 @@ fn played_machine(
     mfg: &solidcraft_doc::manufacture::Manufacture,
     setup: &solidcraft_doc::manufacture::model::Setup,
     ops: &[PlayerOp],
+    copies: Option<&Copies>,
     notes: &mut Vec<String>,
 ) -> Option<PlayedMachine> {
     let id = setup.machine.as_deref()?;
@@ -208,6 +220,31 @@ fn played_machine(
             nominal_offset(machine)
         }
     };
+    // Each copy runs the same program in its own offset: its WCS is the holder's moved by its
+    // motion, and its offset sits where the setup says, else the holder's moved the same way
+    // (the WCS axes taken as the machine's, as on a vertical), said as made up.
+    let mut places = vec![(wcs, offset)];
+    if let Some(c) = copies {
+        places.clear();
+        for run in &c.runs {
+            let moved =
+                solidcraft_doc::manufacture::model::Wcs { origin: run.wcs.origin, x_axis: run.wcs.x, z_axis: run.wcs.z, offset: setup.wcs.offset };
+            let Ok(at) = wcs_frame(&moved) else { continue };
+            let place = match setup.run_on.iter().find(|r| r.use_id == run.id && !run.id.is_empty()).and_then(|r| r.offset_place.as_ref()) {
+                Some(p) => p.at,
+                None if places.is_empty() => offset,
+                None => {
+                    let d = run.motion.origin;
+                    notes.push(format!(
+                        "The {} is drawn with the work offset of the copy in {} at a made-up place: type where it sits to see the machine where it will be",
+                        machine.name, run.name
+                    ));
+                    [offset[0] + d[0], offset[1] + d[1], offset[2] + d[2]]
+                }
+            };
+            places.push((at, place));
+        }
+    }
     let (known, _) = tool_lengths(&mfg.tools);
     let mut lengths = Vec::with_capacity(ops.len());
     for o in ops {
@@ -219,7 +256,7 @@ fn played_machine(
         }
         lengths.push(length.unwrap_or(0.0));
     }
-    Some(PlayedMachine { machine: machine.clone(), wcs, offset, lengths })
+    Some(PlayedMachine { machine: machine.clone(), places, lengths })
 }
 
 /// The live operations of a setup that are not among the played ones, each at the end of the
@@ -228,7 +265,8 @@ fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[Play
     let mut at = 0.0;
     let mut out = Vec::new();
     for o in all.iter().filter(|o| !o.suppressed) {
-        match played.iter().find(|p| p.id == o.id) {
+        // Its last visit, when it is played in several vises.
+        match played.iter().rev().find(|p| p.id == o.id) {
             Some(p) => at = p.end,
             None => out.push(SkippedOp { id: o.id.clone(), name: o.name.clone(), at }),
         }
@@ -253,13 +291,15 @@ pub struct Player {
     notes: Vec<String>,
     cell: f64,
     machine: Option<PlayedMachine>,
+    /// Every vise's copy, when the setup is cut in more than one (plan #608).
+    copies: Option<Copies>,
 }
 
 impl Player {
     /// The setup's length on the display clock, seconds.
     #[must_use]
     pub fn duration(&self) -> f64 {
-        self.playback.duration()
+        self.copies.as_ref().map_or_else(|| self.playback.duration(), |c| c.duration)
     }
 
     /// The operations played, in order.
@@ -285,21 +325,40 @@ impl Player {
     /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
     #[must_use]
     pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
-        self.playback.time_of(operation, move_index)
+        let t = self.playback.time_of(operation, move_index)?;
+        match &self.copies {
+            Some(c) => c.time_of(&self.playback, operation, t),
+            None => Some(t),
+        }
     }
 
     /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
     /// [`Playback::step`].
     #[must_use]
     pub fn step(&self, t: f64, forward: bool) -> f64 {
-        self.playback.step(t, forward)
+        match &self.copies {
+            Some(c) => c.step(&self.playback, t, forward),
+            None => self.playback.step(t, forward),
+        }
     }
 
     /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design
     /// coordinates. Cheap.
     #[must_use]
     pub fn pose(&self, t: f64) -> Option<PlayedPose> {
-        self.playback.pose_at(t)
+        let Some(c) = &self.copies else { return self.playback.pose_at(t) };
+        let (v, local) = c.at(t)?;
+        let visit = c.visits.get(v)?;
+        let run = c.runs.get(visit.run)?;
+        let played = self.playback.pose_at(local)?;
+        let tip = c.moved(run, [played.pose.tip.x, played.pose.tip.y, played.pose.tip.z]);
+        let axis = run.wcs.dir_out(c.wcs.dir_in([played.pose.axis.x, played.pose.axis.y, played.pose.axis.z]));
+        let pose = solidcraft_cam_sim::Pose {
+            tip: solidcraft_math::Vec3::new(tip[0], tip[1], tip[2]),
+            axis: solidcraft_math::Vec3::new(axis[0], axis[1], axis[2]),
+            ..played.pose
+        };
+        Some(PlayedPose { operation: v, pose, ..played })
     }
 
     /// The operation being run at `t`.
@@ -311,7 +370,11 @@ impl Player {
     /// The shape of the tool in the spindle at `t`. Cheap.
     #[must_use]
     pub fn tool(&self, t: f64) -> Option<ToolOutline> {
-        let cutter = self.playback.tool_at(t)?;
+        let local = match &self.copies {
+            Some(c) => c.at(t)?.1,
+            None => t,
+        };
+        let cutter = self.playback.tool_at(local)?;
         let mut out = ToolOutline::default();
         for (part, piece) in cutter.pieces() {
             let into = match part {
@@ -343,7 +406,9 @@ impl Player {
         let m = self.machine.as_ref()?;
         let pose = self.pose(t)?;
         let length = m.lengths.get(pose.operation).copied().unwrap_or(0.0);
-        Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
+        let run = self.copies.as_ref().and_then(|c| c.visits.get(pose.operation)).map_or(0, |v| v.run);
+        let (wcs, offset) = m.places.get(run).or(m.places.first())?;
+        Some(machine_at(&m.machine, wcs, *offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
     /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
@@ -353,12 +418,207 @@ impl Player {
     /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
-        let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
-        // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, &mesh, self.cell, Vec::new()))
+        let Some(c) = &self.copies else {
+            let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+            // Half cut, a stock can have more faces than at its end: it is given twice the room.
+            let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+            return Ok(shown(&operation, &mesh, self.cell, Vec::new()));
+        };
+        // Each copy as far as the program has cut it at `t`: the holding vise's stock at that
+        // point of its own program, moved into the copy's vise. Copies as far along share one cut.
+        let progress = c.progress(t);
+        let mut out: Option<ShownStock> = None;
+        let mut cut: Vec<(f64, ShownStock)> = Vec::new();
+        for (r, run) in c.runs.iter().enumerate() {
+            let at = progress.get(r).copied().unwrap_or(0.0);
+            if !cut.iter().any(|(p, _)| *p == at) {
+                let Some(stock) = self.playback.stock_at(at, &cancel) else { return Err(STOPPED.into()) };
+                let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+                cut.push((at, shown(&operation, &mesh, self.cell, Vec::new())));
+            }
+            let Some((_, one)) = cut.iter().find(|(p, _)| *p == at) else { continue };
+            let moved = c.moved_stock(run, one);
+            out = Some(match out {
+                None => moved,
+                Some(all) => joined(all, &moved),
+            });
+        }
+        out.ok_or_else(|| "nothing to show".to_string())
     }
+}
+
+/// One vise's copy in a setup cut in several (plan #608).
+struct CopyRun {
+    /// Its shop name ("vise-2 (G55)") and its vise's use id.
+    name: String,
+    id: String,
+    /// Its motion from the holding vise's copy, in the WCS, and the WCS it runs in, in the design.
+    motion: Frame,
+    wcs: Frame,
+}
+
+/// One visit of the posted order: a played operation in one run, on two clocks.
+struct CopyVisit {
+    /// The played operation (an index into [`Playback::operations`]) and the run.
+    op: usize,
+    run: usize,
+    /// Its stretch of the holding vise's playback (from the end of the operation before, so the
+    /// tool change comes with it), and when it starts on the whole clock, seconds.
+    from: f64,
+    to: f64,
+    at: f64,
+}
+
+/// Every copy of a setup cut in several vises, played in the order the post cuts them (cam-model
+/// `run_visits`, by tool in snake order or by part): the holding vise's playback, each operation
+/// played again in each run with the tool moved by the run's motion, and each copy's stock as far
+/// as its own program has come. A Manual NC entry is never played, so it moves nothing (Verify
+/// Vera on #628). A vise left out of the runs is never played or drawn.
+struct Copies {
+    wcs: Frame,
+    runs: Vec<CopyRun>,
+    visits: Vec<CopyVisit>,
+    duration: f64,
+}
+
+impl Copies {
+    /// The copies of `setup` (as readers take it), `None` when it is cut in one place.
+    fn of(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, playback: &Playback, notes: &mut Vec<String>) -> Option<Copies> {
+        use solidcraft_doc::manufacture::model::{Visit, run_visits};
+        if setup.runs().len() < 2 {
+            return None;
+        }
+        let wcs = Frame::of_wcs(&setup.wcs).ok()?;
+        let mut unplaced = Vec::new();
+        let placed = Runs::of(s, setup, &mut unplaced);
+        // A copy whose vise could not be placed is not played: said, never quietly dropped.
+        notes.extend(unplaced.iter().map(|n| n.replace("was not checked, nor the moves to and from it", "is not played")));
+        let runs: Vec<CopyRun> = placed
+            .placed()
+            .map(|(name, id, m)| CopyRun {
+                name: name.to_string(),
+                id: id.to_string(),
+                motion: *m,
+                wcs: Frame { origin: wcs.point_out(m.origin), x: wcs.dir_out(m.x), y: wcs.dir_out(m.y), z: wcs.dir_out(m.z) },
+            })
+            .collect();
+        if runs.len() < 2 {
+            return None;
+        }
+        let ops = playback.operations();
+        let slots = vec![Visit::Cuts; ops.len()];
+        let mut visits = Vec::new();
+        let mut at = 0.0;
+        for (op, run) in run_visits(&slots, runs.len(), setup.run_order) {
+            let from = if op == 0 { 0.0 } else { ops.get(op - 1).map_or(0.0, |o| o.end) };
+            let to = if op + 1 == ops.len() { playback.duration() } else { ops.get(op).map_or(from, |o| o.end) };
+            visits.push(CopyVisit { op, run, from, to, at });
+            at += (to - from).max(0.0);
+        }
+        Some(Copies { wcs, runs, visits, duration: at })
+    }
+
+    /// The played operations, one per visit, named by the run they are cut in.
+    fn operations(&self, ops: &[PlayerOp]) -> Vec<PlayerOp> {
+        self.visits
+            .iter()
+            .filter_map(|v| {
+                let o = ops.get(v.op)?;
+                let run = self.runs.get(v.run)?;
+                Some(PlayerOp {
+                    name: format!("{} in {}", o.name, run.name),
+                    start: v.at + (o.start - v.from).max(0.0),
+                    end: v.at + (o.end - v.from).max(0.0),
+                    ..o.clone()
+                })
+            })
+            .collect()
+    }
+
+    /// The visit under way at `t` on the whole clock (any number: brought into it) and the time
+    /// on the holding vise's playback it shows.
+    fn at(&self, t: f64) -> Option<(usize, f64)> {
+        let t = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
+        let v = self.visits.partition_point(|x| x.at <= t).checked_sub(1)?;
+        let visit = self.visits.get(v)?;
+        Some((v, (visit.from + (t - visit.at)).min(visit.to)))
+    }
+
+    /// How far each run's own program has come at `t`, on the holding vise's clock: the end of
+    /// its last visit done, or where its visit under way is; 0 before its first.
+    fn progress(&self, t: f64) -> Vec<f64> {
+        let mut out = vec![0.0; self.runs.len()];
+        let Some((now, local)) = self.at(t) else { return out };
+        for (v, visit) in self.visits.iter().enumerate().take(now + 1) {
+            if let Some(p) = out.get_mut(visit.run) {
+                *p = if v == now { local } else { visit.to };
+            }
+        }
+        out
+    }
+
+    /// A design point of the holding vise's copy where it is in `run`'s.
+    fn moved(&self, run: &CopyRun, p: [f64; 3]) -> [f64; 3] {
+        run.wcs.point_out(self.wcs.point_in(p))
+    }
+
+    /// The holding vise's stock moved into `run`'s vise.
+    fn moved_stock(&self, run: &CopyRun, one: &ShownStock) -> ShownStock {
+        let positions: Vec<[f64; 3]> = one.positions.iter().map(|p| self.moved(run, *p)).collect();
+        let edges: Vec<[[f64; 3]; 2]> = one.edges.iter().map(|e| e.map(|p| self.moved(run, p))).collect();
+        ShownStock { positions: positions.into(), edges: edges.into(), ..one.clone() }
+    }
+
+    /// When move `t` (on the holding vise's playback) of `operation` comes in the holding vise's
+    /// run, on the whole clock.
+    fn time_of(&self, playback: &Playback, operation: &str, t: f64) -> Option<f64> {
+        let op = playback.operations().iter().position(|o| o.operation == operation)?;
+        let v = self.visits.iter().find(|v| v.op == op && v.run == 0)?;
+        Some(v.at + (t - v.from).clamp(0.0, v.to - v.from))
+    }
+
+    /// One move on or back from `t`, on the whole clock: within a visit, the holding vise's
+    /// playback's moves; past its end, the next visit's start; before its start, the last move
+    /// of the visit before.
+    fn step(&self, playback: &Playback, t: f64, forward: bool) -> f64 {
+        let same = 1e-9 * self.duration.max(1.0);
+        let Some((v, local)) = self.at(t) else { return 0.0 };
+        let Some(visit) = self.visits.get(v) else { return 0.0 };
+        let t = visit.at + (local - visit.from);
+        let next = playback.step(local, forward);
+        if forward {
+            if next < visit.to - same && next > local + same {
+                return visit.at + (next - visit.from);
+            }
+            return self.visits.get(v + 1).map_or(self.duration, |x| x.at);
+        }
+        if next > visit.from + same && next < local - same {
+            return visit.at + (next - visit.from);
+        }
+        if t > visit.at + same {
+            return visit.at;
+        }
+        match v.checked_sub(1).and_then(|p| self.visits.get(p)) {
+            Some(prev) => {
+                let back = playback.step(prev.to, false).max(prev.from);
+                prev.at + (back - prev.from)
+            }
+            None => 0.0,
+        }
+    }
+}
+
+/// Two shown stocks as one.
+fn joined(mut all: ShownStock, more: &ShownStock) -> ShownStock {
+    let base = u32::try_from(all.positions.len()).unwrap_or(u32::MAX);
+    let positions: Vec<[f64; 3]> = all.positions.iter().chain(more.positions.iter()).copied().collect();
+    let triangles: Vec<[u32; 3]> = all.triangles.iter().copied().chain(more.triangles.iter().map(|t| t.map(|k| k.saturating_add(base)))).collect();
+    let edges: Vec<[[f64; 3]; 2]> = all.edges.iter().chain(more.edges.iter()).copied().collect();
+    all.positions = positions.into();
+    all.triangles = triangles.into();
+    all.edges = edges.into();
+    all
 }
 
 #[cfg(test)]

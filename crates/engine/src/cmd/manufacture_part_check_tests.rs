@@ -382,7 +382,7 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
 /// vise listed that the setup does not have is left out. vise-2 stands `rise` mm higher (on a
 /// riser). Returns the session, the setup, the operation and the holding vise's fixed jaw box
 /// (WCS = design).
-fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
+pub(crate) fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
     plate_in_three_vises_raised(library, 0.0)
 }
 

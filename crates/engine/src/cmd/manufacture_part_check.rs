@@ -551,6 +551,8 @@ pub(crate) struct Runs {
     stock: Option<([f64; 3], [f64; 3])>,
     /// The holding vise's work offset ("G54"): the WCS everything here is measured in.
     holder: String,
+    /// Each of `runs`' vise use id (empty for the setup's own place).
+    ids: Vec<String>,
 }
 
 impl Runs {
@@ -565,21 +567,33 @@ impl Runs {
         let mut runs = Vec::new();
         let holder = all.first().map_or_else(|| su.wcs.offset.name(), |r| r.offset.name());
         if all.len() < 2 {
-            return Runs { runs, stock: None, holder };
+            return Runs { runs, stock: None, holder, ids: Vec::new() };
         }
+        let mut ids = Vec::new();
         let placed = solidcraft_cam_fixture::place_setup(su, super::manufacture_toolpath::fixture_stock_box(s, su));
         for (i, r) in all.iter().enumerate() {
             if i == 0 {
                 runs.push((named(r), IDENTITY));
+                ids.push(r.use_id.clone());
                 continue;
             }
             let motion = placed.as_ref().ok().and_then(|p| p.runs.iter().find(|x| x.fixture == r.use_id)).map(|x| x.motion);
             match motion.and_then(|m| Frame::new(m.origin, m.x_axis, m.z_axis).ok()) {
-                Some(m) => runs.push((named(r), m)),
+                Some(m) => {
+                    runs.push((named(r), m));
+                    ids.push(r.use_id.clone());
+                }
                 None => notes.push(format!("the copy in {} was not checked, nor the moves to and from it: its vise could not be placed", named(r))),
             }
         }
-        Runs { runs, stock: stock_box_wcs(s, su), holder }
+        Runs { runs, stock: stock_box_wcs(s, su), holder, ids }
+    }
+
+    /// Each placed run: its shop name ("vise-2 (G55)"), its vise's use id and its motion from
+    /// the holding vise's copy in the WCS; the holding run first. One run or none when the setup
+    /// is cut in one place.
+    pub(crate) fn placed(&self) -> impl Iterator<Item = (&str, &str, &Frame)> {
+        self.runs.iter().zip(&self.ids).map(|((name, motion), id)| (name.as_str(), id.as_str(), motion))
     }
 
     fn is_several(&self) -> bool {
@@ -904,4 +918,4 @@ pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Ve
 
 #[cfg(test)]
 #[path = "manufacture_part_check_tests.rs"]
-mod tests;
+pub(crate) mod tests;
