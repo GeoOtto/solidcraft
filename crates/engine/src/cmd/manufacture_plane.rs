@@ -356,11 +356,17 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
             // Walked from end `s`: along the chain that is end to start ahead of the click, and
             // start to end behind it (the behind half is read backwards).
             let reversed = if way == 0 { s == 1 } else { s == 0 };
-            if let Some(want) = first.side {
-                let sense = if reversed { -1 } else { 1 };
-                if ends.side.map(|v| v * sense) != Some(want) {
-                    break;
+            match first.side {
+                Some(want) => {
+                    let sense = if reversed { -1 } else { 1 };
+                    if ends.side.map(|v| v * sense) != Some(want) {
+                        break;
+                    }
                 }
+                // The clicked edge's side can't be read: stop at the first edge whose side can,
+                // since which side it should be on is unknown (Verify Vera on #566).
+                None if ends.side.is_some() => break,
+                None => {}
             }
             if count >= CHAIN_CAP {
                 capped = true;

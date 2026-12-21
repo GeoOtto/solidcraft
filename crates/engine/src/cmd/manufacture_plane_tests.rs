@@ -721,6 +721,11 @@ fn a_chain_keeps_its_side_and_height_marks_its_sense_and_stops_at_the_cap() {
     let c = walk_chain(&edges, 0, |_| true);
     assert_eq!(c.edges, vec![0, 1], "the side flips at 2");
     assert_eq!(c.reversed, vec![false, true]);
+    let mut unread = edges.clone();
+    if let Some(e) = unread[0].as_mut() {
+        e.side = None;
+    }
+    assert_eq!(walk_chain(&unread, 0, |_| true).edges, vec![0], "the click's side unknown: stops at the first side it can read");
     let from_end = walk_chain(&edges, 1, |_| true);
     assert_eq!(from_end.edges, vec![0, 1], "the same from its other end");
     // Each piece falls 0.4 of LEVEL_MM: level on its own, but the third is past LEVEL_MM below

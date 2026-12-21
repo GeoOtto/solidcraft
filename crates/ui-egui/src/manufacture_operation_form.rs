@@ -2980,6 +2980,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         };
         let mut members = vec![i];
         let mut chain = false;
+        let mut capped = false;
         if edges {
             let found = |lp: &[usize]| -> Vec<usize> {
                 (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect()
@@ -2996,6 +2997,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                     members = in_chain;
                     // A smooth chain that closes keeps the loop meaning and reads as a loop.
                     chain = !ch.closed;
+                    capped = ch.capped;
                 }
             }
         }
@@ -3052,6 +3054,12 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 (_, Some(z)) => (tr!("ui.cam_op_row_floor_z", n = &n, z = z).to_string(), RowKind::Face),
                 _ => (tr!("ui.cam_op_row_face", n = &n).to_string(), RowKind::Face),
             }
+        };
+        let label = if capped {
+            // A walk that hit the limit says so, so a cut-short chain is never taken for a whole one.
+            format!("{label} {}", tr!("ui.cam_op_row_capped", count = &solidcraft_engine::cmd::manufacture_plane::CHAIN_CAP.to_string()))
+        } else {
+            label
         };
         let label = if several { format!("{body}: {label}") } else { label };
         let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
