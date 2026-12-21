@@ -208,7 +208,27 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             name_of(op)
         ));
     }
+    unchecked.extend(other_runs_unchecked(setup));
     PartIssues { hits: issues, notes: warnings, unchecked }
+}
+
+/// Until each copy is simulated in its own vise, a setup cut in more than one vise says that
+/// only the holding vise's run was checked (Verify Vera, #616): the copies in the other vises are
+/// not checked against their part, stock or fixtures. `setup` as [`the_setup`] gives it, so a
+/// run left out is not counted.
+fn other_runs_unchecked(setup: &Setup) -> Option<String> {
+    let runs = setup.runs();
+    let (first, others) = runs.split_first()?;
+    if others.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = others.iter().map(|r| format!("{} ({})", r.use_id, r.offset.name())).collect();
+    Some(format!(
+        "only the part in the holding vise ({}, {}) was checked against the part and fixtures; the copies in {} are cut by the program but not checked yet",
+        if first.use_id.is_empty() { "no vise" } else { first.use_id.as_str() },
+        first.offset.name(),
+        names.join(", ")
+    ))
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or

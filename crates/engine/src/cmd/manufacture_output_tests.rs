@@ -1232,3 +1232,32 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert_eq!(before.2, after.2, "G-code");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A setup cut in three vises says, once, that only the holding vise's run was checked, naming
+/// the copies by vise and offset; a setup cut once, or whose other vise drops out of its runs,
+/// says nothing of the kind (Verify Vera, #616).
+#[test]
+fn a_setup_cut_in_other_vises_says_only_the_holding_run_was_checked() {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, setup, vise};
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame, RunOn, WorkOffset};
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 40.0, 0.0], tenon: None };
+    let mut one = setup(stock, vise(&"00".repeat(32)), plain());
+    one.workholding[0].offset = Some(WorkOffset::G54);
+    assert_eq!(other_runs_unchecked(&one), None);
+    let mut three = one.clone();
+    for (id, number, x) in [("vise-2", 55, 200.0), ("vise-3", 56, 400.0)] {
+        let mut u: FixtureUse = three.workholding[0].clone();
+        u.id = id.into();
+        u.at = Some(Frame { origin: [x, 0.0, 0.0], ..Frame::IDENTITY });
+        u.offset = Some(WorkOffset::Standard { number });
+        three.workholding.push(u);
+        three.run_on.push(RunOn { use_id: id.into(), offset_place: None });
+    }
+    assert_eq!(three.runs().len(), 3, "{:?}", three.run_findings());
+    let line = other_runs_unchecked(&three).expect("a line");
+    assert!(line.contains("(vise, G54)") && line.contains("vise-2 (G55), vise-3 (G56)") && line.contains("not checked"), "{line}");
+    // The other vises regripped differently: they drop out of the runs, so the line goes too.
+    let mut regripped = three.clone();
+    regripped.workholding[0].config.grip = Some(10.0);
+    assert_eq!(other_runs_unchecked(&regripped), None);
+}
