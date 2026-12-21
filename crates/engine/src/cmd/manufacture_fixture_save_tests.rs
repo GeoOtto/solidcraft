@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, Opening, QuarterTurn, Stock};
 
 use crate::Session;
 use crate::cmd::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
@@ -38,6 +38,11 @@ fn pending(dir: &std::path::Path) -> Vec<Value> {
 /// a setup holding the vise, shown in the design. Gives the session, the folder, the setup's id,
 /// the vise's component and its entry's hash.
 fn shown_vise() -> (Session, tempfile::TempDir, String, u64, String) {
+    shown_as(|def| vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None }], None)
+}
+
+/// [`shown_vise`] with the workholding `uses` makes of the library's vise, and `stock` when given.
+fn shown_as(uses: impl Fn(FixtureDef) -> Vec<FixtureUse>, stock: Option<Stock>) -> (Session, tempfile::TempDir, String, u64, String) {
     let dir = folder();
     let hash = write_vise(dir.path());
     let folder = dir.path().to_string_lossy().into_owned();
@@ -49,9 +54,13 @@ fn shown_vise() -> (Session, tempfile::TempDir, String, u64, String) {
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"}));
     run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
     let setup = s.doc.manufacture.setups[0].id.clone();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding =
-        vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None }];
+    let x = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+    x.workholding = uses(def);
+    if let Some(stock) = stock {
+        x.stock = stock;
+    }
     let shown = run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup, "folder": folder}));
+    assert_eq!(shown["unshown"], json!([]), "{shown}");
     let component = shown["fixtures"][0]["component"].as_u64().unwrap_or_else(|| panic!("{shown}"));
     (s, dir, setup, component, entry)
 }
@@ -89,6 +98,7 @@ fn the_jobs_own_copy_is_saved_as_a_new_fixture_with_its_jaws_and_proshop_link() 
     assert_eq!(reply["fixture"], "vise-own");
     assert_eq!(reply["replaced"], false);
     assert_eq!(reply["proshop"], LINK, "the link of the fixture it came from is kept");
+    assert_eq!(reply["notes"], json!([]), "nothing reshaped, nothing to check");
     let path = reply["model"].as_str().unwrap().to_string();
     assert!(path.starts_with("models/vise-own ") && path.ends_with(".step"), "{path}");
     let bytes = std::fs::read(dir.path().join(&path)).unwrap();
@@ -142,6 +152,9 @@ fn a_replaced_fixture_keeps_its_id_and_is_refused_when_the_library_changed_meanw
     assert_eq!(lib[0].proshop.as_deref(), Some(LINK));
     let records = pending(dir.path());
     assert_eq!((records.len(), &records[0]["replaced"]), (1, &json!(true)));
+    // A replace without the entry as listed is refused in words that say what to do.
+    let e = refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "folder": folder}));
+    assert!(e.contains("list the library again"), "{e}");
     // A replace never takes a new id.
     let e = refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "id": "other", "folder": folder}));
     assert!(e.contains("keeps its id"), "{e}");
@@ -180,4 +193,44 @@ fn a_save_that_cannot_be_made_is_refused_before_anything_is_written() {
     assert!(!dir.path().join(super::MODELS_FOLDER).exists(), "no model is left behind");
     assert_eq!(library(dir.path()).len(), 1);
     assert!(pending(dir.path()).is_empty());
+}
+
+#[test]
+fn a_turned_vise_closed_on_its_stock_is_saved_as_its_model_is_drawn() {
+    // The vise holding the stock is turned a quarter and closed 20 mm past how it is drawn; a
+    // second stands on the table turned and opened wide. The design shows them where the setup
+    // puts them; the library takes the model as it is drawn, every jaw where its file has it.
+    let turned = FixtureConfig { turn: QuarterTurn::R90, ..plain() };
+    let wide = FixtureConfig { opening: Opening::Value { mm: 120.0 }, ..plain() };
+    let at = Frame { origin: [300.0, 100.0, -80.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let (mut s, dir, setup, component, _) = shown_as(
+        |def| {
+            vec![
+                FixtureUse { id: String::new(), def: def.clone(), config: turned.clone(), at: None, offset: None },
+                FixtureUse { id: "vise-2".into(), def, config: wide.clone(), at: Some(at), offset: None },
+            ]
+        },
+        Some(Stock::Box { min: [0.0, 0.0, -30.0], max: [70.0, 50.0, 0.0], tenon: None }),
+    );
+    let folder = dir.path().to_string_lossy().into_owned();
+    // The holder's jaws are closed on the stock's 70 mm, not drawn at 50.
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup, "folder": folder}));
+    assert_eq!((placed["fixtures"][0]["opening"].as_f64(), placed["fixtures"][1]["opening"].as_f64()), (Some(70.0), Some(120.0)), "{placed}");
+    run(&mut s, "component.break_link", json!({"component": component}));
+    let reply = run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-own", "folder": folder}));
+    let path = reply["model"].as_str().unwrap();
+    assert!(same_boxes(&boxes(dir.path(), path), &boxes(dir.path(), "vise.step")), "{:?}", boxes(dir.path(), path));
+    assert_eq!(reply["notes"], json!([]));
+
+    // The fixed jaw made 5 mm taller in the design: saved, with a note to check its settings.
+    let state = s.model.state();
+    let fixed = state.bodies.iter().find(|b| b.definition_name() == "Fixed").map(|b| b.name.clone()).unwrap();
+    drop(state);
+    run(&mut s, "solid.move", json!({"bodies": [fixed], "translate": [0, 0, 5]}));
+    let reply = run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-tall", "folder": folder}));
+    let notes = reply["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let note = notes[0].as_str().unwrap();
+    assert!(note.starts_with("Fixed changed shape") && note.contains("kept from Vise") && note.contains("fixture editor"), "{note}");
+    assert!(library(dir.path()).iter().any(|f| f.id == "vise-tall"));
 }

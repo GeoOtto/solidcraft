@@ -8,6 +8,8 @@
 //! way the library editor writes it (re-read, only this entry changed, a dated backup kept), and
 //! one record is left for the ProShop side (`solidcraft_cam_fixture::saved`); a record that can't
 //! be written is a note, never a failed save. The design and the setup are left as they are.
+//! A replace keeps the old model file: jobs that name it by its hash still find it
+//! (`library_model_file`).
 
 use std::path::{Path, PathBuf};
 
@@ -82,6 +84,42 @@ fn check_names(def: &FixtureDef, bodies: &[(String, solidcraft_kernel::Body)]) -
         }
     }
     Ok(())
+}
+
+/// The exact box of each body, by name.
+fn named_boxes<'a>(bodies: impl Iterator<Item = (&'a str, &'a solidcraft_kernel::Body)>) -> Vec<(String, Option<([f64; 3], [f64; 3])>)> {
+    bodies
+        .map(|(name, body)| {
+            let b = body.exact_bounds().ok().map(|b| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]));
+            (name.to_string(), b)
+        })
+        .collect()
+}
+
+/// How far two boxes may differ and still be the same body's.
+const SAME_BOX: f64 = 1e-6;
+
+/// The bodies `def` names whose shape differs from the same-named body of the library's model
+/// `old` (by exact box); `None` when the library's model can't be read to compare.
+fn reshaped(folder: &Path, old: &ModelRef, def: &FixtureDef, bodies: &[(String, solidcraft_kernel::Body)]) -> Option<Vec<String>> {
+    let file = super::manufacture_fixture_design::library_model_file(folder, old)?;
+    let bytes = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT)?;
+    let imported = super::manufacture_fixture_solids::import_model(&file, &sha256_hex(&bytes), &bytes).ok()?;
+    let was = named_boxes(imported.bodies.iter().map(|b| (b.name.as_str(), &b.body)));
+    let now = named_boxes(bodies.iter().map(|(n, b)| (n.as_str(), b)));
+    let jaw_bodies = def.jaw_sets.iter().filter(|j| j.model.is_none()).flat_map(|j| j.fixed_bodies.iter().chain(&j.moving_bodies));
+    let mut out = Vec::new();
+    for name in def.parts.iter().flat_map(|p| &p.bodies).chain(jaw_bodies) {
+        let find = |list: &[(String, Option<([f64; 3], [f64; 3])>)]| list.iter().find(|(n, _)| n == name).and_then(|(_, b)| *b);
+        let same = match (find(&was), find(&now)) {
+            (Some(a), Some(b)) => (0..3).all(|k| (a.0[k] - b.0[k]).abs() <= SAME_BOX && (a.1[k] - b.1[k]).abs() <= SAME_BOX),
+            _ => false,
+        };
+        if !same && !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    Some(out)
 }
 
 /// A file name part made of `id`: letters, digits, `-` and `_` kept, anything else `_`.
@@ -161,16 +199,30 @@ fn save_from_design(s: &mut Session, p: &Value) -> Result<Value> {
     let listed = |id: &str| read.imported.library.fixtures.iter().find(|f| f.id == id).cloned();
     let (now, came_from) = (listed(&def.id), listed(&from.id));
     let was = if replace { r.was.as_deref() } else { None };
-    same_as_listed(&def.id, now.as_ref(), was).map_err(|e| bad(CMD, e))?;
     if replace && now.is_none() {
         return Err(bad(CMD, format!("the library has no fixture {:?} to replace; save it as a new one", def.id)));
     }
+    if replace && was.is_none() {
+        return Err(bad(CMD, format!("list the library again and replace {:?} from there (`was` is its entry as listed)", def.id)));
+    }
+    same_as_listed(&def.id, now.as_ref(), was).map_err(|e| bad(CMD, e))?;
     let link = saved::proshop_for_save(r.proshop.as_deref(), if replace { now.as_ref() } else { None }, came_from.as_ref())
         .map_err(|e| bad(CMD, e))?;
     def.proshop.clone_from(&link.link);
     let mut notes = link.notes;
     if def.proshop.is_none() {
         notes.push("no ProShop record is linked to this fixture".into());
+    }
+    // The seat, jaws and datums are numbers kept from the fixture it came from: a body reshaped in
+    // the design may no longer match them (Verify Vera, #632). Said, never refused.
+    match reshaped(Path::new(&folder), &from.model, &def, &bodies) {
+        Some(changed) if changed.is_empty() => {}
+        Some(changed) => notes.push(format!(
+            "{} changed shape: the seat and jaw settings were kept from {}; check them in the fixture editor",
+            changed.join(", "),
+            from.name
+        )),
+        None => notes.push(format!("the seat and jaw settings were kept from {}; its model could not be read to compare, so check them in the fixture editor", from.name)),
     }
 
     // The model, then the entry naming it.
