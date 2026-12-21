@@ -370,8 +370,8 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(super::made_against_the_part(&edited));
 }
 
-/// The plate held in the test vise (G54), with the same vise twice more on the table, 200 and
-/// 400 mm along X in G55 and G56, each running a copy (several parts per run, plan #608); a
+/// The plate held in the test vise (G54), with the same vise twice more on the table, level with
+/// it 200 and 400 mm further along X, in G55 and G56, each running a copy (several parts per run, plan #608); a
 /// vise listed that the setup does not have is left out. Returns the session, the setup, the
 /// operation and the holding vise's fixed jaw box (WCS = design).
 fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
@@ -380,10 +380,12 @@ fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, S
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[i];
     su.workholding[0].offset = Some(WorkOffset::G54);
+    // Where the holding vise stands, so the others stand level with it, 200 and 400 along X.
+    let held = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame;
     for (id, number, x) in [("vise-2", 55, 200.0), ("vise-3", 56, 400.0)] {
         let mut u = su.workholding[0].clone();
         u.id = id.into();
-        u.at = Some(Frame { origin: [x, 0.0, 0.0], ..Frame::IDENTITY });
+        u.at = Some(Frame { origin: [held.origin[0] + x, held.origin[1], held.origin[2]], ..held });
         u.offset = Some(WorkOffset::Standard { number });
         su.workholding.push(u);
         su.run_on.push(RunOn { use_id: id.into(), offset_place: None });
