@@ -1074,11 +1074,16 @@ fn shallow_passes(
     let from = out.moves.len();
     // What the passes cover, seen from above, after their steep ends were left off.
     let mut kept: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut above: Vec<Vec<[f64; 2]>> = Vec::new();
     for (pieces, held) in followed.into_iter().flatten() {
         let mut held = held;
         for f in pieces {
             stop.check()?;
-            kept.push(f.points.iter().filter(|p| p[2] > s.floor).map(|p| [p[0], p[1]]).collect());
+            // Covered only where the pass is cut: above the floor and no higher than the top (Verify
+            // Vera, 2026-12-21: the same rule as the runs).
+            kept.push(f.points.iter().filter(|p| p[2] > s.floor && p[2] <= s.top + s.tolerance).map(|p| [p[0], p[1]]).collect());
+            // Where it rides over the part above the top it is left uncut on purpose: no gap there.
+            above.push(f.points.iter().filter(|p| p[2] > s.top + s.tolerance).map(|p| [p[0], p[1]]).collect());
             cut_followed(part, stack, region, s, link_z, &f, held.take(), out, at, stop)?;
         }
     }
@@ -1090,7 +1095,7 @@ fn shallow_passes(
         for run in &b.runs {
             all.add(run, 0);
         }
-        for path in &kept {
+        for path in kept.iter().chain(&above) {
             if path.len() >= 2 {
                 all.add(path, 0);
             }
@@ -1114,6 +1119,10 @@ fn shallow_passes(
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).det_hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
+                // Above the top the passes stop on purpose (the person's heights): not a gap.
+                if tip[2] > s.top + s.tolerance {
+                    continue;
+                }
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
                 let rolls = match roll {
@@ -1384,12 +1393,40 @@ fn cut_followed(
         run.clear();
         Ok(())
     };
+    // No higher than the top (plus the tolerance), as the steep contours keep to it (Verify Vera,
+    // 2026-12-21: passes above the top break the heights the person set). A stretch is cut where
+    // it crosses the top, at the crossing on the chord between the two points either side (the
+    // chord is cut anyway, so a point on it is as good as they are).
+    let top = s.top + s.tolerance;
+    let crossing = |a: [f64; 3], b: [f64; 3]| {
+        let t = ((top - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0);
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), top]
+    };
+    let mut before: Option<[f64; 3]> = None;
     for &p in &f.points {
-        if p[2] > s.floor {
-            run.push(p);
+        let under = p[2] <= top;
+        if p[2] > s.floor && under {
+            // Coming down through the top: the stretch starts where it crosses.
+            if run.is_empty()
+                && let Some(b) = before
+                && b[2] > top
+            {
+                run.push(crossing(b, p));
+            }
+            if run.last() != Some(&p) {
+                run.push(p);
+            }
         } else {
+            // Going up through the top: the stretch ends where it crosses.
+            if !under && let Some(&last) = run.last() {
+                let c = crossing(last, p);
+                if c != last {
+                    run.push(c);
+                }
+            }
             flush(&mut run, out, at)?;
         }
+        before = Some(p);
     }
     flush(&mut run, out, at)
 }
