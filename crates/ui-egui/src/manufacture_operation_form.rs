@@ -459,6 +459,9 @@ pub struct OperationForm {
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
     /// longer tick it.
     pub open_chain_set: bool,
+    /// The closed-chain side (outside, inside, on) the person had before the box was ticked, put
+    /// back when it is unticked (Verify Vera on #586).
+    pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -768,6 +771,7 @@ impl OperationForm {
             contour_entry: None,
             contour_open_chain: false,
             open_chain_set: false,
+            closed_side: None,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -2915,15 +2919,32 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
         if form.strategy == StrategyChoice::Contour && edges && !form.open_chain_set {
-            form.contour_open_chain = open_picks(&form.shown.rows);
+            let open = open_picks(&form.shown.rows);
+            set_open_chain(form, open);
         }
     }
 }
 
-/// Whether a contour's picks leave open ends: a chain that doesn't close, or an edge picked
-/// alone. Loops (and smooth chains that close) keep the whole-loop meaning.
+/// Whether a contour's picks leave open ends: a chain of edges that doesn't close. An edge picked
+/// alone keeps its whole-loop meaning, as loops do (Verify Vera on #586).
 pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
-    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain))
+}
+
+/// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back
+/// when the box is unticked.
+pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
+    if open == form.contour_open_chain {
+        return;
+    }
+    if open {
+        form.closed_side = Some(form.side);
+        // An open chain is cut on its air side or on the edge, never the metal side.
+        form.side = if form.side == 2 { 2 } else { 0 };
+    } else if let Some(side) = form.closed_side.take() {
+        form.side = side;
+    }
+    form.contour_open_chain = open;
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -3732,7 +3753,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             let mut open = form.contour_open_chain;
             tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
             if open != form.contour_open_chain {
-                form.contour_open_chain = open;
+                set_open_chain(form, open);
                 form.open_chain_set = true;
             }
             if form.contour_open_chain {
