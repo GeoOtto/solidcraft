@@ -22,6 +22,12 @@ const MAX_LENGTH: f64 = 254.0;
 /// The fastest feed any default may be, mm/min.
 const MAX_FEED: f64 = 100_000.0;
 
+/// The shop's probe clearance, mm: its own programs write `R0.4724` (12 mm) on both P9812 web
+/// cycles of trial part 2-10865's OP50, wider than the manual's 0.2 in default
+/// ([`solidcraft_cam_model::probe::DEFAULT_PROBE_CLEARANCE`]), which a saved operation without a
+/// clearance still reads.
+pub const SHOP_PROBE_CLEARANCE: f64 = 12.0;
+
 /// What a new operation starts with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShopDefaults {
@@ -50,7 +56,7 @@ pub struct ShopDefaults {
     pub spring_pass: bool,
     /// Steep and shallow's steep angle from flat (George 2026-12-06).
     pub steep_angle: f64,
-    /// A probing operation's clearance around the feature.
+    /// A probing operation's clearance around the feature (the macros' R).
     pub probe_clearance: f64,
     /// Engraving letter height (0.125 in, George's G47 add-in).
     pub engrave_height: f64,
@@ -74,7 +80,8 @@ pub struct ShopDefaults {
 }
 
 impl Default for ShopDefaults {
-    /// The built-in values: what the forms used before the defaults moved to the shop's file.
+    /// The built-in values: what the forms used before the defaults moved to the shop's file,
+    /// except the probe clearance, which follows the shop's own programs ([`SHOP_PROBE_CLEARANCE`]).
     fn default() -> Self {
         ShopDefaults {
             clearance_above: 0.4 * 25.4,
@@ -89,7 +96,7 @@ impl Default for ShopDefaults {
             bore_finish_turns: 1,
             spring_pass: false,
             steep_angle: 30.0,
-            probe_clearance: solidcraft_cam_model::probe::DEFAULT_PROBE_CLEARANCE,
+            probe_clearance: SHOP_PROBE_CLEARANCE,
             engrave_height: 3.175,
             engrave_depth: 0.127,
             engrave_clearance: 2.54,

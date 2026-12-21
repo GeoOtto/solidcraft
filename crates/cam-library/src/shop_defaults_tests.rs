@@ -11,6 +11,8 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
     assert_eq!(d.lead_radius_of_diameter, 0.25);
+    // The one built-in that moved: the shop's own R0.4724 on its probing webs, not the manual's .2.
+    assert_eq!(d.probe_clearance, 12.0);
     assert!(d.problems().is_empty(), "{:?}", d.problems());
 }
 
