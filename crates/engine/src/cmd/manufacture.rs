@@ -4,6 +4,7 @@
 //! like any other design change. Toolpaths, simulation and posts read the program; they are
 //! separate commands once their crates land (cam-plan/WORKSTREAMS.md).
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed? → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
@@ -72,7 +73,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("import")
         .contract(&TOOLS_IMPORT)
         .output(output_schema_for::<ToolsAdded>)
-        .params("path: a tool library file in the CAM model's JSON ({name, source, tools}) → added, replaced"),
+        .params("path: a tool library file (solidcraft-tool-library; every tool must pass its check, or nothing is added) → added, replaced"),
     CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
         .contract(&TOOL_REMOVE)
         .output(output_schema_for::<Deleted>)
@@ -91,11 +92,11 @@ pub(super) fn manufacture(s: &mut Session) -> &mut Manufacture {
     Arc::make_mut(&mut s.doc_mut().manufacture)
 }
 
-fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
+pub(super) fn new_id(s: &mut Session, prefix: &str) -> Result<String> {
     Ok(format!("{prefix}-{}", s.doc_mut().allocate_id()?))
 }
 
-fn check_name(cmd: &str, name: &str) -> Result<String> {
+pub(super) fn check_name(cmd: &str, name: &str) -> Result<String> {
     if mfg::name_is_valid(name) {
         Ok(name.trim().to_string())
     } else {
@@ -104,7 +105,7 @@ fn check_name(cmd: &str, name: &str) -> Result<String> {
 }
 
 /// The names of the design's bodies as they stand now.
-fn body_names(s: &Session) -> Result<Vec<String>> {
+pub(super) fn body_names(s: &Session) -> Result<Vec<String>> {
     Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
 }
 
@@ -248,7 +249,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
             (Some(circle), _) => circle.center,
             // A straight edge gives the corner it was clicked nearer.
             (None, Some(near)) => {
-                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
+                let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).det_powi(2)).sum::<f64>();
                 let end = b
                     .body
                     .topology()
@@ -432,7 +433,7 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
 }
 
 /// The stock `around` asks for, with the rule the setup keeps.
-fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
+pub(super) fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
     let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
     let tenon = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
     let rule = match shape {
@@ -632,6 +633,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         // Made from the form's own zero: picks are not carried, so they can never disagree
         // with the origin stored here.
         zero_from: None,
+        made_by: None,
+        offset_place: offset_place(cmd, r.offset_place.as_ref())?.flatten(),
         stock,
         stock_rule,
         fixture_bodies,
@@ -641,6 +644,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         operations: Vec::new(),
         material: r.material,
         material_text: r.material_text,
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
@@ -742,8 +746,33 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
+    // A typed place is for the zero this call leaves, so it goes in after any zero move.
+    if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
+        setup.offset_place = place;
+    }
+    if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
+        setup.fixture_avoid = avoid;
+    }
     setup.clear_settled_findings();
     Ok((i, setup))
+}
+
+/// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a
+/// typed place within its limits.
+/// Typed fixture avoid distances: `None` when not given, `Some(None)` when cleared.
+fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Option<model::FixtureAvoid>>> {
+    let Some(p) = p else { return Ok(None) };
+    let avoid = p.set.map(|d| model::FixtureAvoid { radial: d.radial, axial: d.axial });
+    mfg::check_fixture_avoid("fixture_avoid.set", avoid.as_ref()).map_err(|e| bad(cmd, e))?;
+    Ok(Some(avoid))
+}
+
+fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
+    let Some(p) = p else { return Ok(None) };
+    let Some(at) = p.at else { return Ok(Some(None)) };
+    let place = model::OffsetPlace { at, from: model::OffsetFrom::Typed };
+    mfg::check_offset_place(Some(&place)).map_err(|e| bad(cmd, format!("`offset_place.at`: {e}")))?;
+    Ok(Some(Some(place)))
 }
 
 fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
@@ -779,7 +808,12 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
-    let gone = manufacture(s).setups.remove(i);
+    let m = manufacture(s);
+    let gone = m.setups.remove(i);
+    // A setup whose stock it made keeps its own box and tenon; only the link goes.
+    for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
+        x.made_by = None;
+    }
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -817,10 +851,13 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
+        S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
         S::Probe(_) => "Probe",
         S::Scribe { .. } => "Scribe",
+        S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
+        S::ManualNc(_) => "Manual NC",
     }
 }
 
@@ -910,9 +947,22 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
         return Err(bad(cmd, "too many operations in this setup"));
     }
-    let tool = s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?;
-    let (preset, rpm, feed, plunge, coolant) = preset_values(cmd, tool, r.preset)?;
     let kind = read_kind(cmd, &r.kind)?;
+    // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
+    // refuses any given to it by name.
+    let manual = matches!(
+        &kind,
+        OperationKind::ThreeAxis(model::Strategy::ManualNc(_)) | OperationKind::Positional { strategy: model::Strategy::ManualNc(_), .. }
+    );
+    let tool = if manual && r.tool.trim().is_empty() {
+        None
+    } else {
+        Some(s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?)
+    };
+    let (preset, rpm, feed, plunge, coolant) = match tool {
+        Some(tool) => preset_values(cmd, tool, r.preset)?,
+        None => (None, 0.0, 0.0, 0.0, Coolant::Off),
+    };
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
     let name = match &r.name {
         Some(name) => check_name(cmd, name)?,
@@ -946,9 +996,14 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
+        fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
+        fixtures_ignored: r.fixtures_ignored,
     };
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    if let Some(tool) = tool {
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
+    }
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
     manufacture(s).setups[si].operations.insert(at, op);
@@ -1005,14 +1060,35 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = r.suppressed {
         op.suppressed = v;
     }
+    if let Some(avoid) = fixture_avoid(CMD, r.fixture_avoid.as_ref())? {
+        op.fixture_avoid = avoid;
+    }
+    if let Some(v) = r.fixtures_ignored {
+        op.fixtures_ignored = v;
+    }
+    if !r.clear_import_gaps.is_empty() {
+        let imported =
+            op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+        for gap in &r.clear_import_gaps {
+            let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
+            imported.gaps.remove(at);
+        }
+    }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
     mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
-    if op == before {
+    let id = op.id.clone();
+    // Saving an operation again is the programmer's look at it after the setup turned or moved.
+    let flagged = s.doc.manufacture.setups[si]
+        .findings
+        .iter()
+        .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
+    if op == before && !flagged {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
-    let id = op.id.clone();
-    manufacture(s).setups[si].operations[oi] = op;
+    let setup = &mut manufacture(s).setups[si];
+    setup.operations[oi] = op;
+    setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
 }
 
@@ -1020,7 +1096,9 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
     let r: OperationRef = crate::schema::read(CMD, p)?;
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let gone = manufacture(s).setups[si].operations.remove(oi);
+    let setup = &mut manufacture(s).setups[si];
+    let gone = setup.operations.remove(oi);
+    setup.operation_checked(&gone.id);
     Ok(json!({ "deleted": gone.id }))
 }
 
@@ -1088,8 +1166,14 @@ fn tools_import(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ToolsImportParams = crate::schema::read(CMD, p)?;
     let bytes = crate::slicer_icon::read_capped(std::path::Path::new(&r.path), MAX_LIBRARY_BYTES)
         .ok_or_else(|| bad(CMD, format!("can't read {:?} (missing, unreadable or over {} MB)", r.path, MAX_LIBRARY_BYTES >> 20)))?;
-    let library: Value = serde_json::from_slice(&bytes).map_err(|e| bad(CMD, format!("not a tool library: {e}")))?;
-    let tools = library.get("tools").and_then(Value::as_array).cloned().ok_or_else(|| bad(CMD, "not a tool library: it has no `tools` list"))?;
+    let imported = solidcraft_cam_library::read(&bytes).map_err(|e| bad(CMD, e.to_string()))?;
+    // All or nothing: a tool the file holds but this build can't use is named, and nothing is added.
+    let left_out: Vec<String> = imported.left_out().map(|p| p.to_string()).collect();
+    if !left_out.is_empty() {
+        return Err(bad(CMD, format!("{} tools in the file can't be used, so none were added: {}", left_out.len(), left_out.join("; "))));
+    }
+    let tools =
+        imported.library.tools.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| bad(CMD, e.to_string()))?;
     add_tools(CMD, s, tools)
 }
 

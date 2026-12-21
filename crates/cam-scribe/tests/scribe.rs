@@ -4,6 +4,7 @@
 //! The check that matters is one-sided: the tip is never lower than the scribe depth below the
 //! surface it rests on, and at most the following tolerance above that.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{
     Compensation, Coolant, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Strategy, Tool, ToolKind, Toolpath,
 };
@@ -40,6 +41,7 @@ fn tool(kind: ToolKind, d: f64, tip_angle: Option<f64>) -> Tool {
         overall_length: 75.0,
         shaft_diameter: d,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 2,
         thread_pitch: None,
@@ -51,6 +53,7 @@ fn tool(kind: ToolKind, d: f64, tip_angle: Option<f64>) -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
@@ -74,6 +77,7 @@ fn passes() -> Passes {
         helix_diameter: None,
         feed_height: None,
         height_refs: None,
+        leads: None,
     }
 }
 
@@ -92,6 +96,9 @@ fn op(kind: OperationKind) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
     }
 }
 
@@ -245,7 +252,7 @@ fn an_arc_is_followed_on_the_curve_itself() {
     let cut = feeds(&tp);
     assert!(cut.len() > 8, "an arc of radius 5 needs more than a few chords at 0.01: {}", cut.len());
     for m in &cut {
-        let r = (m.to[0] - 10.0).hypot(m.to[1] - 10.0);
+        let r = (m.to[0] - 10.0).det_hypot(m.to[1] - 10.0);
         assert!((5.0 - MAX_TOLERANCE - 1e-9..=5.0 + 1e-9).contains(&r), "radius {r} at {:?}", m.to);
         assert_height(m.to[2], 5.0 - DEPTH, "tip on the arc");
     }

@@ -17,6 +17,7 @@
 //! Lengths are mm and angles radians, as everywhere in this crate. Every frame is right-handed with
 //! unit, perpendicular axes and `y = z × x`, as [`crate::Wcs`].
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -299,13 +300,24 @@ impl FixtureUse {
 /// tenon must honour it or refuse the stock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tenon {
-    /// Width at the top of the tenon (its narrowest), mm.
+    /// Width at the root, where the tenon meets the stock (its narrowest), mm. Held tenon-down
+    /// this is the tenon's top; in the pre-op that cuts it (tenon up) it is at the step floor.
+    /// The far face, away from the stock, is [`Tenon::far_width`] wide.
     pub width: f64,
     pub height: f64,
     /// The flank angle from vertical, radians, at least 0 and below pi/2.
     pub angle: f64,
     /// The axis the tenon runs along; the width is across it.
     pub along: StockAxis,
+}
+
+impl Tenon {
+    /// The width of the far face, away from the stock: the root `width` widened by both flanks
+    /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
+    /// Vera, plan "Dovetail pre-op OP 40").
+    pub fn far_width(&self) -> f64 {
+        self.width + 2.0 * self.height * self.angle.det_tan()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +349,49 @@ pub enum SetupFinding {
     /// A fixture the setup's template names is not in the fixture library: the setup was made
     /// without it, so nothing checks the stock against it.
     FixtureMissing { fixture: String },
+    /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
+    /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpMissing { pre_op: String },
+    /// This setup and the one it is linked with by `Setup::made_by` (`other`, by name) do not
+    /// agree on the blank or its tenon: `what` names each difference in words. Said on both
+    /// setups; worked out each time ([`crate::pre_op_findings`]), never stored.
+    PreOpDiffers { other: String, what: String },
+    /// The setup was turned, or its zero moved, after these operations (ids) were made, and
+    /// they kept numbers they had (George, 2026-12-09: a setup can be changed at any time). `why`
+    /// says what was not carried over. A warning only: each operation regenerates, and saving one
+    /// again takes it off ([`crate::Setup::operation_checked`]).
+    OperationsNotFollowed { operations: Vec<String>, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
+}
+
+/// How far every toolpath keeps off the setup's fixtures (vise jaws, clamps, plates, parallels and
+/// the design's fixture bodies), beyond the tool's own radius, holder included (mm, never
+/// negative). George, 2026-12-16: fixtures are avoided by default, by distances set in the setup
+/// and tuned per toolpath, as Fusion's Surface Manager does (plan "Fixtures avoided by default").
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureAvoid {
+    /// Sideways, from the fixture's sides.
+    pub radial: f64,
+    /// Below the tool's tip: how far over a fixture's top the tool stays.
+    pub axial: f64,
+}
+
+impl FixtureAvoid {
+    /// The shop's default, .100" both ways (George, 2026-12-16: "Let's default to .1in"; 2.5D
+    /// keep-out used a fixed 1.0 mm before it was a setting).
+    pub const DEFAULT: FixtureAvoid = FixtureAvoid { radial: 2.54, axial: 2.54 };
+
+    /// The distances an operation keeps: its own when set, else its setup's, else the default.
+    #[must_use]
+    pub fn of(setup: Option<FixtureAvoid>, operation: Option<FixtureAvoid>) -> FixtureAvoid {
+        operation.or(setup).unwrap_or(FixtureAvoid::DEFAULT)
+    }
+
+    /// Both distances finite and not negative.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.radial.is_finite() && self.radial >= 0.0 && self.axial.is_finite() && self.axial >= 0.0
+    }
 }

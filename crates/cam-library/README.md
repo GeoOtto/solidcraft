@@ -48,7 +48,7 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 `shaft_diameter`, `flutes` and `coolant`. Optional, left out or
 `null` when the tool has none: `vendor`, `product_id`, `tip_angle`, `thread_pitch`, `material`,
 `neck_diameter`, `taper_angle`, `thread_teeth`, `profile_angle`, `tip_diameter`, `centre_cutting`,
-`manual_tool_change` (false), `holder`, `presets` (empty), `extra`.
+`manual_tool_change` (false), `shaft` (empty), `holder`, `presets` (empty), `extra`.
 
 - `id` is the exporter's stable id for the tool. A re-import matches tools by it, so it must not
   change when the tool is renumbered or edited, and it must be unique in the library.
@@ -61,6 +61,9 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
   angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
   angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
+- `body_length` is the stick-out from the holder face, the length machining reads.
+  `overall_length` is informational (the setup sheet); 0 means not known, and a tool is never
+  called different from the library's for its overall length alone.
 - `tip_diameter` (mm) is the flat at the point of a chamfer mill, countersink or engraving
   point; 0 or left out is a sharp point on a spot drill or drill, and not known on other kinds.
   It must be less than `diameter`.
@@ -69,6 +72,11 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 - `centre_cutting` is `true` when the end cuts to the centre (the tool may plunge or ramp
   straight into solid), `false` when it does not; left out when the library does not say.
 - `manual_tool_change` marks a tool the operator loads by hand; the post stops for it.
+- `shaft` is the body above the neck where it is not a plain cylinder (a flare up to the
+  shank, a step, a second neck): segments from `shoulder_length` up, bottom segment first, each
+  `{ "height", "lower_diameter", "upper_diameter" }`. The shank at `shaft_diameter` carries on
+  above the last one. Export every section the library has: a collision check draws the tool
+  from them.
 - `holder.segments` run from the gauge line down, bottom segment first, each
   `{ "height", "lower_diameter", "upper_diameter" }`.
 - `extra` is text to text: anything the exporter wants back on a round trip that the model does

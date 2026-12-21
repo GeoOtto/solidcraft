@@ -13,6 +13,7 @@
 //! box is clear of that piece of the face; a point evaluated on the face inside its trim is a true
 //! contact. Halving patches and their (u, v) rectangles closes the gap between the two.
 
+use cad_geom::det::DetMath;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -171,7 +172,7 @@ pub fn drop(part: &Part3d, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: 
             && let Some(z) = stack
                 .pieces
                 .iter()
-                .filter_map(|p| p.height(((q[0] - x).powi(2) + (q[1] - y).powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
+                .filter_map(|p| p.height(((q[0] - x).det_powi(2) + (q[1] - y).det_powi(2)).sqrt()).map(|h| (q[2] - h, p.part)))
                 .max_by(|a, b| a.0.total_cmp(&b.0))
         {
             best = higher(best, z);

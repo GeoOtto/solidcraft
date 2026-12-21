@@ -79,8 +79,9 @@ pub fn mazak_vc_ez_16x() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         // Smoothing (G61.1 around finishing sections) stays the programmer's choice per program;
-        // the Mazak post refuses parking the table forward.
-        post_defaults: PostOptions { smoothing: None, park_table_forward: false, ..PostOptions::default() },
+        // the Mazak post makes none of the Haas table moves.
+        post_defaults: PostOptions { smoothing: None, park_at_end: solidcraft_cam_model::ParkAtEnd::Stay, ..PostOptions::default() },
+        home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
     }

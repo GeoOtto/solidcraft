@@ -4,6 +4,7 @@
 //! A toolpath's moves are in its setup's WCS, or in its 3+2 work plane when it has one; every Z
 //! reported here is in the setup's WCS, so the sheet's min Z is the one the operator touches off.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{DrillCycle, Move, MoveKind, Toolpath, Vec3};
 
 /// Totals for one toolpath (or several added together).
@@ -117,6 +118,11 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
             at = Some(r_point);
             continue;
         }
+        // A Manual NC entry moves nothing; where the tool is after it is not known.
+        if matches!(mv.kind, MoveKind::Manual { .. }) {
+            at = None;
+            continue;
+        }
         // A probe cycle: its expanded path (cam-model `Move::probe_path`), each touch to its full
         // overtravel. A cycle whose values cannot make one is skipped, like any unreadable move.
         if let Some(path) = mv.probe_path() {
@@ -180,7 +186,7 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } => {}
+            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
         }
         at = Some(mv.to);
     }
@@ -285,7 +291,7 @@ fn arc(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool) -> Option<Ar
     }
     let u = scale(ps, 1.0 / radius);
     let v = cross(n, u);
-    let mut sweep = dot(pe, v).atan2(dot(pe, u));
+    let mut sweep = dot(pe, v).det_atan2(dot(pe, u));
     if sweep <= 1e-12 {
         sweep += std::f64::consts::TAU;
     }
@@ -294,7 +300,7 @@ fn arc(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool) -> Option<Ar
 
 impl Arc {
     fn length(&self) -> f64 {
-        (self.radius * self.sweep).hypot(self.rise)
+        (self.radius * self.sweep).det_hypot(self.rise)
     }
 
     /// Lowest and highest WCS Z over the arc (or helix): the ends, plus every turning point of
@@ -303,9 +309,9 @@ impl Arc {
         let at = |t: f64| {
             let k = self.start_offset + self.rise * (t / self.sweep);
             let p = [
-                self.center[0] + self.radius * (self.u[0] * t.cos() + self.v[0] * t.sin()) + self.n[0] * k,
-                self.center[1] + self.radius * (self.u[1] * t.cos() + self.v[1] * t.sin()) + self.n[1] * k,
-                self.center[2] + self.radius * (self.u[2] * t.cos() + self.v[2] * t.sin()) + self.n[2] * k,
+                self.center[0] + self.radius * (self.u[0] * t.det_cos() + self.v[0] * t.det_sin()) + self.n[0] * k,
+                self.center[1] + self.radius * (self.u[1] * t.det_cos() + self.v[1] * t.det_sin()) + self.n[1] * k,
+                self.center[2] + self.radius * (self.u[2] * t.det_cos() + self.v[2] * t.det_sin()) + self.n[2] * k,
             ];
             frame.wcs_z(p)
         };
@@ -315,10 +321,10 @@ impl Arc {
         let a = self.radius * frame.wcs_dz(self.u);
         let b = self.radius * frame.wcs_dz(self.v);
         let c = frame.wcs_dz(self.n) * self.rise / self.sweep;
-        let r = a.hypot(b);
+        let r = a.det_hypot(b);
         if r > 1e-12 && (c / r).abs() <= 1.0 {
-            let t0 = b.atan2(a);
-            let s = (c / r).asin();
+            let t0 = b.det_atan2(a);
+            let s = (c / r).det_asin();
             for base in [t0 + s, t0 + std::f64::consts::PI - s] {
                 for k in -2..=2 {
                     let t = base + f64::from(k) * std::f64::consts::TAU;

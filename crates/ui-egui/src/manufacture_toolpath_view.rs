@@ -14,7 +14,7 @@ use egui::{Color32, Pos2, Stroke};
 use crate::SolveApp;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::doc::manufacture::model::FindingKind;
+use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
 use solidcraft_theme::Tokens;
 
 /// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
@@ -51,6 +51,29 @@ pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
 
 pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
+}
+
+/// Whether the toolpaths are drawn (and take clicks) this frame: shown, and no form waiting
+/// for a click on the model.
+pub(crate) fn drawn(ctx: &egui::Context) -> bool {
+    shown(ctx) && !picking_on_model(ctx)
+}
+
+fn picking_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.picking")
+}
+
+/// Hide every toolpath while an operation form waits for a click on the model (a height, George
+/// 2026-12-09), so the paths neither hide the part nor take the click. Called each frame the
+/// pick waits; the toolpaths come back on their own the frame after it stops, and the
+/// Manufacture window's own show/hide choice is left as it was.
+pub(crate) fn hide_while_picking(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(picking_id(), frame));
+}
+
+fn picking_on_model(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
@@ -168,7 +191,7 @@ fn faded(c: Color32) -> Color32 {
 
 /// Draws the current toolpaths of the open design.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if !shown(painter.ctx()) {
+    if !drawn(painter.ctx()) {
         return;
     }
     let toolpaths = shown_toolpaths(&app.session);
@@ -205,6 +228,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
 /// Radius of a finding's mark on screen, points.
@@ -247,30 +271,83 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        FindingKind::EngagementOverLimit { angle, limit, length } => {
+        FindingKind::EngagementOverLimit { angle, limit, length, spots, longest } if *spots > 1 => tr!(
+            "ui.cam.finding.engagement_over_limit_spots",
+            spots = &spots.to_string(),
+            longest = &millimetres(*longest),
+            length = &millimetres(*length),
+            angle = &degrees(*angle),
+            limit = &degrees(*limit)
+        )
+        .to_string(),
+        FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &millimetres(*length))
                 .to_string()
         }
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
-        FindingKind::EditSkipped { .. } => tr!("ui.cam.finding.edit_skipped").to_string(),
-        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &millimetres(*length)).to_string(),
+        FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
+        FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
+        FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
+        FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => tr!("ui.cam.finding.scribe_nothing", why = why).to_string(),
+        FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
+        // The strategy's own sentence for an operation that cut nothing.
+        FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length),
+        FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
+        FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
+        // One sentence quoting the text as cut, shared with the setup sheet (cam-model).
+        FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),
         FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &length(*by)).to_string(),
         FindingKind::ZeroPicksMoved { why, .. } => tr!("ui.cam.finding.zero_picks_unread", why = why).to_string(),
         FindingKind::LockedNotChecked => tr!("ui.cam.finding.locked_not_checked").to_string(),
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),
         FindingKind::LockedMovesMissing => tr!("ui.cam.finding.locked_moves_missing").to_string(),
         FindingKind::LockedHolderUnproved { reason } => tr!("ui.cam.finding.locked_holder_unproved", reason = reason).to_string(),
+        FindingKind::ManualPassThrough { lines, moves: true } => {
+            tr!("ui.cam.finding.manual_pass_through_moves", lines = &lines.to_string()).to_string()
+        }
+        FindingKind::ManualPassThrough { lines, moves: false } => tr!("ui.cam.finding.manual_pass_through", lines = &lines.to_string()).to_string(),
+        FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
+        FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
+        FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
+            tr!("ui.cam.finding.import_cuts_deeper", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least: true } => {
+            tr!("ui.cam.finding.import_cuts_deeper_at_least", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least: false } => {
+            tr!("ui.cam.finding.import_leaves_more", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportLeavesMore { by, cell, at_least: true } => {
+            tr!("ui.cam.finding.import_leaves_more_at_least", by = &length(*by), cell = &length(*cell)).to_string()
+        }
+        FindingKind::ImportCompareCoarse { cell } => tr!("ui.cam.finding.import_compare_coarse", cell = &length(*cell)).to_string(),
+        FindingKind::AngleProbeNotFirst { before } => tr!("ui.cam.finding.angle_probe_not_first", before = before).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
+}
+
+/// Why an edit was skipped, in words that finish the sentence of `ui.cam.finding.edit_skipped`.
+fn skip_reason_text(why: SkipReason) -> String {
+    match why {
+        SkipReason::PassNotFound => tr!("ui.cam.edit_skip.pass_not_found"),
+        SkipReason::LeftNothing => tr!("ui.cam.edit_skip.left_nothing"),
+        SkipReason::WouldGouge => tr!("ui.cam.edit_skip.would_gouge"),
+        SkipReason::NotEditableHere => tr!("ui.cam.edit_skip.not_editable_here"),
+        SkipReason::CutsUnclearedLevel => tr!("ui.cam.edit_skip.cuts_uncleared_level"),
+        SkipReason::BoundaryUnreadable => tr!("ui.cam.edit_skip.boundary_unreadable"),
+        SkipReason::Other => tr!("ui.cam.edit_skip.other"),
+    }
+    .to_string()
 }
 
 /// The command that makes toolpaths, for a Generate button or ribbon action: give it
@@ -289,8 +366,11 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 /// the line was clicked (pick the operation then: its warnings are listed under the tree).
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
-        let r =
-            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = &error), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+        let r = crate::ui_kit::text(
+            ui,
+            &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)),
+            crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")),
+        );
         return r.interact(egui::Sense::click()).clicked();
     }
     let found = findings_count(app, operation);
@@ -360,4 +440,4 @@ fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
 
 #[cfg(test)]
 #[path = "manufacture_toolpath_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

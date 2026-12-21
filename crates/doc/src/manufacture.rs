@@ -4,12 +4,13 @@
 //! read it. Nothing here is geometry: bodies, faces and edges are named, and the strategy crates
 //! resolve them.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule, Strategy,
-    Tool, Wcs,
+    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule,
+    Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -169,6 +170,10 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.material_text = None;
             dropped.push(format!("setup {:?}: material text cleared", setup.name));
         }
+        if let Some(why) = setup.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+            setup.offset_place = None;
+            dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -183,10 +188,36 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 /// never a path (no slashes, no `..`, no drive letter).
 pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
     let Some(n) = name else { return Ok(()) };
-    if !name_is_valid(n) || n.trim() != n || n.contains(['/', '\\', ':']) || n == "." || n.contains("..") || n.chars().any(char::is_control) {
+    if !name_is_valid(n)
+        || n.trim() != n
+        || n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || n == "."
+        || n.contains("..")
+        || n.ends_with('.')
+        || n.chars().any(char::is_control)
+        || windows_device(n)
+    {
         return Err("`tool_library` must be a plain library file name, not a path".into());
     }
     Ok(())
+}
+
+/// Whether `name` (with or without an extension) is one of Windows' reserved device names, which
+/// a write on a shared Windows folder would send to a device instead of a file.
+fn windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |kind: &str| {
+        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
+    };
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
+}
+
+/// Checks a setup's work offset place on the machine (`None` is fine: not known).
+pub fn check_offset_place(place: Option<&model::OffsetPlace>) -> Result<(), Refusal> {
+    match place.and_then(model::OffsetPlace::problem) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// Checks a work coordinate system and makes its axes unit length. X and Z must be at right angles.
@@ -263,6 +294,36 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
 /// The most saw cuts between two setups.
 pub const MAX_SAW_CUTS: usize = 20;
 
+/// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
+pub const MAX_FIXTURES_IGNORED: usize = 50;
+
+/// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
+/// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
+pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
+    let Some(a) = avoid else { return Ok(()) };
+    if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
+        return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks the fixtures an operation ignores: at most [`MAX_FIXTURES_IGNORED`] distinct names,
+/// each a fixture's id within its setup (which the caller, knowing the setup, may check further).
+pub fn check_fixtures_ignored(ignored: &[String]) -> Result<(), Refusal> {
+    if ignored.len() > MAX_FIXTURES_IGNORED {
+        return Err(format!("`fixtures_ignored` holds more than {MAX_FIXTURES_IGNORED} fixtures"));
+    }
+    for (i, n) in ignored.iter().enumerate() {
+        if !name_is_valid(n) || n.chars().count() > MAX_FIXTURE_USE_ID {
+            return Err(format!("`fixtures_ignored[{i}]` must be a fixture's name of at most {MAX_FIXTURE_USE_ID} characters"));
+        }
+        if ignored[..i].contains(n) {
+            return Err(format!("`fixtures_ignored` names `{n}` twice"));
+        }
+    }
+    Ok(())
+}
+
 /// The most fixtures one setup's workholding may hold.
 pub const MAX_WORKHOLDING: usize = 50;
 
@@ -318,27 +379,41 @@ pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
 }
 
 /// A dovetail tenon on box stock: its sizes, and room for it in the box. The tenon is the box's
-/// bottom `height`, `width` wide at its top and widening down at `angle`; its foot must fit across
-/// the box, so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
+/// bottom `height`, `width` wide at its root (where it meets the stock) and widening away from it
+/// at `angle`; its far face ([`solidcraft_cam_model::Tenon::far_width`]) must fit across the box,
+/// so the box's outline from above stays the stock's outline (`cam_model::Tenon`).
 fn check_tenon(t: &solidcraft_cam_model::Tenon, min: &[f64; 3], max: &[f64; 3]) -> Result<(), Refusal> {
-    length("stock.tenon.width", t.width)?;
-    length("stock.tenon.height", t.height)?;
-    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
-        return Err("`stock.tenon.angle` must be from 0 up to a right angle (radians)".into());
-    }
-    if t.width <= 1e-9 {
-        return Err("`stock.tenon.width` must be above 0".into());
-    }
-    if t.height <= 1e-9 || t.height > max[2] - min[2] {
+    check_tenon_sizes("stock.tenon", t)?;
+    if t.height > max[2] - min[2] {
         return Err("`stock.tenon.height` must be above 0 and at most the stock's height".into());
     }
     let across = match t.along {
         solidcraft_cam_model::StockAxis::X => max[1] - min[1],
         solidcraft_cam_model::StockAxis::Y => max[0] - min[0],
     };
-    let foot = t.width + 2.0 * t.height * t.angle.tan();
+    let foot = t.far_width();
     if !(foot.is_finite() && foot <= across) {
         return Err("the dovetail tenon is wider at its foot than the stock across it".into());
+    }
+    Ok(())
+}
+
+/// A tenon's own sizes, wherever it is (`name` is the field it is under): a width and height
+/// above 0 and an angle from 0 up to a right angle.
+fn check_tenon_sizes(name: &str, t: &solidcraft_cam_model::Tenon) -> Result<(), Refusal> {
+    length(&format!("{name}.width"), t.width)?;
+    length(&format!("{name}.height"), t.height)?;
+    if !t.angle.is_finite() || !(0.0..std::f64::consts::FRAC_PI_2).contains(&t.angle) {
+        return Err(format!("`{name}.angle` must be from 0 up to a right angle (radians)"));
+    }
+    if t.width <= 1e-9 {
+        return Err(format!("`{name}.width` must be above 0"));
+    }
+    if t.height <= 1e-9 {
+        return Err(format!("`{name}.height` must be above 0"));
+    }
+    if !t.far_width().is_finite() || t.far_width() > MAX_LENGTH {
+        return Err(format!("`{name}` is wider at its far face than {MAX_LENGTH} mm"));
     }
     Ok(())
 }
@@ -421,6 +496,11 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
         | Strategy::Adaptive3d { passes, .. }
+        | Strategy::Parallel3d { passes, .. }
+        | Strategy::Scallop3d { passes, .. }
+        | Strategy::Pencil3d { passes, .. }
+        | Strategy::Contour3d { passes, .. }
+        | Strategy::SteepShallow3d { passes, .. }
         | Strategy::Bore { passes, .. }
         | Strategy::Trace { passes, .. } => Some(passes),
         _ => None,
@@ -431,11 +511,14 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 /// a machine file may carry with any values.
 pub fn check_machine(m: &Machine) -> Result<(), Refusal> {
     check_tool_library(m.tool_library.as_deref()).map_err(|e| format!("machine {:?}: {e}", m.id))?;
-    m.post_defaults.check().map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
+    m.post_defaults.check_for(m).map_err(|e| format!("machine {:?} post defaults: {e}", m.id))
 }
 
 /// Checks what an operation asks of its tool: a set helix must cut a hole wider than the tool.
 pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> {
+    if is_manual_nc(op) {
+        return Err(format!("a Manual NC entry has no tool; tool {} can't be given to it", tool.id));
+    }
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
@@ -459,21 +542,70 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
+/// points that are finite and at most `MAX_TABS`.
+fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement};
+    non_negative_length("tabs.width", t.width)?;
+    non_negative_length("tabs.height", t.height)?;
+    if t.width <= 0.0 || t.height <= 0.0 {
+        return Err("`tabs.width` and `tabs.height` must be above 0".into());
+    }
+    match &t.placement {
+        TabPlacement::Even { count } if !(1..=MAX_TABS).contains(count) => Err(format!("`tabs.count` must be 1 to {MAX_TABS}")),
+        TabPlacement::At { points } if points.is_empty() || points.len() > MAX_TABS as usize => {
+            Err(format!("`tabs.points` must hold 1 to {MAX_TABS} points"))
+        }
+        TabPlacement::At { points } if points.iter().flatten().any(|v| !v.is_finite()) => Err("`tabs.points` must be finite".into()),
+        _ => Ok(()),
+    }
+}
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes } => check_passes(passes),
-        Strategy::Contour2d { edges, passes, .. } | Strategy::Slot { edges, passes } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            refs("edges", edges)?;
+            check_passes(passes)?;
+            if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
+                return Err(format!("`stepovers` must be 1 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *finish_passes > MAX_CONTOUR_PASSES {
+                return Err(format!("`finish_passes` must be 0 to {MAX_CONTOUR_PASSES}"));
+            }
+            if *stepovers > 1 && passes.stepover <= 0.0 {
+                return Err("`stepover` must be above 0 for more than one roughing pass".into());
+            }
+            non_negative_length("finish_stepover", *finish_stepover)?;
+            if *finish_passes > 1 && *finish_stepover <= 0.0 {
+                return Err("`finish_stepover` must be above 0 for more than one finishing pass".into());
+            }
+            if let Some(t) = tabs {
+                check_tabs(t)?;
+            }
+            if let Some(p) = entry
+                && !p.iter().all(|v| v.is_finite())
+            {
+                return Err("`entry` must be a finite point".into());
+            }
+            Ok(())
+        }
+        Strategy::Slot { edges, passes } => {
             refs("edges", edges)?;
             check_passes(passes)
         }
-        Strategy::Pocket2d { faces, passes } => {
+        Strategy::Pocket2d { faces, passes, .. } => {
             refs("faces", faces)?;
             check_passes(passes)
         }
-        Strategy::Adaptive2d { faces, passes, optimal_load, .. } | Strategy::Adaptive3d { faces, passes, optimal_load } => {
+        Strategy::Adaptive2d { faces, passes, optimal_load, .. } => {
             refs("faces", faces)?;
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
+        }
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+            non_negative_length("optimal_load", *optimal_load)?;
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
             refs("edges", edges)?;
@@ -532,19 +664,18 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Parallel3d { faces, stepover, angle } => {
-            refs("faces", faces)?;
-            non_negative_length("stepover", *stepover)?;
-            finite("angle", *angle)
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
+            finite("angle", *angle)?;
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Scallop3d { faces, stepover } => {
-            refs("faces", faces)?;
-            non_negative_length("stepover", *stepover)
-        }
-        Strategy::Pencil3d { faces } => refs("faces", faces),
-        Strategy::Contour3d { faces, stepdown } => {
-            refs("faces", faces)?;
-            non_negative_length("stepdown", *stepdown)
+        Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
+        | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
+        | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
+            if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
+                return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
         Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
             refs("holes", holes)?;
@@ -592,6 +723,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             if p.feed <= 0.0 {
                 return Err("`feed` must be above zero".into());
             }
+            p.update.check(p.probe)?;
+            p.angle.check()?;
+            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
+                non_negative_length("update.null_band", *null_band)?;
+            }
             Ok(())
         }
         Strategy::Scribe { curves, depth, passes } => {
@@ -602,8 +738,58 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("depth", *depth)?;
             check_passes(passes)
         }
+        Strategy::DovetailFlanks { tenon, at, radial_stock, axial_stock, radial_passes, stepover, direction, passes } => {
+            check_tenon_sizes("tenon", tenon)?;
+            for v in at {
+                length("at", *v)?;
+            }
+            non_negative_length("radial_stock", *radial_stock)?;
+            non_negative_length("axial_stock", *axial_stock)?;
+            if *radial_passes == 0 || *radial_passes > 100 {
+                return Err("`radial_passes` must be from 1 to 100".into());
+            }
+            if *radial_passes > 1 {
+                positive_length("stepover", *stepover)?;
+            } else {
+                non_negative_length("stepover", *stepover)?;
+            }
+            if *direction == CutDirection::Both {
+                return Err("a dovetail flank is cut one way: `direction` is climb or conventional".into());
+            }
+            check_passes(passes)
+        }
         Strategy::Locked(l) => check_locked(l),
+        Strategy::ManualNc(m) => m.check(),
     }
+}
+
+/// Whether `op` is a Manual NC entry (in any kind, so a tilted one is found and refused).
+pub fn is_manual_nc(op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
+}
+
+/// What a Manual NC entry may not carry (plan "Manual NC"): it has no tool, no speeds or feeds,
+/// no coolant, no hand edits and no work plane.
+fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
+    if matches!(op.kind, OperationKind::Positional { .. }) {
+        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+    }
+    if !op.tool.trim().is_empty() || op.preset.is_some() {
+        return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
+    }
+    if op.spindle_rpm != 0.0 || op.cutting_feed != 0.0 || op.plunge_feed != 0.0 {
+        return Err("a Manual NC entry has no speeds or feeds: `spindle_rpm`, `cutting_feed` and `plunge_feed` must be 0".into());
+    }
+    if op.coolant != solidcraft_cam_model::Coolant::Off {
+        return Err("a Manual NC entry has no coolant: `coolant` must be off".into());
+    }
+    if op.compensation != solidcraft_cam_model::Compensation::Computer {
+        return Err("a Manual NC entry has no cutter compensation".into());
+    }
+    if !op.edits.is_empty() {
+        return Err("a Manual NC entry has nothing to edit: `edits` must be empty".into());
+    }
+    Ok(())
 }
 
 /// Most moves one imported (locked) toolpath holds.
@@ -664,6 +850,40 @@ pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refu
     Ok(())
 }
 
+/// Checks where a rebuilt operation came from: texts within their caps, and `original` a name.
+/// Whether `original` is still in the setup is not checked here: the programmer deletes it once
+/// happy, and an operation it names that is gone is simply no longer compared with.
+pub fn check_imported(i: &solidcraft_cam_model::ImportedFrom) -> Result<(), Refusal> {
+    use solidcraft_cam_model::ImportedFrom;
+    if i.source.chars().count() > ImportedFrom::MAX_TEXT_CHARS {
+        return Err(format!("`imported.source` must be at most {} characters", ImportedFrom::MAX_TEXT_CHARS));
+    }
+    if let Some(o) = &i.original
+        && !name_is_valid(o)
+    {
+        return Err(format!("`imported.original` must name an operation (at most {MAX_NAME_CHARS} characters)"));
+    }
+    if i.gaps.len() > ImportedFrom::MAX_GAPS || i.gaps.iter().any(|g| g.trim().is_empty() || g.chars().count() > ImportedFrom::MAX_TEXT_CHARS) {
+        return Err(format!(
+            "`imported.gaps` holds at most {} lines, each set and at most {} characters",
+            ImportedFrom::MAX_GAPS,
+            ImportedFrom::MAX_TEXT_CHARS
+        ));
+    }
+    if let Some(c) = &i.compared {
+        sha256_hex("imported.compared.key", &c.key)?;
+        if !(c.cell.is_finite() && c.cell > 0.0 && c.cell <= MAX_LENGTH) {
+            return Err("`imported.compared.cell` must be a grid size above 0".into());
+        }
+        non_negative_length("imported.compared.deeper", c.deeper)?;
+        non_negative_length("imported.compared.leaves", c.leaves)?;
+        for at in [&c.deeper_at, &c.leaves_at].into_iter().flatten() {
+            point("imported.compared", at)?;
+        }
+    }
+    Ok(())
+}
+
 /// Under the control's comp an imported toolpath is a nominal path, and the control must be told
 /// which side: `Outside` or `Inside`, and none under computer comp.
 fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_cam_model::Compensation) -> Result<(), Refusal> {
@@ -675,6 +895,65 @@ fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_
         (_, _) => Err("an imported toolpath under control or wear comp needs `comp_side` outside or inside".into()),
     }
 }
+
+/// Largest 3D tolerance (mm): looser than this is not a toolpath.
+pub const MAX_TOLERANCE_3D: f64 = 5.0;
+/// Most points in a 3D boundary region, over all its loops.
+pub const MAX_BOUNDARY_POINTS: usize = 100_000;
+
+/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
+fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
+    refs("faces", faces)?;
+    let mut seen = std::collections::HashSet::new();
+    for g in surfaces {
+        if g.faces.is_empty() {
+            return Err("a surface group must name at least one face".into());
+        }
+        refs("surfaces.faces", &g.faces)?;
+        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
+            return Err(format!("face `{f}` is in two surface groups"));
+        }
+        match &g.role {
+            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
+                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
+            }
+            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
+            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
+        }
+    }
+    check_passes(passes)?;
+    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
+        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
+    }
+    match boundary {
+        Boundary3d::Stock => Ok(()),
+        Boundary3d::Faces { faces } => {
+            if faces.is_empty() {
+                return Err("a `faces` boundary must name at least one face".into());
+            }
+            refs("boundary.faces", faces)
+        }
+        Boundary3d::Region { loops } => {
+            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
+                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
+            }
+            for lp in loops {
+                if lp.len() < 3 {
+                    return Err("each boundary loop needs at least 3 points".into());
+                }
+                for p in lp {
+                    length("boundary point", p[0])?;
+                    length("boundary point", p[1])?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Most roughing (or finishing) passes a 2D contour takes.
+pub const MAX_CONTOUR_PASSES: u32 = 50;
 
 /// Longest thread name (`1/2-13 UNC-2B`), characters.
 pub const MAX_THREAD_NAME_CHARS: usize = 64;
@@ -740,7 +1019,15 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if is_manual_nc(op) {
+        check_manual_op(op)?;
+    }
     check_edits(&op.edits)?;
+    check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
+    check_fixtures_ignored(&op.fixtures_ignored)?;
+    if let Some(i) = &op.imported {
+        check_imported(i)?;
+    }
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
         | OperationKind::Positional { strategy: Strategy::Locked(l), .. }
@@ -793,7 +1080,9 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
 fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
-        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => {
+            [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()]
+        }
     }
 }
 
@@ -801,7 +1090,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
         solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
-            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+            [center[0] + radius * (start + sweep).det_cos(), center[1] + radius * (start + sweep).det_sin()]
         }
     }
 }
@@ -938,7 +1227,10 @@ pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), R
     Ok(())
 }
 
-/// Checks a tool's sizes and presets.
+/// Longest library in a job tool's link (a shared library's name or a design file's path).
+pub const MAX_TOOL_LIBRARY_LINK_CHARS: usize = 1024;
+
+/// Checks a tool's sizes and presets, and its library link.
 pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
     if t.id.trim().is_empty() || t.id.chars().count() > MAX_NAME_CHARS {
         return Err("a tool needs an `id`".into());
@@ -1007,6 +1299,14 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             rate(name, v).map_err(|e| format!("tool {id}, preset {}: {e}", p.name))?;
         }
     }
+    if t.shaft.len() > 1000 {
+        return Err(format!("tool {id}: too many shaft segments"));
+    }
+    for s in &t.shaft {
+        for v in [s.height, s.lower_diameter, s.upper_diameter] {
+            non_negative_length("shaft segment", v).map_err(|e| format!("tool {id}: {e}"))?;
+        }
+    }
     if let Some(h) = &t.holder {
         if h.segments.len() > 1000 {
             return Err(format!("tool {id}: too many holder segments"));
@@ -1017,12 +1317,35 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
             }
         }
     }
+    if let Some(src) = &t.source {
+        if src.library.trim().is_empty() || src.library.chars().count() > MAX_TOOL_LIBRARY_LINK_CHARS || src.library.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs a library of at most {MAX_TOOL_LIBRARY_LINK_CHARS} characters"));
+        }
+        if src.tool.trim().is_empty() || src.tool.chars().count() > MAX_NAME_CHARS || src.tool.chars().any(char::is_control) {
+            return Err(format!("tool {id}: its library link needs the library tool's id"));
+        }
+        // The snapshot of the master is never linked itself, so links can't nest.
+        if src.synced.source.is_some() {
+            return Err(format!("tool {id}: its library link's copy of the master is linked itself"));
+        }
+        check_tool(&src.synced).map_err(|e| format!("tool {id}, library copy: {e}"))?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
+        for bad in ["NUL", "nul.json", "COM1", "lpt9", "CON.txt", "AUX", "PRN", "a*", "a?", "a\"", "a<", "a>", "a|", "lib.", "lib ", "../x", "a:b"] {
+            assert!(check_tool_library(Some(bad)).is_err(), "{bad:?}");
+        }
+        for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
+            assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
+        }
+    }
 
     fn locked() -> solidcraft_cam_model::LockedToolpath {
         solidcraft_cam_model::LockedToolpath {
@@ -1093,7 +1416,16 @@ mod tests {
     fn a_probe_operation_needs_a_probe_and_positive_settings() {
         use solidcraft_cam_model::{Probe, ProbeKind, Tool};
         let probe = |overtravel: f64, feed: f64, clearance: f64, target: &str| {
-            Strategy::Probe(Probe { probe: ProbeKind::SurfaceZ, target: vec![target.into()], overtravel, feed, clearance, from_stock: false })
+            Strategy::Probe(Probe {
+                probe: ProbeKind::SurfaceZ,
+                target: vec![target.into()],
+                overtravel,
+                feed,
+                clearance,
+                from_stock: false,
+                update: Default::default(),
+                angle: Default::default(),
+            })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
         for bad in [
@@ -1101,6 +1433,30 @@ mod tests {
             probe(10.16, 0.0, 5.08, "part::top"),
             probe(10.16, 1016.0, f64::NAN, "part::top"),
             probe(10.16, 1016.0, 5.08, " "),
+        ] {
+            assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        // A tool offset is updated only from a bore or a boss, by a named tool, with a null band
+        // that is a length not below 0.
+        let updating = |probe: ProbeKind, tool: &str, null_band: f64| {
+            Strategy::Probe(Probe {
+                probe,
+                target: vec!["part::hole".into()],
+                overtravel: 10.16,
+                feed: 1016.0,
+                clearance: 5.08,
+                from_stock: false,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                angle: Default::default(),
+            })
+        };
+        assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
+        assert!(check_strategy(&updating(ProbeKind::Boss, "t6", 0.0127)).is_ok());
+        for bad in [
+            updating(ProbeKind::SurfaceZ, "t6", 0.0),
+            updating(ProbeKind::Bore, "", 0.0),
+            updating(ProbeKind::Bore, "t6", -1.0),
+            updating(ProbeKind::Bore, "t6", f64::INFINITY),
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
         }
@@ -1123,9 +1479,61 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Pencil3d { faces: vec!["part::top".into()] });
+        let facing = op(Strategy::Face { passes: passes() });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
+    }
+
+    /// Plan "Manual NC": no tool, no speeds, feeds, coolant, comp, edits or work plane.
+    #[test]
+    fn a_manual_nc_entry_carries_no_tool_and_no_cutting_settings() {
+        use solidcraft_cam_model::{ManualAction, ManualNc};
+        let manual = |action: ManualAction| -> Operation {
+            serde_json::from_value(serde_json::json!({
+                "id": "m", "name": "Stop", "tool": "", "preset": null, "spindle_rpm": 0.0, "cutting_feed": 0.0,
+                "plunge_feed": 0.0, "coolant": "off", "kind": OperationKind::ThreeAxis(Strategy::ManualNc(ManualNc { action })),
+                "suppressed": false
+            }))
+            .unwrap()
+        };
+        let stop = || manual(ManualAction::Stop { text: "flip part".into() });
+        assert!(check_operation(&mut stop()).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 2.0 })).is_ok());
+        assert!(check_operation(&mut manual(ManualAction::Dwell { seconds: 0.0 })).is_err());
+        assert!(check_operation(&mut manual(ManualAction::PassThrough { lines: vec!["M30".into()] })).is_err());
+        let mut tooled = stop();
+        tooled.tool = "t".into();
+        assert!(check_operation(&mut tooled).is_err());
+        let mut fast = stop();
+        fast.spindle_rpm = 1000.0;
+        assert!(check_operation(&mut fast).is_err());
+        let mut wet = stop();
+        wet.coolant = solidcraft_cam_model::Coolant::Flood;
+        assert!(check_operation(&mut wet).is_err());
+        let mut comp = stop();
+        comp.compensation = solidcraft_cam_model::Compensation::Wear;
+        assert!(check_operation(&mut comp).is_err());
+        let mut tilted = stop();
+        tilted.kind = OperationKind::Positional {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            strategy: Strategy::ManualNc(ManualNc { action: ManualAction::OptionalStop }),
+        };
+        assert!(check_operation(&mut tilted).is_err());
+        assert!(
+            check_operation_tool(
+                &stop(),
+                &serde_json::from_value(serde_json::json!({
+                    "id": "t", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "",
+                    "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": null,
+                    "flute_length": 10.0, "shoulder_length": 20.0, "body_length": 30.0, "overall_length": 60.0,
+                    "shaft_diameter": 6.0, "flutes": 3, "thread_pitch": null, "material": null, "coolant": "off", "holder": null
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1216,6 +1624,43 @@ mod tests {
     }
 
     #[test]
+    fn contour_tabs_need_a_size_and_1_to_100_places() {
+        use solidcraft_cam_model::{TabPlacement, Tabs};
+        let good = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.016, ramp: true };
+        assert_eq!(check_tabs(&good), Ok(()));
+        assert_eq!(check_tabs(&Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, ..good.clone() }), Ok(()));
+        for bad in [
+            Tabs { width: 0.0, ..good.clone() },
+            Tabs { height: -1.0, ..good.clone() },
+            Tabs { width: f64::NAN, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 0 }, ..good.clone() },
+            Tabs { placement: TabPlacement::Even { count: 101 }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![] }, ..good.clone() },
+            Tabs { placement: TabPlacement::At { points: vec![[f64::INFINITY, 0.0, 0.0]] }, ..good.clone() },
+        ] {
+            assert!(check_tabs(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_contour_entry_must_be_a_finite_point() {
+        let c = |entry| Strategy::Contour2d {
+            edges: vec!["Part::e1".into()],
+            passes: passes(),
+            side: solidcraft_cam_model::Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry,
+        };
+        assert_eq!(check_strategy(&c(None)), Ok(()));
+        assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
+        assert!(check_strategy(&c(Some([f64::NAN, 0.0, 0.0]))).is_err());
+        assert!(check_strategy(&c(Some([0.0, f64::INFINITY, 0.0]))).is_err());
+    }
+
+    #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
         let r = |from: F, offset: f64| HeightRef { from, offset };
@@ -1279,6 +1724,57 @@ mod tests {
     }
 
     #[test]
+    fn a_dovetail_flanks_op_needs_a_tenon_one_direction_and_a_stepover_for_more_passes() {
+        use solidcraft_cam_model::{StockAxis, Tenon};
+        let passes = Passes {
+            top: 0.0,
+            bottom: 0.0,
+            stepdown: 0.0,
+            stepover: 0.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 10.0,
+            retract_height: 2.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::Y };
+        let flanks = |tenon: Tenon, radial_passes: u32, stepover: f64, direction: CutDirection| Strategy::DovetailFlanks {
+            tenon,
+            at: [0.0, 0.0, -2.032],
+            radial_stock: 0.0,
+            axial_stock: 0.0,
+            radial_passes,
+            stepover,
+            direction,
+            passes: passes.clone(),
+        };
+        assert!(check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Climb)).is_ok());
+        assert!(check_strategy(&flanks(tenon, 3, 0.5, CutDirection::Conventional)).is_ok());
+        let both = check_strategy(&flanks(tenon, 1, 0.0, CutDirection::Both)).unwrap_err();
+        assert!(both.contains("one way"), "{both}");
+        assert!(check_strategy(&flanks(tenon, 0, 0.0, CutDirection::Climb)).is_err());
+        assert!(check_strategy(&flanks(tenon, 2, 0.0, CutDirection::Climb)).is_err());
+        for bad in [
+            Tenon { width: 0.0, ..tenon },
+            Tenon { height: -1.0, ..tenon },
+            Tenon { angle: std::f64::consts::FRAC_PI_2, ..tenon },
+            Tenon { width: f64::NAN, ..tenon },
+        ] {
+            assert!(check_strategy(&flanks(bad, 1, 0.0, CutDirection::Climb)).is_err(), "{bad:?}");
+        }
+        let mut lost = flanks(tenon, 1, 0.0, CutDirection::Climb);
+        if let Strategy::DovetailFlanks { at, .. } = &mut lost {
+            at[0] = f64::INFINITY;
+        }
+        assert!(check_strategy(&lost).is_err());
+    }
+
+    #[test]
     fn stock_must_have_volume() {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 10.0, 10.0], tenon: None }).is_ok());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
@@ -1336,6 +1832,21 @@ mod tests {
         ] {
             assert!(check_stock(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn fixture_avoid_and_ignored_fixtures_are_checked() {
+        use solidcraft_cam_model::FixtureAvoid;
+        assert!(check_fixture_avoid("fixture_avoid", None).is_ok());
+        assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid::DEFAULT)).is_ok());
+        assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid { radial: 0.0, axial: 0.0 })).is_ok());
+        for bad in [(-1.0, 1.0), (1.0, f64::NAN), (MAX_LENGTH * 2.0, 1.0)] {
+            assert!(check_fixture_avoid("fixture_avoid", Some(&FixtureAvoid { radial: bad.0, axial: bad.1 })).is_err(), "{bad:?}");
+        }
+        assert!(check_fixtures_ignored(&["vise-1".into(), "Clamp".into()]).is_ok());
+        assert!(check_fixtures_ignored(&["vise-1".into(), "vise-1".into()]).is_err());
+        assert!(check_fixtures_ignored(&[" ".into()]).is_err());
+        assert!(check_fixtures_ignored(&vec!["x".to_string(); MAX_FIXTURES_IGNORED + 1]).is_err());
     }
 
     #[test]
@@ -1452,6 +1963,56 @@ mod tests {
     }
 
     #[test]
+    fn a_3d_strategy_needs_a_tolerance_a_closed_boundary_and_a_slope_it_can_use() {
+        let steep = |slope: f64, tolerance: f64, boundary: Boundary3d| Strategy::SteepShallow3d {
+            faces: vec![],
+            passes: passes(),
+            slope,
+            tolerance,
+            boundary,
+            surfaces: vec![],
+            direction: solidcraft_cam_model::CutDirection::Both,
+        };
+        let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
+        assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
+        assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Stock)).is_ok());
+        assert!(check_strategy(&steep(0.0, 0.01016, Boundary3d::Stock)).is_err(), "no slope");
+        assert!(check_strategy(&steep(std::f64::consts::FRAC_PI_2, 0.01016, Boundary3d::Stock)).is_err(), "vertical");
+        assert!(check_strategy(&steep(0.7, 0.0, Boundary3d::Stock)).is_err(), "no tolerance");
+        assert!(check_strategy(&steep(0.7, f64::NAN, Boundary3d::Stock)).is_err());
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [1.0, 0.0]]] })).is_err(), "two points");
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
+        assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let rough = Strategy::Adaptive3d {
+            faces: vec![],
+            passes: Passes { bottom: 5.0, ..passes() },
+            optimal_load: 1.0,
+            tolerance: 0.1016,
+            boundary: Boundary3d::Stock,
+            surfaces: vec![],
+        };
+        assert!(check_strategy(&rough).is_err(), "bottom above top");
+        let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
+            faces: vec![],
+            passes: passes(),
+            tolerance: 0.01,
+            boundary: Boundary3d::Stock,
+            surfaces,
+        };
+        let g = |faces: &[&str], role: SurfaceRole| SurfaceGroup { faces: faces.iter().map(|f| f.to_string()).collect(), role };
+        let avoid = SurfaceRole::Avoid { clearance: 0.5 };
+        let ride = SurfaceRole::Ride { offset: 0.0 };
+        assert!(check_strategy(&grouped(vec![g(&["b::f1"], avoid.clone()), g(&["cap::f1"], ride.clone())])).is_ok());
+        assert!(check_strategy(&grouped(vec![g(&["b::f1"], avoid.clone()), g(&["b::f1"], ride)])).is_err(), "one face, two groups");
+        assert!(check_strategy(&grouped(vec![g(&[], avoid)])).is_err(), "no faces");
+        assert!(check_strategy(&grouped(vec![g(&["b::f2"], SurfaceRole::Avoid { clearance: -1.0 })])).is_err(), "negative clearance");
+        assert!(
+            check_strategy(&grouped(vec![g(&["b::f2"], SurfaceRole::Cut { radial_stock_to_leave: f64::NAN, axial_stock_to_leave: 0.0 })])).is_err()
+        );
+    }
+
+    #[test]
     fn toolpath_edits_are_checked() {
         use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Keep, Lead, PassRef, ToolpathEdit};
         let pass = PassRef { index: 0, start: [0.0; 3], end: [1.0, 0.0, 0.0], z: 0.0, length: 1.0 };
@@ -1551,5 +2112,27 @@ mod tests {
         assert_eq!(m.setups[0].material_text.as_deref(), Some("6061-T6"));
         assert_eq!(m.machines[0].tool_library, None);
         assert!(drop_bad_names(&mut m).is_empty());
+    }
+
+    #[test]
+    fn a_loaded_offset_place_past_the_limit_is_cleared_and_a_good_one_kept() {
+        let setup = |at: f64| {
+            serde_json::json!({"id": "s", "name": "OP50", "op_number": null, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "offset_place": {"at": [at, -200.0, -450.0], "from": {"kind": "typed"}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []})
+        };
+        let mut m: Manufacture = match serde_json::from_value(serde_json::json!({"setups": [setup(-400.0), setup(1.0e9)]})) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(m.setups[0].offset_place.as_ref().map(|p| p.at), Some([-400.0, -200.0, -450.0]));
+        assert_eq!(m.setups[1].offset_place, None);
+        assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
+        let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
+        assert!(check_offset_place(Some(&far)).is_err());
     }
 }

@@ -7,6 +7,7 @@
 //! column (the lowest point the flutes reach over the span is found by convex minimisation); any
 //! other span is cut pose by pose at half a cell apart.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -38,12 +39,14 @@ impl DexelStock {
     ///
     /// # Errors
     /// [`SimError::Stock`] for a body or an earlier setup's result (they need the design and the
-    /// earlier simulation: pass a [`DexelStock`] made from them instead), an empty stock, or a grid
-    /// past [`MAX_COLUMNS`].
+    /// earlier simulation: pass a [`DexelStock`] made from them instead), or an empty stock;
+    /// [`SimError::TooMuchWork`] for a grid past [`MAX_COLUMNS`] (a larger cell fits).
     pub fn from_stock(stock: &Stock, cell: f64) -> Result<DexelStock, SimError> {
         match stock {
             // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
             // over-reports contact (the conservative side, `cam_model::Tenon`).
+            // This whole box is also what keeps a held setup's stock a superset of the tenon its
+            // dovetail pre-op leaves (tenon + that op's stock to leave): see `cam_model::pre_op`.
             Stock::Box { min, max, .. } => DexelStock::boxed(*min, *max, cell),
             Stock::Cylinder { center, radius, z_min, z_max } => DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell),
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
@@ -65,7 +68,7 @@ impl DexelStock {
         }
         let (fx, fy) = ((w / cell).ceil(), (h / cell).ceil());
         if !(fx * fy <= MAX_COLUMNS as f64) {
-            return Err(SimError::Stock(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
+            return Err(SimError::TooMuchWork(format!("{fx} × {fy} columns is more than {MAX_COLUMNS}: use a larger cell")));
         }
         let (nx, ny) = ((fx as usize).max(1), (fy as usize).max(1));
         // The grid is centred on the stock, so a stock a whole number of cells wide is covered
@@ -95,7 +98,7 @@ impl DexelStock {
     /// # Errors
     /// As [`DexelStock::from_stock`].
     pub fn cylinder(center: [f64; 3], radius: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
-        DexelStock::round(center, radius, 0.0, z_min, z_max, cell)
+        DexelStock::round(center, radius, 0.0, z_min, z_max, cell, 0.0)
     }
 
     /// A tube of material along Z; a column is material when its centre is inside the outer
@@ -108,10 +111,13 @@ impl DexelStock {
         if !(inner < outer_radius) {
             return Err(SimError::Stock(format!("a tube's inner radius {inner} must be below its outer radius {outer_radius}")));
         }
-        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell)
+        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell, 0.0)
     }
 
-    fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
+    /// A round stock (`inner` 0 for a cylinder). With `pad` 0 a column is material when its centre
+    /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
+    /// may be (its centre within `pad` of the ring), so the columns hold all the material.
+    pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
@@ -120,9 +126,9 @@ impl DexelStock {
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
-                let r = (x - center[0]).hypot(y - center[1]);
-                if r <= radius
-                    && (inner <= 0.0 || r > inner)
+                let r = (x - center[0]).det_hypot(y - center[1]);
+                if r <= radius + pad
+                    && (inner <= 0.0 || r > inner - pad)
                     && let Some(c) = s.columns.get_mut(j * s.nx + i)
                 {
                     c.push((z_min, z_max));
@@ -254,6 +260,41 @@ impl DexelStock {
         Ok(removed * self.cell * self.cell)
     }
 
+    /// Cuts `spans` (rapids are passed over) out of the stock in order, every strip of rows on
+    /// its own core at once ([`DexelStock::in_strips`]); returns the volume removed, mm³. What a
+    /// cut leaves in a column depends on that column and the spans in order alone, so the stock
+    /// afterwards is the one [`DexelStock::cut_span`] over the spans one by one leaves. A strip
+    /// stops early once `cancel` answers true (asked every [`CANCEL_SPANS`] spans it cuts); the
+    /// stock is then part cut and should be dropped.
+    pub fn cut_spans(&mut self, cutter: &Cutter, spans: &[Span], cancel: &(dyn Fn() -> bool + Sync)) -> f64 {
+        let cell = self.cell;
+        let reach = cutter.length();
+        let wide = cutter.max_radius(|_| true) + 1e-6;
+        // How far each span reaches in Y, so a strip passes over the spans nowhere near it (as the
+        // simulation's walk does): within the largest radius across a vertical axis, within the
+        // length and that radius whichever way the tool leans.
+        let reach_y = |s: &Span| {
+            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
+        };
+        let removed = self.in_strips(|strip| {
+            let (y0, y1) = strip.y_extent();
+            let mut removed = 0.0;
+            for (k, span) in spans.iter().enumerate() {
+                if k % CANCEL_SPANS == 0 && cancel() {
+                    break;
+                }
+                let (lo, hi) = reach_y(span);
+                if span.rapid || hi < y0 || lo > y1 {
+                    continue;
+                }
+                removed += strip.cut_span(cutter, span);
+            }
+            removed
+        });
+        removed.into_iter().sum::<f64>() * cell * cell
+    }
+
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
     pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let cell = self.cell;
@@ -273,6 +314,9 @@ impl DexelStock {
         overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
     }
 }
+
+/// How many spans a strip of [`DexelStock::cut_spans`] cuts between asking to stop.
+pub const CANCEL_SPANS: usize = 256;
 
 /// The stock is cut in at most about this many strips of rows.
 const STRIPS: usize = 64;
@@ -499,7 +543,7 @@ impl Strip<'_> {
                 if t0 > t1 {
                     continue;
                 }
-                let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
+                let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
                 let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
                 // linear height); flat moves have their minimum at the nearest point.
