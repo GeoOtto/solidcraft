@@ -201,6 +201,12 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
         assert!(mid.pose.rapid && mid.pose.tip.z > 21.0, "{mid:?}");
     }
     assert!((player.duration() - (alone.duration() + 2.0 * own + links)).abs() < 1e-6 * player.duration());
+    // No offset place typed: played over the top, and said (Verify Vera on #640).
+    assert!(
+        player.notes().iter().any(|n| n.starts_with("The moves between vises are played going over at ") && n.contains("G53 Z0.")),
+        "{:?}",
+        player.notes()
+    );
     // Half way through vise-2: the first copy cut, the second part cut, the third uncut.
     let mid = player.stock(into(1), &go).unwrap();
     let whole = 2.0 * volume(&start1) + volume(&end1);
@@ -241,4 +247,24 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].run_order = RunOrder::ByPart;
     let by_part = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     assert_eq!(order(&by_part), want(&[(&op, 0), (&second, 0), (&op, 1), (&second, 1), (&op, 2), (&second, 2)]));
+    // The holding offset's place typed (Z -15 in): every move between vises is played at machine
+    // Z home, as the post goes (G53 Z0.): the tip at -(place Z + tool length) on the work Z, and
+    // nothing said (Verify Vera on #640).
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].offset_place = Some(OffsetPlace { at: [-400.0, -200.0, -381.0], from: OffsetFrom::Typed });
+    let homed = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(!homed.notes().iter().any(|n| n.starts_with("The moves between vises")), "{:?}", homed.notes());
+    let length = super::tool_length(&s.doc.manufacture, &op).unwrap();
+    let wcs = crate::cmd::manufacture_toolpath::Frame::of_wcs(&s.doc.manufacture.setups[i].wcs).unwrap();
+    let hops = homed.operations();
+    let mut moves = 0;
+    for w in hops.windows(2).filter(|w| w[0].name.rsplit_once(" in ").map(|x| x.1) != w[1].name.rsplit_once(" in ").map(|x| x.1)) {
+        let mid = homed.pose((w[0].end + w[1].start) / 2.0).unwrap();
+        let z = wcs.point_in([mid.pose.tip.x, mid.pose.tip.y, mid.pose.tip.z])[2];
+        assert!(mid.pose.rapid && (z - (381.0 - length)).abs() < 1e-6, "{z} vs {} {mid:?}", 381.0 - length);
+        moves += 1;
+    }
+    assert_eq!(moves, 2);
+    // Higher than over the top, so longer.
+    assert!(homed.duration() > by_part.duration(), "{} {}", homed.duration(), by_part.duration());
 }
