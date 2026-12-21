@@ -30,6 +30,10 @@ pub struct ZeroContext<'a> {
     pub part_bodies: &'a [String],
     pub fixture_bodies: &'a [String],
     pub workholding: &'a [FixtureUse],
+    /// The program's setups as they stand, and this setup's id (not among them yet while it is
+    /// being made): a pick of an earlier setup's zero reads them.
+    pub setups: &'a [Setup],
+    pub this: &'a str,
 }
 
 fn arr(v: Vec3) -> [f64; 3] {
@@ -292,6 +296,49 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     })
 }
 
+/// The setups whose stored zero `picks` read ([`ZeroPick::Setup`], inside an axes pick too).
+pub fn setups_named(picks: &[ZeroPick]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for p in picks {
+        match p {
+            ZeroPick::Setup { setup } => out.push(setup.as_str()),
+            ZeroPick::Axes { pick, .. } => out.extend(setups_named(std::slice::from_ref(&**pick))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How a machinist names a setup: its OP number, else its name.
+fn setup_words(setup: &Setup) -> String {
+    setup.op_number.map_or_else(|| format!("setup {:?}", setup.name), |n| format!("OP {n}"))
+}
+
+/// An earlier setup's stored zero, read as a spot in design coordinates (George, 2026-12-21:
+/// "same origin as previous setup"). Never its picks, and it never follows that zero: when it
+/// moves, this pick stops agreeing and is reported. This setup, one that is gone, or one a reorder
+/// put later does not resolve (Verify Vera's ruling on #630).
+fn on_setup(c: &ZeroContext, id: &str) -> Result<ZeroRule, String> {
+    if id == c.this {
+        return Err("a setup can not take its zero from itself: pick an earlier setup".into());
+    }
+    let (at, other) = c
+        .setups
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.id == id)
+        .ok_or_else(|| "the setup it took its zero from is no longer in the program".to_string())?;
+    let here = c.setups.iter().position(|s| s.id == c.this).unwrap_or(c.setups.len());
+    if at > here {
+        return Err(format!("{} now comes after this setup: pick an earlier setup's zero", setup_words(other)));
+    }
+    let o = other.wcs.origin;
+    if !o.iter().all(|v| v.is_finite()) {
+        return Err(format!("{} has no usable zero", setup_words(other)));
+    }
+    Ok(ZeroRule::Point(o))
+}
+
 /// One pick as exact geometry in design coordinates, or why it does not resolve, in words.
 pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRule, String> {
     let body = |name: &str, among: &[String], what: &str| -> Result<&ModelBody, String> {
@@ -316,6 +363,7 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
         }
         // Each is one or more planes, not one rule: read through [`rules`].
         ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes gives one plane per axis: read it with `rules`".into()),
+        ZeroPick::Setup { setup } => on_setup(c, setup),
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
 }
@@ -514,6 +562,8 @@ pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
         part_bodies: &setup.part_bodies,
         fixture_bodies: &setup.fixture_bodies,
         workholding: &setup.workholding,
+        setups: &s.doc.manufacture.setups,
+        this: &setup.id,
     };
     check(&st, &context, Some(picks))
 }

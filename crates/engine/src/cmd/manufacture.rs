@@ -450,6 +450,8 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
         part_bodies: &setup.part_bodies,
         fixture_bodies: &setup.fixture_bodies,
         workholding: &setup.workholding,
+        setups: &s.doc.manufacture.setups,
+        this: &setup.id,
     };
     let point = super::manufacture_zero::solve(&st, &context, &picks).map_err(|e| bad(cmd, e))?;
     let point = to_wcs(&setup.wcs, point);
