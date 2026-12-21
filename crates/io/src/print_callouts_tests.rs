@@ -432,3 +432,21 @@ fn routing_and_stock_lists_are_sheet_text() {
     let notes = c.iter().find(|x| x.lines.first().is_some_and(|l| l.contains("BREAK"))).unwrap_or_else(|| panic!("{c:#?}"));
     assert_eq!(notes.place, Place::Drawing, "{notes:#?}");
 }
+
+#[test]
+fn a_right_aligned_hole_count_under_its_note_joins_it() {
+    // As measured on a shop print: "(3) HOLES" set right-aligned under a longer, smaller line,
+    // its start further right than four ems.
+    // The spans' lengths as measured: both end at 122.9 mm.
+    let mut note = span("\u{2300}10.0 DRILL THRU", 85.6, 448.6, 3.87, 0.0);
+    note.length = 37.3;
+    let mut count = span("(3) HOLES", 102.4, 443.4, 4.13, 0.0);
+    count.length = 20.5;
+    let c = read(vec![note, count]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].count, Some(3));
+    assert_eq!(c[0].value, Some(10.0));
+    // Right-aligned values one over the other stay two callouts.
+    let c = read(vec![span("12.0 [.47] START", 50.0, 100.0, 3.0, 0.0), span("12.0 [.47] REF", 53.0, 95.0, 3.0, 0.0)]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+}

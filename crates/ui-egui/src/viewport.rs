@@ -15606,7 +15606,8 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
     let t = Tokens::get();
     // The note whose text is edited in place: its box stands where its callout was.
     let editing = crate::model_notes::editing(app);
-    app.session
+    let mut drawn: Vec<DrawnNote> = app
+        .session
         .doc
         .notes
         .iter()
@@ -15617,7 +15618,29 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
             let text_rect = Rect::from_min_size(anchor + vec2(14.0, -14.0) - vec2(0.0, galley.size().y + 8.0), galley.size() + vec2(12.0, 8.0));
             Some(DrawnNote { id: n.id, anchor, text_rect, text: n.text.clone(), galley })
         })
-        .collect()
+        .collect();
+    spread_notes(&mut drawn);
+    drawn
+}
+
+/// Many notes close together (a print's callouts on one part) would draw their boxes over each
+/// other: each box that would overlap one already placed moves up just past it, its leader still
+/// running to its own anchor. Placed from the lowest anchor up, so they stack upwards as callouts do.
+pub(crate) fn spread_notes(notes: &mut [DrawnNote]) {
+    const GAP: f32 = 2.0;
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by(|a, b| notes[*b].anchor.y.total_cmp(&notes[*a].anchor.y));
+    let mut placed: Vec<Rect> = Vec::with_capacity(notes.len());
+    for i in order {
+        let mut rect = notes[i].text_rect;
+        // Each move clears one placed box and goes only up, so this ends within placed.len() moves.
+        for _ in 0..=placed.len() {
+            let Some(top) = placed.iter().filter(|p| p.expand(GAP).intersects(rect)).map(|p| p.min.y).reduce(f32::min) else { break };
+            rect = rect.translate(vec2(0.0, top - GAP - rect.max.y));
+        }
+        notes[i].text_rect = rect;
+        placed.push(rect);
+    }
 }
 
 pub(crate) fn draw_notes(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {

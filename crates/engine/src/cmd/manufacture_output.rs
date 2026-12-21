@@ -302,7 +302,7 @@ pub(crate) fn iso_utc(seconds: u64) -> String {
 }
 
 /// Now, for the sheet's `created`; `None` when the clock is before 1970.
-fn utc_now() -> Option<String> {
+pub(crate) fn utc_now() -> Option<String> {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?;
     Some(iso_utc(since.as_secs()))
 }

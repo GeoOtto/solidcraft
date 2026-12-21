@@ -1,4 +1,4 @@
-//! `print.accept`: rows of a print that a person OK'd, each turned from its "(from print, not
+//! `print.accept`: rows of a print that a person OK'd, each turned from its "(not
 //! OK'd)" note into a driven dimension with the print's tolerance on an annotation plane, so it is
 //! semantic PMI an exported STEP carries (cam-plan "Print callouts onto the model", piece 2; Vera's
 //! rules on #555).
@@ -20,7 +20,7 @@
 //! - Accept always goes through (George): a row that can't be put on as a dimension yet (a size
 //!   measured some other way, a bolt circle with no hole straight across from another, no
 //!   tolerance on the print or its title block, a size the model doesn't have, a note or GD&T
-//!   frame on the print) keeps its own note, reworded "(from print, OK'd)", with a warning that
+//!   frame on the print) keeps its own note, reworded "(OK'd)", with a warning that
 //!   it is a note, not a dimension (`kept_as_note`). A note is never semantic PMI.
 //! - One undo step for the whole call (the command begins an edit; the dimensions it adds are
 //!   inner commands).
@@ -191,6 +191,14 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
+    // The size a person picked goes first: the feature list takes the model's value from it.
+    if let Some(z) = kept.size.as_mut()
+        && pick > 0
+        && pick < z.candidates.len()
+    {
+        let picked = z.candidates.remove(pick);
+        z.candidates.insert(0, picked);
+    }
     kept.accepted = true;
     kept.left_off = false;
     Ok(AcceptedRow {
@@ -205,7 +213,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
 }
 
 /// What a row's note says once a person OK'd it.
-pub(super) const OKD: &str = "(from print, OK'd)";
+pub(super) const OKD: &str = "(OK'd)";
 
 /// Accepts row `i` as its own note, reworded as OK'd: the way through for a row that can't be a
 /// dimension yet. Refused only when the note itself is gone from the model.
@@ -244,10 +252,11 @@ fn as_note(
     })
 }
 
-/// A note's text with "(from print, not OK'd)" turned into "(from print, OK'd)".
+/// A note's text with "(not OK'd)" turned into "(OK'd)" (an older design's "(from print, not
+/// OK'd)" too).
 fn okd_text(text: &str) -> String {
     let not_okd = super::print_to_model::NOT_OKD;
-    match text.strip_suffix(not_okd) {
+    match text.strip_suffix(not_okd).or_else(|| text.strip_suffix("(from print, not OK'd)")) {
         Some(head) => format!("{head}{OKD}"),
         None if text.ends_with(OKD) => text.to_owned(),
         None => format!("{}  {OKD}", text.trim_end()),
@@ -435,16 +444,7 @@ fn round(s: &Session, cand: &PrintCandidate, diameter: bool) -> std::result::Res
     }
     if faces.is_empty() {
         let at = cand.at.first().ok_or("the hole's place is not known")?;
-        for b in &st.bodies {
-            for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
-                if let Some(FaceSurface::Cylinder { origin, axis, radius: r }) = solidcraft_kernel::face_surface(&b.body, index)
-                    && (r - radius).abs() <= SAME_MM
-                    && off_axis_sq(arr(origin), arr(axis.into()), *at) <= SAME_MM * SAME_MM
-                {
-                    faces.push((b.name.clone(), index));
-                }
-            }
-        }
+        faces = round_faces_at(&st, radius, *at);
     }
     for (body, index) in faces {
         let Some(b) = st.body(&body) else { continue };
@@ -814,4 +814,20 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
 /// tolerance (the print's or the title block's).
 pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     !row.accepted && !row.scan && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
+}
+
+/// The round faces of `radius` whose axis passes through `at`: a hole found by its centre.
+pub(super) fn round_faces_at(st: &solidcraft_doc::ModelState, radius: f64, at: [f64; 3]) -> Vec<(String, usize)> {
+    let mut faces = Vec::new();
+    for b in &st.bodies {
+        for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
+            if let Some(FaceSurface::Cylinder { origin, axis, radius: r }) = solidcraft_kernel::face_surface(&b.body, index)
+                && (r - radius).abs() <= SAME_MM
+                && off_axis_sq(arr(origin), arr(axis.into()), at) <= SAME_MM * SAME_MM
+            {
+                faces.push((b.name.clone(), index));
+            }
+        }
+    }
+    faces
 }

@@ -73,7 +73,7 @@ pub struct PrintFeatures {
 }
 
 /// What `print.to_model` did: the print's rows put on the model as notes on its own annotation
-/// plane, each read "from print, not OK'd" (cam-plan "Print callouts onto the model", piece 1).
+/// plane, each read "not OK'd" (cam-plan "Print callouts onto the model", piece 1).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PrintToModel {
     /// The annotation plane that holds the print's notes, and its name (`Print <part> Rev <rev>`).
@@ -296,6 +296,15 @@ pub struct PrintRowListed {
     /// Why a scan row has no crop (it can't be accepted then).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_crop: Option<String>,
+    /// The op the feature list writes for it (a person's pick, else the suggestion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_op: Option<PrintOpListed>,
+    /// A person's pick: a setup id or `final`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_op: Option<String>,
+    /// Checked at final inspection (picked).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub final_inspection: bool,
 }
 
 /// A scan row's crop.
@@ -451,4 +460,82 @@ pub struct PrintFound {
     pub choices: Vec<String>,
     /// Why none was found, or why the job's revision was not taken.
     pub why: Option<String>,
+}
+
+/// `print.features.save`: the print's feature list written as a file for ProShop.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintFeaturesSaveParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The folder to write in (default: the job's sheet folder, else the design's folder).
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Replace a list already there.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// What `print.features.save` wrote.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFeaturesSaved {
+    /// The file written.
+    pub path: String,
+    /// When, UTC (the file's `created`).
+    pub saved_at: Option<String>,
+    /// The print's balloons.
+    pub rows: usize,
+    /// The rows written (all but those left off, and any read before the list was kept).
+    pub written: usize,
+    /// Rows left off on the print card, not written.
+    pub left_off: usize,
+    /// Rows written with no op that checks them.
+    pub without_op: usize,
+    /// The list's warnings, as written in it.
+    pub warnings: Vec<String>,
+    /// The design's file name, when it has been saved.
+    pub design: Option<String>,
+    /// When the design file was last saved, UTC.
+    pub design_saved_at: Option<String>,
+}
+
+/// `print.check_op`: the op a person picks to check a row.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintCheckOpParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The row's balloon number.
+    pub row: u32,
+    /// A setup id, `final` (final inspection), or null to go back to the suggestion.
+    #[serde(default)]
+    pub op: Option<String>,
+}
+
+/// What `print.check_op` stored, and the op the list now writes for the row.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintCheckOpSet {
+    pub row: u32,
+    /// The pick stored: a setup id, `final`, or null.
+    pub check_op: Option<String>,
+    /// The op the feature list writes for it.
+    pub op: Option<PrintOpListed>,
+    /// Checked at final inspection.
+    pub final_inspection: bool,
+}
+
+/// An op that checks a print row.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PrintOpListed {
+    /// The setup's id.
+    pub setup: String,
+    /// The ProShop op number, as the setup sheet takes it.
+    pub op_number: Option<u32>,
+    /// How it is said: `OP50`, else the setup's name.
+    pub words: String,
+    /// How it was found: `picked`, `cut` (the last setup whose operations cut the row's faces) or
+    /// `holds` (the only setup holding the part).
+    pub how: String,
 }

@@ -3418,6 +3418,26 @@ fn note_callouts_are_screen_facing_and_follow_the_anchor() {
     assert!(shot(&h).is_empty());
 }
 
+/// Notes anchored close together (a print's callouts on one part, George's 102936-1007-0010)
+/// draw their boxes apart, each leader still to its own anchor.
+#[test]
+fn notes_close_together_never_draw_over_each_other() {
+    let mut h = Harness::new();
+    for (k, text) in ["F1  34.29 [1.350]", "F2  R60.0 [R2.36]", "F3  \u{2300}10.0 DRILL THRU", "F4  48.50 [1.909]"].iter().enumerate() {
+        h.app.run("note.add", json!({"anchor": [10.0 + 0.2 * k as f64, 5.0, 20.0], "text": text})).unwrap();
+    }
+    h.settle();
+    let proj = display_proj(&h.app);
+    let mut out = Vec::new();
+    draw(&h.ctx, |ui| out = note_callouts(&h.app, ui.painter(), &proj));
+    assert_eq!(out.len(), 4);
+    for (i, a) in out.iter().enumerate() {
+        for b in &out[i + 1..] {
+            assert!(!a.text_rect.intersects(b.text_rect), "{} over {}", a.text, b.text);
+        }
+    }
+}
+
 /// Notes: a long note wraps inside its box. The box was sized from a layout wrapped at
 /// `NOTE_WRAP_WIDTH` while the text was drawn on one line, so a sentence ran out of its box.
 #[test]

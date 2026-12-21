@@ -103,6 +103,7 @@ mod loft_handles;
 mod print_accept;
 mod print_features;
 mod print_find;
+mod print_list;
 mod print_match;
 mod print_read;
 mod print_rows;
@@ -1003,6 +1004,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_accept::COMMANDS.iter());
     v.extend(print_features::COMMANDS.iter());
     v.extend(print_find::COMMANDS.iter());
+    v.extend(print_list::COMMANDS.iter());
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_read::COMMANDS.iter());
     v.extend(print_rows::COMMANDS.iter());
