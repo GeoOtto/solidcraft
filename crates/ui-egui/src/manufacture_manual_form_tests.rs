@@ -172,3 +172,23 @@ fn a_break_check_after_a_probe_names_the_tool_before_the_probe_and_never_a_probe
     assert_eq!(f.left_out_why(&p), Some(tr!("ui.cam.manual.tool_hand_loaded")));
     assert!(is_hand_loaded(&p, "hand") && !is_hand_loaded(&p, "spot") && is_probe(&p, "P") && !is_probe(&p, "spot"));
 }
+
+#[test]
+fn an_entry_the_engine_named_follows_its_action_and_its_row_shows_no_tool() {
+    let doc = inch_doc();
+    let mut p = program();
+    let ops = p["setups"][0]["operations"].as_array_mut().unwrap();
+    ops.insert(1, json!({"id": "m1", "name": "Manual NC 1", "tool": "", "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "break_check", "tolerance": 0.254}}));
+    ops.insert(2, json!({"id": "m2", "name": "Manual NC", "tool": "", "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}}));
+    ops.insert(3, json!({"id": "m3", "name": "Manual NC check", "tool": "", "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}}));
+    let f = ManualForm::edit(&doc, &p, "m1").unwrap();
+    assert!(!f.name_typed, "the engine's name follows the action");
+    assert_eq!(f.default_name(&p), tr!("ui.cam.manual.name_break_check_tool", tool = "3"));
+    assert!(!ManualForm::edit(&doc, &p, "m2").unwrap().name_typed);
+    assert!(ManualForm::edit(&doc, &p, "m3").unwrap().name_typed, "a name only starting like the engine's was typed");
+    let row = crate::manufacture_window::operation_line(&p, &p["setups"][0]["operations"][1]);
+    assert_eq!(row, tr!("ui.cam.operation_line_manual", name = "Manual NC 1"));
+    assert!(!row.contains("T?"));
+    let face = crate::manufacture_window::operation_line(&p, &p["setups"][0]["operations"][0]);
+    assert_eq!(face, tr!("ui.cam.operation_line", name = "Face", tool = "3"));
+}

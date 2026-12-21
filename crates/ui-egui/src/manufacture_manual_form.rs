@@ -147,7 +147,8 @@ impl ManualForm {
             _ => return None,
         };
         f.name = op["name"].as_str().unwrap_or_default().to_string();
-        f.name_typed = f.name != f.default_name(program);
+        // A name the engine gave ("Manual NC", "Manual NC 2") was not typed: it follows the action.
+        f.name_typed = f.name != f.default_name(program) && !is_engine_name(&f.name);
         Some(f)
     }
 
@@ -375,6 +376,12 @@ fn is_probe(program: &Value, id: &str) -> bool {
 /// Whether tool `id` is loaded by hand (no tool changer pocket).
 fn is_hand_loaded(program: &Value, id: &str) -> bool {
     tool_of(program, id).is_some_and(|t| t["manual_tool_change"] == true)
+}
+
+/// Whether `name` is one the engine gives an entry made without a name: "Manual NC", or
+/// "Manual NC 2" when there are several (`cam.operation.manual_nc`).
+fn is_engine_name(name: &str) -> bool {
+    name.strip_prefix("Manual NC").is_some_and(|rest| rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 #[cfg(test)]

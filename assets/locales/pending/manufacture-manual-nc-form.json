@@ -37,7 +37,8 @@
     "ui.cam.manual.tool_tip": "Usually the tool of the operation just before this entry, so moving the entry follows it. Or pick a tool.",
     "ui.cam.manual.typed": "Typed G-code",
     "ui.cam.manual.typed_tip": "Lines of G-code typed by hand, posted as typed. The next operation starts again from Z home.",
-    "ui.cam.manual.what": "What it does"
+    "ui.cam.manual.what": "What it does",
+    "ui.cam.operation_line_manual": "{name} · Manual NC"
   },
   "ar": {
     "help.cam.operation.manual_nc": "يبدأ عملية «NC يدوي». يُفتح نموذجها بهذا النوع، ويمكن تغييره هناك."
