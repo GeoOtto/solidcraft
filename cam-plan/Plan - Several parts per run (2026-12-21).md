@@ -24,32 +24,38 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
   - the post's left-out and warning rules (go-through).
 - **Nothing on cam or in review says "this vise holds a copy of the setup's part".** That is the new contract.
 
-## Shop habit (read before building the post)
+## Shop habit (Bill's read of four real programs, 2026-12-21, read-only)
 
-- **Asked of Bill (read-only, .nc only):** 2-3 real VF-2SS programs that cut in more than one vise, copied to `/mnt/project-files/multi-vise-samples/`.
-- **The plan's post rules below are the default guess.** Where the shop's files differ, the files win, and they are cited by file name in the post PR. The guesses to check are:
-  - **G53 Z0. between vises,** or only a clearance-height move before the next `G55`;
-  - **probing:** all vises' probing first (the probe is one tool going across), or each vise probed just before it is cut;
-  - **M01:** before each tool change only, or also between vises;
-  - **G187:** whether the smoothing level is re-stated after each offset change;
-  - **naming:** whether the shop writes a comment per vise ("(VISE 2 - G55)").
+The .nc files are not copied yet: that waits on George. The post PR cites them by file once they are.
+
+- **A, VF-2SS, G54 + G55, 5 tools: by tool.**
+  - All the probing is at the top, with T24.
+  - Each offset gets its own routine: P9832 on, P9810, P9812, P9810, P9833 off. G54 goes first, then G55, then `M1`.
+  - Each tool cuts both parts. The offset order alternates from tool to tool (T1 G55 then G54; T21 G54 then G55; and so on), so one tool's last part is the next tool's first.
+- **B, UMC-500, G59 + G55:** one part, plus one feature cut on a second setup. The probing is at the top (G59 P9811, G55 P9843, G55 P9812). T18 cuts in G55, and is then called again for G59.
+- **C, VF-9, G55 to G58, 8 tools:** by tool, with no probing in the program. The offsets run in a snake order, and not every tool cuts every part.
+- **D, VF-9, G55 to G57:** by tool, with no probing. Each tool starts on the part where the last one ended.
+- **The pattern:**
+  - Always by tool, never by part.
+  - Probing is one block at the top: the probe goes across every offset, with one routine per offset, before anything is cut.
+  - The offset order reverses between tools, to save travel.
+- **What this plan takes from it:**
+  - **ByTool is the default.**
+  - **The probe operation is the first tool and goes across every run** (the probe-first ruling holds by construction).
+  - **Snake order:** each operation runs its runs in the reverse order of the operation before it, so the tool change happens where the last cut ended. A tool that cuts only some parts is step 8 (different setups); here every operation cuts every run.
+  - **ByPart stays in the contract** for a job the shop wants that way, but its post step is moved after ByTool.
 
 ## Contract (cam-model)
 
-1. **`FixtureUse.runs_copy: bool`** (serde default false, left out when false). Felix is asked whether he would rather own it.
-   - It means: this vise holds its own copy of the setup's stock and part, cut by the same operations, in its own `offset`.
-   - The holding vise (`holding_use`) always runs. A use with `runs_copy` must have an `offset`, a seat (no `config.on`) and the same fixture definition and jaw choice as the holder. Otherwise doc refuses the setup, naming the vise.
+1. **`Setup.run_on: Vec<RunOn { use_id: String, offset_place: Option<OffsetPlace> }>`**, serde default empty, left out when empty. This is the setup-level list Wren's "Run on" rows edit; no `FixtureUse` field changes.
+   - Each entry names a vise of the setup's `workholding` by use id. That vise holds its own copy of the setup's stock and part, cut by the same operations, in that vise's own `FixtureUse.offset` (#489).
+   - The holding vise (`holding_use`) always runs first and is never listed. A listed vise must have an `offset` different from the setup's `wcs.offset`, a seat (no `config.on`), a place (`at`), and the same fixture definition and config as the holder. Otherwise doc refuses the setup, naming the vise.
    - **Translation only (Vera):** a copy's vise must face the same way as the holder's. A turned vise is refused by name.
-   - **A copy's place relative to the holder (Wren 2026-12-21):**
-     - When the setup's zero comes from picks on the holding vise (`Setup.zero_from` with `ZeroPick::Fixture` on the holder's use id), the copy's origin is the same rule solved on the copy's own vise datums (#277 solver). Its place is that origin less the holder's.
-     - Otherwise its place is `use.at - holder.at` in the WCS.
-     - Simulate and the keep-out read the place. The post never does: the offset carries the place on the machine.
-   - **Findings are per copy.** `ZeroPicksMoved` and the fixture checks name the copy's use id.
-2. **`Setup.run_order: RunOrder { ByTool, ByPart }`**, serde default `ByTool`, used only when a copy runs.
-3. **Derived, never stored:** `Setup::runs() -> Vec<Run { use_id, offset }>`. It lists the holder first, then the copies in their workholding order. One run (no copies) is exactly today's setup.
+2. **`Setup.run_order: RunOrder { ByTool, ByPart }`**, serde default `ByTool` (the shop's habit), used only when `run_on` is not empty.
+3. **Derived, never stored:** `Setup::runs() -> Vec<Run { use_id, offset }>`. It lists the holder first (`wcs.offset`), then `run_on` in order. With an empty `run_on`, it is one run, exactly today's setup.
 4. **Per-run machine place (`Setup.offset_place`):**
    - it stays the holder's;
-   - copies get `FixtureUse.offset_place: Option<OffsetPlace>` (same form) for the posted-program replay;
+   - copies get `RunOn.offset_place` (same form) for the posted-program replay;
    - no place means the replay's fit windows, as today.
 5. **INTERFACES row** and a pending format file.
 
@@ -57,7 +63,7 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 
 **The toolpaths are generated once,** in the setup's WCS, which is the holder's. A copy posts the same moves under its own offset. Under DWO/TCPC (a UMC) or a turned 3+2 plane, a copy is left out with a warning until a UMC multi-part job is asked for.
 
-- **ByTool:** for each operation in order, the post writes the operation once per run, with the run's offset.
+- **ByTool:** for each operation in order, the post writes the operation once per run, with the run's offset. The runs go in snake order: forward for the first operation, then reversed for each one after it (shop habit above).
   - The tool change, `M01`, spindle start and pre-stage happen once per operation, as today.
   - **Between runs:**
     - retract to the operation's clearance height (the move-on height rule from #538, which keeps the same tool and setup);
@@ -104,9 +110,9 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 ## Steps (each its own PR)
 
 1. **This plan.** Then Bill's sample programs, folded into the shop-habit section with citations.
-2. **Contract:** `FixtureUse.runs_copy`, `Setup.run_order`, `Setup::runs`, `FixtureUse.offset_place`, the doc checks and INTERFACES. Built on #489. Felix or me, per his answer.
-3. **Haas post:** ByPart, the simple one (today's program once per run).
-4. **Haas post:** ByTool, with the between-vise moves and probing per run.
+2. **Contract:** `Setup.run_on`, `Setup.run_order`, `Setup::runs`, the doc checks and INTERFACES. Built on #489. Felix or me, per his answer.
+3. **Haas post:** ByTool in snake order, with the moves between vises and probing per run (the shop's habit).
+4. **Haas post:** ByPart.
 5. **Haas post:** angle probing (G68) per run.
 6. **Simulate and part check:** copies (Simone).
 7. **Sheet** (Lou/cam-sheet) and **form rows** (Wren).
@@ -135,5 +141,4 @@ Owner: Post Paul. Reviewer: Verify Vera. Contract pieces are co-owned with Fixtu
 ## Open questions
 
 - **Shop habit,** from Bill's files (the list above).
-- **Should ByPart do all probing up front?** (A probe tool change per vise costs time.)
-- **George:** by tool as the default, as the integrator says? Or ask per job?
+- **ByPart:** should all the probing be done up front? A probe tool change per vise costs time.
