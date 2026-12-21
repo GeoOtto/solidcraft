@@ -193,6 +193,10 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
     assert_eq!(read.setups.len(), 1);
     assert!(read.warnings.first().is_some_and(|w| w.starts_with("WARNING: ") && w.contains("no part body")), "{:?}", read.warnings);
+    // What a machine's tool list made current from this post holds, and the job it is stamped
+    // with.
+    assert_eq!(r["tools"], json!(["em10"]), "{r}");
+    assert_eq!(r["job"], json!("OP20 ACME-1234 26-1177"), "{r}");
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
@@ -256,7 +260,14 @@ fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted(
     comp.id = "comp".into();
     comp.name = "Control comp face".into();
     comp.compensation = Compensation::Control;
+    comp.tool = "em6".into();
     su.operations.push(comp);
+    let mut em6 = end_mill();
+    em6["id"] = json!("em6");
+    em6["number"] = json!(2);
+    em6["diameter"] = json!(6.0);
+    em6["shaft_diameter"] = json!(6.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [em6]}));
     let dir = scratch("post-left-out");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
@@ -266,6 +277,9 @@ fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted(
     assert!(program.contains("O00020") && program.contains("LEFT OUT"), "{program}");
     let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
+    // The program never calls the left-out face's tool, so a machine list made from this post
+    // doesn't load it.
+    assert_eq!(r["tools"], json!(["em10"]), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

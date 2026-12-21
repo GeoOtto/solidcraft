@@ -256,22 +256,26 @@ fn post_what_can_be(
     program_number: u32,
     comment: &str,
     toolpaths: &[Toolpath],
-) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
+) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>, Vec<String>), String> {
     if toolpaths.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let whole = match post_program(m, setup, program_number, comment, toolpaths) {
-        Ok(p) => return Ok((p, Vec::new())),
+        Ok(p) => return Ok((p, Vec::new(), Vec::new())),
         Err(e) => e,
     };
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     // Which operations the post refuses, each asked alone.
     let mut kept = Vec::new();
     let mut left_out = Vec::new();
+    let mut left_out_ops = Vec::new();
     for t in toolpaths {
         match post_program(m, setup, program_number, comment, std::slice::from_ref(t)) {
             Ok(_) => kept.push(t.clone()),
-            Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
+            Err(e) => {
+                left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation)));
+                left_out_ops.push(t.operation.clone());
+            }
         }
     }
     if kept.is_empty() {
@@ -279,9 +283,37 @@ fn post_what_can_be(
         return Err(whole);
     }
     match post_program(m, setup, program_number, comment, &kept) {
-        Ok(p) => Ok((p, left_out)),
+        Ok(p) => Ok((p, left_out, left_out_ops)),
         Err(e) => Err(e),
     }
+}
+
+/// The operations not in `programs`: those [`post_what_can_be`] refused (`refused`) and those the
+/// post itself left out (its `left_out` warnings that name one).
+fn refused_ops(setup: &Setup, programs: &[cam_post::Program], refused: &[String]) -> Vec<String> {
+    let mut ops: Vec<String> = refused.to_vec();
+    for w in programs.iter().flat_map(|p| &p.warnings).filter(|w| w.left_out) {
+        if let Some(op) = &w.operation
+            && setup.operations.iter().any(|o| o.id == *op)
+            && !ops.contains(op)
+        {
+            ops.push(op.clone());
+        }
+    }
+    ops
+}
+
+/// The job tools the written programs call, by id, in the order they first cut: every
+/// toolpath's tool but those of the operations left out. What a machine's tool list made current
+/// from this post holds (`cam.tools.make_machine_current`).
+fn posted_tools(toolpaths: &[Toolpath], left_out: &[String]) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    for t in toolpaths.iter().filter(|t| !left_out.contains(&t.operation)) {
+        if !tools.contains(&t.tool) {
+            tools.push(t.tool.clone());
+        }
+    }
+    tools
 }
 
 /// `seconds` after 1970-01-01 as ISO 8601 UTC (`2026-12-05T21:30:00Z`); the civil date from the
@@ -724,12 +756,13 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
     let mut warnings = Vec::new();
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (programs, refused, left_out_ops) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
     let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
     left_out.extend(post_left_out);
+    let tools = posted_tools(&toolpaths, &refused_ops(&setup, &programs, &left_out_ops));
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
     let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
@@ -838,6 +871,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         stock_hits,
         unchecked,
         alerts,
+        tools,
+        job: stem,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }
