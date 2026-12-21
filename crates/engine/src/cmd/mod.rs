@@ -396,6 +396,8 @@ pub(crate) use measure_shape::Shape;
 pub(crate) use point_cloud::filters as point_cloud_filters;
 #[doc(hidden)]
 pub use print_accept::fail_next_accept_after_dimension;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_read::read_ahead as print_read_ahead;
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;

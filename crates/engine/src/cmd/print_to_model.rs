@@ -271,7 +271,17 @@ fn note_text(f: &Feature, inch: bool) -> String {
     if f.default_applied
         && let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
     {
-        text.push_str(&format!("  title block +{}/{}", number(u, inch), number(l, inch)));
+        // The way the title block writes it: ".xxx tol ±.005" for three places (George).
+        let pattern = match f.places {
+            Some(0) => "x".to_owned(),
+            Some(p) => format!(".{}", "x".repeat(p.min(6) as usize)),
+            None => "title block".to_owned(),
+        };
+        if (u + l).abs() <= 1e-9 {
+            text.push_str(&format!("  {pattern} tol \u{00B1}{}", number(u, inch)));
+        } else {
+            text.push_str(&format!("  {pattern} tol +{}/{}", number(u, inch), number(l, inch)));
+        }
     }
     match f.status {
         FeatureStatus::NeedsReview if f.in_tolerance == Some(false) => {

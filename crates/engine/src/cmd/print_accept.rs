@@ -215,6 +215,9 @@ fn put_on(
     if let Some(ty) = placed.ty {
         params["type"] = json!(ty);
     }
+    if let Some(at) = placed.text_at {
+        params["text_at"] = json!(at);
+    }
     s.execute("sketch.dimension", &params).map_err(|e| format!("the dimension could not be put on: {e}"))?;
     let dimension = dimension_ids(s, plane).into_iter().find(|id| !before.contains(id)).ok_or("the dimension did not land on the plane")?;
     let Some(c) = s.doc_mut().annotations.plane_mut(plane).and_then(|pl| pl.sketch.constraints.iter_mut().find(|c| c.id == dimension)) else {
@@ -312,6 +315,9 @@ struct Placed {
     view: View,
     entities: Vec<Value>,
     ty: Option<&'static str>,
+    /// Where its text goes on the view's plane (sketch mm), when the default place could sit by
+    /// another feature (a hole size's text next to its own hole, clear of the others).
+    text_at: Option<[f64; 2]>,
 }
 
 fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
@@ -362,15 +368,59 @@ fn round(s: &Session, cand: &PrintCandidate, diameter: bool) -> std::result::Res
             let Some(view) = View::ALL.into_iter().find(|v| parallel(arr(axis.into()), v.normal())) else { continue };
             let [t0, t1] = curve.interval();
             let Some(p) = curve.point(0.5 * (t0 + t1)) else { continue };
+            let EdgeCurveKind::Circle { center, .. } = curve.kind() else { continue };
             return Ok(Placed {
                 view,
                 entities: vec![json!({"edge": [p.x, p.y, p.z], "body": body})],
                 ty: Some(if diameter { "diameter" } else { "radius" }),
+                text_at: Some(clear_of_holes(&st, view, arr(center), radius)),
             });
         }
     }
     Err("no round edge of it is square to the front, top or right view".into())
 }
+
+/// Where a hole size's text goes on the view's plane: just outside its circle, on the side
+/// farthest from the other holes the view sees end on (so its leader is plainly its own hole's).
+fn clear_of_holes(st: &solidcraft_doc::ModelState, view: View, centre: [f64; 3], radius: f64) -> [f64; 2] {
+    let Some(plane) = super::annotation::view_plane(view.word()) else { return [0.0, 0.0] };
+    let (x, y) = (arr(plane.x), arr(plane.y));
+    let flat = |p: [f64; 3]| [dot(p, x), dot(p, y)];
+    let n = view.normal();
+    let mut others: Vec<[f64; 2]> = Vec::new();
+    for b in &st.bodies {
+        let topology = b.body.topology();
+        for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
+            let Some(loops) = topology.face_edge_loops(index) else { continue };
+            for (edge, _) in loops.iter().flatten() {
+                let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
+                let EdgeCurveKind::Circle { center, axis, .. } = curve.kind() else { continue };
+                if parallel(arr(axis.into()), n) && off_axis_sq(centre, n, arr(center)) > SAME_MM * SAME_MM && others.len() < MAX_OTHER_HOLES {
+                    others.push(flat(arr(center)));
+                }
+            }
+        }
+    }
+    let c = flat(centre);
+    let reach = radius + LABEL_GAP_MM;
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // Up and right first, as a drawing puts it; then the other corners, then straight out.
+    let ways = [[h, h], [-h, h], [h, -h], [-h, -h], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+    let mut best = ([c[0] + h * reach, c[1] + h * reach], f64::NEG_INFINITY);
+    for w in ways {
+        let q = [c[0] + w[0] * reach, c[1] + w[1] * reach];
+        let clear = others.iter().map(|o| (q[0] - o[0]) * (q[0] - o[0]) + (q[1] - o[1]) * (q[1] - o[1])).fold(f64::INFINITY, f64::min);
+        if clear > best.1 + 1e-9 {
+            best = (q, clear);
+        }
+    }
+    best.0
+}
+
+/// How far outside its circle a hole size's text sits, mm.
+const LABEL_GAP_MM: f64 = 6.0;
+/// Most other holes looked at when placing a hole size's text.
+const MAX_OTHER_HOLES: usize = 2_000;
 
 /// Two parallel flat faces `size` apart, each with a straight edge a view sees side on.
 fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
@@ -398,6 +448,7 @@ fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Plac
                         view,
                         entities: vec![json!({"edge": ea, "body": a.0.body}), json!({"edge": eb, "body": b.0.body})],
                         ty: None,
+                        text_at: None,
                     });
                 }
             }
@@ -424,7 +475,7 @@ fn hole_to_face(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
                     continue;
                 }
                 if let (Some(hole), Some(side)) = (hole_circle(&st, *at, view), side_edge(&st, f, view)) {
-                    return Ok(Placed { view, entities: vec![centre(hole), json!({"edge": side, "body": f.body})], ty: None });
+                    return Ok(Placed { view, entities: vec![centre(hole), json!({"edge": side, "body": f.body})], ty: None, text_at: None });
                 }
             }
         }
@@ -501,7 +552,7 @@ fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], s
             continue;
         };
         if let (Some(ha), Some(hb)) = (hole_circle(st, a, view), hole_circle(st, b, view)) {
-            return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty) });
+            return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty), text_at: None });
         }
     }
     None

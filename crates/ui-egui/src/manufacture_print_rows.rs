@@ -72,6 +72,67 @@ thread_local! {
     static PDFS: RefCell<HashMap<(String, u64), String>> = RefCell::new(HashMap::new());
     /// A scanned print picked, waiting for its spans file to be picked.
     static SPANS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A print being read on a worker thread (so the window keeps drawing): its PDF, its spans
+    /// file, and the worker's answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+}
+
+/// Starts reading a print: on a worker thread on the desktop, then (once it is read) put on the
+/// model as one command, which takes the worker's reading.
+fn start_read(app: &mut SolveApp, path: String, spans: Option<String>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if READING.with(|r| r.borrow().is_some()) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p, sp) = (path.clone(), spans.clone());
+        let started = std::thread::Builder::new().name("print-read".into()).spawn(move || {
+            let _ = tx.send(solidcraft_engine::cmd::print_read_ahead(&p, sp.as_deref()));
+        });
+        if started.is_ok() {
+            let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+            // The text carries the file's name: shown as built.
+            app.set_localized_status(tr!("ui.print_rows.reading", file = &file).to_string(), false);
+            READING.with(|r| *r.borrow_mut() = Some((path, spans, rx)));
+            return;
+        }
+    }
+    read_print(app, &path, spans.as_deref());
+}
+
+/// Whether a print is being read on the worker.
+fn reading() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        READING.with(|r| r.borrow().is_some())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Puts a print read on the worker on the model once it is done (asked again shortly until then).
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
+    use std::sync::mpsc::TryRecvError;
+    let done = READING.with(|r| {
+        let mut r = r.borrow_mut();
+        let answer = match r.as_ref().map(|(_, _, rx)| rx.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return None,
+            Some(Ok(answer)) => answer,
+            Some(Err(TryRecvError::Disconnected)) => Err("the print could not be read".to_owned()),
+        };
+        r.take().map(|(path, spans, _)| (path, spans, answer))
+    });
+    match done {
+        Some((path, spans, Ok(()))) => read_print(app, &path, spans.as_deref()),
+        Some((_, _, Err(e))) => app.set_status(e, true),
+        None if reading() => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+        None => {}
+    }
 }
 
 /// Whether `id` is this file's command.
@@ -173,7 +234,10 @@ enum Ask {
 
 /// The card; `false` once it is closed.
 fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    finish_read(app, ctx);
     refresh(app, card);
+    let busy = reading();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let title = tr!("cmd.print_rows").to_string();
@@ -192,10 +256,10 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {
-            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(true)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
+            if ui_kit::button(ui, tr!("ui.print_rows.read"), ui_kit::Button::Enabled(!busy)).on_hover_text(tr!("ui.print_rows.read_tip")).clicked() {
                 ask = Some(Ask::ReadPrint);
             }
-            if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(true))
+            if ui_kit::button(ui, tr!("ui.print_rows.read_scan_button"), ui_kit::Button::Enabled(!busy))
                 .on_hover_text(tr!("ui.print_rows.read_scan_tip"))
                 .clicked()
             {
@@ -409,7 +473,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::ReadPrint => {
             app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
                 if let Some(path) = path {
-                    read_print(app, &path, None);
+                    start_read(app, path, None);
                 }
             });
             return;
@@ -426,7 +490,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::SpansFor(pdf) => {
             app.pick_file(tr!("ui.print_rows.spans_file"), &["json"], move |app, spans| {
                 if let Some(spans) = spans {
-                    read_print(app, &pdf, Some(&spans));
+                    start_read(app, pdf.clone(), Some(spans));
                 }
             });
             return;

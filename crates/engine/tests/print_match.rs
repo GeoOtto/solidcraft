@@ -423,9 +423,9 @@ fn a_prints_rows_go_on_the_model_as_notes_until_a_person_oks_them() {
     let notes = reply["notes"].as_array().unwrap();
     let text = |n: u64| notes.iter().find(|r| r["number"] == n).and_then(|r| r["text"].as_str()).unwrap_or_else(|| panic!("no F{n}: {reply}"));
     assert_eq!(notes.len(), 3, "{reply}");
-    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  title block +.005/-.005  (from print, not OK'd)");
+    assert_eq!(text(1), "F1  2X \u{00D8}.394 THRU  .xxx tol \u{00B1}.005  (from print, not OK'd)");
     assert_eq!(text(2), "F2  1.5752 +.0001 -.0000  model 1.5748, outside  (from print, not OK'd)");
-    assert_eq!(text(3), "F3  2.362  title block +.005/-.005  (from print, not OK'd)");
+    assert_eq!(text(3), "F3  2.362  .xxx tol \u{00B1}.005  (from print, not OK'd)");
     let left: Vec<u64> = reply["left_off"].as_array().unwrap().iter().map(|r| r["number"].as_u64().unwrap()).collect();
     assert_eq!(left, [4, 5], "the note and the size the model doesn't have stay in the list only: {reply}");
 
@@ -580,6 +580,8 @@ fn accepted_print_rows_become_toleranced_dimensions_on_the_model() {
     // written, .389 / .399, never .3937 +/- .005.
     let hole = s.doc.annotations.plane(top).unwrap().sketch.constraints.iter().find(|c| c.id == f1["dimension"].as_str().unwrap()).unwrap().clone();
     assert_eq!(hole.count, Some(2));
+    // Its text is placed next to its own hole, clear of the other one (not left to the default).
+    assert!(hole.text.is_some(), "{hole:?}");
     match hole.tolerance {
         Some(solidcraft_engine::sketch::DimensionTolerance::Limits { upper, lower }) => {
             assert!((upper - 0.399 * 25.4).abs() < 1e-9 && (lower - 0.389 * 25.4).abs() < 1e-9, "{upper} {lower}");
@@ -921,11 +923,25 @@ fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
     assert!(s.doc.manufacture.prints.is_empty());
     assert!(run(&mut s, "note.list", json!({}))["notes"].as_array().unwrap().is_empty());
 
+    // Read ahead (as the app does on a worker thread), then put on: the same rows. A file changed
+    // after it was read ahead is read again, never taken from the reading ahead.
+    solidcraft_engine::cmd::print_read_ahead(&print.to_string_lossy(), None).unwrap();
+    let ahead = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert_eq!((ahead["callouts_read"].clone(), ahead["notes"].clone()), (read["callouts_read"].clone(), read["notes"].clone()), "{ahead}");
+    run(&mut s, "edit.undo", json!({}));
+    solidcraft_engine::cmd::print_read_ahead(&print.to_string_lossy(), None).unwrap();
+    std::fs::write(&print, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    let changed = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    assert!(changed["callouts_read"].as_u64() < read["callouts_read"].as_u64(), "{changed}");
+    run(&mut s, "edit.undo", json!({}));
+
     // A PDF with nothing to read, and no file: refused with a plain reason, nothing changed.
     let blank = folder.path().join("blank.pdf");
     std::fs::write(&blank, synthetic_print(&[])).unwrap();
     let err = s.execute("print.read", &json!({"path": blank.to_string_lossy()})).unwrap_err().to_string();
     assert!(err.contains("no text layer"), "{err}");
+    let ahead = solidcraft_engine::cmd::print_read_ahead(&blank.to_string_lossy(), None).unwrap_err();
+    assert!(ahead.contains("no text layer"), "{ahead}");
     assert!(s.execute("print.read", &json!({"path": folder.path().join("none.pdf").to_string_lossy()})).is_err());
     assert!(s.doc.manufacture.prints.is_empty());
 }

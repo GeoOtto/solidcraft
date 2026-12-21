@@ -30,6 +30,7 @@
     "ui.print_rows.read_scan_button": "Read scanned print",
     "ui.print_rows.read_scan_tip": "Pick a scanned print PDF, then the spans file its numbers were read into off its picture. Each row comes on marked as read from a scan, with its piece of the picture to check it by; accept those one at a time.",
     "ui.print_rows.read_tip": "Pick the part's print PDF. Its callouts are read and put on the model, each waiting for you to accept it or leave it off. The PDF itself is not changed or kept.",
+    "ui.print_rows.reading": "Reading {file}...",
     "ui.print_rows.ribbon": "Print List",
     "ui.print_rows.scan": "read from a scan",
     "ui.print_rows.scan_picture_tip": "This row's piece of the scanned print. Check the number against it before you accept.",
