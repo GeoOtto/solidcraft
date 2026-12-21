@@ -45,8 +45,8 @@
 use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset,
+    AngleUse, AxisKind, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, PostLeftOut, ProbeAxis,
+    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset, post_slot,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -694,30 +694,33 @@ impl<'a> Haas<'a> {
                 continue;
             }
             for tp in s.toolpaths {
-                if has_no_moves(tp) {
-                    order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
-                    continue;
-                }
-                // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
-                if is_manual(tp) {
-                    order.push(validate(tp).map(|()| None));
-                    continue;
-                }
-                let Ok(tool) = find_tool(job.tools, tp) else {
-                    order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
-                    continue;
+                // The shared left-out rule (cam-model `post_slot`, one rule for the post,
+                // Simulate's check and its playback), in this post's words. Every toolpath is
+                // offset by the computer until its strategy honours another choice
+                // (cam-plan/INTERFACES.md), so G41/G42 is never posted.
+                let compensation = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
+                let tool = match post_slot(tp, compensation, job.tools) {
+                    Ok(Some(tool)) => tool,
+                    // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
+                    Ok(None) => {
+                        order.push(validate(tp).map(|()| None));
+                        continue;
+                    }
+                    Err(PostLeftOut::NoMoves) => {
+                        order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
+                        continue;
+                    }
+                    Err(PostLeftOut::ToolMissing) => {
+                        order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
+                        continue;
+                    }
+                    Err(PostLeftOut::ControlCompensation(c)) => {
+                        order.push(Err(format!(
+                            "cutter compensation {c:?} at the control (G41/G42) is not written by this post yet, and its toolpath is already offset by the computer; set it to Computer"
+                        )));
+                        continue;
+                    }
                 };
-                // Every toolpath is offset by the computer until its strategy honours another
-                // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
-                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
-                    && op.compensation != Compensation::Computer
-                {
-                    order.push(Err(format!(
-                        "cutter compensation {:?} at the control (G41/G42) is not written by this post yet, and its toolpath is already offset by the computer; set it to Computer",
-                        op.compensation
-                    )));
-                    continue;
-                }
                 // Tools are told apart by number: two with one number get no M06 between them.
                 if let Some(other) = order.iter().flatten().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
                     let text = format!(
