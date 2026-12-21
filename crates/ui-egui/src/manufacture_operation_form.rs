@@ -3325,7 +3325,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 FitFrom::Library => tr!("ui.cam_op_drill_fits_library", tool = &tool),
             };
             ui.horizontal_wrapped(|ui| {
-                ui_kit::status_line(ui, line, ui_kit::StatusTone::Dim);
+                ui_kit::status_line(ui, &line, ui_kit::StatusTone::Dim);
                 let use_it = ui_kit::button(ui, tr!("ui.cam_op_drill_fits_use"), ui_kit::Button::Normal);
                 crate::scenario::publish_target("cam_op_drill_fits_use", use_it.rect);
                 if use_it.clicked() {
