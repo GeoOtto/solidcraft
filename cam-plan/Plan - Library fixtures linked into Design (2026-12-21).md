@@ -57,6 +57,21 @@ The times come from the SolidCraft 0.44 command line (same kernel, older build),
 - The STEP read happens off the window thread. The setup form says "Reading the fixture model" until it lands (0.5 to 1 s for a vise).
 - Generate and Simulate keys hash the library sha (linked) or the own bodies (own), as now.
 
+## Amendment after Vera's go (2026-12-21): use Design's own linked components
+
+Design already has linked components, and they cover most of piece 1, so I'll use them instead of a new `Import.library` field:
+
+- `component.insert_design` with a STEP source makes a component linked to the file (`DesignLink`: path, `step_names`, `file_sha256`). Passing `reuse` places a second occurrence of the same component, so three 05-0023s are one component, one read and one mesh.
+- When a design is saved with linked bodies left out (`file.save` `linked_bodies: false`, carried as `Document::linked_bodies_left_out`), the links keep their path and sha but no bodies. Opening reads them again (`read_left_out_bodies`), and a link whose file can't be read gets the existing plain error ("the bodies of the linked file ... are not in this design"). Vera's `cam.fixtures.embed` becomes the save with linked bodies kept, which already exists.
+- **Own on first edit** is `component.break_link`. For a STEP source it keeps the bodies as an ordinary Import with the STEP text inside the design. Design already refuses changes to a linked component's bodies, so the first edit asks "Make this fixture the job's own copy?" and then breaks the link. That makes the own state come from the timeline, as Vera asked: the use is own exactly when its component is no longer linked.
+- `Update Links` / `Relink Source` already handle a changed or moved source.
+
+What is still new, and still follows Vera's rulings:
+1. The fixture component is `BomType::Reference`, with one test per export, mass, drawing and stock-around-part path, and `part_bodies` pickers skip it.
+2. Link paths into the fixture library are kept as a library-relative path plus sha (`FixtureUse.design` names the component). At open, the engine resolves the path in the current library folder and looks the sha up across `models/` when the file at the path differs. That needs a small hook in link reading (`DesignLink.library: bool`, pending format file), because a job on K:\...\Ongoing Jobs and the library on K:\Fixtures can't rely on a design-relative path. Hostile-path guards are as Vera ruled.
+3. The setup moves the occurrences (Ruling 3). Jaw bodies inside one linked occurrence can't move separately, so each fixture use gets one occurrence per placed part (base, fixed jaw, moving jaw, set file), all of the same linked component, with the other bodies hidden per occurrence. If per-occurrence body hiding isn't there, the fallback is one linked component per part file. To be checked in the engine piece.
+4. Only the active setup's uses are visible in Design. Others are hidden, not deleted.
+
 ## Pieces (each its own PR)
 
 1. Contract + doc: `Import.library`, save/open by ref, Reference component rules, format pending file, `FixtureUse.design`. Vera.
