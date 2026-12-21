@@ -212,8 +212,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     // Several vises: the height the moves between them were checked at, said (Verify Vera).
     if let Some(h) = check.link_height {
+        let offset = check.link_offset.as_deref().unwrap_or("G54");
         warnings.push(format!(
-            "the moves between vises were checked going over at {} on the work Z (just over every vise, stock and pass); the program goes higher, to machine Z home",
+            "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
             length_words(h, display_units(s))
         ));
     }

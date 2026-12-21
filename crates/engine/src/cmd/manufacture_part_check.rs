@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    Compensation, MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath, Visit,
+};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -62,6 +64,8 @@ pub struct PartCheck {
     /// at between vises, the lowest that clears every fixture, stock and pass top; the program
     /// itself goes up to machine Z home (`G53 Z0`), higher still (Verify Vera on plan #608).
     pub link_height: Option<f64>,
+    /// The work offset `link_height` is measured in: the holding vise's ("G54").
+    pub link_offset: Option<String>,
 }
 
 /// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
@@ -76,7 +80,11 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     };
     let three_d = matches!(
         st,
-        Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Contour3d { .. }
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
 }
@@ -224,7 +232,12 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
 /// the design does not show (never placed, or hidden) is read from the fixture library where the
 /// setup puts it (`fixture_solids`, what Generate keeps out of). A vise's parallels come from the
 /// placement.
-fn library_fixtures(s: &Session, st: &solidcraft_doc::ModelState, su: &Setup, cancel: &dyn Fn() -> bool) -> (Vec<solidcraft_kernel::Body>, Vec<String>) {
+fn library_fixtures(
+    s: &Session,
+    st: &solidcraft_doc::ModelState,
+    su: &Setup,
+    cancel: &dyn Fn() -> bool,
+) -> (Vec<solidcraft_kernel::Body>, Vec<String>) {
     let mut bodies = Vec::new();
     let mut notes = Vec::new();
     if su.workholding.is_empty() {
@@ -422,9 +435,12 @@ fn check_inner(
             return Ok(out);
         }
     };
-    let runs = Runs::of(s, su, &wcs, &mut notes);
+    let runs = Runs::of(s, su, &mut notes);
     let every_fixture: Option<&(dyn Obstacle + Sync)> = fixtures.as_deref();
     let mut visits: Vec<(String, &Toolpath, &solidcraft_doc::manufacture::model::Tool)> = Vec::new();
+    // Each toolpath as the post takes it (cam-post `haas::visits_of`, Verify Vera on #631): one
+    // that cuts (with its place in `visits`), a Manual NC entry, or one the post leaves out.
+    let mut slots: Vec<(Visit, Option<usize>)> = Vec::new();
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
         started(k);
         if cancel() {
@@ -433,18 +449,31 @@ fn check_inner(
         }
         let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
             out.unchecked.push((op_id.clone(), "the operation is gone".into()));
+            slots.push((Visit::LeftOut, None));
             continue;
         };
-        let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else {
+            slots.push((Visit::LeftOut, None));
+            continue;
+        };
+        if t.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. })) {
+            slots.push((Visit::LeftOut, None));
+            continue;
+        }
         // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
         if solidcraft_doc::manufacture::is_manual_nc(op) {
+            slots.push((Visit::Typed, None));
             continue;
         }
         let Some(tool) = s.doc.manufacture.tool(&op.tool) else {
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
+            slots.push((Visit::LeftOut, None));
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        // The post leaves out an operation compensated at the control; it is still checked.
+        let posted = op.compensation == Compensation::Computer;
+        slots.push(if posted { (Visit::Cuts, Some(visits.len())) } else { (Visit::LeftOut, None) });
         visits.push((op_id.clone(), t.as_ref(), tool));
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
@@ -453,12 +482,7 @@ fn check_inner(
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions {
-            radial_stock_to_leave: radial,
-            axial_stock_to_leave: axial,
-            flutes_on_feeds: !trusted,
-            ..base.clone()
-        };
+        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         match check_part_on_cores(
             t,
@@ -506,7 +530,7 @@ fn check_inner(
         }
     }
     if !out.cancelled {
-        runs.check_links(&visits, su.run_order, &wcs, every_fixture, base, cancel, &mut out);
+        runs.check_links(&visits, &slots, su.run_order, &wcs, every_fixture, base, cancel, &mut out);
     }
     Ok(out)
 }
@@ -525,20 +549,23 @@ pub(crate) struct Runs {
     runs: Vec<(String, Frame)>,
     /// The stock's box in the WCS, before anything is cut, in the holding vise.
     stock: Option<([f64; 3], [f64; 3])>,
+    /// The holding vise's work offset ("G54"): the WCS everything here is measured in.
+    holder: String,
 }
 
 impl Runs {
     /// The setup's runs, each with its motion; a run whose place can't be worked out is left
     /// out of the check and said in `notes`.
-    pub(crate) fn of(s: &Session, su: &Setup, wcs: &Frame, notes: &mut Vec<String>) -> Runs {
+    pub(crate) fn of(s: &Session, su: &Setup, notes: &mut Vec<String>) -> Runs {
         let all = su.runs();
         let named = |r: &solidcraft_doc::manufacture::model::Run| {
             let vise = if r.use_id.is_empty() { "the setup's own place" } else { r.use_id.as_str() };
             format!("{vise} ({})", r.offset.name())
         };
         let mut runs = Vec::new();
+        let holder = all.first().map_or_else(|| su.wcs.offset.name(), |r| r.offset.name());
         if all.len() < 2 {
-            return Runs { runs, stock: None };
+            return Runs { runs, stock: None, holder };
         }
         let placed = solidcraft_cam_fixture::place_setup(su, super::manufacture_toolpath::fixture_stock_box(s, su));
         for (i, r) in all.iter().enumerate() {
@@ -549,11 +576,10 @@ impl Runs {
             let motion = placed.as_ref().ok().and_then(|p| p.runs.iter().find(|x| x.fixture == r.use_id)).map(|x| x.motion);
             match motion.and_then(|m| Frame::new(m.origin, m.x_axis, m.z_axis).ok()) {
                 Some(m) => runs.push((named(r), m)),
-                None => notes.push(format!("the copy in {} was not checked: its vise could not be placed", named(r))),
+                None => notes.push(format!("the copy in {} was not checked, nor the moves to and from it: its vise could not be placed", named(r))),
             }
         }
-        let _ = wcs;
-        Runs { runs, stock: stock_box_wcs(s, su) }
+        Runs { runs, stock: stock_box_wcs(s, su), holder }
     }
 
     fn is_several(&self) -> bool {
@@ -594,7 +620,9 @@ impl Runs {
             // Run k's toolpath into the design: moved in the WCS by its motion.
             let to_design = chained(&in_wcs, |p| wcs.point_out(motion.point_out(p)));
             let mut asks: Vec<(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)> = Vec::new();
-            if k > 0 && let Some(f) = fixtures {
+            if k > 0
+                && let Some(f) = fixtures
+            {
                 asks.push((None, Box::new(Framed { inner: f, frame: to_design }), to_design));
             }
             if let Some((lo, hi)) = self.stock {
@@ -675,6 +703,7 @@ impl Runs {
     pub(crate) fn check_links(
         &self,
         visits: &[(String, &Toolpath, &solidcraft_doc::manufacture::model::Tool)],
+        slots: &[(Visit, Option<usize>)],
         order: solidcraft_doc::manufacture::model::RunOrder,
         wcs: &Frame,
         fixtures: Option<&(dyn Obstacle + Sync)>,
@@ -682,12 +711,13 @@ impl Runs {
         cancel: &dyn Fn() -> bool,
         out: &mut PartCheck,
     ) -> bool {
-        use solidcraft_doc::manufacture::model::{Move, MoveKind, MoveRole, Visit, run_visits};
+        use solidcraft_doc::manufacture::model::{Move, MoveRole};
         if !self.is_several() || visits.is_empty() {
             return true;
         }
-        let slots = vec![Visit::Cuts; visits.len()];
-        let order = run_visits(&slots, self.runs.len(), order);
+        // The post's order over every toolpath; only the cutting visits move the tool across
+        // (a Manual NC entry goes up to Z home where it stands, a left-out one is not posted).
+
         // A pass's end points in the WCS, in run `r`; `None` for a pass on a tilted plane.
         let ends = |i: usize, r: usize| -> Option<([f64; 3], [f64; 3])> {
             let (_, t, _) = visits.get(i)?;
@@ -699,12 +729,15 @@ impl Runs {
             let last = t.moves.iter().rev().find(|x| !matches!(x.kind, MoveKind::Section { .. } | MoveKind::Manual { .. }))?;
             Some((m.point_out(first.to), m.point_out(last.to)))
         };
-        // Over the top of everything: every pass in every run, every fixture, every copy's stock.
+        // Over the top of everything: every pass in every run (moved by that run's motion, so a
+        // vise on a riser lifts its passes), every fixture, every copy's stock.
         let mut top = f64::NEG_INFINITY;
         for (_, t, _) in visits {
             if t.work_plane.is_none() {
                 for x in &t.moves {
-                    top = top.max(x.to[2]);
+                    for (_, m) in &self.runs {
+                        top = top.max(m.point_out(x.to)[2]);
+                    }
                 }
             }
         }
@@ -727,14 +760,11 @@ impl Runs {
         }
         let height = top + LINK_ABOVE;
         let options = PartCheckOptions { radial_stock_to_leave: 0.0, axial_stock_to_leave: 0.0, flutes_on_feeds: true, ..base.clone() };
-        let mut tilted = false;
-        for w in order.windows(2) {
-            let &[(i, r), (j, q)] = w else { continue };
-            if r == q {
-                continue;
-            }
+        let mut tilted: Vec<usize> = Vec::new();
+        for ((i, r), (j, q)) in link_pairs(slots, self.runs.len(), order) {
             let (Some((_, from)), Some((to, _))) = (ends(i, r), ends(j, q)) else {
-                tilted = true;
+                // Both ends of a move not checked carry it: each reads as not fully checked.
+                tilted.extend([i, j]);
                 continue;
             };
             let Some((op_id, next, tool)) = visits.get(j) else { continue };
@@ -763,13 +793,33 @@ impl Runs {
             }
         }
         out.link_height = Some(height);
-        if tilted {
-            out.partly.extend(visits.iter().filter(|(_, t, _)| t.work_plane.is_some()).map(|(op, _, _)| {
-                (op.clone(), "its moves between vises were not checked: it cuts on a tilted plane".to_string())
-            }));
+        out.link_offset = Some(self.holder.clone());
+        tilted.sort_unstable();
+        tilted.dedup();
+        for i in tilted {
+            if let Some((op, _, _)) = visits.get(i) {
+                out.partly.push((op.clone(), "its moves between vises were not checked: one end of them cuts on a tilted plane".to_string()));
+            }
         }
         true
     }
+}
+
+/// The moves between vises in the post's order (cam-model `run_visits` over every toolpath's
+/// slot, the order cam-post writes): each a pair of cutting visits, (place in `visits`, run)
+/// from and to, one after the other with different runs. A Manual NC entry between them goes up
+/// to Z home where it stands and a left-out one is not posted, so neither breaks a pair.
+fn link_pairs(
+    slots: &[(Visit, Option<usize>)],
+    runs: usize,
+    by: solidcraft_doc::manufacture::model::RunOrder,
+) -> Vec<((usize, usize), (usize, usize))> {
+    let kinds: Vec<Visit> = slots.iter().map(|(k, _)| *k).collect();
+    let cuts: Vec<(usize, usize)> = solidcraft_doc::manufacture::model::run_visits(&kinds, runs, by)
+        .into_iter()
+        .filter_map(|(j, r)| slots.get(j).and_then(|(_, i)| *i).map(|i| (i, r)))
+        .collect();
+    cuts.windows(2).filter_map(|w| if let &[a, b] = w { (a.1 != b.1).then_some((a, b)) } else { None }).collect()
 }
 
 /// The frame that changes nothing.

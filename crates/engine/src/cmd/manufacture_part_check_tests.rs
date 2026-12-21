@@ -273,7 +273,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     };
     let config = FixtureConfig {
         name: "as is".into(),
-        jaw_set: None, plain_jaws: false,
+        jaw_set: None,
+        plain_jaws: false,
         gripper: false,
         opening: Opening::ToStock,
         grip: None,
@@ -282,7 +283,13 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse {
+        id: String::new(),
+        def,
+        config,
+        at: None,
+        offset: None,
+    });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("fixture vise was not checked")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
@@ -372,9 +379,14 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
 
 /// The plate held in the test vise (G54), with the same vise twice more on the table, level with
 /// it 200 and 400 mm further along X, in G55 and G56, each running a copy (several parts per run, plan #608); a
-/// vise listed that the setup does not have is left out. Returns the session, the setup, the
-/// operation and the holding vise's fixed jaw box (WCS = design).
+/// vise listed that the setup does not have is left out. vise-2 stands `rise` mm higher (on a
+/// riser). Returns the session, the setup, the operation and the holding vise's fixed jaw box
+/// (WCS = design).
 fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
+    plate_in_three_vises_raised(library, 0.0)
+}
+
+fn plate_in_three_vises_raised(library: &std::path::Path, rise: f64) -> (crate::Session, String, String, cad_geom::Aabb3) {
     use solidcraft_doc::manufacture::model::{RunOn, WorkOffset};
     let (mut s, setup, op) = plate_in_vise(library);
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
@@ -382,10 +394,10 @@ fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, S
     su.workholding[0].offset = Some(WorkOffset::G54);
     // Where the holding vise stands, so the others stand level with it, 200 and 400 along X.
     let held = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame;
-    for (id, number, x) in [("vise-2", 55, 200.0), ("vise-3", 56, 400.0)] {
+    for (id, number, x, z) in [("vise-2", 55, 200.0, rise), ("vise-3", 56, 400.0, 0.0)] {
         let mut u = su.workholding[0].clone();
         u.id = id.into();
-        u.at = Some(Frame { origin: [held.origin[0] + x, held.origin[1], held.origin[2]], ..held });
+        u.at = Some(Frame { origin: [held.origin[0] + x, held.origin[1], held.origin[2] + z], ..held });
         u.offset = Some(WorkOffset::Standard { number });
         su.workholding.push(u);
         su.run_on.push(RunOn { use_id: id.into(), offset_place: None });
@@ -410,9 +422,8 @@ fn a_rapid_clear_in_the_holding_vise_hits_the_jaws_beside_it_in_the_copies() {
     let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0 - 200.0, (jaw.min.y + jaw.max.y) / 2.0);
     let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
     let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
-    let fixture_hits = |run: &str| {
-        check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && h.run.as_deref() == Some(run)).count()
-    };
+    let fixture_hits =
+        |run: &str| check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && h.run.as_deref() == Some(run)).count();
     assert!(fixture_hits("in vise-2 (G55)") > 0, "{check:?}");
     assert!(fixture_hits("in vise-3 (G56)") > 0, "{check:?}");
     assert_eq!(fixture_hits("in vise (G54)"), 0, "{check:?}");
@@ -441,7 +452,57 @@ fn a_rapid_into_the_next_copys_stock_is_named_as_that_stock() {
     });
     let check = coarse(&s, &setup, &[(op.clone(), across.clone())], &never);
     assert!(!check.hits.iter().any(|h| h.met.is_some()), "40 mm up clears every stock: {check:?}");
-    let low = Arc::new(Toolpath { moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [30.0, 20.0, 10.0]), mv(MoveKind::Rapid, [230.0, 20.0, 10.0])], ..(*across).clone() });
+    let low = Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [30.0, 20.0, 10.0]), mv(MoveKind::Rapid, [230.0, 20.0, 10.0])],
+        ..(*across).clone()
+    });
     let check = coarse(&s, &setup, &[(op.clone(), low)], &never);
-    assert!(check.hits.iter().any(|h| h.met.as_deref() == Some("the stock in vise-2 (G55)") && h.run.as_deref() == Some("in vise (G54)")), "{check:?}");
+    assert!(
+        check.hits.iter().any(|h| h.met.as_deref() == Some("the stock in vise-2 (G55)") && h.run.as_deref() == Some("in vise (G54)")),
+        "{check:?}"
+    );
+}
+
+/// vise-2 on a 200 mm riser: its copy's passes stand 200 mm higher than the holding vise's, so
+/// the moves between vises go over the top of them there, not over the holder's (Verify Vera on
+/// #631), and the height is said in the holding vise's offset.
+#[test]
+fn the_moves_between_vises_go_over_a_raised_copys_passes() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises_raised(library.path(), 200.0);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0 + 500.0);
+    // Well clear of every vise in y, from 30 over the holder's jaw down to 10 under it.
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    let over = check.link_height.expect("moves between vises");
+    assert!(over > jaw.max.z + 230.0, "{over} vs the raised copy's pass top {}", jaw.max.z + 230.0);
+    assert_eq!(check.link_offset.as_deref(), Some("G54"));
+}
+
+/// A toolpath on a tilted plane: the moves between vises out of and into it are not checked,
+/// and it says so, so it reads as not fully checked (amber), never as clear.
+#[test]
+fn a_tilted_plane_in_several_vises_reads_as_not_fully_checked() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0 + 500.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z + 20.0);
+    let tilted = Arc::new(Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])), ..(*down).clone() });
+    let check = coarse(&s, &setup, &[(op.clone(), tilted)], &never);
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("moves between vises were not checked")), "{check:?}");
+}
+
+/// The moves between vises follow the post's own slots (Verify Vera on #631): a Manual NC entry
+/// between two cuts and a left-out operation never break or add a move between vises; by tool
+/// the cuts go in snake order, by part each part is finished before the next.
+#[test]
+fn the_moves_between_vises_follow_the_posts_order_past_manual_nc_and_left_out_entries() {
+    use solidcraft_doc::manufacture::model::{RunOrder, Visit};
+    let slots = [(Visit::Cuts, Some(0)), (Visit::Typed, None), (Visit::LeftOut, None), (Visit::Cuts, Some(1))];
+    // By tool: cut 0 in runs 0, 1, 2; the entry once; cut 1 back in 2, 1, 0.
+    assert_eq!(super::link_pairs(&slots, 3, RunOrder::ByTool), vec![((0, 0), (0, 1)), ((0, 1), (0, 2)), ((1, 2), (1, 1)), ((1, 1), (1, 0))]);
+    // By part: cut 0, the entry, cut 1 in run 0, then the same in run 1 and run 2.
+    assert_eq!(super::link_pairs(&slots, 3, RunOrder::ByPart), vec![((1, 0), (0, 1)), ((1, 1), (0, 2))]);
+    // One run: nothing moves between vises.
+    assert!(super::link_pairs(&slots, 1, RunOrder::ByTool).is_empty());
 }
