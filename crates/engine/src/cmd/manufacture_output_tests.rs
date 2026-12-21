@@ -1412,6 +1412,7 @@ fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() 
             feed: 0.0,
         }],
         findings: Vec::new(),
+        control_profile: Default::default(),
     };
     assert_eq!(manual_note(&entry(ManualAction::Comment { text: "x".into() })), None);
     assert!(manual_note(&entry(ManualAction::OptionalStop)).is_some_and(|n| n.contains("stops")));

@@ -520,7 +520,9 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert_eq!(face.label, solidcraft_ui_text::tr_command("cam.operation.face", "Face"));
     let list: Vec<String> = crate::context_menu::items(&h.app, &crate::context_menu::Target::Viewport).into_iter().map(|i| i.id).collect();
     let ops = menu_operations();
-    let mut every: Vec<&str> = solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().map(|&(id, _, _)| id).collect();
+    // Manual NC sits under MANAGE, beside the tools, not among the cutting operations.
+    let mut every: Vec<&str> =
+        solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().map(|&(id, _, _)| id).filter(|&id| id != "cam.operation.manual_nc").collect();
     let mut on_ribbon = ops.clone();
     every.sort();
     on_ribbon.sort();
