@@ -2115,9 +2115,28 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     let labels: Vec<&str> = form.shown.rows.iter().map(|r| r.label.as_str()).collect();
     let z = crate::length_input::shown(&app.session.doc, 19.0);
     assert_eq!(labels, [tr!("ui.cam_op_row_chain_z", n = "1", count = &n.to_string(), z = &z).to_string()]);
+    // An open chain ticks Open chain by itself (Theo's open_chain, Verify Vera 2026-12-20).
+    assert!(form.contour_open_chain, "an open chain's picks tick it");
+    form.spindle_rpm = "5000".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["open_chain"], true);
     click_edge(&mut app, slot_side);
     live_pick(&mut app, &mut form, false);
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+    refresh_shown(&app, &mut form);
+    assert!(!form.contour_open_chain, "no picks, no open chain");
+    // A loop (the block's bottom outline) leaves it unticked: the whole-loop meaning.
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-6 && q.z.abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Loop), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+    assert!(!form.contour_open_chain, "a loop leaves it off");
+    // Set by hand, the picks no longer move it.
+    form.open_chain_set = true;
+    form.contour_open_chain = true;
+    form.geometry.clear();
+    refresh_shown(&app, &mut form);
+    assert!(form.contour_open_chain, "a hand tick stays");
 }
 
 /// A colour picks on a contour what clicks on its faces would (selection plan, step 2): the red
