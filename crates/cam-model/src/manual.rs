@@ -27,6 +27,9 @@ pub const MANUAL_LINE_MAX: usize = 120;
 pub const DWELL_MIN: f64 = 0.001;
 /// The longest dwell, seconds (Haas `P1000.0`, workbook p. 48).
 pub const DWELL_MAX: f64 = 1000.0;
+/// The largest tool break check tolerance, mm: a tool shorter than its offset by more than this
+/// is broken whatever was typed (plan "Manual NC finish").
+pub const BREAK_TOLERANCE_MAX: f64 = 5.0;
 
 /// What a Manual NC entry does. Saved tagged `action`, snake_case.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +49,17 @@ pub enum ManualAction {
     Dwell { seconds: f64 },
     /// Lines of G-code typed by hand, posted as typed.
     PassThrough { lines: Vec<String> },
+    /// A tool break check: the tool is measured on the machine's tool setter and the program
+    /// stops with an alarm when it reads shorter than its length offset by more than
+    /// `tolerance` (mm). `tool` is a tool id; `None` (the usual case) checks the tool of the
+    /// nearest operation before this entry in its setup, found when the toolpath is made
+    /// ([`ManualNc::with_tool_before`]), so moving the entry follows the tool before it (plan
+    /// "Manual NC finish", 2026-12-21).
+    BreakCheck {
+        #[serde(default)]
+        tool: Option<String>,
+        tolerance: f64,
+    },
 }
 
 /// A Manual NC operation's settings ([`crate::Strategy::ManualNc`]).
@@ -179,7 +193,8 @@ impl ManualNc {
     ///
     /// # Errors
     /// Empty or too-long text, a character a control comment can't hold, a dwell outside
-    /// `P.001`..`P1000.0`, or typed lines that are empty, too many or too long, not printable
+    /// `P.001`..`P1000.0`, a break check with a blank tool or a tolerance not above 0 and at most
+    /// [`BREAK_TOLERANCE_MAX`], or typed lines that are empty, too many or too long, not printable
     /// ASCII, unbalanced, or that hold `%`, a program number (`O` first) or `M02`/`M30`/`M99`.
     pub fn check(&self) -> Result<(), String> {
         match &self.action {
@@ -191,6 +206,16 @@ impl ManualNc {
                     Ok(())
                 } else {
                     Err(format!("`seconds` of a dwell must be from {DWELL_MIN} to {DWELL_MAX}"))
+                }
+            }
+            ManualAction::BreakCheck { tool, tolerance } => {
+                if tool.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                    return Err("`tool` of a break check must name a tool, or be left out for the tool before it".into());
+                }
+                if tolerance.is_finite() && *tolerance > 0.0 && *tolerance <= BREAK_TOLERANCE_MAX {
+                    Ok(())
+                } else {
+                    Err(format!("`tolerance` of a break check must be above 0 and at most {BREAK_TOLERANCE_MAX} mm"))
                 }
             }
             ManualAction::PassThrough { lines } => {
@@ -265,5 +290,30 @@ impl ManualNc {
             findings,
             control_profile: None,
         })
+    }
+
+    /// Gives a break check that names no tool the tool it checks: `before`, the tool id of the
+    /// nearest operation before the entry in its setup that has a tool. With none before it the
+    /// toolpath gets a [`FindingKind::NotMade`] ("no tool before it to check"), so Post leaves
+    /// the entry out with that warning and posts the rest (George's go-through rule). Any other
+    /// toolpath is left as it is.
+    pub fn with_tool_before(tp: &mut Toolpath, before: Option<&str>) {
+        let mut missing = false;
+        for m in &mut tp.moves {
+            if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &mut m.kind
+                && tool.is_none()
+            {
+                match before {
+                    Some(t) => *tool = Some(t.to_string()),
+                    None => missing = true,
+                }
+            }
+        }
+        if missing {
+            tp.findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::NotMade { why: "The tool break check has no tool before it to check".into(), lengths: Vec::new() },
+            });
+        }
     }
 }
