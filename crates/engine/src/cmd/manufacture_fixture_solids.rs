@@ -219,7 +219,9 @@ pub(crate) fn solids_of(
     cancel: &dyn Fn() -> bool,
     by_stamp: bool,
 ) -> Result<FixtureSolids, String> {
-    solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, by_stamp, &|_| true)
+    // Every vise the setup runs in holds its own copy of the stock (several parts per run).
+    let runs: Vec<String> = setup.runs().into_iter().skip(1).map(|r| r.use_id).collect();
+    solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, by_stamp, &|_| true, &runs)
 }
 
 /// [`solids_of`] for a workholding and stock that are in no setup yet (what a form would make),
@@ -232,8 +234,9 @@ fn solids_where(
     cancel: &dyn Fn() -> bool,
     by_stamp: bool,
     wanted: &dyn Fn(&FixtureUse) -> bool,
+    runs: &[String],
 ) -> Result<FixtureSolids, String> {
-    let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
+    let placed = solidcraft_cam_fixture::place_runs(workholding, stock, stock_box, runs).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
     let library = if by_stamp { None } else { folder.and_then(library_now) };
@@ -510,7 +513,7 @@ pub fn fixture_body(
     let name = &u.def.name;
     // Only this fixture's model is read; the others are placed, since one can stand on another.
     let read = |o: &FixtureUse| o.use_id() == fixture;
-    let solids = solids_where(workholding, stock, folder, stock_box, &|| false, false, &read)?;
+    let solids = solids_where(workholding, stock, folder, stock_box, &|| false, false, &read, &[])?;
     if let Some(why) = solids.unchecked.iter().find(|x| x.fixture == fixture) {
         return Err(format!("fixture {name:?} can't be read: {}", why.reason));
     }
@@ -548,7 +551,7 @@ pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str,
     let at = solidcraft_cam_fixture::mount_place(&setup.workholding, &placed, beside)
         .ok_or_else(|| format!("fixture {beside:?} is not placed in this setup"))?;
     let read = |o: &FixtureUse| o.use_id() == beside;
-    let width = solids_where(&setup.workholding, &setup.stock, folder, stock_box, &|| false, true, &read).ok().and_then(|solids| {
+    let width = solids_where(&setup.workholding, &setup.stock, folder, stock_box, &|| false, true, &read, &[]).ok().and_then(|solids| {
         let mut span: Option<(f64, f64)> = None;
         for b in solids.solids.iter().filter(|x| x.fixture == beside) {
             let bb = b.solid.exact_bounds().ok()?;

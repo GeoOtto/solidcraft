@@ -1,6 +1,6 @@
 //! Placing workholding around fixed stock: hand-made fixtures, every frame worked out by hand.
 
-use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, mount_place, place};
+use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, mount_place, place, place_runs};
 use solidcraft_cam_model::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels,
     PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
@@ -897,4 +897,57 @@ fn moving_the_stock_to_another_vise_leaves_the_table_as_it_stood() {
     // Already holding, or no seat, or not there.
     assert_eq!(hold_stock_in(&three, &stock(), None, "vise").unwrap(), three);
     assert!(hold_stock_in(&three, &stock(), None, "nothing").is_err());
+}
+
+#[test]
+fn each_vise_of_a_run_holds_a_copy_closed_like_the_one_holding_the_stock() {
+    // The stock sits in the first vise; the second stands 200 mm along X, the third 400 mm along
+    // X turned half round. Both run a copy of the part, so each is closed on its copy just as the
+    // first is: same opening, same grip, same parallels, moved to where it stands.
+    let c = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
+    let three = [
+        used_as("vise", vise(), c.clone(), None),
+        used_as("vise-2", vise(), c.clone(), Some(f([240.0, 0.0, -100.0], X, Z))),
+        used_as("vise-3", vise(), c, Some(f([440.0, 0.0, -100.0], MX, Z))),
+    ];
+    let p = place_runs(&three, &stock(), None, &["vise-2".into(), "vise-3".into()]).unwrap();
+    // The holder is where it is alone.
+    let alone = place(&three[..1], &stock(), None).unwrap();
+    assert_eq!(p.fixtures[0], alone.fixtures[0]);
+    // Each copy stands at its own place, closed to 60 mm with a 20 mm grip.
+    assert_frame(&p.fixtures[1].frame, [240.0, 0.0, -100.0], X);
+    assert_frame(&p.fixtures[2].frame, [440.0, 0.0, -100.0], MX);
+    for k in 1..3 {
+        assert_eq!((p.fixtures[k].opening, p.fixtures[k].grip), (Some(60.0), Some(20.0)), "{}", p.fixtures[k].id);
+    }
+    let of =
+        |id: &str, name: &str| p.bodies.iter().find(|b| b.fixture == id && b.body == name).map(|b| b.frame).unwrap_or_else(|| panic!("{id} {name}"));
+    // The moving jaw is 10 mm out along the vise's own +Y, as on the holder at (40, 10, -100).
+    assert_frame(&of("vise-2", "Moving"), [240.0, 10.0, -100.0], X);
+    assert_frame(&of("vise-3", "Moving"), [440.0, -10.0, -100.0], MX);
+    assert_frame(&of("vise-3", "Fixed"), [440.0, 0.0, -100.0], MX);
+    assert_eq!(p.bodies.iter().filter(|b| b.body == "Moving").count(), 3, "one moving jaw each, never two");
+    // The runs say how each copy of the stock is moved from the one in the first vise.
+    assert_eq!(p.runs.iter().map(|r| r.fixture.as_str()).collect::<Vec<_>>(), ["vise-2", "vise-3"]);
+    assert_frame(&p.runs[0].motion, [200.0, 0.0, 0.0], X);
+    // Half round about the holder's (40, 0): the stock's corner (0, 0) lands on (480, 0).
+    assert_frame(&p.runs[1].motion, [480.0, 0.0, 0.0], MX);
+    // The parallels go with each copy: the holder's 3 mm one at y 0..3 is at y -3..0 turned.
+    let par = |id: &str| p.parallels.iter().filter(|q| q.fixture == id).map(|q| (q.min, q.max)).collect::<Vec<_>>();
+    assert_eq!(par("vise").len(), 2);
+    let two = par("vise-2");
+    assert!(near(two[0].0, [200.0, 0.0, -50.0]) && near(two[0].1, [280.0, 3.0, -30.0]), "{two:?}");
+    let three_par = par("vise-3");
+    assert!(near(three_par[0].0, [400.0, -3.0, -50.0]) && near(three_par[0].1, [480.0, 0.0, -30.0]), "{three_par:?}");
+    assert!(near(three_par[1].0, [400.0, -60.0, -50.0]) && near(three_par[1].1, [480.0, -55.0, -30.0]), "{three_par:?}");
+    // Nothing is held twice: each copy has its own stock.
+    assert!(!p.findings.iter().any(|x| matches!(x, SetupFinding::StockHeldTwice { .. })), "{:?}", p.findings);
+
+    // Not listed in the run, a vise stands idle as before, at the model's opening.
+    let idle = place_runs(&three, &stock(), None, &["vise-3".into()]).unwrap();
+    assert_eq!((idle.fixtures[1].opening, idle.fixtures[1].grip), (Some(50.0), None));
+    assert_eq!(idle.runs.len(), 1);
+    // The holder, an id twice or an id not in the workholding adds nothing.
+    let odd = place_runs(&three, &stock(), None, &["vise".into(), "nope".into(), "vise-2".into(), "vise-2".into()]).unwrap();
+    assert_eq!(odd.runs.iter().map(|r| r.fixture.as_str()).collect::<Vec<_>>(), ["vise-2"]);
 }

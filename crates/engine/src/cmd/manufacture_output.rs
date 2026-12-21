@@ -365,7 +365,7 @@ fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program:
 /// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
 /// box; the setup's own findings and the part check say the rest).
 fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
-    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+    let Ok(placed) = solidcraft_cam_fixture::place_setup(setup, None) else { return sheet::SetupExtras::default() };
     let workholding = setup
         .workholding
         .iter()
