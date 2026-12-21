@@ -403,7 +403,11 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
     }
     let picks: Vec<model::ZeroPick> = picks
         .iter()
-        .map(|v| serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        .map(|v| {
+            serde_json::from_value::<model::ZeroPick>(v.clone())
+                .map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}")))
+                .and_then(|p| p.check().map(|()| p).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        })
         .collect::<Result<_>>()?;
     let st = s.world_state()?;
     let stock_box = match &setup.stock {

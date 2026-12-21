@@ -53,6 +53,15 @@ pub enum ZeroPick {
     /// A named datum of a library fixture (`FixtureDef.datums`), by the fixture's
     /// `FixtureUse::use_id` and the datum's id.
     Datum { fixture: String, datum: String },
+    /// Another pick that sets only these setup axes (George, 2026-12-21: "click somewhere for x
+    /// and y to be and then set z to bottom of stock"). A corner or centre sets each listed axis
+    /// to its own coordinate; a flat face must be square to the one axis it sets; a straight
+    /// edge or an axis must be square to every axis it sets. Read with [`on_axes`]. The inner
+    /// pick is never itself an `Axes` pick.
+    Axes { axes: Vec<SetupAxis>, pick: Box<ZeroPick> },
+    /// One setup axis from a side of an exact box, in the setup's axes: the stock's (refused on
+    /// stock carried from an earlier setup, like every stock pick) or the part bodies'.
+    Side { of: BoxOf, axis: SetupAxis, side: BoxSide },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.
     #[serde(other)]
@@ -74,6 +83,97 @@ pub enum ZeroGeometry {
     Axis { name: String },
     /// A corner, or the centre of a round edge: zero is that point.
     Point { name: String },
+    /// A spot clicked on a flat or curved face where no corner or centre was near: zero is
+    /// `at` (design coordinates), which must still lie on the face when the picks are solved
+    /// again, or the pick no longer resolves.
+    OnFace { name: String, at: Vec3 },
+}
+
+/// One of the setup's own axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupAxis {
+    X,
+    Y,
+    Z,
+}
+
+/// Whose exact box a [`ZeroPick::Side`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxOf {
+    Stock,
+    Part,
+}
+
+/// Which side of a box along one setup axis: low (left, front, bottom), the middle, or high
+/// (right, back, top).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxSide {
+    Min,
+    Mid,
+    Max,
+}
+
+impl ZeroPick {
+    /// Whether this pick is well formed as a pick list entry: an [`ZeroPick::Axes`] lists one to
+    /// three different axes and does not hold another `Axes` pick.
+    ///
+    /// # Errors
+    /// What is wrong, in words.
+    pub fn check(&self) -> Result<(), String> {
+        let Self::Axes { axes, pick } = self else { return Ok(()) };
+        if axes.is_empty() || axes.len() > 3 {
+            return Err("a pick for some axes names one to three of X, Y and Z".into());
+        }
+        let mut seen = axes.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != axes.len() {
+            return Err("a pick names the same axis twice".into());
+        }
+        if matches!(**pick, Self::Axes { .. }) {
+            return Err("a pick for some axes holds another such pick".into());
+        }
+        Ok(())
+    }
+}
+
+/// The rules a pick pins when it sets only the setup axes `axes` (unit directions, design
+/// coordinates): one plane per axis, square to it.
+///
+/// A point sets each axis to its own coordinate. A plane must be square to its one axis (within
+/// [`ZERO_SAME_DIRECTION`]) and sets it. A line must be square to every axis it sets.
+///
+/// # Errors
+/// A plane given more than one axis, or turned from it; a line along an axis it sets; no axes,
+/// or an axis or rule of no length or not finite: in words.
+pub fn on_axes(rule: ZeroRule, axes: &[Vec3]) -> Result<Vec<ZeroRule>, String> {
+    if axes.is_empty() || axes.len() > 3 {
+        return Err("a pick for some axes names one to three of them".into());
+    }
+    let axes = axes.iter().map(|a| unit(*a).ok_or_else(|| "a setup axis has no length".to_string())).collect::<Result<Vec<_>, _>>()?;
+    let plane = |point: Vec3, normal: Vec3| ZeroRule::Plane { point, normal };
+    match rule {
+        ZeroRule::Point(q) if finite(q) => Ok(axes.iter().map(|a| plane(q, *a)).collect()),
+        ZeroRule::Plane { point, normal } if finite(point) => {
+            let n = unit(normal).ok_or_else(|| "the face has no direction".to_string())?;
+            let [a] = axes.as_slice() else { return Err("a flat face sets one axis, the one it is square to".into()) };
+            if norm(cross(n, *a)) > ZERO_SAME_DIRECTION.det_sin() {
+                return Err("the face is not square to that axis: pick a face square to it".into());
+            }
+            Ok(vec![plane(point, *a)])
+        }
+        ZeroRule::Line { point, direction } if finite(point) => {
+            let d = unit(direction).ok_or_else(|| "the edge has no direction".to_string())?;
+            if axes.iter().any(|a| dot(d, *a).abs() > ZERO_SAME_DIRECTION.det_sin()) {
+                return Err("the edge runs along an axis it would set: pick one square to it".into());
+            }
+            Ok(axes.iter().map(|a| plane(point, *a)).collect())
+        }
+        _ => Err("the pick has no usable geometry".into()),
+    }
 }
 
 /// What a fixture datum is, read from its frame.

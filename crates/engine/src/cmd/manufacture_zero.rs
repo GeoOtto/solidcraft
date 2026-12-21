@@ -13,6 +13,9 @@ use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_math::Vec3;
 
+/// Said for a spot clicked on a face until the engine reads it (plan of 2026-12-21).
+const ON_FACE_NOT_YET: &str = "a spot clicked on a face can not be read in this version yet: pick a corner, a round edge or the face";
+
 use super::manufacture::{from_wcs, stock_box};
 use crate::Session;
 
@@ -105,6 +108,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             Err(format!("no corner or round edge {name:?} on body {:?}", b.name))
         }
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
     }
 }
 
@@ -174,6 +178,7 @@ fn on_box(w: &Wcs, min: [f64; 3], max: [f64; 3], geometry: &ZeroGeometry) -> Res
         }
         ZeroGeometry::Point { name } => sides(name, 3).map(|s| ZeroRule::Point(at(s))),
         ZeroGeometry::Axis { .. } => Err("a box stock has no axis: pick its faces, edges or corners".into()),
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
     }
 }
 
@@ -202,6 +207,7 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                 ZeroGeometry::Axis { .. } => Ok(ZeroRule::Line { point: end(false), direction: z }),
                 ZeroGeometry::Point { name } => face(name).map(ZeroRule::Point),
                 ZeroGeometry::Edge { .. } => Err("a round stock has no straight edge: pick its axis or a flat end".into()),
+                ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
             }
         }
     }
@@ -263,6 +269,9 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
                 Err(format!("fixture {fixture:?} is no longer in this setup"))
             }
         }
+        // The engine reads these with the per-axis engine change (plan "Zero set axis by axis");
+        // until then they do not resolve, so the zero counts as not checked.
+        ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes can not be read in this version yet".into()),
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
 }
