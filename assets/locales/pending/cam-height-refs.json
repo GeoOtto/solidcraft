@@ -1,0 +1,42 @@
+{
+  "ar": {
+    "cmd.cam.operation.resolve_heights": "تحديث الارتفاعات",
+    "help.cam.operation.resolve_heights": "يضبط ارتفاعات العمليات المقيسة من الجزء أو الخام أو وجه مختار على ما تعطيه الآن، ولا يغيّر إلا ما تغيّر.",
+    "ui.cam.finding.height_unresolved": "تعذّر تحديث الارتفاع {height} ({why}): استُخدم آخر ارتفاع."
+  },
+  "de": {
+    "cmd.cam.operation.resolve_heights": "Höhen aktualisieren",
+    "help.cam.operation.resolve_heights": "Setzt die Höhen von Operationen, die vom Teil, vom Rohteil oder von einer gewählten Fläche gemessen werden, auf ihren aktuellen Wert; nur Geändertes wird geändert.",
+    "ui.cam.finding.height_unresolved": "Höhe {height} nicht aktualisiert ({why}): die letzte Höhe wurde verwendet."
+  },
+  "en": {
+    "cmd.cam.operation.resolve_heights": "Update Heights",
+    "help.cam.operation.resolve_heights": "Sets the heights of operations measured from the part, the stock or a picked face to what they give now, changing only those that moved.",
+    "ui.cam.finding.height_unresolved": "The {height} height was not updated ({why}): its last height was used."
+  },
+  "he": {
+    "cmd.cam.operation.resolve_heights": "עדכון גבהים",
+    "help.cam.operation.resolve_heights": "מגדיר את גובהי הפעולות הנמדדים מהחלק, מחומר הגלם או מפאה שנבחרה לערכם כעת, ומשנה רק את מה שזז.",
+    "ui.cam.finding.height_unresolved": "הגובה {height} לא עודכן ({why}): נעשה שימוש בגובה האחרון."
+  },
+  "ja": {
+    "cmd.cam.operation.resolve_heights": "高さを更新",
+    "help.cam.operation.resolve_heights": "部品、素材、または選択した面から測る操作の高さを現在の値に設定します。変わったものだけを変更します。",
+    "ui.cam.finding.height_unresolved": "{height} の高さを更新できませんでした ({why})。最後の高さを使いました。"
+  },
+  "ko": {
+    "cmd.cam.operation.resolve_heights": "높이 업데이트",
+    "help.cam.operation.resolve_heights": "부품, 소재 또는 선택한 면에서 잰 작업 높이를 지금 값으로 설정하며, 바뀐 것만 변경합니다.",
+    "ui.cam.finding.height_unresolved": "{height} 높이를 업데이트하지 못했습니다 ({why}). 마지막 높이를 사용했습니다."
+  },
+  "vi": {
+    "cmd.cam.operation.resolve_heights": "Cập nhật chiều cao",
+    "help.cam.operation.resolve_heights": "Đặt chiều cao của các nguyên công đo từ chi tiết, phôi hoặc một mặt đã chọn theo giá trị hiện tại, chỉ thay đổi những gì đã dịch chuyển.",
+    "ui.cam.finding.height_unresolved": "Chưa cập nhật được chiều cao {height} ({why}): đã dùng chiều cao gần nhất."
+  },
+  "zh": {
+    "cmd.cam.operation.resolve_heights": "更新高度",
+    "help.cam.operation.resolve_heights": "将从零件、毛坯或所选面测量的操作高度设为当前值，只更改有变化的高度。",
+    "ui.cam.finding.height_unresolved": "{height} 高度未更新（{why}）：已使用上次的高度。"
+  }
+}

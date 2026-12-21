@@ -12,10 +12,11 @@
 //! on from there. A keyframe is the exact stock after a whole number of spans, so the answer is
 //! the same whichever keyframes exist.
 
+use cad_geom::det::DetMath;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
-use crate::motion::{Pose, Span, spans};
+use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
 use crate::stock::DexelStock;
 use crate::{MAX_POSES, Obstacle, SimError};
@@ -26,6 +27,8 @@ const LONGEST_SPAN: f64 = 86_400.0;
 
 /// How often the caller is asked whether to stop, in spans.
 const CANCEL_EVERY: usize = 64;
+/// How many spans the build cuts on every core at once between asking to stop.
+const CUT_BATCH: usize = 2048;
 
 /// How a [`Playback`] is built.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +95,9 @@ pub struct Playback {
     notes: Vec<String>,
     /// The operations left out, by id.
     left_out: Vec<String>,
+    /// The times a move of a toolpath starts at, and the end: rising, no two the same. A move
+    /// that takes no time shares its time with the next one.
+    stops: Vec<f64>,
 }
 
 /// The seconds a span takes on the display clock, and whether its feed had to be replaced: the
@@ -99,7 +105,7 @@ pub struct Playback {
 fn span_seconds(span: &Span, rapid_rate: f64, rotary_rate: f64) -> (f64, bool) {
     let length = span.length();
     let length = if length.is_finite() && length > 0.0 { length } else { 0.0 };
-    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).acos().to_degrees();
+    let tilt = span.axis_from.dot(span.axis_to).clamp(-1.0, 1.0).det_acos().to_degrees();
     let tilting = if tilt.is_finite() && !span.fixed_axis() { tilt / rotary_rate * 60.0 } else { 0.0 };
     let at_rapid = length / rapid_rate * 60.0;
     if span.rapid || length <= 0.0 {
@@ -153,7 +159,8 @@ impl Playback {
         if !before.complete || cancel() {
             return Ok(None);
         }
-        let start = start_stock(played.setup, &before.setups, bodies, &process)?;
+        let earlier_end = |id: &str| before.after_setup(id);
+        let start = start_stock(played.setup, &earlier_end, bodies, &process)?;
         let frame = start.frame;
         let mut all: Vec<Span> = Vec::new();
         let mut ends: Vec<f64> = Vec::new();
@@ -161,6 +168,12 @@ impl Playback {
         let mut notes = Vec::new();
         let mut left_out = Vec::new();
         let mut now = 0.0_f64;
+        let mut stops: Vec<f64> = Vec::new();
+        let mut stop = |at: f64| {
+            if stops.last().is_none_or(|last| at > *last) {
+                stops.push(at);
+            }
+        };
         for op in &played.operations {
             if cancel() {
                 return Ok(None);
@@ -168,9 +181,10 @@ impl Playback {
             let name = &op.toolpath.operation;
             let made = Cutter::from_tool(op.tool).and_then(|cutter| {
                 let tp = into_stock(op.toolpath, &played.setup.wcs, &frame)?;
-                Ok((cutter, spans(&tp, process.sim.start, process.sim.chord_tol)?))
+                let (spans, skipped) = spans_through(&tp, process.sim.start, process.sim.chord_tol)?;
+                Ok((cutter, spans, skipped))
             });
-            let (cutter, these) = match made {
+            let (cutter, these, skipped) = match made {
                 Ok(x) => x,
                 Err(e) => {
                     notes.push(format!("{name}: left out of the playback ({e})"));
@@ -178,12 +192,26 @@ impl Playback {
                     continue;
                 }
             };
+            // Moves that could not be followed are not played (nor cut, as in the simulation).
+            if let Some(first) = skipped.first() {
+                let n = first.move_index + 1;
+                let what = match skipped.len() - 1 {
+                    0 => format!("move {n} could not be followed and is not played"),
+                    more => format!("move {n} and {more} more could not be followed and are not played"),
+                };
+                notes.push(format!("{name}: {what} ({})", first.why));
+            }
             if all.len().saturating_add(these.len()) > MAX_POSES {
                 return Err(SimError::TooMuchWork(format!("the setup has more than {MAX_POSES} straight pieces of motion to play")));
             }
             let (first, begins) = (all.len(), now);
             let mut replaced = 0usize;
+            let mut moving = None;
             for s in these {
+                if moving != Some(s.move_index) {
+                    moving = Some(s.move_index);
+                    stop(now);
+                }
                 let (dt, bad) = span_seconds(&s, rapid_rate, rotary_rate);
                 replaced += usize::from(bad);
                 now += dt;
@@ -195,6 +223,7 @@ impl Playback {
             }
             ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter });
         }
+        stop(now);
         // Cut once from start to end, keeping copies of the stock on the way: evenly by span, as
         // many as the memory is likely to allow, and at each operation's start while that still
         // fits. Each copy's size is added up as it is kept, and no copy is kept that would take
@@ -205,25 +234,35 @@ impl Playback {
         let mut stock = start.dexels;
         let mut keys = vec![(0usize, stock.clone())];
         let mut kept_bytes = 0usize;
+        // The spans between two places a copy may be kept are cut together on every core
+        // (`DexelStock::cut_spans`): the stock at each place is the one cutting them one by one
+        // gives, so the copies and the playback are the same on any number of cores.
+        // In batches of at most CUT_BATCH spans, so `cancel` (asked on this thread) is heard soon.
+        let never = || false;
         for op in &ops {
-            for k in op.first..op.last {
-                if k % CANCEL_EVERY == 0 && cancel() {
-                    return Ok(None);
+            let mut from = op.first;
+            let places = (op.first..op.last).filter(|&k| k > 0 && (k % every == 0 || (at_ops && k == op.first)));
+            for k in places.chain(std::iter::once(op.last)) {
+                for batch in all.get(from..k).unwrap_or(&[]).chunks(CUT_BATCH) {
+                    if cancel() {
+                        return Ok(None);
+                    }
+                    stock.cut_spans(&op.cutter, batch, &never);
                 }
-                let wanted = k > 0 && (k % every == 0 || (at_ops && k == op.first));
-                if wanted && keys.last().is_some_and(|(n, _)| *n < k) {
+                from = k;
+                if k == op.last {
+                    break;
+                }
+                if keys.last().is_some_and(|(n, _)| *n < k) {
                     let size = stock_bytes(&stock);
                     if kept_bytes.saturating_add(size) <= options.keyframe_bytes {
                         kept_bytes += size;
                         keys.push((k, stock.clone()));
                     }
                 }
-                if let Some(s) = all.get(k).filter(|s| !s.rapid) {
-                    stock.cut_span(&op.cutter, s);
-                }
             }
         }
-        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out }))
+        Ok(Some(Playback { frame, spans: all, ends, ops, keys, kept_bytes, notes, left_out, stops }))
     }
 
     /// The setup's length on the display clock, seconds.
@@ -261,6 +300,43 @@ impl Playback {
     #[must_use]
     pub fn keyframes(&self) -> usize {
         self.keys.len()
+    }
+
+    /// When move `move_index` of operation `operation` (an index into its toolpath's moves)
+    /// starts on the display clock, seconds: where a problem found at that move is marked. A move
+    /// with no motion of its own (or one left out) is marked where the next move of the operation
+    /// that moves starts, and one past its last at the operation's end. `None` when the operation
+    /// is not played.
+    #[must_use]
+    pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
+        let op = self.ops.iter().find(|o| o.operation == operation)?;
+        let spans = self.spans.get(op.first..op.last)?;
+        let k = op.first + spans.partition_point(|s| s.move_index < move_index);
+        if k >= op.last {
+            return Some(op.end);
+        }
+        // A move before the operation's first moving one starts with the operation, not in the
+        // gap before it (the tool change).
+        Some(if k == op.first { op.start } else { self.ends.get(k - 1).copied().unwrap_or(op.start).max(op.start) })
+    }
+
+    /// One move on or back from `t`: forward, the time the next move of a toolpath starts (the
+    /// end after the last); back, the start of the move under way, or of the one before when `t`
+    /// is already at a start. Moves that take no time are passed over with their neighbor. Any
+    /// `t` is taken; the answer is always a time of the playback.
+    #[must_use]
+    pub fn step(&self, t: f64, forward: bool) -> f64 {
+        let t = self.clamp(t);
+        // Two times closer than this are the same stop: a time read back from a slider or a
+        // frame clock is not exact.
+        let same = 1e-9 * self.duration().max(1.0);
+        if forward {
+            let next = self.stops.partition_point(|s| *s <= t + same);
+            self.stops.get(next).copied().unwrap_or_else(|| self.duration())
+        } else {
+            let before = self.stops.partition_point(|s| *s < t - same);
+            before.checked_sub(1).and_then(|k| self.stops.get(k).copied()).unwrap_or(0.0)
+        }
     }
 
     /// `t` brought into the playback: a time that is not a number counts as the start.
@@ -318,6 +394,11 @@ impl Playback {
     /// and then; once it answers true the answer is `None`.
     #[must_use]
     pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
+        // Asked once before anything, so a stop is honoured even where the stock is a keyframe
+        // as it stands (no span to cut, so the check inside the loop is never reached).
+        if cancel() {
+            return None;
+        }
         let (whole, part) = self.progress(t);
         let part = part.map(|f| (whole, f));
         let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;

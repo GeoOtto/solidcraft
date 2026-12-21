@@ -72,7 +72,8 @@
 //!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
-//!   (a smoothing corner tolerance, `park_table_forward`), which are not used.
+//!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`,
+//!   `rotary_clamps` and `fast_tool_change`, which are Haas M-code rules), which are not used. `sequence_start`, `spaces_between_words` and `write_machine_name` apply as on Haas.
 //! - Left out, with the reason written in the program where the toolpath would have been and
 //!   everything else posted: what the control has no correct code for here. A toolpath whose tool
 //!   axis changes (tool tip point control, `G43.4`, is installed on the shop's machine but its
@@ -82,6 +83,7 @@
 //!   a block longer than 248 characters. The post's state goes back to how it stood before that
 //!   toolpath, so no half of it is left in the program.
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, Move, MoveKind, Tool, Toolpath, WorkOffset};
 use solidcraft_math::Vec3Geom;
@@ -98,6 +100,8 @@ const MAX_ADDITIONAL_OFFSET: u16 = 300;
 const MAX_DWELL_MS: f64 = 99_999_999.0;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
+/// Why a Manual NC entry is refused here.
+const MANUAL_NOT_YET: &str = "this post does not write Manual NC entries (stops, dwells, comments, typed lines) yet";
 
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
@@ -111,7 +115,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None)
+    post_one(job, None, &crate::haas::Carry::default())
 }
 
 /// Post `job` for a Mazak Smooth control as one or more programs, split like the Haas post's:
@@ -120,7 +124,7 @@ pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError
     crate::haas::post_programs_with(job, post_one)
 }
 
-fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String, Vec<crate::PostWarning>), PostError> {
+fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>, _carry: &crate::haas::Carry) -> Result<(String, Vec<crate::PostWarning>), PostError> {
     if !(1..=99_999).contains(&job.program_number) {
         return Err(PostError::ProgramNumber(job.program_number));
     }
@@ -129,8 +133,17 @@ fn post_one(job: &PostJob<'_>, handover: Option<Option<u32>>) -> Result<(String,
     if job.options.smoothing.is_some_and(|s| s.tolerance.is_some()) {
         p.warn(None, "the smoothing corner tolerance is a Haas G187 word (E) that a Mazak control does not have; it is not used");
     }
-    if job.options.park_table_forward {
-        p.warn(None, "parking the table forward at the end is a Haas move; this program does not make it");
+    if job.options.park_at_end != solidcraft_cam_model::ParkAtEnd::Stay {
+        p.warn(None, "parking the table at the end is a Haas move; this program does not make it");
+    }
+    if job.options.rotary_clamps {
+        p.warn(None, "the rotary brake codes (M10 to M13) are Haas codes; this program writes none");
+    }
+    if job.options.fast_tool_change {
+        p.warn(None, "a fast tool change rests on how a Haas M06 moves Z; this program sends Z home before every tool change");
+    }
+    if job.options.home_xy_before_index {
+        p.warn(None, "sending X and Y home before the table turns is a Haas move; this program does not make it");
     }
     p.handover = handover.flatten();
     p.program()?;
@@ -207,7 +220,7 @@ impl<'a> Mazak<'a> {
         Self {
             job,
             warnings: Vec::new(),
-            w: Writer::new(job.options.sequence_numbers),
+            w: Writer::new(job.options.sequence_numbers, job.options.sequence_start, job.options.spaces_between_words),
             units: job.options.units,
             rotaries,
             motion: None,
@@ -393,7 +406,8 @@ impl<'a> Mazak<'a> {
                 self.warn(Some(&s.setup.name), &format!("the setup is for machine `{m}`, not `{}`; posted for this machine anyway", job.machine.id));
             }
             for tp in s.toolpaths {
-                let tool = find_tool(job.tools, tp).ok();
+                // A toolpath with no moves takes no tool: it is left out below.
+                let tool = if crate::haas::has_no_moves(tp) { None } else { find_tool(job.tools, tp).ok() };
                 if let Some(tool) = tool
                     && let Some(other) = order.iter().flatten().find(|t| t.number == tool.number && t.id != tool.id)
                 {
@@ -415,7 +429,9 @@ impl<'a> Mazak<'a> {
         } else {
             self.w.raw(format!("O{:05} ({name})", job.program_number));
         }
-        self.w.comment(&job.machine.name);
+        if job.options.write_machine_name {
+            self.w.comment(&job.machine.name);
+        }
         let mut listed: Vec<u32> = Vec::new();
         for t in &tools {
             if !listed.contains(&t.number) {
@@ -451,6 +467,10 @@ impl<'a> Mazak<'a> {
                 index += 1;
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
+                    _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(crate::op_name(&job.setups, &tp.operation))),
+                    // Needs a Mazak manual page for each code first: left out, and a stop says the
+                    // program does not stop there.
+                    _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
                     _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
@@ -461,7 +481,8 @@ impl<'a> Mazak<'a> {
                 };
                 if let Err(why) = posted {
                     let w = PostWarning::left_out(&tp.operation, why);
-                    self.w.long_comment(&w.comment());
+                    let shown = PostWarning { operation: Some(crate::op_name(&job.setups, &tp.operation).to_string()), ..w.clone() };
+                    self.w.long_comment(&shown.comment());
                     self.warnings.push(w);
                 }
             }
@@ -551,7 +572,7 @@ impl<'a> Mazak<'a> {
         }
         coolant_codes(tp.coolant).map_err(err)?;
         let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
-            self.w.comment(&format!("{} - NO MOVES", tp.operation));
+            self.w.comment(&format!("{} - NO MOVES", crate::op_name(&self.job.setups, &tp.operation)));
             return Ok(());
         };
         let frame = self.classify(tp)?;
@@ -561,7 +582,7 @@ impl<'a> Mazak<'a> {
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);
         }
-        self.w.comment(&tp.operation);
+        self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
@@ -783,6 +804,8 @@ impl<'a> Mazak<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
+            // Refused by `post_one` before any line is written.
+            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);
@@ -1065,15 +1088,15 @@ fn coolant_codes(c: Coolant) -> Result<(&'static str, &'static str), String> {
 pub(crate) fn euler_angles(x: Vec3, y: Vec3, z: Vec3) -> Result<[f64; 3], String> {
     let cos_tilt = z.z.clamp(-1.0, 1.0);
     let (first, second, third) = if cos_tilt > 1.0 - 1.0e-12 {
-        (0.0, 0.0, x.y.atan2(x.x))
+        (0.0, 0.0, x.y.det_atan2(x.x))
     } else if cos_tilt < -1.0 + 1.0e-12 {
-        (0.0, std::f64::consts::PI, (-x.y).atan2(x.x))
+        (0.0, std::f64::consts::PI, (-x.y).det_atan2(x.x))
     } else {
-        (z.x.atan2(-z.y), cos_tilt.acos(), x.z.atan2(y.z))
+        (z.x.det_atan2(-z.y), cos_tilt.det_acos(), x.z.det_atan2(y.z))
     };
-    let (si, ci) = first.sin_cos();
-    let (sj, cj) = second.sin_cos();
-    let (sk, ck) = third.sin_cos();
+    let (si, ci) = first.det_sin_cos();
+    let (sj, cj) = second.det_sin_cos();
+    let (sk, ck) = third.det_sin_cos();
     let back = [
         Vec3::new(ci * ck - si * cj * sk, si * ck + ci * cj * sk, sj * sk),
         Vec3::new(-ci * sk - si * cj * ck, -si * sk + ci * cj * ck, sj * ck),

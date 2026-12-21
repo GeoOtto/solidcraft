@@ -93,6 +93,16 @@ impl Obstacle for Stoppable<'_> {
         self.inner.signed_distance(p)
     }
 
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> std::result::Result<f64, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distance_over(p, want)
+    }
+
+    fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distances(points)
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         self.inner.bounds()
     }
@@ -109,6 +119,13 @@ impl Obstacle for Stoppable<'_> {
             return Some(Err(e));
         }
         self.inner.box_bounds(min, max)
+    }
+
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
+        if let Err(e) = self.go() {
+            return Some(Err(e));
+        }
+        self.inner.misses_cylinder(base, axis, h0, h1, radius)
     }
 }
 
@@ -161,6 +178,11 @@ fn clearance_of(
         ..PartCheckOptions::default()
     };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
+    // A move the check could not follow, or where the part could not answer, has no clearance
+    // to give: the poses that were measured would read as the whole move's.
+    if let Some(l) = report.left_out.first() {
+        return Err(format!("this move could not be checked: {}", l.why));
+    }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
     // there is at most half that below the nearer pose's.
@@ -208,6 +230,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Section { .. } => "section",
         MoveKind::ProbeMove => "probe_move",
         MoveKind::Probe { .. } => "probe",
+        MoveKind::Manual { .. } => "manual",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);
     let pass = ranges.iter().position(|g| g.contains(&r.index));

@@ -2,6 +2,7 @@
 //! is a pass of its own. Each pass keeps the rapids that led to it in the strategy's toolpath, so
 //! a link between two passes the edits left alone is written back move for move.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, PassRef, Toolpath, Vec3};
 
 use crate::geom::{P2, Seg};
@@ -45,7 +46,7 @@ impl Item {
     /// Length at feed (a helix's true length; a cycle's depth).
     pub fn length(&self) -> f64 {
         match self {
-            Item::Feed { seg, z0, z1, .. } => (seg.length().powi(2) + (z1 - z0).powi(2)).sqrt(),
+            Item::Feed { seg, z0, z1, .. } => (seg.length().det_powi(2) + (z1 - z0).det_powi(2)).sqrt(),
             Item::Whole { mv, from } => match &mv.kind {
                 MoveKind::Cycle { depth, .. } => *depth,
                 MoveKind::TextEngrave { strokes, .. } => {
@@ -80,7 +81,7 @@ impl Item {
 }
 
 pub(crate) fn d3(a: Vec3, b: Vec3) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2) + (a[2] - b[2]).det_powi(2)).sqrt()
 }
 
 /// A pass and where it came from.
@@ -172,8 +173,8 @@ fn arc_seg(from: Vec3, to: Vec3, center: Vec3, normal: Vec3, ccw: bool) -> Optio
         return None;
     }
     let ccw = ccw == (normal[2] > 0.0);
-    let a0 = (from[1] - c[1]).atan2(from[0] - c[0]);
-    let a1 = (to[1] - c[1]).atan2(to[0] - c[0]);
+    let a0 = (from[1] - c[1]).det_atan2(from[0] - c[0]);
+    let a1 = (to[1] - c[1]).det_atan2(to[0] - c[0]);
     let tau = std::f64::consts::TAU;
     let mut sweep = if ccw { (a1 - a0).rem_euclid(tau) } else { -(a0 - a1).rem_euclid(tau) };
     if sweep.abs() <= 1e-12 {
@@ -231,8 +232,9 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
                 None if seen_cut => link.push(mv.clone()),
                 None => head.push(mv.clone()),
             },
-            // A probe move is kept whole, like a cycle (no edit applies to probing anyway).
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            // A probe move is kept whole, like a cycle (no edit applies to probing anyway), and so
+            // is a Manual NC entry.
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 close(&mut open, &mut passes);
                 if !seen_cut {
                     seen_cut = true;
@@ -313,7 +315,7 @@ pub fn pass_moves(t: &Toolpath) -> Vec<std::ops::Range<usize>> {
                 }
             }
             // As `split` does: each is a pass of its own.
-            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 out.extend(open.take());
                 out.push(i..i + 1);
             }

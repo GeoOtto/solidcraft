@@ -48,6 +48,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         proshop_resources: vec![],
         tool_library: None,
         post_defaults: Default::default(),
+        home_centre: None,
     }
 }
 

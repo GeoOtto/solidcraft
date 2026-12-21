@@ -147,8 +147,42 @@ pub struct MeasureResult {
     /// The highest point of the setup's part bodies in its WCS (or the work plane); null without
     /// part bodies. Measured on their exact boxes' corners, so it can lie above a tilted part.
     pub part_top: Option<f64>,
+    /// The lowest point of the setup's part bodies, measured the same way; null without part
+    /// bodies. A new 3D operation cuts down to it when nothing lower is picked.
+    pub part_bottom: Option<f64>,
     /// The stock's top and bottom in the WCS; null for stock given as a body or an earlier setup,
     /// and when measured in a work plane.
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+}
+
+/// Set the saved heights of operations with height references to what the references give now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ResolveHeightsParams {
+    /// Only this setup's operations.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Only this operation.
+    #[serde(default)]
+    pub operation: Option<String>,
+}
+
+/// The result of `cam.operation.resolve_heights`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HeightsResolved {
+    /// The operations whose saved heights changed.
+    pub changed: Vec<String>,
+    /// The operations a height of which could not be resolved: their last heights are kept.
+    pub unresolved: Vec<UnresolvedHeightItem>,
+}
+
+/// A height that could not be resolved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnresolvedHeightItem {
+    pub operation: String,
+    /// `top`, `bottom`, `clearance` or `retract`.
+    pub height: String,
+    /// Why, in plain words.
+    pub why: String,
 }

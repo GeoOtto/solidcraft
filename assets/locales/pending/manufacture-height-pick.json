@@ -1,0 +1,8 @@
+{
+  "en": {
+    "ui.cam_op_height_need_pick": "Click a face or an edge of the part to take its height.",
+    "ui.cam_op_height_pick": "Pick on the model",
+    "ui.cam_op_height_pick_cancel": "Stop picking",
+    "ui.cam_op_height_picking": "Click a face or an edge: the top takes its highest point, the bottom its lowest. Toolpaths are hidden until you do."
+  }
+}

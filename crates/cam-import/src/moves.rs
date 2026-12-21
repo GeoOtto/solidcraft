@@ -113,11 +113,11 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
                 (MoveKind::Cycle { cycle, depth, retract }, cutting(feed)?)
             }
             // Probing cycles are ours to write (a Probe operation), never an imported list's.
-            MoveKind::TextEngrave { .. } | MoveKind::Section { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => {
+            MoveKind::TextEngrave { .. } | MoveKind::Section { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
                 return Err(format!("move {n} is not a rapid, line, arc or drilling cycle"));
             }
         };
-        out.push(Move { kind, to, axis, feed });
+        out.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis, feed });
     }
     Ok(out)
 }

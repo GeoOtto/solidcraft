@@ -11,6 +11,7 @@
 //!
 //! Lowercase letters are drawn as small capitals.
 
+use cad_geom::det::DetMath;
 /// Capital height on the font's grid.
 pub const CAP_UNITS: f64 = 6.0;
 /// Space after every glyph, in grid units.
@@ -165,6 +166,6 @@ fn push_arc(pts: &mut Vec<[f64; 2]>, cx: f64, cy: f64, r: f64, a0: f64, a1: f64)
     let steps = (sweep.abs() / ARC_STEP_DEG).ceil().max(1.0) as usize;
     for i in 0..=steps {
         let a = (a0 + sweep * i as f64 / steps as f64).to_radians();
-        push_point(pts, [cx + r * a.cos(), cy + r * a.sin()]);
+        push_point(pts, [cx + r * a.det_cos(), cy + r * a.det_sin()]);
     }
 }

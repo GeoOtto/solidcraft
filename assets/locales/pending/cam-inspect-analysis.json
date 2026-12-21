@@ -1,0 +1,42 @@
+{
+  "en": {
+    "cmd.cam.inspect.accessibility": "Accessibility",
+    "cmd.cam.inspect.min_radius": "Min Radius",
+    "help.cam.inspect.accessibility": "Colors the part by what the tool can reach from the setup's tool axis. Faces hidden under the part or facing away show as not reachable; press it again to turn it off.",
+    "help.cam.inspect.min_radius": "Shows the smallest inside radius on the part and the largest end mill that fits it. Also lists the next sizes, the smallest hole and any sharp inside corners.",
+    "ui.cam.access.from_z": "Accessibility from +Z: pick a setup in the program to see the part from its tool axis.",
+    "ui.cam.min_radius.corners_row": "Sharp inside corners along the tool axis: {count}",
+    "ui.cam.min_radius.corners_tip": "Inside corners with no radius, running along the tool axis. No end mill cuts these square: they need a radius on the model, EDM, or a corner left.",
+    "ui.cam.min_radius.failed": "The check stopped before it finished. Close the card and open it again to retry.",
+    "ui.cam.min_radius.fits": "Fits an end mill up to {diameter} diameter",
+    "ui.cam.min_radius.hide": "Hide",
+    "ui.cam.min_radius.hole_row": "Smallest hole: {diameter} diameter",
+    "ui.cam.min_radius.hole_tip": "Holes that go all the way round (drilled, bored, round pockets) are left out of the smallest radius: a drill or boring bar makes them.",
+    "ui.cam.min_radius.measuring": "Measuring…",
+    "ui.cam.min_radius.next_sizes": "Next sizes",
+    "ui.cam.min_radius.no_corners": "No sharp inside corners along the tool axis",
+    "ui.cam.min_radius.none": "None",
+    "ui.cam.min_radius.of": "Checked on {what}",
+    "ui.cam.min_radius.on_faces": "Faces with this radius: {count}",
+    "ui.cam.min_radius.show": "Show",
+    "ui.cam.min_radius.show_tip": "Light these faces on the part. Hover a row to light it for a moment.",
+    "ui.cam.min_radius.shown_bodies": "the shown bodies",
+    "ui.cam.min_radius.size_row": "R {radius}, faces: {count}",
+    "ui.cam.min_radius.size_tip": "An inside radius on the part, read from the exact model, and how many faces have it.",
+    "ui.cam.min_radius.smallest": "Smallest inside radius",
+    "ui.cam.min_radius.smallest_tip": "The smallest inside radius on the part, read from the exact model: an end mill bigger than twice this leaves material there.",
+    "ui.cam.min_radius.unchecked": "Faces that could not be measured: {count}"
+  },
+  "ja": {
+    "cmd.cam.inspect.accessibility": "アクセシビリティ",
+    "cmd.cam.inspect.min_radius": "最小半径",
+    "help.cam.inspect.accessibility": "セットアップの工具軸から工具が届く部分で部品を色分けします。部品の下に隠れた面や反対を向いた面は届かない面として表示されます。もう一度押すとオフになります。",
+    "help.cam.inspect.min_radius": "部品の最小の内側半径と、そこに入る最大のエンドミルを表示します。次のサイズ、最小の穴、鋭い内側コーナーも一覧にします。"
+  },
+  "zh": {
+    "cmd.cam.inspect.accessibility": "可达性",
+    "cmd.cam.inspect.min_radius": "最小半径",
+    "help.cam.inspect.accessibility": "按刀具从设置的刀轴方向能否到达为零件着色。被零件遮挡或背向的面显示为不可到达；再按一次即可关闭。",
+    "help.cam.inspect.min_radius": "显示零件上最小的内圆角半径以及能放进去的最大立铣刀。还列出其次的尺寸、最小的孔和任何尖锐的内角。"
+  }
+}

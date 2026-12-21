@@ -1,0 +1,155 @@
+//! The shop's shared tool libraries (`cam.tools.library`, `cam.tools.check`). A machine's tools
+//! are one `<name>.json` in a folder every PC reads (George, 2026-12-06: per machine, like the
+//! Fusion hub folders), named by the machine's `tool_library`. These commands only read it; the
+//! program's own tool list changes through `cam.tools.add` / `cam.tools.import`.
+//!
+//! Called from a script or the MCP server they open nothing.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use solidcraft_cam_library::lookup::{self, ToolCheck};
+use solidcraft_cam_library::{self as library, Imported};
+use solidcraft_doc::manufacture as mfg;
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::manufacture_tools::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+/// Most library files listed from one folder.
+const MAX_LISTED: usize = 10_000;
+
+const LIBRARY: TypedContract<ToolLibraryParams> = TypedContract::new();
+const CHECK: TypedContract<ToolsCheckParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.tools.library", "Machine Tool Library", crate::checked!("cam.tools.library", library_cmd))
+        .icon("list")
+        .contract(&LIBRARY)
+        .output(output_schema_for::<ToolLibraryListing>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder: the shared tool library folder; name?: a library (a machine's tool_library) → libraries: [name], library?: {name, source, tools, problems, newer, age_seconds}"),
+    CommandSpec::new("cam.tools.check", "Check Tools Against Machine", crate::checked!("cam.tools.check", check_cmd))
+        .contract(&CHECK)
+        .output(output_schema_for::<ToolsChecked>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder; machine: id (its tool_library is read) → library, age_seconds, tools: [{tool, number, status, fields, library_number?}], clashes, left_out"),
+];
+
+pub(super) fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
+    let dir = Path::new(folder);
+    if folder.trim().is_empty() || !dir.is_dir() {
+        return Err(bad(cmd, format!("{folder:?} is not a folder")));
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// The library names in a folder: each `*.json` whose name passes the library name check.
+fn list(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string))
+        .filter(|n| mfg::library_file_name(n).is_ok())
+        .take(MAX_LISTED)
+        .collect();
+    names.sort();
+    names
+}
+
+/// A library read from the folder, and how long ago its file was saved.
+pub(super) struct Loaded {
+    pub(super) imported: Imported,
+    pub(super) age_seconds: Option<u64>,
+}
+
+pub(super) fn load(cmd: &str, dir: &Path, name: &str) -> Result<Loaded> {
+    let file = mfg::library_file_name(name).map_err(|e| bad(cmd, e))?;
+    let path = dir.join(file);
+    let bytes = crate::slicer_icon::read_capped(&path, library::MAX_FILE_BYTES as u64)
+        .ok_or_else(|| bad(cmd, format!("can't read the tool library {name:?} in {dir:?} (missing, unreadable or too large)")))?;
+    let imported = library::read(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
+    let age_seconds = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs());
+    Ok(Loaded { imported, age_seconds })
+}
+
+fn library_cmd(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.library";
+    let r: ToolLibraryParams = crate::schema::read(CMD, p)?;
+    let dir = folder_path(CMD, &r.folder)?;
+    let libraries = list(&dir);
+    let library = match &r.name {
+        None => Value::Null,
+        Some(name) => {
+            let l = load(CMD, &dir, name)?;
+            let tools: Vec<Value> = l.imported.library.tools.iter().map(|t| serde_json::to_value(t).unwrap_or(Value::Null)).collect();
+            let problems: Vec<Value> = l
+                .imported
+                .problems
+                .iter()
+                .map(|p| json!({"error": p.severity == library::Severity::Error, "tool": p.tool.as_ref().map(|t| t.to_string()), "field": p.field, "message": p.message}))
+                .collect();
+            json!({"name": name, "source": l.imported.library.source, "tools": tools, "problems": problems, "newer": l.imported.newer.is_some(), "age_seconds": l.age_seconds})
+        }
+    };
+    Ok(json!({"libraries": libraries, "library": library}))
+}
+
+fn check_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.check";
+    let r: ToolsCheckParams = crate::schema::read(CMD, p)?;
+    let m = &s.doc.manufacture;
+    let machine = m.machines.iter().find(|x| x.id == r.machine).ok_or_else(|| bad(CMD, format!("no machine {:?} in the program", r.machine)))?;
+    let name = machine.tool_library.clone().ok_or_else(|| bad(CMD, format!("machine {:?} names no tool library", machine.id)))?;
+    let dir = folder_path(CMD, &r.folder)?;
+    let l = load(CMD, &dir, &name)?;
+    let lib = &l.imported.library;
+    let fields = |f: &[lookup::Field]| f.iter().map(|x| x.name()).collect::<Vec<_>>();
+    let tools: Vec<Value> = m
+        .tools
+        .iter()
+        .map(|t| {
+            let base = json!({"tool": t.id, "number": t.number});
+            let more = match lookup::check_tool(lib, t) {
+                ToolCheck::Same => json!({"status": "same", "fields": []}),
+                ToolCheck::Missing => json!({"status": "missing", "fields": []}),
+                ToolCheck::Ambiguous { candidates } => {
+                    json!({"status": "ambiguous", "fields": [], "candidates": candidates.iter().map(|c| c.description.clone()).collect::<Vec<_>>()})
+                }
+                ToolCheck::Differs { fields: f, .. } => json!({"status": "differs", "fields": fields(&f)}),
+                ToolCheck::Renumbered { library_number, fields: f, .. } => {
+                    json!({"status": "renumbered", "fields": fields(&f), "library_number": library_number})
+                }
+            };
+            let mut v = base;
+            if let (Some(a), Some(b)) = (v.as_object_mut(), more.as_object()) {
+                a.extend(b.clone());
+            }
+            v
+        })
+        .collect();
+    let mut clashes: Vec<u32> = Vec::new();
+    for t in &lib.tools {
+        if !clashes.contains(&t.number) && lib.tools.iter().filter(|x| x.number == t.number).count() > 1 {
+            clashes.push(t.number);
+        }
+    }
+    clashes.sort_unstable();
+    let left_out: Vec<String> = l.imported.left_out().map(|p| p.to_string()).collect();
+    Ok(json!({"library": name, "age_seconds": l.age_seconds, "tools": tools, "clashes": clashes, "left_out": left_out}))
+}
+
+#[cfg(test)]
+#[path = "manufacture_tools_tests.rs"]
+mod tests;

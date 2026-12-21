@@ -17,14 +17,16 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 } },
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
+        Finding { at: [5.0, 8.0, -9.0], kind: FindingKind::HolderLimited { lift: 3.5 } },
     ]);
     let json = serde_json::to_string(&t).unwrap();
     assert!(json.contains(r#""at":[1.0,2.0,-3.0],"kind":"corner_engagement","angle":1.5"#), "{json}");
     assert!(json.contains(r#"{"at":[5.0,5.0,-3.0],"kind":"unreached"}"#), "{json}");
+    assert!(json.contains(r#"{"at":[5.0,8.0,-9.0],"kind":"holder_limited","lift":3.5}"#), "{json}");
     assert_eq!(serde_json::from_str::<Toolpath>(&json).unwrap(), t);
 }
 
@@ -79,17 +81,28 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     let holds = [
         FindingKind::FixtureUnchecked { fixture: "clamp".into(), reason: "its model is missing".into() },
         FindingKind::EditSkipped { edit: "e1".into(), why: SkipReason::PassNotFound },
+        FindingKind::HeightUnresolved { height: "top".into(), why: "the picked face is gone".into() },
         // A changed engraved mark is a wrong part (George's card, 2026-12-07: "Hold at Post").
-        FindingKind::EngraveCharsLeftOut {
-            cut: "A-123".into(),
-            left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }],
-        },
+        FindingKind::EngraveCharsLeftOut { cut: "A-123".into(), left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }] },
         FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
         FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
         FindingKind::LockedNotChecked,
         FindingKind::LockedModelChanged { import: "import1".into() },
         FindingKind::LockedMovesMissing,
+        // The whole operation cut nothing (Verify Vera on #324).
+        FindingKind::NotMade { why: "Nothing to cut: nothing is picked".into(), lengths: Vec::new() },
+        // A pick left out: the hole, face or edge named was not cut (Verify Vera on #283).
+        FindingKind::PickLeftOut { pick: "Part::Edge4".into(), why: "it is not round".into() },
         FindingKind::LockedHolderUnproved { reason: "no holder given".into() },
+        // The operation cuts nothing at all, with no lengths in its words.
+        FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() },
+        // Rebuilt from an imported job: nothing yet says it cuts what the source cut.
+        FindingKind::ImportGap { text: "2 of 5 picked edges are not on this model".into() },
+        FindingKind::ImportNotCompared,
+        FindingKind::ImportOriginalActive { original: "EM .5 Pocket (SurfCAM original)".into() },
+        FindingKind::ImportCutsDeeper { by: 0.2, cell: 0.05, at_least: false },
+        FindingKind::ImportLeavesMore { by: 0.2, cell: 0.05, at_least: true },
+        FindingKind::ImportCompareCoarse { cell: 0.1 },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
@@ -98,6 +111,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // Ops before it measure or cut the part unturned (Verify Vera on #330).
+        FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
         FindingKind::Other,
     ];
     for k in &holds {
@@ -105,13 +120,16 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
-        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },
         FindingKind::EditLeftUncut { edit: "e1".into(), length: 3.0 },
         FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
         FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
+        FindingKind::ManualPassThrough { lines: 1, moves: false },
+        // Typed lines never hold, even ones that can move the machine (George's card 2026-12-08).
+        FindingKind::ManualPassThrough { lines: 2, moves: true },
     ];
     for k in &warns {
         assert!(!k.holds_post(), "{k:?} posts with a warning");
@@ -135,4 +153,66 @@ fn an_engraving_left_out_finding_saves_as_plain_json() {
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
     let FindingKind::EngraveCharsLeftOut { cut, left_out } = &f.kind else { unreachable!() };
     assert_eq!(engrave_left_out_text(cut, left_out), "Engraving \"A-123\" (left out: \\ (character 5); the engraving cycle can't cut it).");
+}
+
+#[test]
+fn a_finding_saved_as_not_generated_reads_as_not_made() {
+    // One kind for an operation that cuts nothing (Verify Vera on #329/#324): files saved before
+    // the fold still read.
+    let f: Finding =
+        serde_json::from_value(serde_json::json!({"at": [0.0, 0.0, 0.0], "kind": "not_generated", "why": "its tool \"T9\" is not in the program"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(f.kind, FindingKind::NotMade { why: "its tool \"T9\" is not in the program".into(), lengths: Vec::new() });
+    assert_eq!(serde_json::to_value(&f).unwrap_or_default()["kind"], "not_made");
+}
+
+#[test]
+fn a_move_without_a_role_loads_as_auto_and_is_saved_without_one() {
+    // A file from before the role field.
+    let old = r#"{"kind":{"kind":"linear"},"to":[1.0,2.0,3.0],"axis":[0.0,0.0,1.0],"feed":500.0}"#;
+    let m: solidcraft_cam_model::Move = serde_json::from_str(old).unwrap();
+    assert_eq!(m.role, solidcraft_cam_model::MoveRole::Auto);
+    let back = serde_json::to_string(&m).unwrap();
+    assert!(!back.contains("role"), "{back}");
+    // A tagged move keeps its role, written in snake case.
+    let tagged = m.clone().with_role(solidcraft_cam_model::MoveRole::LeadIn);
+    let text = serde_json::to_string(&tagged).unwrap();
+    assert!(text.contains(r#""role":"lead_in""#), "{text}");
+    let again: solidcraft_cam_model::Move = serde_json::from_str(&text).unwrap();
+    assert_eq!(again, tagged);
+}
+
+#[test]
+fn an_untagged_move_is_shown_by_what_it_does_and_a_tag_wins() {
+    use solidcraft_cam_model::{Move, MoveRole, ShownMove};
+    let from = [0.0, 0.0, 5.0];
+    assert_eq!(Move::rapid([10.0, 0.0, 5.0]).shown_role(from), ShownMove::Rapid);
+    // A rapid stays a rapid whatever its tag.
+    assert_eq!(Move::rapid([10.0, 0.0, 5.0]).with_role(MoveRole::Cut).shown_role(from), ShownMove::Rapid);
+    assert_eq!(Move::linear([0.0, 0.0, -2.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Plunge);
+    assert_eq!(Move::linear([0.0, 0.0, 9.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Retract);
+    assert_eq!(Move::linear([4.0, 0.0, 5.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+    // A slope untagged is a cut (3D finishing moves slope too); the strategy tags its ramps.
+    assert_eq!(Move::linear([4.0, 0.0, 4.0], 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+    assert_eq!(Move::linear([4.0, 0.0, 4.0], 300.0, MoveRole::Ramp).shown_role(from), ShownMove::Ramp);
+    assert_eq!(Move::linear([4.0, 0.0, 5.0], 300.0, MoveRole::Link).shown_role(from), ShownMove::Link);
+    let arc = Move::arc([0.0, 4.0, 5.0], [0.0, 2.0, 5.0], [0.0, 0.0, 1.0], true, 300.0, MoveRole::LeadOut);
+    assert_eq!(arc.shown_role([0.0, 0.0, 5.0]), ShownMove::LeadOut);
+    // Hostile values never panic.
+    for x in [f64::NAN, f64::INFINITY] {
+        let _ = Move::linear([x, x, x], x, MoveRole::Auto).shown_role([x, 0.0, x]);
+    }
+    // A move that goes nowhere is a cut (nothing to tell it by).
+    assert_eq!(Move::linear(from, 300.0, MoveRole::Auto).shown_role(from), ShownMove::Cut);
+}
+
+#[test]
+fn an_overload_finding_from_an_older_file_is_one_stretch() {
+    let f: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,-3.0],"kind":"engagement_over_limit","angle":1.2,"limit":0.6,"length":4.0}"#).unwrap();
+    assert_eq!(f.kind, FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 });
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(!text.contains("spots") && !text.contains("longest"), "{text}");
+    let many = FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 };
+    let back: FindingKind = serde_json::from_value(serde_json::to_value(&many).unwrap()).unwrap();
+    assert_eq!(back, many);
 }

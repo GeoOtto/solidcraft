@@ -26,6 +26,7 @@
 //! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
 //! beside its edge (a lead-in arc is a later addition).
 
+use cad_geom::det::DetMath;
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, Move, Tool};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -62,7 +63,7 @@ pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f6
     if !(half_angle.is_finite() && half_angle > 1e-3 && half_angle < std::f64::consts::FRAC_PI_2 - 1e-3) {
         return Err(ToolpathError::Parameter { name: "tool tip angle", value: 2.0 * half_angle });
     }
-    let t = half_angle.tan();
+    let t = half_angle.det_tan();
     let depth = width / t + tip_offset;
     let offset = tip_offset * t;
     // The cone must still be cutting where it meets the top face.
@@ -101,6 +102,27 @@ pub fn chamfer_with_openings<K: Regions>(
     width: f64,
     tip_offset: f64,
     heights: ChamferHeights,
+    feeds: &Feeds,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
+}
+
+/// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
+/// following): with `keep` (whose bands reach up to `heights.retract`, raised over the fixtures
+/// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
+/// down as every chamfer loop is, and each stretch left out is named by one
+/// [`FindingKind::FixtureBlocked`] with its length.
+#[allow(clippy::too_many_arguments)]
+pub fn chamfer_around<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    openings: &[Region2],
+    tool: &Tool,
+    width: f64,
+    tip_offset: f64,
+    heights: ChamferHeights,
+    keep: Option<&crate::fixtures::KeepOut>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -176,29 +198,30 @@ pub fn chamfer_with_openings<K: Regions>(
         return Err(first_unreached.unwrap_or(ToolpathError::ToolDoesNotFit));
     }
     let z = top - depth;
+    let fence = match keep {
+        Some(k) => k.at(kernel, z)?,
+        None => Vec::new(),
+    };
+    let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
-    for region in &centre {
-        for lp in region.loops() {
-            stop.check()?;
-            // Climb: the part on the tool's right, so every loop of the grown region runs
-            // reversed (the outer one clockwise, each hole counter-clockwise).
-            let segs = split_full_circles(restart_loop(&lp.reversed(), 0, 0.0));
-            let Some(p) = segs.first().map(|s| s.start()) else { continue };
-            path.retract_and_enter(p, z, retract, clearance);
-            path.segs_at(&segs, z);
+    // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
+    // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
+    // outside the loop, so it runs as it is.
+    let loops = centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned()));
+    for lp in loops {
+        stop.check()?;
+        let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
+        if !fence.is_empty() {
+            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
+            continue;
         }
+        let Some(p) = segs.first().map(|s| s.start()) else { continue };
+        path.retract_and_enter(p, z, retract, clearance);
+        path.segs_at(&segs, z);
     }
-    for region in &inside {
-        for lp in region.loops() {
-            stop.check()?;
-            // Inside an opening the part is outside the loop: climb runs it as it is (the outer
-            // loop counter-clockwise, the part on the tool's right).
-            let segs = split_full_circles(restart_loop(lp, 0, 0.0));
-            let Some(p) = segs.first().map(|s| s.start()) else { continue };
-            path.retract_and_enter(p, z, retract, clearance);
-            path.segs_at(&segs, z);
-        }
+    for (fixture, length, p) in blocked {
+        findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
     Ok((path.finish(clearance), findings))
 }

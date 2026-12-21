@@ -17,6 +17,20 @@ fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     (lo, hi)
 }
 
+/// The uncut stock as shown: the box `want` rounded out to the grid, so each side lies on it or
+/// up to half a cell outside it (the grid is centred on the box and covers it with whole cells),
+/// top and bottom exact. Answers the volume of that rounded-out box.
+pub(crate) fn rounded_out(shown: &super::ShownStock, want: ([f64; 3], [f64; 3])) -> f64 {
+    let (lo, hi) = bounds(&shown.positions);
+    let half = shown.cell / 2.0 + 1e-9;
+    for k in 0..2 {
+        assert!(lo[k] <= want.0[k] + 1e-9 && lo[k] >= want.0[k] - half, "{lo:?} {hi:?} cell {}", shown.cell);
+        assert!(hi[k] >= want.1[k] - 1e-9 && hi[k] <= want.1[k] + half, "{lo:?} {hi:?} cell {}", shown.cell);
+    }
+    assert!((lo[2] - want.0[2]).abs() < 1e-6 && (hi[2] - want.1[2]).abs() < 1e-6, "{lo:?} {hi:?}");
+    (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+}
+
 fn volume(s: &super::ShownStock) -> f64 {
     s.triangles
         .iter()
@@ -36,14 +50,9 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
     assert!(shown.notes.is_empty(), "{:?}", shown.notes);
-    // The stock box around the plate: 2 to the sides, 1 on top.
-    let (lo, hi) = bounds(&shown.positions);
-    let want = ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]);
-    for k in 0..3 {
-        assert!((lo[k] - want.0[k]).abs() < 1e-6 && (hi[k] - want.1[k]).abs() < 1e-6, "{lo:?} {hi:?}");
-    }
+    // The stock box around the plate (2 to the sides, 1 on top), rounded out to the grid.
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
     // Less the 20 x 20 pocket (corners rounded by the 5 mm tool radius) from 21 down to 15, within a cell all round.
-    let full = 64.0 * 44.0 * 21.0;
     let pocket = (20.0 * 20.0 - (4.0 - std::f64::consts::PI) * 25.0) * 6.0;
     let slack = 2.0 * 80.0 * 6.0 * shown.cell;
     assert!((volume(&shown) - (full - pocket)).abs() < slack, "{} vs {}", volume(&shown), full - pocket);
@@ -59,10 +68,51 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     let shown = begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.notes.len(), 1, "{:?}", shown.notes);
     assert!(shown.notes[0].contains("has no toolpath yet") && !shown.notes[0].contains("cam."), "{:?}", shown.notes);
-    // The stock is still shown, uncut: the whole 64 x 44 x 21 box.
-    assert!((volume(&shown) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&shown));
+    // The stock is still shown, uncut: the whole 64 x 44 x 21 box, rounded out to the grid.
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "{} vs {full}", volume(&shown));
     assert_eq!(begin_stock_view(&s, &empty).unwrap().run(&AtomicBool::new(true)).unwrap_err(), STOPPED);
     assert!(begin_stock_view(&s, "no such operation").is_err());
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
     assert!(begin_stock_view(&s, &empty).is_err());
+}
+
+#[test]
+fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes() {
+    use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
+    use solidcraft_doc::manufacture::model::{Move, MoveKind, Stock};
+
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let st = s.world_state().unwrap();
+    let (made, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    // An arc whose ends are not on one circle, put in the middle of the pocket's moves.
+    let mut bad = (*made).clone();
+    let k = bad.moves.len() / 2;
+    let at = bad.moves[k - 1].to;
+    let mut arc = bad.moves[k].clone();
+    arc.kind = MoveKind::Arc { center: [at[0] + 3.0, at[1], at[2]], normal: [0.0, 0.0, 1.0], ccw: true };
+    arc.to = [at[0] + 3.0, at[1] + 1.0, at[2]];
+    let back = Move { kind: MoveKind::Linear, to: at, ..arc.clone() };
+    bad.moves.splice(k..k, [arc, back]);
+    let mfg = &s.doc.manufacture;
+    let su = mfg.setup(&setup).unwrap();
+    let tool = mfg.tool(&su.operations[0].tool).unwrap();
+    let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
+    let notes = super::run_notes(mfg, &done);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(&format!("move {} could not be followed and is not cut", k + 1)) && notes[0].contains("arc"), "{notes:?}");
+    // The good toolpath leaves nothing to say.
+    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
+    assert!(super::run_notes(mfg, &done).is_empty());
+    // A setup whose stock body is not given is named, and the run goes on.
+    let mut gone = su.clone();
+    gone.stock = Stock::Body { body: "Gone".into() };
+    let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    let notes = super::run_notes(mfg, &done);
+    assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
 }

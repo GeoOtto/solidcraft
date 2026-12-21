@@ -1,6 +1,7 @@
 //! Kinematics of the shop's UMCs: known angles worked out by hand from the axis directions,
 //! analytic round trips, limits, the B = 0 singularity, unwinding and hostile input.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use solidcraft_cam_kinematics::{
@@ -34,7 +35,7 @@ impl Lcg {
 
 /// A unit tool axis tilted `tilt` from +Z towards azimuth `azimuth` (from +X towards +Y).
 fn axis(tilt: f64, azimuth: f64) -> [f64; 3] {
-    [tilt.sin() * azimuth.cos(), tilt.sin() * azimuth.sin(), tilt.cos()]
+    [tilt.det_sin() * azimuth.det_cos(), tilt.det_sin() * azimuth.det_sin(), tilt.det_cos()]
 }
 
 #[test]
@@ -61,7 +62,7 @@ fn the_mazak_reaches_planes_only_within_its_b_travel() {
     let m = mazak_vc_ez_16x();
     assert_eq!(m.post, "mazak-smooth");
     assert!(!m.tcpc && !m.dynamic_work_offset && pivot_is_nominal(&m));
-    assert!(m.post_defaults.smoothing.is_none() && !m.post_defaults.park_table_forward);
+    assert!(m.post_defaults.smoothing.is_none() && m.post_defaults.park_at_end == solidcraft_cam_model::ParkAtEnd::Stay);
     m.post_defaults.check().unwrap();
     let travel = |c: char| -m.head_axes.iter().find(|a| a.address == c).unwrap().limits.min.unwrap();
     assert!(close(travel('X'), 705.0) && close(travel('Y'), 410.0) && close(travel('Z'), 410.0));
@@ -368,7 +369,7 @@ fn the_tool_axis_makes_the_b_angle_with_the_wcs_z() {
         let c = (r.next() - 0.5) * 4.0 * PI;
         let a = k.tool_axis_at(&[b, c]).unwrap();
         assert!(close(frame::norm(a), 1.0));
-        assert!((a[2].clamp(-1.0, 1.0).acos() - b.abs()).abs() < 1e-9, "B {b} C {c}: {a:?}");
+        assert!((a[2].clamp(-1.0, 1.0).det_acos() - b.abs()).abs() < 1e-9, "B {b} C {c}: {a:?}");
     }
 }
 
@@ -453,14 +454,17 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert_eq!(ids.len(), 6);
     for m in &all {
         assert_eq!(m.post, "haas-ngc");
-        assert!(m.table_axes.is_empty() && !m.tcpc && !m.dynamic_work_offset);
+        assert!(!m.tcpc && !m.dynamic_work_offset);
         assert!(!solidcraft_cam_kinematics::pivot_is_nominal(m), "{}: no rotary, nothing nominal", m.id);
-        assert_eq!(m.head_axes.len(), 3);
+        // On a vertical the head carries Z and the table X and Y (saddle Y on the base first).
+        assert_eq!(m.head_axes.iter().map(|a| a.address).collect::<String>(), "Z");
+        assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "YX");
+        assert!(m.head_axes.iter().chain(&m.table_axes).all(|a| a.kind == AxisKind::Linear));
         assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
         assert_eq!(m.proshop_resources.len(), 1);
     }
     let vf2 = vf_2ss();
-    let travel = |m: &Machine, a: char| m.head_axes.iter().find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
+    let travel = |m: &Machine, a: char| m.head_axes.iter().chain(&m.table_axes).find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
     assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);
     assert!((travel(&vf2, 'Y') + 406.4).abs() < 1e-9);
     assert!((travel(&vf2, 'Z') + 508.0).abs() < 1e-9);
