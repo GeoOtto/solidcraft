@@ -2309,8 +2309,7 @@ fn rotation_refuses(tp: &Toolpath, frame: &Frame) -> Option<String> {
 /// The lowest Z the tool's tip reaches in `tp`, mm in the setup's work coordinates (the tool
 /// list's `ZMIN`): a hole's bottom, a web's or boss's measuring height, and for an arc off the XY
 /// plane its centre less its radius (it may dip below both ends). `None` for a toolpath on a turned
-/// plane or with a tilted tool, where the program's Z is not the work Z, and for engraving (the
-/// control's own letters).
+/// plane or with a tilted tool, where the program's Z is not the work Z.
 fn lowest_z(tp: &Toolpath) -> Option<f64> {
     let up = Vec3::new(0.0, 0.0, 1.0);
     let shift = match &tp.work_plane {
@@ -2327,8 +2326,9 @@ fn lowest_z(tp: &Toolpath) -> Option<f64> {
     for m in &tp.moves {
         let z = match &m.kind {
             MoveKind::Section { .. } | MoveKind::Manual { .. } => continue,
-            MoveKind::TextEngrave { .. } => return None,
             _ if !same_dir(Vec3::from(m.axis), up) => return None,
+            // The G47 line's Z, where every letter is cut (`engrave` posts `to` less `depth`).
+            MoveKind::TextEngrave { depth, .. } => m.to[2] - depth,
             MoveKind::Cycle { depth, .. } => m.to[2] - depth,
             MoveKind::Probe { cycle: ProbeCycle::Web { z, .. } | ProbeCycle::Boss { z, .. }, .. } => z.min(m.to[2]),
             MoveKind::Arc { center, normal, .. } if normal[2].abs() < 1.0 - 1.0e-9 => {
