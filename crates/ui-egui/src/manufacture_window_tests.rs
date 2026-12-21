@@ -110,6 +110,14 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert_eq!(form_title(&h.app), tr!("cmd.cam.setup.create"));
     close_form(&mut h.app);
     assert!(!form_open(&h.app));
+    // Show the Browser keeps the design tree beside the program tree, for the prints (George,
+    // 2026-12-21); unticked, the tree stands in its place again.
+    h.app.ui.manufacture_browser = true;
+    h.frames(1);
+    assert!(!replaces_browser(&h.app) && panel_available(&h.app), "both trees are shown");
+    h.app.ui.manufacture_browser = false;
+    h.frames(1);
+    assert!(replaces_browser(&h.app));
     // Back on the design tabs the Browser is back.
     h.app.ui.tab = "MODEL".into();
     h.frames(1);
