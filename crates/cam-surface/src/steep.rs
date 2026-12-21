@@ -41,7 +41,7 @@ use crate::parallel::{self, Parallel, Planned};
 use crate::path::{follow, widened};
 use crate::search::{Fit, MoveCheck};
 use crate::stack::{Part, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 
 /// Most cells the split may read (memory and time bound); a coarser cell is taken to fit.
 pub const MAX_SPLIT_CELLS: usize = 250_000;
@@ -948,8 +948,7 @@ fn steep_passes(
         proved_levels.push((found, proved));
     }
     // Every piece of every level, by (level, piece).
-    let all: Vec<(usize, usize)> =
-        proved_levels.iter().enumerate().flat_map(|(li, (_, proved))| (0..proved.len()).map(move |pi| (li, pi))).collect();
+    let all: Vec<(usize, usize)> = proved_levels.iter().enumerate().flat_map(|(li, (_, proved))| (0..proved.len()).map(move |pi| (li, pi))).collect();
     let piece_of = |k: usize| all.get(k).and_then(|&(li, pi)| proved_levels.get(li).and_then(|(_, proved)| proved.get(pi)));
     // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
     // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
@@ -1253,8 +1252,7 @@ fn shallow_passes(
     let steepness = |p: [f64; 2], stop: Stop| -> Result<f64, SurfaceError> {
         let h = EDGE_STEP;
         let dtol = 0.05 * s.tolerance;
-        let z =
-            |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(part.drop(stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
+        let z = |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(part.drop(stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
         let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
         Ok(gx.hypot(gy) / tan)
@@ -1406,11 +1404,16 @@ fn shallow_passes(
     let from = out.moves.len();
     // What the passes cover, seen from above, after their steep ends were left off.
     let mut kept: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut above: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut runs = Vec::new();
     for (pieces, held) in followed.into_iter().flatten() {
         let mut held = held;
         for f in pieces {
-            kept.push(f.points.iter().filter(|p| p[2] > s.floor).map(|p| [p[0], p[1]]).collect());
+            // Covered only where the pass is cut: above the floor and no higher than the top (Verify
+            // Vera, 2026-12-21: the same rule as the runs).
+            kept.push(f.points.iter().filter(|p| p[2] > s.floor && p[2] <= s.top + s.tolerance).map(|p| [p[0], p[1]]).collect());
+            // Where it rides over the part above the top it is left uncut on purpose: no gap there.
+            above.push(f.points.iter().filter(|p| p[2] > s.top + s.tolerance).map(|p| [p[0], p[1]]).collect());
             runs.extend(runs_of(&f, held.take(), s.floor, s.top + s.tolerance, out));
         }
     }
@@ -1425,7 +1428,7 @@ fn shallow_passes(
         for run in &b.runs {
             all.add(run, 0);
         }
-        for path in &kept {
+        for path in kept.iter().chain(&above) {
             if path.len() >= 2 {
                 all.add(path, 0);
             }
@@ -1449,6 +1452,10 @@ fn shallow_passes(
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 let d = part.drop(stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
+                // Above the top the passes stop on purpose (the person's heights): not a gap.
+                if tip[2] > s.top + s.tolerance {
+                    continue;
+                }
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
                 let rolls = match roll {

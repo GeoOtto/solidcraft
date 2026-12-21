@@ -1067,6 +1067,10 @@ fn no_pass_of_steep_and_shallow_stands_above_the_top_height() {
         assert!(cap > 20, "only {cap} moves on the cap under the top (band {band:?})");
         // Without a Blend band the parallel passes run on across the top and are cut on it.
         assert!(band.is_some() || on_top > 0, "no pass ends on the top");
+        // Above the top the passes stop on purpose: the coverage check names no gap there.
+        for f in &plan.findings {
+            assert!(!(matches!(f.kind, FindingKind::Unreached) && f.at[2] > top + TOL), "a gap named above the top: {f:?} (band {band:?})");
+        }
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
     }
 }
