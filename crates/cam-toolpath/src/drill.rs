@@ -9,16 +9,17 @@ use crate::ToolpathError;
 
 /// A hole to drill: its axis position in the frame's XY plane, the Z of its top and how deep it
 /// goes below that (mm, positive), and its diameter where known (mm; read by a hole chamfer
-/// given as a width). `open_below`: the hole's floor opens into the part's air (a countersink or
-/// counterbore from below, a cross bore), so it is not blind though it ends above the stock's
-/// bottom (Paul's 2-10865 check, 2026-12-21).
+/// given as a width). `open_depth` (mm): how deep the part's air runs on under the hole's floor
+/// across the hole (a countersink or counterbore from below, a bigger bore), 0 for a blind hole.
+/// A cycle that goes deeper than the floor by no more than this cuts only air there (Verify
+/// Vera, 2026-12-21, after Paul's 2-10865 check).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,
     pub top: f64,
     pub depth: f64,
     pub diameter: Option<f64>,
-    pub open_below: bool,
+    pub open_depth: f64,
 }
 
 /// How much deeper than each hole the cycle goes (mm): the tool's point length
@@ -53,9 +54,9 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
 /// #166), whichever setting the extra came from (the point length, the break through, or a
 /// tap's break through). The R plane and peck counts follow the new depth; these only name what
 /// the deeper cycle may reach, one note per hole at most:
-/// - a blind hole (its floor above `stock_bottom` and not `open_below`): the cycle goes on into
-///   the part under the hole's floor. At the hole's floor. A hole open below is drilled on into
-///   the opening it meets: no note.
+/// - a hole whose floor is above `stock_bottom` and whose `open_depth` is less than `extra`:
+///   the cycle goes on into the part under the floor. At the hole's floor; when some air runs
+///   on under it, the note says how deep it is.
 /// - else a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
 ///   false): it drills through into what is under the part, and nothing under it is modelled.
 ///   At the cycle's bottom.
@@ -68,8 +69,14 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workh
     for h in holes {
         let floor = h.top - h.depth;
         let bottom = floor - extra;
-        if floor > stock_bottom + THROUGH_TOL && !h.open_below {
-            found.push(Finding { at: [h.at.x, h.at.y, floor], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[extra]) });
+        let open = if h.open_depth.is_finite() { h.open_depth.max(0.0) } else { 0.0 };
+        if floor > stock_bottom + THROUGH_TOL && extra > open + THROUGH_TOL {
+            let kind = if open > THROUGH_TOL {
+                FindingKind::note("Drilled {} past the floor; the opening below is only {} deep", &[extra, open])
+            } else {
+                FindingKind::note("Drilled {} past the floor of a blind hole", &[extra])
+            };
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind });
         } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
             let through = stock_bottom - bottom;
             found.push(Finding {

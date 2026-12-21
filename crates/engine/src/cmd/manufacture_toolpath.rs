@@ -562,27 +562,40 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
-    let open_below = opens_below(frame, b, [at[0], at[1]], lo, radius);
-    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), open_below }, 2.0 * radius))
+    let open_depth = open_below(frame, b, [at[0], at[1]], lo, radius);
+    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), open_depth }, 2.0 * radius))
 }
 
-/// How far below a hole's floor, and how far out from its axis (of its radius), [`opens_below`]
-/// looks for the part.
-const OPEN_BELOW_DEPTH: f64 = 0.01;
-const OPEN_BELOW_RADIUS: f64 = 0.8;
+/// How [`open_below`] looks for the part under a hole's floor (mm, and of the hole's radius).
+const OPEN_STEP: f64 = 0.25;
+const OPEN_STEPS: u32 = 100;
+const OPEN_RADIUS: f64 = 0.95;
 
-/// Whether the hole on axis `at` (frame XY) whose wall ends at `floor` opens below into air: a
-/// countersink or counterbore from the other side, a cross bore. Four points just under the
-/// floor, out 0.8 of the radius (inside a drill point's cone, which narrows, the part is there;
-/// in an opening, which is as wide or wider, it is not), each read exactly against the body.
-/// Open only when all four are outside the part; a point that can't be read keeps the hole
-/// blind (the note stays, the safe side).
-fn opens_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> bool {
-    let r = OPEN_BELOW_RADIUS * radius;
-    [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
-        let p = frame.point_out([at[0] + dx, at[1] + dy, floor - OPEN_BELOW_DEPTH]);
-        matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
-    })
+/// How deep the part's air runs on under the floor of the hole on axis `at` (frame XY) whose
+/// wall ends at `floor`: a countersink or counterbore from below, a bigger bore. Four points
+/// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each read exactly against the body; the depth is the last level where all
+/// four are outside the part. A flat floor, a drill point's cone (narrower than 0.95 of the
+/// radius a quarter millimetre down for any hole under about Ø16) or a cross bore narrower than
+/// the hole has the part at one of the four at once: 0, blind. A point that can't be read, or
+/// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
+/// 2026-12-21, after Paul's 2-10865 check.
+fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
+    let r = OPEN_RADIUS * radius;
+    let air_at = |d: f64| {
+        [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
+            let p = frame.point_out([at[0] + dx, at[1] + dy, floor - d]);
+            matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
+        })
+    };
+    let mut open = 0.0;
+    for k in 1..=OPEN_STEPS {
+        let d = f64::from(k) * OPEN_STEP;
+        if !air_at(d) {
+            break;
+        }
+        open = d;
+    }
+    open
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
