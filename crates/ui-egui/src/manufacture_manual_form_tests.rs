@@ -142,3 +142,33 @@ fn the_ribbon_and_the_right_click_menus_open_the_manual_nc_form_and_it_saves() {
     crate::manufacture_window::row_action(&mut h.app, &program, &mut w, crate::manufacture_window::RowAction::EditOperation(id.clone()), &mut run);
     assert!(matches!(&w.form, Some(crate::manufacture_window::Form::Manual(f)) if f.editing.as_deref() == Some(id.as_str())));
 }
+
+/// Vera on #613: the form finds the tool before as the engine does, passing over a probe
+/// operation; probes and hand-loaded tools are off the list, and one already saved says why
+/// Post leaves the check out.
+#[test]
+fn a_break_check_after_a_probe_names_the_tool_before_the_probe_and_never_a_probe() {
+    let doc = inch_doc();
+    let p = json!({
+        "tools": [
+            {"id": "spot", "number": 2, "description": "SPOT DRILL"},
+            {"id": "P", "number": 24, "kind": "probe", "description": "PROBE"},
+            {"id": "hand", "number": 9, "description": "BORING HEAD", "manual_tool_change": true}
+        ],
+        "setups": [{"id": "s1", "operations": [
+            {"id": "spot", "name": "Spot", "tool": "spot", "kind": {"strategy": "drill"}},
+            {"id": "probe", "name": "Probe", "tool": "P", "kind": {"strategy": "probe"}},
+            {"id": "drill_p", "name": "Probe 2", "tool": "P", "kind": {"strategy": "drill"}}
+        ]}]
+    });
+    let mut f = ManualForm::new(&doc, &p, "s1", Some("drill_p"));
+    f.choice = ManualChoice::BreakCheck;
+    assert_eq!(f.checked_tool(&p), Some(2), "the spot drill, past both probe operations");
+    assert_eq!(f.default_name(&p), tr!("ui.cam.manual.name_break_check_tool", tool = "2"));
+    assert_eq!(f.left_out_why(&p), None);
+    f.tool = Some("P".into());
+    assert_eq!(f.left_out_why(&p), Some(tr!("ui.cam.manual.tool_probe")));
+    f.tool = Some("hand".into());
+    assert_eq!(f.left_out_why(&p), Some(tr!("ui.cam.manual.tool_hand_loaded")));
+    assert!(is_hand_loaded(&p, "hand") && !is_hand_loaded(&p, "spot") && is_probe(&p, "P") && !is_probe(&p, "spot"));
+}
