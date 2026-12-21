@@ -509,20 +509,9 @@ fn untouched(app: &mut crate::SolveApp, f: &ToolForm) -> bool {
     format!("{fresh:?}") == format!("{f:?}")
 }
 
-/// The icon for a tool type in the list, from the model icons whose shape is closest to the
-/// tool's cutting end, until tool-type icons are drawn.
+/// The icon for a tool type in the list: the tool-type drawings (a side view of each shape).
 pub fn kind_icon(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::FlatEndMill | ToolKind::FaceMill => "cylinder",
-        ToolKind::BallEndMill | ToolKind::LollipopMill => "sphere",
-        ToolKind::BullNoseEndMill => "fillet",
-        ToolKind::ChamferMill | ToolKind::CounterSink | ToolKind::SpotDrill | ToolKind::CenterDrill => "chamfer",
-        ToolKind::TaperedMill | ToolKind::DovetailMill => "cone",
-        ToolKind::SlotMill => "slot",
-        ToolKind::ThreadMill | ToolKind::Tap => "thread",
-        ToolKind::Drill | ToolKind::Reamer | ToolKind::CounterBore | ToolKind::BoringBar => "hole",
-        ToolKind::Probe | ToolKind::Other => "list",
-    }
+    crate::manufacture_window::tool_kind_icon(kind)
 }
 
 /// Rows shown before the tool list scrolls.

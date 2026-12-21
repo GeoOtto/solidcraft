@@ -186,9 +186,9 @@ fn a_tip_angle_or_pitch_the_form_does_not_show_is_kept_until_the_kind_changes() 
 
 #[test]
 fn tool_kinds_get_icons_by_their_cutting_end() {
-    assert_eq!(kind_icon(ToolKind::Drill), "hole");
-    assert_eq!(kind_icon(ToolKind::BallEndMill), "sphere");
-    assert_eq!(kind_icon(ToolKind::Tap), "thread");
+    assert_eq!(kind_icon(ToolKind::Drill), "cam_tool_drill");
+    assert_eq!(kind_icon(ToolKind::BallEndMill), "cam_tool_ball_end_mill");
+    assert_eq!(kind_icon(ToolKind::Tap), "cam_tool_tap");
     assert_ne!(kind_icon(ToolKind::FlatEndMill), kind_icon(ToolKind::ChamferMill));
 }
 
