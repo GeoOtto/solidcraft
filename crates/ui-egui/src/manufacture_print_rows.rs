@@ -300,7 +300,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                             .zip(zero["zero_mm"].as_array().into_iter().flatten())
                             .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
                             .collect();
-                        ui_kit::text(ui, tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
+                        ui_kit::text(ui, &tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
                         if ui_kit::button(ui, tr!("ui.print_rows.zero_move"), ui_kit::Button::Enabled(!busy))
                             .on_hover_text(tr!("ui.print_rows.zero_move_tip"))
                             .clicked()
