@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Stock, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -206,6 +206,95 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
     notes
 }
 
+/// The setup's library fixtures (`Setup::workholding`) as solids in design coordinates, for the
+/// check, and a note for each that could not be read. Each body the setup places is read from the
+/// design where the setup shows it there (`Setup::fixture_links`, placed by
+/// `cam.setup.fixtures_in_design`), so a linked fixture is checked where the design has it; a body
+/// the design does not show (never placed, or hidden) is read from the fixture library where the
+/// setup puts it (`fixture_solids`, what Generate keeps out of). A vise's parallels come from the
+/// placement.
+fn library_fixtures(s: &Session, st: &solidcraft_doc::ModelState, su: &Setup, cancel: &dyn Fn() -> bool) -> (Vec<solidcraft_kernel::Body>, Vec<String>) {
+    let mut bodies = Vec::new();
+    let mut notes = Vec::new();
+    if su.workholding.is_empty() {
+        return (bodies, notes);
+    }
+    // The design's bodies of each fixture's placements: (use, source body name, world name).
+    let hidden = &s.doc.visibility.hidden_bodies;
+    let mut in_design: Vec<(&str, String, String)> = Vec::new();
+    if su.fixture_links.iter().any(|l| !l.occurrences.is_empty()) {
+        for (world, source, _, path, _) in s.placed_document().body_frames_with_source(&s.model.state()) {
+            if hidden.contains(&world) {
+                continue;
+            }
+            if let Some(link) = su.fixture_links.iter().find(|l| path.iter().any(|o| l.occurrences.contains(o))) {
+                in_design.push((link.use_id.as_str(), source, world));
+            }
+        }
+    }
+    let take = |world: &str, bodies: &mut Vec<solidcraft_kernel::Body>| -> bool {
+        match st.body(world) {
+            Some(b) => {
+                bodies.push(b.body.clone());
+                true
+            }
+            None => false,
+        }
+    };
+    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+    let stock_box = match &su.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.simulate", s, &su.wcs, &su.stock, 0).ok(),
+        _ => None,
+    };
+    let to_design = super::manufacture_fixture_view::wcs_to_design(&su.wcs);
+    let solids = match super::manufacture_fixture_solids::fixture_solids(su, folder, stock_box, cancel) {
+        Ok(solids) => solids,
+        Err(why) => {
+            for u in &su.workholding {
+                let mut shown = false;
+                for (_, _, world) in in_design.iter().filter(|(id, _, _)| *id == u.use_id()) {
+                    shown |= take(world, &mut bodies);
+                }
+                if !shown {
+                    notes.push(format!("fixture {} was not checked: {why}", u.use_id()));
+                }
+            }
+            return (bodies, notes);
+        }
+    };
+    for f in &solids.solids {
+        let mut shown = false;
+        for (_, _, world) in in_design.iter().filter(|(id, source, _)| *id == f.fixture && *source == f.body) {
+            shown |= take(world, &mut bodies);
+        }
+        if shown {
+            continue;
+        }
+        match solidcraft_kernel::transform_matrix(&f.solid, to_design) {
+            Ok(b) => bodies.push(b),
+            Err(e) => notes.push(format!("fixture {} was not checked: its body {} could not be placed ({e})", f.fixture, f.body)),
+        }
+    }
+    for p in &solids.parallels {
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        match solidcraft_kernel::box_solid(v(p.min), v(p.max)).and_then(|b| solidcraft_kernel::transform_matrix(&b, to_design)) {
+            Ok(b) => bodies.push(b),
+            Err(e) => notes.push(format!("the parallels in fixture {} were not checked: {e}", p.fixture)),
+        }
+    }
+    // A fixture whose library model could not be read is still checked where the design shows it.
+    for u in &solids.unchecked {
+        let mut shown = false;
+        for (_, _, world) in in_design.iter().filter(|(id, _, _)| *id == u.fixture) {
+            shown |= take(world, &mut bodies);
+        }
+        if !shown {
+            notes.push(format!("fixture {} was not checked: {}", u.fixture, u.reason));
+        }
+    }
+    (bodies, notes)
+}
+
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
 /// operation and often while one is checked; once it says true the operation it stopped in and
@@ -279,8 +368,7 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
-        let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
+    let solid = |bodies: Vec<solidcraft_kernel::Body>| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
         if bodies.is_empty() {
             return Ok(None);
         }
@@ -290,7 +378,13 @@ fn check_inner(
             Err((exact, _why)) => exact,
         }))
     };
-    let (part, fixtures) = match (solid(&su.part_bodies), solid(&su.fixture_bodies)) {
+    let named = |names: &[String]| -> Vec<solidcraft_kernel::Body> { names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect() };
+    // The fixtures: the design's fixture bodies named in the setup, and its library fixtures
+    // (vises, plates) where the setup places them: what Generate keeps out of (Iggy 2026-12-21).
+    let (library, library_notes) = library_fixtures(s, &st, su, cancel);
+    let mut fixture_solids = named(&su.fixture_bodies);
+    fixture_solids.extend(library);
+    let (part, fixtures) = match (solid(named(&su.part_bodies)), solid(fixture_solids)) {
         (Ok(p), Ok(f)) => (p, f),
         (Err(e), _) | (_, Err(e)) => {
             out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
@@ -306,11 +400,8 @@ fn check_inner(
     if !missing.is_empty() {
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
-    if !su.workholding.is_empty() {
-        // Said as what WAS checked, so it never reads as the part going unchecked (Sully on
-        // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
-        notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
-    }
+    // A library fixture that could not be read is said, never passed over quietly.
+    notes.extend(library_notes);
     notes.extend(workholding_notes(su));
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
