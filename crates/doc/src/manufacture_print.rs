@@ -7,12 +7,15 @@
 //! Notes and annotations are named by id only. An id the design no longer has (deleted by hand,
 //! undone) means "not on the model": readers never fail on it. Nothing in CAM reads these notes.
 use serde::{Deserialize, Serialize};
+use solidcraft_cam_sheet::features::{Feature, PrintUnits};
 
 /// Most prints one design keeps, and most rows one print keeps (bounds hostile input).
 pub const MAX_PRINTS: usize = 64;
 pub const MAX_PRINT_ROWS: usize = 2000;
 /// Longest part, revision, file or SHA-256 text kept.
 pub const MAX_PRINT_TEXT: usize = 200;
+/// Most datums a kept GD&T row names.
+pub const MAX_GDT_DATUMS: usize = 8;
 
 /// One print put on the model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,6 +37,9 @@ pub struct PrintRecord {
     pub views: Vec<PrintView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<PrintRow>,
+    /// The print's own units, which the rows' `listed` numbers are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<PrintUnits>,
 }
 
 /// One balloon of a print, as it stands on the model.
@@ -86,6 +92,12 @@ pub struct PrintRow {
     /// warning naming it, never an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_op: Option<CheckOp>,
+    /// The row as the feature list wrote it when the print was read (`solidcraft-feature-list`
+    /// v1, numbers in the record's `units`), kept so the list can be written again from the model
+    /// with what a person decided since. Only what was read: acceptance, the op and the model's
+    /// value are filled in when the list is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<Box<Feature>>,
 }
 
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.
@@ -220,6 +232,32 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             if let Some(CheckOp::Setup { id }) = row.check_op.as_mut() {
                 cut(id, &mut changed);
             }
+            if row.listed.as_ref().is_some_and(|f| f.number != row.number) {
+                row.listed = None;
+                changed.push(format!("print {}: F{}'s print reading was for another balloon, cleared", p.part, row.number));
+            }
+            if let Some(f) = row.listed.as_deref_mut() {
+                for text in [&mut f.nominal_text, &mut f.drawing_spec] {
+                    cut(text, &mut changed);
+                }
+                for text in [f.tolerance_text.as_mut(), f.thread.as_mut(), f.picture.as_mut()].into_iter().flatten() {
+                    cut(text, &mut changed);
+                }
+                if let Some(g) = f.gdt.as_mut() {
+                    cut(&mut g.characteristic, &mut changed);
+                    g.datums.truncate(MAX_GDT_DATUMS);
+                    g.datums.iter_mut().for_each(|d| cut(d, &mut changed));
+                    if let Some(m) = g.modifier.as_mut() {
+                        cut(m, &mut changed);
+                    }
+                }
+                if let Some(z) = f.print.as_mut().and_then(|pl| pl.zone.as_mut()) {
+                    cut(z, &mut changed);
+                }
+                if let Some(op) = f.operation.as_mut() {
+                    cut(&mut op.setup_id, &mut changed);
+                }
+            }
             if row.area.is_some_and(|a| a.iter().any(|v| !(0.0..=1.0).contains(v))) {
                 row.area = None;
                 changed.push(format!("print {}: F{}'s place on the print was not on a page, cleared", p.part, row.number));
@@ -284,6 +322,42 @@ mod tests {
         let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
         assert_eq!(older.check_op, None);
         assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
+    }
+
+    #[test]
+    fn a_rows_print_reading_reads_back_and_is_kept_to_its_balloon() {
+        let listed: Feature = serde_json::from_value(serde_json::json!({
+            "number": 3, "kind": "diameter", "count": 2, "nominal_text": "2X Ø.394", "nominal": 0.394, "places": 3,
+            "drawing_spec": "2X Ø.394 THRU", "status": "confirmed", "source": "text"
+        }))
+        .expect("a feature");
+        let row = PrintRow { number: 3, listed: Some(Box::new(listed.clone())), ..PrintRow::default() };
+        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units: Some(PrintUnits::Inches), ..PrintRecord::default() };
+        let text = serde_json::to_string(&record).expect("written");
+        assert!(text.contains(r#""units":"in""#), "{text}");
+        let back: PrintRecord = serde_json::from_str(&text).expect("read");
+        assert_eq!(back, record);
+        let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");
+        assert_eq!((older.units, older.rows[0].listed.is_none()), (None, true));
+        // A reading for another balloon is not this row's.
+        let mut wrong = vec![back];
+        wrong[0].rows[0].number = 4;
+        assert!(!tidy_prints(&mut wrong).is_empty());
+        assert!(wrong[0].rows[0].listed.is_none());
+        // Long text in it is cut, too many datums dropped.
+        let mut long = listed;
+        long.drawing_spec = "x".repeat(MAX_PRINT_TEXT + 1);
+        long.gdt = Some(serde_json::from_value(serde_json::json!({"characteristic": "position", "datums": vec!["A"; 20]})).expect("gdt"));
+        let mut prints = vec![PrintRecord {
+            part: "P".into(),
+            plane: 1,
+            rows: vec![PrintRow { number: 3, listed: Some(Box::new(long)), ..PrintRow::default() }],
+            ..PrintRecord::default()
+        }];
+        tidy_prints(&mut prints);
+        let kept = prints[0].rows[0].listed.as_deref().expect("kept");
+        assert_eq!(kept.drawing_spec.chars().count(), MAX_PRINT_TEXT);
+        assert_eq!(kept.gdt.as_ref().map(|g| g.datums.len()), Some(MAX_GDT_DATUMS));
     }
 
     #[test]

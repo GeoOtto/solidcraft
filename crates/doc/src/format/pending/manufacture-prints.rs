@@ -6,7 +6,9 @@
 //! printed, whether a person left it off, and why a row is not on the model; whether it was read
 //! from a scan, its page and box on the print, and a scan row's crop (picture number and pixels,
 //! never the picture); the op a person picked to check it (`check_op`: `{"kind": "setup", "id": ...}`
-//! or `{"kind": "final_inspection"}`); plus any planes made for
+//! or `{"kind": "final_inspection"}`), and the row as the feature list wrote it when the print was
+//! read (`listed`, a `solidcraft-feature-list` v1 feature, in the print's `units`, saved on the
+//! print as `"in"` or `"mm"`); plus any planes made for
 //! accepted sizes seen from the top or right. An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the
 //! design, and keeps `manufacture` as it was read when it saves.
