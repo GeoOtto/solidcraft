@@ -282,6 +282,55 @@ fn edited_marks_name_their_changes_and_remembering_keeps_the_design_saved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A job tool linked to its master library (the shop's K: library, George 2026-12-08) keeps that
+/// link when the machine takes it, is matched to the machine's copy by the master's id (never a
+/// swap of itself), writes only its own changes, and is left out when the machine's list and the
+/// job changed the same setting (Verify Vera on #592).
+#[test]
+fn a_tool_linked_to_its_master_library_keeps_that_link_on_the_machine() {
+    let dir = folder("master-link");
+    let f = dir.to_string_lossy().to_string();
+    write_library(&dir, vec![tool("a", 1, "EM .5", 0.5 * INCH)]);
+    let mut s = Session::default();
+    let setup = job(&mut s);
+    let master = tool("m5", 7, "SPOT .5", 0.5 * INCH);
+    let t = with(tool("j5", 5, "SPOT .5", 0.5 * INCH), json!({"source": {"library": "Shop Library", "tool": "m5", "synced": master}}));
+    run(&mut s, "cam.tools.add", json!({"tools": [t]}));
+    run(&mut s, "cam.tools.machine_seen", json!({"folder": f, "setup": setup}));
+    let r = run(&mut s, "cam.tools.make_machine_current", json!({"folder": f, "setup": setup, "tools": ["j5"], "job": "A"}));
+    assert_eq!(r["written"], json!(["T5: loaded SPOT .5"]), "{r}");
+    assert_eq!(in_pocket(&library(&dir), 5), ["m5"], "the machine's copy carries the master's id");
+    let src = s.doc.manufacture.tool("j5").and_then(|t| t.source.clone()).expect("still linked");
+    assert_eq!((src.library.as_str(), src.tool.as_str()), ("Shop Library", "m5"), "the master link is kept");
+    let r = run(&mut s, "cam.tools.machine_loadout", json!({"folder": f, "setup": setup}));
+    assert_eq!(mark(&r, "j5")["mark"], json!("same"), "never a swap of itself: {r}");
+    // The job's own change is written; the master link still stands.
+    let set_stick = |s: &mut Session, v: f64| {
+        if let Some(t) = Arc::make_mut(&mut s.doc_mut().manufacture).tools.iter_mut().find(|t| t.id == "j5") {
+            t.body_length = v;
+        }
+    };
+    set_stick(&mut s, 1.375 * INCH);
+    let r = run(&mut s, "cam.tools.make_machine_current", json!({"folder": f, "setup": setup, "tools": ["j5"], "job": "A"}));
+    assert_eq!(r["written"], json!(["T5: stick-out 1.2500 -> 1.3750 in"]), "{r}");
+    assert_eq!(s.doc.manufacture.tool("j5").and_then(|t| t.source.clone()).map(|src| src.library), Some("Shop Library".to_string()));
+    // Both sides change the stick-out: left out, the machine's value stays.
+    let mut lib = library(&dir);
+    for t in lib["tools"].as_array_mut().unwrap() {
+        if t["id"] == json!("m5") {
+            t["body_length"] = json!(1.5 * INCH);
+        }
+    }
+    std::fs::write(dir.join("_VF2ss.json"), lib.to_string()).unwrap();
+    set_stick(&mut s, 1.625 * INCH);
+    let r = run(&mut s, "cam.tools.make_machine_current", json!({"folder": f, "setup": setup, "tools": ["j5"], "job": "A"}));
+    assert_eq!(r["written"], json!([]), "{r}");
+    assert!(r["left_out"][0]["why"].as_str().unwrap().contains("changed on the machine's list and in this job"), "{r}");
+    let t5 = library(&dir)["tools"].as_array().unwrap().iter().find(|t| t["id"] == json!("m5")).cloned().unwrap();
+    assert!((t5["body_length"].as_f64().unwrap() - 1.5 * INCH).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_stamps_time_is_rfc_3339_utc() {
     assert_eq!(super::utc_text(0), "1970-01-01T00:00:00Z");
