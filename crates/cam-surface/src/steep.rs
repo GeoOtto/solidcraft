@@ -1384,12 +1384,40 @@ fn cut_followed(
         run.clear();
         Ok(())
     };
+    // No higher than the top (plus the tolerance), as the steep contours keep to it (Verify Vera,
+    // 2026-12-21: passes above the top break the heights the person set). A stretch is cut where
+    // it crosses the top, at the crossing on the chord between the two points either side (the
+    // chord is cut anyway, so a point on it is as good as they are).
+    let top = s.top + s.tolerance;
+    let crossing = |a: [f64; 3], b: [f64; 3]| {
+        let t = ((top - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0);
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), top]
+    };
+    let mut before: Option<[f64; 3]> = None;
     for &p in &f.points {
-        if p[2] > s.floor {
-            run.push(p);
+        let under = p[2] <= top;
+        if p[2] > s.floor && under {
+            // Coming down through the top: the stretch starts where it crosses.
+            if run.is_empty()
+                && let Some(b) = before
+                && b[2] > top
+            {
+                run.push(crossing(b, p));
+            }
+            if run.last() != Some(&p) {
+                run.push(p);
+            }
         } else {
+            // Going up through the top: the stretch ends where it crosses.
+            if !under && let Some(&last) = run.last() {
+                let c = crossing(last, p);
+                if c != last {
+                    run.push(c);
+                }
+            }
             flush(&mut run, out, at)?;
         }
+        before = Some(p);
     }
     flush(&mut run, out, at)
 }
