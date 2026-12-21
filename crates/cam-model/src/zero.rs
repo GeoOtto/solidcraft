@@ -156,7 +156,7 @@ impl ZeroPick {
         if matches!(**pick, Self::Side { .. }) {
             return Err("a side of a box already names its own axis: it is not held in a pick for some axes".into());
         }
-        Ok(())
+        pick.check()
     }
 }
 
