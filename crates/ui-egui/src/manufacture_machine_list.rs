@@ -34,6 +34,9 @@ pub(crate) struct MachineList {
     pub(crate) posted: Option<(String, Value)>,
     /// What the last write did, for its setup: the lines shown under the post's answer.
     written: Option<(String, Vec<String>)>,
+    /// (setup, library folder) pairs whose list this job was told it has seen
+    /// (`cam.tools.machine_seen`), asked once each.
+    seeded: BTreeSet<(String, String)>,
 }
 
 /// One read of `cam.tools.machine_loadout`.
@@ -136,6 +139,19 @@ pub(crate) fn show_box(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let Some((folder, machine)) = library_of(app, setup) else { return };
     let now = ui.input(|i| i.time);
     let Some(read) = loadout(app, setup, &folder, now) else { return };
+    let mut read = read;
+    // The list is on screen now, so the job has seen it (Fern's rule for the Tools section, and
+    // the look Verify Vera's condition 4 on #587 is about): it is remembered once per setup and
+    // folder, never at the Post press, and a design change never remembers it over a newer file.
+    let unseen = read.as_ref().is_ok_and(|v| v.get("seen").and_then(Value::as_bool) == Some(false));
+    if unseen && app.manufacture_actions.machine_list.seeded.insert((setup.to_string(), folder.clone())) {
+        let _ = app.run("cam.tools.machine_seen", json!({ "folder": folder, "setup": setup }));
+        app.manufacture_actions.machine_list.read = None;
+        match loadout(app, setup, &folder, now) {
+            Some(again) => read = again,
+            None => return,
+        }
+    }
     let loadout = match read {
         Ok(v) => v,
         Err(e) => {
