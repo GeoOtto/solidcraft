@@ -1192,6 +1192,60 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
 }
 
+/// A setup cut in two vises (several parts per run, plan #608, step 5): with only the holding
+/// vise's offset typed every offset gets its probing range and the missing place is named; with
+/// both typed the whole program is checked on the machine, each part in its own offset, and a
+/// second vise typed past the travel is said in red.
+#[test]
+fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_place() {
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame, OffsetFrom, OffsetPlace, RunOn, WorkOffset};
+
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use crate::cmd::manufacture_machine_check::check_programs;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine.clone());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let holder = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: Some(WorkOffset::G54) };
+    let held = solidcraft_cam_fixture::place(std::slice::from_ref(&holder), &setup.stock, None).unwrap().fixtures[0].frame;
+    let mut second = holder.clone();
+    second.id = "vise-2".into();
+    second.at = Some(Frame { origin: [held.origin[0] + 203.2, held.origin[1], held.origin[2]], ..held });
+    second.offset = Some(WorkOffset::Standard { number: 55 });
+    setup.workholding = vec![holder, second];
+    setup.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }];
+    assert_eq!(setup.runs().len(), 2, "{:?}", setup.run_findings());
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let at = [mid('X') - 101.6, mid('Y'), mid('Z')];
+    let typed = |at: [f64; 3]| Some(OffsetPlace { at, from: OffsetFrom::Typed });
+    setup.offset_place = typed(at);
+    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    assert!(programs.iter().any(|p| p.text.contains("G55")), "{:?}", programs.iter().map(|p| &p.text).collect::<Vec<_>>());
+    // G55's place not typed: every offset gets its range, and the missing place is named.
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.notes.iter().any(|n| n.starts_with("Not checked on the machine as a whole: where G55 sits")), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
+    }
+    // Both typed, 8 in apart: the whole program on the machine, each offset said, nothing past travel.
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
+    }
+    // G55 typed past X's travel: said in red.
+    setup.run_on[0].offset_place = typed([at[0] + 2000.0, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+}
+
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that
 /// makes or posts a toolpath reads `shop-defaults.json`, so changing every default leaves a saved
 /// job's toolpaths and G-code byte for byte the same.

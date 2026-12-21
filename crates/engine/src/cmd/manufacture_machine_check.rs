@@ -49,17 +49,28 @@ pub(crate) fn check_programs(
         out.unchecked.push(format!("the program was not checked on the {}: only Haas programs are read back so far", machine.name));
         return out;
     }
-    // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
-    // checked on the machine; else each offset's window.
-    let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
-    // The probing ranges are gone then, so say where the check put the offset (Verify Vera, #445).
-    if let Some(p) = &setup.offset_place {
+    // Where each offset the program runs in sits on the machine, when typed (#433): the setup's
+    // own, and in a setup cut in several vises each vise's (`RunOn::offset_place`, plan #608).
+    // With every one known the whole program is checked on the machine, each part in its own
+    // offset; else each offset's window.
+    let placed = placed_offsets(setup);
+    let offsets = placed.iter().all(|(_, p)| p.is_some()).then(|| placed.iter().filter_map(|(o, p)| p.map(|at| (*o, at))).collect::<Vec<_>>());
+    if offsets.is_some() {
+        // The probing ranges are gone then, so say where the check put each offset (Verify Vera, #445).
+        for (o, at) in placed.iter().filter_map(|(o, p)| p.map(|at| (*o, at))) {
+            out.notes.push(format!(
+                "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
+                offset_name(o),
+                length_words(at[0], units),
+                length_words(at[1], units),
+                length_words(at[2], units)
+            ));
+        }
+    } else if placed.iter().any(|(_, p)| p.is_some()) {
+        let missing: Vec<String> = placed.iter().filter(|(_, p)| p.is_none()).map(|(o, _)| offset_name(*o)).collect();
         out.notes.push(format!(
-            "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
-            offset_name(setup.wcs.offset),
-            length_words(p.at[0], units),
-            length_words(p.at[1], units),
-            length_words(p.at[2], units)
+            "Not checked on the machine as a whole: where {} sits on the table is not typed, so every offset gets the range it must be probed in",
+            missing.join(", ")
         ));
     }
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
@@ -127,6 +138,20 @@ pub(crate) fn check_programs(
             if !out.notes.contains(&n) {
                 out.notes.push(n);
             }
+        }
+    }
+    out
+}
+
+/// Each work offset the setup's programs run in, with where it sits on the machine when typed:
+/// the setup's own first, then each other vise it cuts a copy in (as readers take the setup:
+/// a vise left out of the runs is not posted, so not asked).
+fn placed_offsets(setup: &Setup) -> Vec<(WorkOffset, Option<[f64; 3]>)> {
+    let mut out = vec![(setup.wcs.offset, setup.offset_place.as_ref().map(|p| p.at))];
+    for run in setup.runs().iter().skip(1) {
+        let at = setup.run_on.iter().find(|r| r.use_id == run.use_id).and_then(|r| r.offset_place.as_ref()).map(|p| p.at);
+        if !out.iter().any(|(o, _)| *o == run.offset) {
+            out.push((run.offset, at));
         }
     }
     out
