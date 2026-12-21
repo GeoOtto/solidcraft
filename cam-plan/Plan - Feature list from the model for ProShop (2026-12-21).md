@@ -71,7 +71,7 @@ The op is a ProShop op, so it is a **setup** (`FeatureOp::of(setup)`, the setup 
 - UI: the save button writes through the command, and the op box stores a pick (`manufacture_print_rows`).
 - A screenshot from the real app, on the synthetic TEST-PRINT-01 only.
 
-## The ProShop half (filed as a proshop-project issue, not built here)
+## The ProShop half (proshop-project issue #43, not built here)
 
 The reader in George's ProShop project:
 - Reads the file from the job's sheet folder.
@@ -90,6 +90,6 @@ George's go comes before the first real write. Field mapping, tolerance text and
 2. The contract PR: `PrintRow.check_op` (doc + format pending), `Feature.final_inspection`, and the INTERFACES line.
 3. The engine save and op rule, with tests.
 4. The card's op box and Save button.
-5. The proshop-project issue, filed now so their side can plan in parallel.
+5. The proshop-project issue (#43), filed 2026-12-21 so their side can plan in parallel.
 
 All of this builds off `cam` after the print stack (#572..#593) and `cam-upstream-0.67` land there. Until then it stacks on #593.
