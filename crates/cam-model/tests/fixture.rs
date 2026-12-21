@@ -684,6 +684,17 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
         matches!(&said[..], [f @ SetupFinding::RunLeftOut { fixture, why }] if fixture == "gone" && why.contains("no such vise") && f.is_red()),
         "{said:?}"
     );
+    // The holding vise edited after the list was set (a new grip): the copies no longer match, so
+    // they drop out of the runs and are named, and the edit itself stands (Verify Vera, #616).
+    let mut regripped = s.clone();
+    regripped.workholding[0].config.grip = Some(10.0);
+    assert_eq!(regripped.runs().len(), 1);
+    let said = regripped.run_findings();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(
+        said.iter().filter(|f| matches!(f, SetupFinding::RunLeftOut { why, .. } if why.contains("set up the same way"))).count() == 2,
+        "{said:?}"
+    );
     let text = serde_json::to_string(&s).unwrap();
     assert!(text.contains(r#""run_order":"by_part""#), "{text}");
     let back: Setup = serde_json::from_str(&text).unwrap();

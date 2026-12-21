@@ -178,6 +178,26 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.run_on.truncate(MAX_WORKHOLDING);
             dropped.push(format!("setup {:?}: only the first {MAX_WORKHOLDING} other vises it runs on were kept", setup.name));
         }
+        // Entries broken as data go, each named; a vise that no longer matches the holding one
+        // stays and is said as a finding (Verify Vera, #616).
+        let holder = model::holding_use(&setup.workholding).map(|u| u.use_id().to_string());
+        let mut kept: Vec<model::RunOn> = Vec::new();
+        for r in std::mem::take(&mut setup.run_on) {
+            let why = if !setup.workholding.iter().any(|u| u.use_id() == r.use_id) {
+                Some("the setup has no such vise")
+            } else if kept.iter().any(|k| k.use_id == r.use_id) {
+                Some("listed twice")
+            } else if holder.as_deref() == Some(r.use_id.as_str()) {
+                Some("it holds the setup's own stock")
+            } else {
+                None
+            };
+            match why {
+                Some(why) => dropped.push(format!("setup {:?}: vise {:?} taken off the vises it also runs on ({why})", setup.name, r.use_id)),
+                None => kept.push(r),
+            }
+        }
+        setup.run_on = kept;
         for r in &mut setup.run_on {
             if let Some(why) = r.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
                 r.offset_place = None;
@@ -2049,8 +2069,13 @@ mod tests {
         let far = solidcraft_cam_model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: solidcraft_cam_model::OffsetFrom::Typed };
         let mut bad_place = setup(three.clone(), &["vise-2"]);
         bad_place.run_on[0].offset_place = Some(far);
-        let mut m = Manufacture { setups: vec![bad_place, setup(turned_again, &["vise-3"])], ..Manufacture::default() };
-        assert_eq!(drop_bad_names(&mut m).len(), 1);
+        let mut m = Manufacture {
+            setups: vec![bad_place, setup(turned_again, &["vise-3"]), setup(three.clone(), &["vise-9", "vise-2", "vise-2", "vise"])],
+            ..Manufacture::default()
+        };
+        // The bad place, then the unknown, repeated and holding vises, each named.
+        assert_eq!(drop_bad_names(&mut m).len(), 4);
+        assert_eq!(m.setups[2].run_on.iter().map(|r| r.use_id.as_str()).collect::<Vec<_>>(), ["vise-2"]);
         assert_eq!(m.setups[0].run_on.len(), 1);
         assert!(m.setups[0].run_on[0].offset_place.is_none());
         assert!(
