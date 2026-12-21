@@ -77,17 +77,17 @@ pub static COMMANDS: &[CommandSpec] = &[
 
 /// How a job tool stands against its master, read now.
 #[derive(Debug, PartialEq)]
-struct Sides {
+pub(super) struct Sides {
     /// Settings changed in the job only.
-    job: Vec<String>,
+    pub(super) job: Vec<String>,
     /// Settings changed in the master only.
-    master: Vec<String>,
+    pub(super) master: Vec<String>,
     /// Settings changed on both sides to different values.
-    conflict: Vec<String>,
+    pub(super) conflict: Vec<String>,
 }
 
 impl Sides {
-    fn of(t: &Tool, master: &Tool) -> Sides {
+    pub(super) fn of(t: &Tool, master: &Tool) -> Sides {
         let apart = t.settings_differing(master);
         let d = t.drift(Some(master));
         let conflict: Vec<String> = d.both().into_iter().filter(|f| apart.contains(f)).collect();
@@ -107,7 +107,7 @@ impl Sides {
 }
 
 /// `base` with the named settings copied from `from`; its id, T number, offsets and link stay.
-fn with_settings(cmd: &str, base: &Tool, from: &Tool, fields: &[String]) -> Result<Tool> {
+pub(super) fn with_settings(cmd: &str, base: &Tool, from: &Tool, fields: &[String]) -> Result<Tool> {
     let mut to = serde_json::to_value(base).map_err(|e| bad(cmd, e.to_string()))?;
     let from = serde_json::to_value(from).map_err(|e| bad(cmd, e.to_string()))?;
     if let (Some(to), Some(from)) = (to.as_object_mut(), from.as_object()) {
@@ -128,7 +128,7 @@ fn with_settings(cmd: &str, base: &Tool, from: &Tool, fields: &[String]) -> Resu
 }
 
 /// `master` as a link's snapshot: never linked itself.
-fn snapshot(master: &Tool) -> Box<Tool> {
+pub(super) fn snapshot(master: &Tool) -> Box<Tool> {
     let mut m = master.clone();
     m.source = None;
     Box::new(m)
@@ -282,6 +282,16 @@ fn read_bytes(cmd: &str, path: &Path, library: &str) -> Result<Vec<u8>> {
 /// saved it meanwhile. A library this version can't fully read is never written (it would lose
 /// what it can't read). Returns `change`'s answer and the backup's path.
 fn rewrite<R>(cmd: &str, dir: &Path, name: &str, mut change: impl FnMut(&mut Vec<Tool>) -> Result<R>) -> Result<(R, String)> {
+    rewrite_library(cmd, dir, name, |lib| change(&mut lib.tools))
+}
+
+/// [`rewrite`], with the whole library to change (its tools and its machine-list stamp).
+pub(super) fn rewrite_library<R>(
+    cmd: &str,
+    dir: &Path,
+    name: &str,
+    mut change: impl FnMut(&mut solidcraft_doc::manufacture::model::ToolLibrary) -> Result<R>,
+) -> Result<(R, String)> {
     if let Some(why) = unread_reason(dir, name) {
         return Err(bad(cmd, why));
     }
@@ -299,7 +309,7 @@ fn rewrite<R>(cmd: &str, dir: &Path, name: &str, mut change: impl FnMut(&mut Vec
         }
         let unknown = imported.unknown;
         let mut lib = imported.library;
-        let answer = change(&mut lib.tools)?;
+        let answer = change(&mut lib)?;
         if lib.tools.len() > mfg::MAX_TOOLS {
             return Err(bad(cmd, format!("the library {name:?} would hold too many tools")));
         }
