@@ -10,12 +10,49 @@
 //! same bounds); what it means for the real stock is the caller's to say (a grown copy,
 //! [`crate::snapshot_growth`], holds the real stock with room to spare).
 
-use std::collections::HashMap;
+use std::collections::HashMap as StdHashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use serde::{Deserialize, Serialize};
 use solidcraft_math::{Rigid3, Vec3};
 
 use crate::{DexelStock, SimError};
+
+/// The maps the mesh is built with, keyed by grid numbers and height bits only: hashed with a
+/// plain multiply-and-rotate rather than the default keyed hash, which took most of the time of
+/// meshing a stock (its order is the same on every run, so the mesh is too).
+type HashMap<K, V> = StdHashMap<K, V, BuildHasherDefault<GridHasher>>;
+
+/// See [`HashMap`]: one word of state, each number folded in by a rotate, an exclusive or and a
+/// multiply by an odd constant.
+#[derive(Clone, Copy, Debug, Default)]
+struct GridHasher(u64);
+
+impl GridHasher {
+    fn add(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for GridHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.add(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+}
 
 /// A closed triangle mesh: triangles counter-clockwise seen from outside, sharing their vertices.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -101,7 +138,8 @@ impl Lines {
             let (lo, hi) = (a.i.min(b.i), a.i.max(b.i));
             let Some(v) = self.along_x.get(&(a.j, bits(a.z))) else { return };
             let start = out.len();
-            out.extend(v.iter().filter(|&&i| i > lo && i < hi).map(|&i| Corner { i, ..a }));
+            let inside = v.get(v.partition_point(|&i| i <= lo)..v.partition_point(|&i| i < hi)).unwrap_or(&[]);
+            out.extend(inside.iter().map(|&i| Corner { i, ..a }));
             if b.i < a.i {
                 out[start..].reverse();
             }
@@ -109,7 +147,8 @@ impl Lines {
             let (lo, hi) = (a.j.min(b.j), a.j.max(b.j));
             let Some(v) = self.along_y.get(&(a.i, bits(a.z))) else { return };
             let start = out.len();
-            out.extend(v.iter().filter(|&&j| j > lo && j < hi).map(|&j| Corner { j, ..a }));
+            let inside = v.get(v.partition_point(|&j| j <= lo)..v.partition_point(|&j| j < hi)).unwrap_or(&[]);
+            out.extend(inside.iter().map(|&j| Corner { j, ..a }));
             if b.j < a.j {
                 out[start..].reverse();
             }
@@ -117,7 +156,9 @@ impl Lines {
             let (lo, hi) = if a.z < b.z { (a.z, b.z) } else { (b.z, a.z) };
             let Some(v) = self.along_z.get(&(a.i, a.j)) else { return };
             let start = out.len();
-            out.extend(v.iter().filter(|&&z| z > lo && z < hi).map(|&z| Corner { z, ..a }));
+            // Sorted by `total_cmp` with no NaN (heights), so both tests split it in two.
+            let inside = v.get(v.partition_point(|&z| z <= lo)..v.partition_point(|&z| z < hi)).unwrap_or(&[]);
+            out.extend(inside.iter().map(|&z| Corner { z, ..a }));
             if b.z < a.z {
                 out[start..].reverse();
             }
@@ -153,7 +194,7 @@ fn difference(a: &[(f64, f64)], b: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
 fn rectangles(cells: &[(u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
     let mut out = Vec::new();
     // Open rectangles by their column span: (first row, last row).
-    let mut open: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+    let mut open: HashMap<(u32, u32), (u32, u32)> = HashMap::default();
     let mut k = 0;
     while k < cells.len() {
         let row = cells[k].0;
@@ -168,7 +209,7 @@ fn rectangles(cells: &[(u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
             }
             runs.push((c0, c1));
         }
-        let mut next: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+        let mut next: HashMap<(u32, u32), (u32, u32)> = HashMap::default();
         for span in runs {
             match open.remove(&span) {
                 Some((r0, last)) if last + 1 == row => {
@@ -223,7 +264,7 @@ impl DexelStock {
         };
         let mut faces: Vec<[Corner; 4]> = Vec::new();
         // Tops and bottoms, merged by height.
-        let mut flats: HashMap<(u64, bool), Vec<(u32, u32)>> = HashMap::new();
+        let mut flats: HashMap<(u64, bool), Vec<(u32, u32)>> = HashMap::default();
         for j in 0..ny32 {
             for i in 0..nx32 {
                 for &(a, b) in self.column(i as usize, j as usize) {
@@ -245,7 +286,7 @@ impl DexelStock {
         }
         // Walls on the lines between columns, merged along the line where the heights match.
         let mut piece = Vec::new();
-        let mut walls: HashMap<(bool, u32, bool, u64, u64), Vec<(u32, u32)>> = HashMap::new();
+        let mut walls: HashMap<(bool, u32, bool, u64, u64), Vec<(u32, u32)>> = HashMap::default();
         for line in 0..=nx32 {
             for j in 0..ny32 {
                 let (left, right) = (col(i64::from(line) - 1, i64::from(j)), col(i64::from(line), i64::from(j)));
@@ -339,7 +380,7 @@ impl DexelStock {
         let h = self.cell() / 2.0;
         let cell = self.cell();
         let place = |c: Corner| [x0 - h + f64::from(c.i) * cell, y0 - h + f64::from(c.j) * cell, c.z];
-        let mut index: HashMap<(u32, u32, u64), u32> = HashMap::new();
+        let mut index: HashMap<(u32, u32, u64), u32> = HashMap::default();
         let mut mesh = ClosedMesh::default();
         let mut vertex = |mesh: &mut ClosedMesh, c: Corner| -> Result<u32, SimError> {
             if let Some(&k) = index.get(&(c.i, c.j, bits(c.z))) {
@@ -372,7 +413,7 @@ impl DexelStock {
             }
         }
         // An edge of more than two triangles: the solid touches itself there.
-        let mut uses: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
         for t in &mesh.triangles {
             for e in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
                 *uses.entry((e.0.min(e.1), e.0.max(e.1))).or_default() += 1;
