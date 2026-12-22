@@ -519,6 +519,8 @@ impl Strip<'_> {
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
+        let mut candidates = Vec::with_capacity(16);
+        let profile = cutter.bottom_profile();
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -544,15 +546,25 @@ impl Strip<'_> {
                     continue;
                 }
                 let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
-                let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(&profile, dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
-                // linear height); flat moves have their minimum at the nearest point.
-                let t_best = if (b.z - a.z).abs() < 1e-12 {
-                    if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) }
-                } else {
-                    golden_min(low, t0, t1)
-                };
-                let z_low = low(t_best).min(low(t0)).min(low(t1));
+                // linear height): its minimum is at an end or at one of the cutter's few candidate
+                // points along the line (`sweep_low_candidates`), each a real height of
+                // the sweep, so the lowest of them is the exact bottom of the cut.
+                let mut z_low = low(t0).min(low(t1));
+                if l2 >= 1e-24 {
+                    let length = l2.sqrt();
+                    let nearest = -(ex * dx + ey * dy) / l2;
+                    let (px, py) = (ex + nearest * dx, ey + nearest * dy);
+                    candidates.clear();
+                    crate::cutter::sweep_low_candidates(&profile, px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
+                    for &u in &candidates {
+                        let t = nearest + u / length;
+                        if t > t0 && t < t1 {
+                            z_low = z_low.min(low(t));
+                        }
+                    }
+                }
                 let z_high = a.z.max(b.z) + flute;
                 cut.clear();
                 cut.push((z_low, z_high));
@@ -885,32 +897,4 @@ impl DexelStock {
         }
         m
     }
-}
-
-/// The minimum of a convex function on `lo..=hi` by golden-section search.
-fn golden_min(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
-    const G: f64 = 0.618_033_988_749_894_8;
-    let (mut a, mut b) = (lo, hi);
-    let mut c = b - G * (b - a);
-    let mut d = a + G * (b - a);
-    let (mut fc, mut fd) = (f(c), f(d));
-    for _ in 0..60 {
-        if (b - a).abs() < 1e-12 {
-            break;
-        }
-        if fc < fd {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - G * (b - a);
-            fc = f(c);
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + G * (b - a);
-            fd = f(d);
-        }
-    }
-    (a + b) / 2.0
 }

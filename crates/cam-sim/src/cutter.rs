@@ -723,6 +723,37 @@ impl Cutter {
         true
     }
 
+    /// The flutes' bottom ([`Cutter::flute_bottom`]) as a function of the distance from the
+    /// axis, piece by piece: each stretch of distance with how its height rises. For
+    /// [`sweep_low_candidates`], made once per tool.
+    pub(crate) fn bottom_profile(&self) -> Vec<BottomStretch> {
+        let mut out: Vec<BottomStretch> = Vec::new();
+        let mut covered = 0.0_f64;
+        let mut push = |lo: f64, hi: f64, rise: Rise, piece: Piece, out: &mut Vec<BottomStretch>| {
+            let lo = lo.max(covered);
+            if hi > lo || (out.is_empty() && hi >= lo) {
+                out.push(BottomStretch { from: lo, to: hi, rise, piece });
+                covered = covered.max(hi);
+            }
+        };
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+            match *piece {
+                Piece::Frustum { h0, h1, r0, r1 } => {
+                    push(0.0, r0, Rise::Flat, *piece, &mut out);
+                    if r1 - r0 > 0.0 {
+                        push(r0, r1, Rise::Line((h1 - h0) / (r1 - r0)), *piece, &mut out);
+                    }
+                }
+                Piece::Sphere { radius, h0, h1, .. } => {
+                    let (flat, top) = (piece.radius_at(h0), piece.radius_at(h1));
+                    push(0.0, flat, Rise::Flat, *piece, &mut out);
+                    push(flat, top, Rise::Ball(radius), *piece, &mut out);
+                }
+            }
+        }
+        out
+    }
+
     /// The lowest height of the flutes at distance `d` from the axis, when the flutes widen.
     #[must_use]
     pub fn flute_bottom(&self, d: f64) -> Option<f64> {
@@ -787,5 +818,108 @@ impl Cutter {
             }
         }
         out
+    }
+}
+
+/// How the flutes' bottom rises over a stretch of distance from the axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Rise {
+    /// Level.
+    Flat,
+    /// By `k` per unit of distance (a cone).
+    Line(f64),
+    /// Along a ball of this radius centred on the axis (`h = c - √(R² - r²)`).
+    Ball(f64),
+}
+
+impl Rise {
+    /// How fast the bottom rises with distance at `r`.
+    fn slope(self, r: f64) -> f64 {
+        match self {
+            Rise::Flat => 0.0,
+            Rise::Line(k) => k,
+            Rise::Ball(radius) => {
+                let q = radius * radius - r * r;
+                if q > 0.0 { r / q.sqrt() } else { f64::INFINITY }
+            }
+        }
+    }
+}
+
+/// One stretch of [`Cutter::bottom_profile`]: distances `from..=to` from the axis, and the
+/// piece whose bottom it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BottomStretch {
+    pub from: f64,
+    pub to: f64,
+    pub rise: Rise,
+    piece: Piece,
+}
+
+/// [`Cutter::flute_bottom`] at distance `d`, found in `profile` (that cutter's
+/// [`Cutter::bottom_profile`]) by halving rather than piece by piece: the same height from the
+/// same piece (the first one with a bottom at `d`, the stretch before taken first for a
+/// distance just past its end that it still answers within its rounding).
+pub(crate) fn bottom_in(profile: &[BottomStretch], d: f64) -> Option<f64> {
+    let n = profile.partition_point(|st| st.to < d);
+    profile.get(n.saturating_sub(1)..).unwrap_or_default().iter().take(2).find_map(|st| st.piece.height_for_radius(d))
+}
+
+/// Where along a straight line the flutes' bottom, raised by a slope, can be lowest: the offsets
+/// `u` (from the line's point nearest the axis, `p` away) at which `s·u` plus the bottom of
+/// `profile` ([`Cutter::bottom_profile`]) at distance `√(p² + u²)` may have its minimum, pushed
+/// onto `out`. That function is convex along the line (a widening profile of a convex distance
+/// plus a linear rise), so it falls from `u` = 0 towards the side `s` points down to, until the
+/// profile's rise there cancels the slope: inside one piece (found in closed form) or at a
+/// joint between two. The piece is found by halving (the rise only grows outwards; a bull
+/// nose's corner has up to 64 pieces), and its inner joint and stationary point are pushed: at most three points instead of a search, the lowest of them exact
+/// (cut_vertical, Sam's 3D speed measure 2026-12-21). The line's own ends are the caller's.
+pub(crate) fn sweep_low_candidates(profile: &[BottomStretch], p: f64, s: f64, out: &mut Vec<f64>) {
+    let p = p.abs();
+    out.push(0.0);
+    if s == 0.0 || !s.is_finite() {
+        return;
+    }
+    // Downhill: towards u > 0 when the line falls that way (s < 0).
+    let side = if s < 0.0 { 1.0 } else { -1.0 };
+    let along = |r: f64| (r * r - p * p).max(0.0).sqrt();
+    // How the function changes going outwards on that side, at distance r in stretch `st`:
+    // −|s| plus the rise's slope times |u|/r; it only grows with r.
+    let change = |st: &BottomStretch, r: f64| if r > 0.0 { st.rise.slope(r) * along(r) / r - s.abs() } else { -s.abs() };
+    let start = profile.partition_point(|st| st.to <= p);
+    let found = start + profile.get(start..).unwrap_or_default().partition_point(|st| change(st, st.to) < 0.0);
+    // Past every piece: it falls all the way to the reach's end.
+    let Some(st) = profile.get(found) else {
+        if let Some(last) = profile.last() {
+            out.push(side * along(last.to));
+        }
+        return;
+    };
+    // Its rise already cancels the slope where it starts: the joint; else inside it.
+    let lo = st.from.max(p);
+    out.push(side * along(lo));
+    match st.rise {
+        Rise::Flat => {}
+        // k·|u|/r = |s| at r = p / √(1 - (s/k)²).
+        Rise::Line(k) => {
+            let q = s.abs() / k;
+            if q < 1.0 {
+                let r = p / (1.0 - q * q).sqrt();
+                if r >= lo && r <= st.to {
+                    out.push(side * along(r));
+                }
+            }
+        }
+        // |u| / √(ρ² - u²) = |s| with ρ² = R² - p².
+        Rise::Ball(radius) => {
+            let rho2 = radius * radius - p * p;
+            if rho2 > 0.0 {
+                let u = s.abs() * rho2.sqrt() / (1.0 + s * s).sqrt();
+                let r = p.det_hypot(u);
+                if r >= lo && r <= st.to {
+                    out.push(side * u);
+                }
+            }
+        }
     }
 }
