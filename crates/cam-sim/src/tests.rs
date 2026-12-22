@@ -4181,3 +4181,138 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
     assert!(!gouges(&report).is_empty());
 }
+
+/// A 50 × 30 × 20 block with an M5's tap drill hole (4.234 across) at (25, 15), 12 deep, that
+/// can say which upright cylinders miss it, as the app's part can.
+struct TapDrilled(Difference);
+
+fn tap_drilled() -> TapDrilled {
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 2.117), holes: vec![] };
+    TapDrilled(Difference(Box::new(part_block()), Box::new(Prism::new(&hole, 8.0, 21.0).unwrap())))
+}
+
+impl Obstacle for TapDrilled {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        assert_eq!(axis, Vec3::Z);
+        let off = (base.x - 25.0).hypot(base.y - 15.0);
+        let above = base.z + h0 >= 20.0 || base.z + h1 <= 0.0;
+        let in_hole = base.z + h0 >= 8.0 && off + radius <= 2.117;
+        Some(Ok(above || in_hole))
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+fn tap_cycle(x: f64, depth: f64) -> Toolpath {
+    path(vec![
+        rapid([x, 15.0, 30.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Tap { rigid: true }, depth, retract: 22.0 }, [x, 15.0, 20.0], 800.0),
+        rapid([x, 15.0, 30.0]),
+    ])
+}
+
+/// The M5 thread asked for in [`tap_drilled`]'s hole, down to its floor.
+fn m5_thread() -> HoleCuts {
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 2.5, 8.0, 20.7).unwrap();
+    cuts
+}
+
+#[test]
+fn a_tap_is_a_gouge_only_past_its_own_threads_diameter_and_floor() {
+    // Gouges only, as the app asks.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let part = tap_drilled();
+    let tap = tool(ToolKind::Tap, 5.0, 0.0, 14.0, 30.0, 4.0);
+    // As modelled the thread itself is a gouge: (5 − 4.234) / 2 = 0.383 into the wall.
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&part), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.383, 0.02)), "{:?}", r.events);
+    let cuts = m5_thread();
+    let less = Less { solid: &part, cut: &cuts };
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 20_000, "each pose is cleared whole, not searched: {}", r.cells_searched);
+    // 0.5 past the hole's floor.
+    let r = check_part(&tap_cycle(25.0, 12.5), &tap, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // The next size up, an M6: 0.5 past the M5's major diameter.
+    let m6 = tool(ToolKind::Tap, 6.0, 0.0, 14.0, 30.0, 4.0);
+    let r = check_part(&tap_cycle(25.0, 2.0), &m6, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // Where no hole was picked.
+    let r = check_part(&tap_cycle(10.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+    // A shank wider than the thread, brought down onto the top face.
+    let wide = tool(ToolKind::Tap, 5.0, 0.0, 8.0, 30.0, 8.0);
+    let r = check_part(&tap_cycle(25.0, 10.0), &wide, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank })), "{:?}", r.events);
+    // The holder too.
+    let mut held = tool(ToolKind::Tap, 5.0, 0.0, 9.0, 9.0, 5.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 20.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let r = check_part(&tap_cycle(25.0, 10.0), &held, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", r.events);
+}
+
+#[test]
+fn a_hole_chamfer_and_a_boss_thread_are_measured_on_their_own_faces() {
+    let at = Vec2::new(0.0, 0.0);
+    let mut cuts = HoleCuts::default();
+    // A 90° countersink 6 across at Z10: its side passes through (2, Z9).
+    cuts.countersink(at, 3.0, 1.0, 7.5, 10.0).unwrap();
+    let d = |r: f64, z: f64| cuts.signed_distance(Vec3::new(r, 0.0, z)).unwrap();
+    assert!(near(d(2.0, 9.0), 0.0, 1e-12));
+    assert!(near(d(2.0 - 0.1, 9.0), -0.1 / 2f64.sqrt(), 1e-12) && near(d(2.0 + 0.1, 9.0), 0.1 / 2f64.sqrt(), 1e-12));
+    assert!(d(0.0, 7.4) > 0.0 && d(0.0, 10.1) > 0.0, "below the point and above the top face");
+    // A thread on a 10 boss cut in to 4.2: only the ring between.
+    let mut ring = HoleCuts::default();
+    ring.boss_thread(at, 4.2, 5.0, 0.0, 10.0).unwrap();
+    let d = |r: f64, z: f64| ring.signed_distance(Vec3::new(0.0, r, z)).unwrap();
+    assert!(d(4.6, 5.0) < 0.0 && d(4.1, 5.0) > 0.0 && d(5.1, 5.0) > 0.0 && d(4.6, -0.1) > 0.0);
+    // Sizes that are no thread are refused, never measured as nothing.
+    assert!(ring.boss_thread(at, 5.0, 5.0, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, f64::NAN, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, 2.0, 10.0, 10.0).is_err());
+    assert!(ring.countersink(at, 2.0, 0.0, 0.0, 10.0).is_err());
+}
+
+/// The DJD part's thread mill (Iggy, 2026-12-22): a 1.185 neck up to an 8.89 shoulder, a 4 shank.
+/// Its tip 7.27 down a 2.4 hole, the shank starts 1.62 above the part, so nothing is hit; the
+/// check used to draw the 4 shank right from the teeth.
+#[test]
+fn a_reduced_neck_is_checked_as_narrow_as_it_is_and_the_shank_above_it_in_full() {
+    // Gouges only, as the app asks.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 1.2), holes: vec![] };
+    let part = Difference(Box::new(part_block()), Box::new(Prism::new(&hole, 5.0, 21.0).unwrap()));
+    let mut mill = tool(ToolKind::ThreadMill, 1.7, 0.0, 0.8, 30.0, 4.0);
+    mill.shoulder_length = 8.89;
+    mill.neck_diameter = Some(1.185);
+    let down = |z: f64| path(vec![rapid([25.0, 15.0, 30.0]), line([25.0, 15.0, z]), rapid([25.0, 15.0, 30.0])]);
+    let shank = |r: &PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }));
+    let r = check_part(&down(20.0 - 7.27), &mill, Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // The shoulder 0.61 under the top: the real shank is in the part.
+    let r = check_part(&down(20.0 - 9.5), &mill, Some(&part), None, &opts).unwrap();
+    assert!(shank(&r), "{:?}", r.events);
+    // The neck itself against a wall it is too wide for.
+    let mut fat = mill.clone();
+    fat.neck_diameter = Some(3.0);
+    let r = check_part(&down(20.0 - 7.27), &fat, Some(&part), None, &opts).unwrap();
+    assert!(shank(&r), "{:?}", r.events);
+    // With no shoulder given, or no neck, the shank goes on from the teeth: found, not missed.
+    for t in [Tool { shoulder_length: 0.0, ..mill.clone() }, Tool { neck_diameter: None, ..mill.clone() }] {
+        let r = check_part(&down(20.0 - 7.27), &t, Some(&part), None, &opts).unwrap();
+        assert!(shank(&r), "{:?}", r.events);
+    }
+}

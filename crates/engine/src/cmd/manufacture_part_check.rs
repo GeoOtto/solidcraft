@@ -159,6 +159,10 @@ impl Obstacle for Framed<'_> {
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
+
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
@@ -474,7 +478,8 @@ fn check_inner(
         let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
             Some(Ok(c)) => Some(c),
             Some(Err(why)) => {
-                out.partly.push((
+                // Kept with the operation's answer, so a kept check says it again.
+                mine.partly.push((
                     op_id.clone(),
                     format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
                 ));
@@ -483,9 +488,17 @@ fn check_inner(
             None => None,
         };
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
-        let part_now: &(dyn Obstacle + Sync) = match &less {
-            Some(l) => l,
-            None => &placed,
+        // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
+        // modelled at the drilled size, so it is checked against the part less that thread.
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, su, op, tool).map(|(cuts, whys)| {
+            mine.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
+            cuts
+        });
+        let threaded = holes.as_ref().filter(|c| !c.is_empty()).map(|c| Less { solid: &placed, cut: c });
+        let part_now: &(dyn Obstacle + Sync) = match (&less, &threaded) {
+            (Some(l), _) => l,
+            (None, Some(t)) => t,
+            (None, None) => &placed,
         };
         let (radial, axial) = stock_to_leave(op);
         // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
