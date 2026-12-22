@@ -561,3 +561,24 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
+
+/// A post that carried the background check's red lines says them once, under the check
+/// (George, 2026-12-22: the same summary lines showed twice).
+#[test]
+fn a_post_after_a_check_says_the_checks_lines_once() {
+    let line = "a tool meets the part or a fixture in 2 places (the first: BM .0625 Engrave, move 2)".to_string();
+    let hit = Hit { what: "BM .0625 Engrave, move 2".into(), depth: Some(0.1), at: None, design_at: None };
+    let check = Outcome { alerts: vec![line.clone()], hits: vec![hit.clone()], ..quiet_outcome() };
+    let post = Outcome {
+        alerts: vec![line.clone(), "Chamfer is left out of the program: no edge".into()],
+        hits: vec![hit],
+        text: "Posted".into(),
+        ..quiet_outcome()
+    };
+    let shown = without(post.clone(), Some(&check));
+    assert_eq!(shown.alerts, vec!["Chamfer is left out of the program: no edge".to_string()]);
+    assert!(shown.hits.is_empty());
+    assert_eq!(shown.text, "Posted");
+    // No check shown: the post says all of its own.
+    assert_eq!(without(post.clone(), None), post);
+}

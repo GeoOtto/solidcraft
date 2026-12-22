@@ -808,12 +808,27 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
 
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
+///
+/// It never waits on the part and stock checks (George, 2026-12-22: "why cant i post without
+/// checking the stock"): what the background check found on these same toolpaths goes on the
+/// program's sheet, and with no such check the post says in red that they were not checked.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
+    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true });
+    if let Some(found) = found_for_post(app, setup) {
+        params["found"] = json!(found);
+    }
     if let Some(path) = &path {
         params["path"] = json!(path);
     }
     launch(app, setup, "cam.post", params);
+}
+
+/// The red lines the background check found on `setup` as it is now, or `None` when no finished
+/// check holds for its current design and toolpaths.
+pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<Vec<String>> {
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    c.done.as_ref().filter(|d| is_current(d, setup, at, &c.now)).map(|d| d.outcome.alerts.clone())
 }
 
 /// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
@@ -917,10 +932,28 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
-    check_lines(app, ui, setup);
-    if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
-        outcome_lines(app, ui, &last);
+    // The lines below the buttons scroll in a box of their own: a long list of problems ran off
+    // the panel and hid everything under it (George, 2026-12-22).
+    let room = ui_kit::row_height() * OUTPUT_ROWS;
+    egui::ScrollArea::vertical().id_salt("cam_output_lines").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+        let shown = check_lines(app, ui, setup);
+        if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
+            // A post that carried the check's lines says them once, under the check.
+            outcome_lines(app, ui, &without(last, shown.as_ref()));
+        }
+    });
+}
+
+/// How many rows the lines under Simulate and Post take before they scroll.
+const OUTPUT_ROWS: f32 = 14.0;
+
+/// `last` without the red lines and hits `shown` already says.
+fn without(mut last: Outcome, shown: Option<&Outcome>) -> Outcome {
+    if let Some(shown) = shown {
+        last.alerts.retain(|a| !shown.alerts.contains(a));
+        last.hits.retain(|h| !shown.hits.contains(h));
     }
+    last
 }
 
 /// Simulate pressed on `setup`: the playback opens, and the check starts now when this design
@@ -950,8 +983,8 @@ pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str
 }
 
 /// The background check's switch and its lines for `setup`: running (with Stop), what it found,
-/// or that it waits for the next quiet moment.
-fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
+/// or that it waits for the next quiet moment. Returns what it found when that was shown.
+fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Outcome> {
     let mut on = !app.manufacture_actions.check.off;
     if ui_kit::checkbox(ui, tr!("manufacture.output.check_background"), &mut on)
         .on_hover_text(tr!("manufacture.output.check_background_hover").to_string())
@@ -975,11 +1008,11 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         if stop {
             check_stopped(app);
         }
-        return;
+        return None;
     }
     if let Some(done) = c.done.clone().filter(|d| is_current(d, setup, at, &c.now)) {
         outcome_lines(app, ui, &done.outcome);
-        return;
+        return Some(done.outcome);
     }
     let (off, all_made) = (c.off, c.all_made);
     let mut now = false;
@@ -996,6 +1029,7 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     if now {
         check_now(app, ui.ctx(), setup);
     }
+    None
 }
 
 /// An answer's lines: its red lines at the top, its words, its warnings and where a tool meets
