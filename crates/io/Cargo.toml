@@ -96,6 +96,11 @@ gethostname = { workspace = true }
 # encodings; MIT. The placing of text is ours. Desktop only: it draws in getrandom, which the
 # browser build does not carry.
 lopdf = { version = "0.48", default-features = false }
+# A print's page drawn as a picture, for the print view beside its feature list (src/print_render.rs),
+# display only: pure Rust, no unsafe, Apache-2.0 OR MIT. `embed-fonts` brings PDFium's 14 standard
+# Type 1 fonts (BSD-3-Clause, the notice in hayro-font's assets/LICENSE_FOXIT) for prints that name
+# a font without carrying it; no CMaps.
+hayro = { version = "0.10", default-features = false, features = ["embed-fonts"] }
 # A scan's picture out of a print (src/print_picture.rs): CCITT fax pictures decoded (MIT, pure
 # Rust, no unsafe), pictures written again as PNG (the workspace's image crate).
 fax = { version = "0.2.7", default-features = false }

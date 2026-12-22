@@ -34,7 +34,7 @@ const MAX_STREAM_BYTES: usize = 64 << 20;
 /// The most page and form content a whole print may inflate to; pages past it are not read.
 const MAX_DOCUMENT_BYTES: usize = 512 << 20;
 /// The reading thread's stack: deep nesting in a broken file must not overflow it.
-const READ_STACK_BYTES: usize = 64 << 20;
+pub(crate) const READ_STACK_BYTES: usize = 64 << 20;
 /// The most pages read.
 const MAX_PAGES: usize = 200;
 /// The most operators read on one page, forms included.

@@ -153,6 +153,8 @@ mod print_picture;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_read;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod print_render;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod print_scan;
 pub use ply::ply_counts;
 pub use ply::read_ply_mesh;
