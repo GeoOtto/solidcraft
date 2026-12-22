@@ -3178,6 +3178,11 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
         return;
     }
     let p = p.clone();
+    // Generate from the right-click menu is made on the MANUFACTURE window's worker, with its
+    // progress and Stop, never on the window's thread.
+    if item.id == crate::manufacture_toolpath_view::GENERATE_COMMAND && crate::manufacture_window::queue_generate(app, &p) {
+        return;
+    }
     match item.id.as_str() {
         "appearance.library" if crate::render_workspace::active(app) => {
             app.start("appearance.library");
