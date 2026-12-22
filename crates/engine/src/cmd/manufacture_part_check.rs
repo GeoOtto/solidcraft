@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{
     MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
 };
@@ -451,6 +451,25 @@ fn check_inner(
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
+        // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
+        // chamfer asked for, so only what goes deeper, onto another edge or into a wall or floor
+        // is a gouge. One that can't be read is checked against the part as modelled, and said.
+        let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(why)) => {
+                out.partly.push((
+                    op_id.clone(),
+                    format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
+                ));
+                None
+            }
+            None => None,
+        };
+        let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        let part_now: &(dyn Obstacle + Sync) = match &less {
+            Some(l) => l,
+            None => &placed,
+        };
         let (radial, axial) = stock_to_leave(op);
         // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
         // far into a curved face), so only a depth past that and the check's own is a gouge:
@@ -471,14 +490,7 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        let answer = check_part_on_cores(
-            t,
-            tool,
-            Some(&placed as &(dyn Obstacle + Sync)),
-            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
-            &options,
-            cancel,
-        );
+        let answer = check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel);
         solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {

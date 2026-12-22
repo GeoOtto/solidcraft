@@ -3947,3 +3947,106 @@ fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
         }
     }
 }
+
+// ---- A 2D chamfer checked against the part less the chamfer asked for ----
+
+/// A 1/4 in 90° chamfer mill.
+fn chamfer_mill() -> Tool {
+    let mut t = tool(ToolKind::ChamferMill, 6.35, 0.0, 10.0, 30.0, 6.35);
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t
+}
+
+/// The MD995101S chamfer (the coordinator, 2026-12-22): 0.010 in wide, the tip 0.040 in below the
+/// wall leg, so the tip runs 1.27 mm under the top and the axis 1.016 mm off the edge.
+const CHAMFER_W: f64 = 0.254;
+const CHAMFER_TIP: f64 = 1.016;
+
+/// The chamfer mill along the block's y = 0 wall (top Z20), `extra` deeper than asked.
+fn chamfer_pass(extra: f64) -> Toolpath {
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP - extra);
+    path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([60.0, y, z]), rapid([60.0, y, 30.0])])
+}
+
+fn gouges(r: &PartReport) -> Vec<f64> {
+    r.events.iter().filter(|e| e.kind == EventKind::Gouge).map(|e| e.depth).collect()
+}
+
+#[test]
+fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
+    let opts = PartCheckOptions::default();
+    let block = part_block();
+    let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    // Against the part as modelled (no chamfer on it): the cone is half the leg into both faces.
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&block), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / 2.0, 0.01)), "{g:?}");
+    // Against the part less the chamfer asked for: clear.
+    let asked = EdgeChamfer::new(std::slice::from_ref(&outline), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    // 0.1 mm deeper than asked: a gouge, about 0.1 / √2 square to the chamfer.
+    let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Asked for on a hole's edge only: the outside edge is still a gouge.
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 5.0), holes: vec![] };
+    let elsewhere = EdgeChamfer::new(&[], std::slice::from_ref(&hole), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &elsewhere };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+}
+
+#[test]
+fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
+    let opts = PartCheckOptions::default();
+    // A step 1.1 mm under the top, 10 mm out from the y = 0 wall: the tip (1.27 under the top)
+    // goes 0.17 into its floor (found to within the search's resolution).
+    let wall = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    let step = Region2 { outer: rect(-20.0, -10.0, 70.0, 0.0), holes: vec![] };
+    let part = Union(vec![Box::new(Prism::new(&wall, 0.0, 20.0).unwrap()), Box::new(Prism::new(&step, 0.0, 18.9).unwrap())]);
+    let asked = EdgeChamfer::new(std::slice::from_ref(&wall), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &part, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| (0.17 - opts.resolution..=0.17 + 1e-9).contains(d)), "{g:?}");
+}
+
+#[test]
+fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactly() {
+    let opts = PartCheckOptions::default();
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 5.0);
+    let plate = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole.clone()] }, 0.0, 20.0).unwrap();
+    let opening = Region2 { outer: hole, holes: vec![] };
+    let asked = EdgeChamfer::new(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    // Exact: on the chamfer's line 0, a point a quarter of the leg in from both faces a quarter
+    // of the leg inside it, the wall below it and the top beyond it outside.
+    let r = 5.0;
+    let at = |into: f64, below: f64| asked.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    assert!(near(at(CHAMFER_W / 2.0, CHAMFER_W / 2.0), 0.0, 1e-12));
+    assert!(near(at(CHAMFER_W / 4.0, CHAMFER_W / 4.0), -CHAMFER_W / 4.0, 1e-12));
+    assert!(at(0.0, CHAMFER_W + 0.1) > 0.0);
+    assert!(at(CHAMFER_W + 0.1, 0.0) > 0.0);
+    assert!(at(-1.0, 0.0) > 0.0, "the hole itself is not chamfer");
+    // A round of the same size takes off less: the corner, not the chamfer's middle.
+    let round = EdgeChamfer::rounded(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W).unwrap();
+    let on = |into: f64, below: f64| round.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    let k = CHAMFER_W * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    assert!(near(on(k, k), 0.0, 1e-12), "on the round's middle");
+    assert!(on(k * 0.5, k * 0.5) < 0.0 && on(CHAMFER_W / 2.0, CHAMFER_W / 2.0) > 0.0);
+    assert!(on(3.0 * CHAMFER_W, 3.0 * CHAMFER_W) > 0.0, "deep in the material is not the round");
+    // The tool round the hole, centre 1.016 inside the edge: clear against the plate less it.
+    let (rc, z) = (r - CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let mut moves = vec![rapid([25.0 + rc, 15.0, 30.0]), rapid([25.0 + rc, 15.0, z])];
+    for k in 1..=360 {
+        let a = (k as f64).to_radians();
+        moves.push(line([25.0 + rc * a.cos(), 15.0 + rc * a.sin(), z]));
+    }
+    moves.push(rapid([25.0 + rc, 15.0, 30.0]));
+    let less = Less { solid: &plate, cut: &asked };
+    let report = check_part(&path(moves.clone()), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&report).is_empty(), "{:?}", report.events);
+    let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
+    assert!(!gouges(&report).is_empty());
+}
