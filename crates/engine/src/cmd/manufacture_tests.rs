@@ -1017,7 +1017,7 @@ fn a_carried_stock_has_no_box_side_to_put_zero_on() {
 #[test]
 fn a_turned_setup_measures_the_parts_real_box() {
     let mut s = Session::default();
-    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 20, "base": [0, 0, 0], "name": "Part"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 20, "base": [0, 0, 0], "body_name": "Part"}));
     let (c, n) = (30.0_f64.to_radians().det_cos(), 30.0_f64.to_radians().det_sin());
     let turned = |origin_at: Value| json!({"part_bodies": ["Part"], "wcs": {"x_axis": [c, n, 0.0], "z_axis": [0, 0, 1], "origin_at": origin_at}});
     let want = [-10.0 * c + 10.0 * n, -10.0 * n - 10.0 * c, 0.0];
