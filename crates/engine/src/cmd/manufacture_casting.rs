@@ -1,0 +1,670 @@
+//! Casting and weldment stock (George, 2026-12-22): "take the model and delete holes and extrude
+//! faces to make them like what I measure in real life". A copy of the part is changed to match
+//! the casting as it was measured, and the setup takes the copy as its stock; the part itself
+//! never changes.
+//!
+//! Every change is ordinary features on the copy, kept together in one timeline folder named in
+//! words ("Moved face, 0.140 in added"). The form's list is read back from those folders
+//! ([`changes`]), so a design saves nothing new, and what is done in the timeline shows in the
+//! form.
+//!
+//! A face is moved by adding or cutting only the material between where it is and where it goes
+//! (an extrude of a flat face, a thickened copy of a round one). `solid.offset_face` rebuilds the
+//! faces round the moved one as well, which fails on castings with fillets, so it is only asked
+//! where the walls lean and material comes off.
+
+use cad_geom::vec_geom::Vec3Geom;
+use solidcraft_doc::display_units::{length_number, unit_scale};
+use solidcraft_doc::ids::ObjectId;
+use solidcraft_doc::{FeatureKind, ModelBody, ModelState};
+use solidcraft_kernel::{FaceSurface, axes, face_surface};
+use solidcraft_kernel_api::Vec3;
+
+use serde_json::{Value, json};
+
+use super::CommandSpec;
+use super::manufacture_toolpath::{RefKind, format_geometry_ref, locate, parse_geometry_ref};
+use crate::params::{bad, string_list};
+use crate::schema::manufacture_casting::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const COPY: TypedContract<CopyPartParams> = TypedContract::new();
+const FILL: TypedContract<FillHolesParams> = TypedContract::new();
+const MOVE: TypedContract<MoveFaceParams> = TypedContract::new();
+const SIZE: TypedContract<FaceSizeParams> = TypedContract::new();
+const CHANGES: TypedContract<CastingChangesParams> = TypedContract::new();
+const UNDO: TypedContract<UndoChangeParams> = TypedContract::new();
+
+/// The most faces one change takes.
+const MAX_FACES: usize = 1000;
+/// Two axes are one within this, mm.
+const SAME_AXIS: f64 = 1e-4;
+/// Two directions are one when their cosine is within this of 1.
+const SAME_DIRECTION: f64 = 1e-9;
+/// Two diameters are one size within this, mm.
+const SAME_SIZE: f64 = 1e-3;
+/// A move smaller than this is no move, mm.
+const NO_MOVE: f64 = 1e-6;
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.stock.copy_part", "Copy Part for Casting Stock", crate::checked!("cam.stock.copy_part", copy_part))
+        .begins_edit()
+        .icon("cam_stock")
+        .contract(&COPY)
+        .output(output_schema_for::<CopyPart>)
+        .params("bodies: [the part's bodies] → bodies: [the copies, lying on the part], to change until they match the casting or weldment as measured, then give a setup as its stock body. The part never changes. One undo step"),
+    CommandSpec::new("cam.stock.fill_holes", "Fill Holes in Casting Stock", crate::checked!("cam.stock.fill_holes", fill_holes))
+        .begins_edit()
+        .icon("cam_stock")
+        .contract(&FILL)
+        .output(output_schema_for::<CastingChanged>)
+        .params("faces: [\"<copy>::<face name>\"] a wall of each hole (the whole hole goes, with its chamfer and bottom), or any other face to delete; same_size?: bool (false: every hole of the same diameter too) → change, name, notes?. One undo step"),
+    CommandSpec::new("cam.stock.move_face", "Move Face of Casting Stock", crate::checked!("cam.stock.move_face", move_face))
+        .begins_edit()
+        .icon("cam_stock")
+        .contract(&MOVE)
+        .output(output_schema_for::<CastingChanged>)
+        .params("faces: [\"<copy>::<face name>\"] flat faces, or a hole's or boss's wall; extra: mm added on the faces (negative: taken off) | size: mm as measured, a diameter, or with from: \"<body>::<face name>\" one flat face's distance from it → change, name, notes?. One undo step"),
+    CommandSpec::new("cam.stock.face_size", "Size of Casting Stock Face", crate::checked!("cam.stock.face_size", face_size))
+        .icon("cam_stock")
+        .contract(&SIZE)
+        .output(output_schema_for::<FaceSize>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("face: \"<copy>::<face name>\"; from?: what a flat face is measured from (default: the far side of the body) → kind (flat|hole|boss|other), size (mm: a diameter, or the distance from `from`), from"),
+    CommandSpec::new("cam.stock.changes", "Casting Stock Changes", crate::checked!("cam.stock.changes", changes))
+        .icon("cam_stock")
+        .contract(&CHANGES)
+        .output(output_schema_for::<CastingChanges>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("bodies: [copies] → copies: bool (each is a copy of another body), part: [the bodies copied], changes: [{change, name, error?}] in the order made"),
+    CommandSpec::new("cam.stock.undo_change", "Take Back Casting Stock Change", crate::checked!("cam.stock.undo_change", undo_change))
+        .begins_edit()
+        .icon("cam_stock")
+        .contract(&UNDO)
+        .output(output_schema_for::<UndoneChanges>)
+        .params("changes: [ids from cam.stock.changes] → removed, failing? (later changes that no longer work without them). One undo step"),
+];
+
+// ---------------------------------------------------------------------------------------------
+// Shared pieces
+
+/// A design to work in, whose steps come back as one undo step. The copy is in the design's own
+/// frame, so its features are made there whichever component is active.
+fn workbench(s: &Session, cmd: &str) -> Result<Session> {
+    if s.doc.marker.is_some() {
+        return Err(bad(cmd, "the timeline is rolled back: move its marker to the end first"));
+    }
+    let mut scratch = s.scratch();
+    scratch.active_component = 0;
+    scratch.active_occurrence_path = None;
+    Ok(scratch)
+}
+
+/// Takes the work back into the design as one undo step.
+fn accept(s: &mut Session, mut scratch: Session) -> Result<()> {
+    scratch.undo.clear();
+    scratch.active_component = s.active_component;
+    scratch.active_occurrence_path = s.active_occurrence_path.clone();
+    scratch.clear_selection();
+    s.accept_computed(scratch)
+}
+
+/// A length as typed, "0.14 in".
+fn typed(units: &str, mm: f64) -> String {
+    let (scale, unit) = unit_scale(units);
+    // Nine places are far below any size here and drop what the unit's division leaves behind.
+    let v = (mm * scale * 1e9).round() / 1e9;
+    format!("{v} {unit}")
+}
+
+/// A length in words, "0.140 in".
+fn words(units: &str, mm: f64) -> String {
+    format!("{} {}", number(units, mm), unit_scale(units).1)
+}
+
+fn number(units: &str, mm: f64) -> String {
+    length_number(mm, units, 3)
+}
+
+/// One picked face: where to click it again, and what it is.
+struct Picked {
+    body: String,
+    name: String,
+    index: usize,
+    /// On the face, clear of its edges, so it still finds the face after others have moved.
+    point: Vec3,
+    surface: Option<FaceSurface>,
+}
+
+fn pick(st: &ModelState, reference: &str, cmd: &str) -> Result<Picked> {
+    if parse_geometry_ref(reference).0.is_none() {
+        return Err(bad(cmd, format!("`{reference}` does not say which body it is on")));
+    }
+    let (b, index) = locate(st, &[], reference, RefKind::Face).map_err(|e| bad(cmd, e))?;
+    face_of(st, b, index).ok_or_else(|| bad(cmd, format!("`{reference}` has no surface to pick")))
+}
+
+fn face_of(st: &ModelState, b: &ModelBody, index: usize) -> Option<Picked> {
+    let names = solidcraft_doc::naming::face_names(b);
+    let name = names.get(index)?;
+    let point = solidcraft_doc::naming::named_face_point(st, Some(&b.name), name).ok()?;
+    Some(Picked { body: b.name.clone(), name: name.to_string(), index, point, surface: face_surface(&b.body, index) })
+}
+
+/// The picked faces, all on one body.
+fn picks(st: &ModelState, faces: &[String], cmd: &str) -> Result<Vec<Picked>> {
+    if faces.is_empty() || faces.len() > MAX_FACES {
+        return Err(bad(cmd, format!("click 1 to {MAX_FACES} faces")));
+    }
+    let mut out: Vec<Picked> = Vec::with_capacity(faces.len());
+    for f in faces {
+        let p = pick(st, f, cmd)?;
+        if out.first().is_some_and(|q| q.body != p.body) {
+            return Err(bad(cmd, "the faces are on different bodies: change one body at a time"));
+        }
+        if out.iter().all(|q| q.index != p.index) {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// A copy that these commands may change, never the part.
+fn check_copy(s: &Session, body: &str, cmd: &str) -> Result<()> {
+    match copied_from(s, body) {
+        Some(_) => Ok(()),
+        None => Err(bad(cmd, format!("{body} is not a copy made for the stock: copy the part first, so the part itself stays as it is"))),
+    }
+}
+
+/// The body `body` is a copy of, when it was made as a copy.
+fn copied_from(s: &Session, body: &str) -> Option<String> {
+    let st = s.model.state();
+    let made_by = st.body(body)?.feature;
+    let f = s.doc.feature(made_by)?;
+    let FeatureKind::Move { bodies, copy: true, .. } = &f.kind else { return None };
+    let i = f.body_names.iter().position(|n| n == body);
+    i.and_then(|i| bodies.get(i)).or_else(|| bodies.first()).map(|b| b.to_string())
+}
+
+/// Whether the metal is outside this round face (a hole) rather than inside it (a boss).
+fn is_hole(b: &ModelBody, face: usize, on: Vec3, origin: Vec3, axis: Vec3) -> Option<bool> {
+    let n = b.body.face_normal_at(face, on).ok().flatten()?;
+    let d = on - origin;
+    let out = d - axis * d.dot(axis);
+    Some(n.dot(out) < 0.0)
+}
+
+fn on_axis(p: Vec3, origin: Vec3, axis: Vec3) -> bool {
+    let d = p - origin;
+    (d - axis * d.dot(axis)).length() <= SAME_AXIS
+}
+
+fn along(a: Vec3, b: Vec3) -> bool {
+    a.dot(b).abs() >= 1.0 - SAME_DIRECTION
+}
+
+/// Puts the features made since `before` in one folder named in words, and answers with it.
+fn folder(scratch: &mut Session, before: &std::collections::BTreeSet<u64>, name: &str, notes: Vec<String>, cmd: &str) -> Result<CastingChanged> {
+    let made: Vec<u64> = scratch.doc.features.iter().map(|f| f.id).filter(|id| !before.contains(id)).collect();
+    let reply = scratch.execute("timeline.group", &json!({"name": name, "features": made}))?;
+    let change = reply.get("group").and_then(ObjectId::from_json).ok_or_else(|| bad(cmd, "the change could not be kept in the timeline"))?;
+    Ok(CastingChanged { change, name: name.to_string(), notes })
+}
+
+fn feature_ids(s: &Session) -> std::collections::BTreeSet<u64> {
+    s.doc.features.iter().map(|f| f.id).collect()
+}
+
+fn reply(cmd: &str, out: impl serde::Serialize) -> Result<Value> {
+    serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The copy
+
+fn copy_part(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.copy_part";
+    let r: CopyPartParams = crate::schema::read(CMD, p)?;
+    if r.bodies.is_empty() {
+        return Err(bad(CMD, "pick the part first"));
+    }
+    let mut scratch = workbench(s, CMD)?;
+    let made = scratch.execute("component.copy_bodies", &json!({"bodies": r.bodies}))?;
+    let mut copies = string_list(CMD, &made, "bodies")?;
+    for (copy, part) in copies.iter_mut().zip(&r.bodies) {
+        let base = format!("{part} casting");
+        let name = {
+            let st = scratch.model.state();
+            if st.body(&base).is_none() { base } else { solidcraft_doc::copy_name(&base, |n| st.body(n).is_some()) }
+        };
+        scratch.execute("body.rename", &json!({"body": copy, "name": name}))?;
+        *copy = name;
+    }
+    accept(s, scratch)?;
+    reply(CMD, CopyPart { bodies: copies })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Holes
+
+/// A hole wall's axis and radius, when `face` is one.
+fn hole_wall(st: &ModelState, b: &ModelBody, face: usize) -> Option<(Vec3, Vec3, f64)> {
+    let Some(FaceSurface::Cylinder { origin, axis, radius }) = face_surface(&b.body, face) else { return None };
+    let on = face_of(st, b, face)?.point;
+    is_hole(b, face, on, origin, axis.vec())?.then_some((origin, axis.vec(), radius))
+}
+
+/// The whole hole that the wall `start` belongs to: the walls round its axis no wider than it that
+/// touch each other, their chamfers and drill points, and the flat bottoms and steps that nothing
+/// but the hole borders. A wider counterbore above stays: clicking that one takes both.
+fn whole_hole(st: &ModelState, b: &ModelBody, start: usize, origin: Vec3, axis: Vec3, radius: f64) -> Vec<usize> {
+    let belongs = |f: usize| match face_surface(&b.body, f) {
+        Some(FaceSurface::Cylinder { origin: o, axis: a, radius: r }) => {
+            along(a.vec(), axis) && on_axis(o, origin, axis) && r <= radius + SAME_SIZE && hole_wall(st, b, f).is_some()
+        }
+        Some(FaceSurface::Cone { apex, axis: a, .. }) => {
+            along(a.vec(), axis)
+                && on_axis(apex, origin, axis)
+                && face_of(st, b, f).and_then(|p| is_hole(b, f, p.point, apex, a.vec())).unwrap_or(false)
+                // A cone up to a wider bore is that bore's bottom.
+                && !axes::face_neighbours(&b.body, f).into_iter().any(|n| {
+                    matches!(face_surface(&b.body, n), Some(FaceSurface::Cylinder { origin: o, axis: a, radius: r })
+                        if along(a.vec(), axis) && on_axis(o, origin, axis) && r > radius + SAME_SIZE)
+                })
+        }
+        Some(FaceSurface::Torus { center, axis: a, major, .. }) => {
+            along(a.vec(), axis) && on_axis(center, origin, axis) && major <= radius + SAME_SIZE
+        }
+        Some(FaceSurface::Sphere { center, radius: r }) => on_axis(center, origin, axis) && r <= radius + SAME_SIZE,
+        _ => false,
+    };
+    let mut out = vec![start];
+    let mut next = 0;
+    while let Some(&f) = out.get(next) {
+        next += 1;
+        for n in axes::face_neighbours(&b.body, f) {
+            if out.contains(&n) {
+                continue;
+            }
+            let flat_bottom = matches!(face_surface(&b.body, n), Some(FaceSurface::Plane { normal, .. }) if along(normal.vec(), axis))
+                && axes::face_neighbours(&b.body, n).into_iter().all(|m| out.contains(&m) || belongs(m));
+            if flat_bottom || belongs(n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// What is deleted together: a whole hole with its diameter, or the other faces picked.
+struct Gone {
+    faces: Vec<usize>,
+    diameter: Option<f64>,
+}
+
+fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.fill_holes";
+    let r: FillHolesParams = crate::schema::read(CMD, p)?;
+    let units = r.units.clone().unwrap_or_else(|| s.doc.units.clone());
+    let st = s.model.state();
+    let picked = picks(&st, &r.faces, CMD)?;
+    let body = picked.first().map(|p| p.body.clone()).ok_or_else(|| bad(CMD, "click a hole"))?;
+    check_copy(s, &body, CMD)?;
+    let b = st.body(&body).ok_or_else(|| bad(CMD, format!("{body} is no longer in the design")))?;
+
+    let mut gone: Vec<Gone> = Vec::new();
+    let mut others = Vec::new();
+    let mut sizes: Vec<f64> = Vec::new();
+    let taken = |gone: &[Gone], f: usize| gone.iter().any(|g| g.faces.contains(&f));
+    for p in &picked {
+        if taken(&gone, p.index) {
+            continue;
+        }
+        if let Some((origin, axis, radius)) = hole_wall(&st, b, p.index) {
+            gone.push(Gone { faces: whole_hole(&st, b, p.index, origin, axis, radius), diameter: Some(2.0 * radius) });
+            sizes.push(radius);
+        } else {
+            others.push(p.index);
+        }
+    }
+    if r.same_size {
+        for f in 0..b.body.face_count() {
+            if taken(&gone, f) {
+                continue;
+            }
+            if let Some((origin, axis, radius)) = hole_wall(&st, b, f)
+                && sizes.iter().any(|r| (r - radius).abs() <= SAME_SIZE)
+            {
+                gone.push(Gone { faces: whole_hole(&st, b, f, origin, axis, radius), diameter: Some(2.0 * radius) });
+            }
+        }
+    }
+    others.retain(|f| !taken(&gone, *f));
+    if !others.is_empty() {
+        gone.push(Gone { faces: others, diameter: None });
+    }
+    // Clicked as points: a face keeps its place while others go, not always its name.
+    let points =
+        |g: &Gone| -> Vec<[f64; 3]> { g.faces.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect() };
+    let sets: Vec<(Vec<[f64; 3]>, Option<f64>)> = gone.iter().map(|g| (points(g), g.diameter)).collect();
+
+    let mut scratch = workbench(s, CMD)?;
+    let before = feature_ids(&scratch);
+    let all: Vec<[f64; 3]> = sets.iter().flat_map(|(p, _)| p.iter().copied()).collect();
+    let mut left: Vec<String> = Vec::new();
+    let mut filled: Vec<Option<f64>> = Vec::new();
+    match scratch.execute("face.delete", &json!({"faces": all, "body": body})) {
+        Ok(_) => filled.extend(sets.iter().map(|(_, d)| *d)),
+        // One that cannot close does not keep the others from going.
+        Err(first) => {
+            for (points, diameter) in &sets {
+                let done = sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok();
+                if done || scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
+                    filled.push(*diameter);
+                } else {
+                    left.push(match diameter {
+                        Some(d) => format!("a {} hole could not be filled: the faces round it do not close over it", words(&units, *d)),
+                        None => "a face could not be deleted: the faces round it do not close over the gap".to_string(),
+                    });
+                }
+            }
+            if filled.is_empty() {
+                return Err(bad(CMD, format!("the faces round it do not close over the gap, so nothing was filled ({first})")));
+            }
+        }
+    }
+    let name = fill_name(&units, &filled);
+    let out = folder(&mut scratch, &before, &name, left, CMD)?;
+    accept(s, scratch)?;
+    reply(CMD, out)
+}
+
+fn fill_name(units: &str, filled: &[Option<f64>]) -> String {
+    let holes: Vec<f64> = filled.iter().filter_map(|d| *d).collect();
+    let one_size = holes.first().filter(|d| holes.iter().all(|e| (*d - e).abs() <= 2.0 * SAME_SIZE));
+    match (holes.len(), one_size) {
+        (0, _) => "Deleted faces".to_string(),
+        (1, Some(d)) => format!("Filled {} hole", words(units, *d)),
+        (n, Some(d)) => format!("Filled {n} holes, {}", words(units, *d)),
+        (n, None) => format!("Filled {n} holes"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Moving a face
+
+/// How far the flat face `n`, `q` is from what `from` is, along its own normal: positive when the
+/// face looks away from it. `None` when the two are not parallel.
+fn distance_from(n: Vec3, q: Vec3, from: Option<FaceSurface>) -> Option<f64> {
+    match from? {
+        FaceSurface::Plane { normal, point } if along(normal.vec(), n) => Some((q - point).dot(n)),
+        FaceSurface::Cylinder { origin, axis, .. } if axis.vec().dot(n).abs() <= 1e-6 => Some((q - origin).dot(n)),
+        _ => None,
+    }
+}
+
+/// The material to add on `face` so it measures `size`.
+fn extra_for(b: &ModelBody, face: &Picked, size: f64, from: Option<&Picked>, cmd: &str) -> Result<f64> {
+    if !(size.is_finite() && size > 0.0) {
+        return Err(bad(cmd, "the measured size must be more than zero"));
+    }
+    match face.surface {
+        Some(FaceSurface::Cylinder { origin, axis, radius }) => {
+            let hole = is_hole(b, face.index, face.point, origin, axis.vec())
+                .ok_or_else(|| bad(cmd, "which side of that wall is metal could not be read"))?;
+            Ok(if hole { radius - size / 2.0 } else { size / 2.0 - radius })
+        }
+        Some(FaceSurface::Plane { normal, point }) => {
+            let from = from.ok_or_else(|| bad(cmd, "pick what the face is measured from"))?;
+            let d = distance_from(normal.vec(), point, from.surface)
+                .ok_or_else(|| bad(cmd, "the face it is measured from is not parallel to it: pick a parallel face, or a hole along it"))?;
+            Ok(if d >= 0.0 { size - d } else { -d - size })
+        }
+        _ => Err(bad(cmd, "that face is neither flat nor round, so it has no one size: type how much extra it has")),
+    }
+}
+
+/// The same round wall's other pieces, touching it (a bore is often two halves).
+fn round_wall(b: &ModelBody, face: usize, origin: Vec3, axis: Vec3, radius: f64) -> Vec<usize> {
+    let mut out = vec![face];
+    let mut next = 0;
+    while let Some(&f) = out.get(next) {
+        next += 1;
+        for n in axes::face_neighbours(&b.body, f) {
+            if !out.contains(&n)
+                && matches!(face_surface(&b.body, n), Some(FaceSurface::Cylinder { origin: o, axis: a, radius: r })
+                    if along(a.vec(), axis) && on_axis(o, origin, axis) && (r - radius).abs() <= SAME_AXIS)
+            {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+fn move_face(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.move_face";
+    let r: MoveFaceParams = crate::schema::read(CMD, p)?;
+    let units = r.units.clone().unwrap_or_else(|| s.doc.units.clone());
+    let st = s.model.state();
+    let picked = picks(&st, &r.faces, CMD)?;
+    let first = picked.first().ok_or_else(|| bad(CMD, "click a face"))?;
+    let body = first.body.clone();
+    check_copy(s, &body, CMD)?;
+    let b = st.body(&body).ok_or_else(|| bad(CMD, format!("{body} is no longer in the design")))?;
+    let from = r.from.as_deref().map(|f| pick(&st, f, CMD)).transpose()?;
+    let extra = match (r.extra, r.size) {
+        (Some(e), None) if e.is_finite() => e,
+        (None, Some(size)) => extra_for(b, first, size, from.as_ref(), CMD)?,
+        _ => return Err(bad(CMD, "type either the size measured or the extra material")),
+    };
+    if extra.abs() < NO_MOVE {
+        return Err(bad(CMD, "the model already measures that, so there is nothing to move"));
+    }
+
+    // Flat faces go together, each round wall with its other half.
+    let mut flat: Vec<&Picked> = Vec::new();
+    let mut round: Vec<Vec<usize>> = Vec::new();
+    for p in &picked {
+        match p.surface {
+            Some(FaceSurface::Plane { .. }) => flat.push(p),
+            _ if round.iter().any(|w| w.contains(&p.index)) => {}
+            Some(FaceSurface::Cylinder { origin, axis, radius }) => {
+                if radius - extra.abs() < SAME_SIZE && is_hole(b, p.index, p.point, origin, axis.vec()) == Some(extra > 0.0) {
+                    return Err(bad(CMD, "that would close it up completely: use Fill holes for a hole, or delete the boss"));
+                }
+                round.push(round_wall(b, p.index, origin, axis.vec(), radius));
+            }
+            _ => round.push(vec![p.index]),
+        }
+    }
+    let round: Vec<Vec<[f64; 3]>> =
+        round.iter().map(|w| w.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect()).collect();
+
+    let mut scratch = workbench(s, CMD)?;
+    let before = feature_ids(&scratch);
+    let mut notes = Vec::new();
+    for p in &flat {
+        move_flat(&mut scratch, b, p, (extra, &typed(&units, extra)), &mut notes, CMD)?;
+    }
+    for points in &round {
+        let copy = scratch
+            .execute("surface.offset", &json!({"faces": points, "body": body, "distance": 0.0}))
+            .map_err(|e| bad(CMD, format!("that face could not be moved: {e}")))?;
+        let skins = string_list(CMD, &copy, "created_bodies")?;
+        let operation = if extra > 0.0 { "join" } else { "cut" };
+        scratch
+            .execute("surface.thicken", &json!({"bodies": skins, "thickness": typed(&units, extra), "operation": operation, "targets": [body]}))
+            .map_err(|e| bad(CMD, format!("that face could not be moved that far: {e}")))?;
+        // The copied wall has done its work: left in the design it would show and be picked.
+        scratch.execute("solid.remove", &json!({"bodies": skins}))?;
+    }
+    let name = move_name(&units, b, &picked, extra);
+    let out = folder(&mut scratch, &before, &name, notes, CMD)?;
+    accept(s, scratch)?;
+    reply(CMD, out)
+}
+
+/// Adds or cuts the material between a flat face and where it goes, its sides carried on along
+/// the walls beside it.
+fn move_flat(scratch: &mut Session, b: &ModelBody, face: &Picked, (extra, distance): (f64, &str), notes: &mut Vec<String>, cmd: &str) -> Result<()> {
+    let at = [face.point.x, face.point.y, face.point.z];
+    let mut ask = json!({
+        "faces": [at],
+        "face_body": face.body,
+        "distance": distance,
+        "operation": if extra > 0.0 { "join" } else { "cut" },
+        "targets": [face.body],
+    });
+    match solidcraft_kernel::walls_draft_to(&b.body, face.index).flatten() {
+        Some(lean) if lean.abs() > 1e-9 => {
+            // The walls' lean is read going out of the face; a cut goes the other way.
+            let taper = if extra > 0.0 { lean } else { -lean };
+            ask["taper"] = json!(format!("{} deg", taper.to_degrees()));
+        }
+        Some(_) => {}
+        None if extra < 0.0 => {
+            // Walls that lean differently would leave slivers beside a straight cut.
+            if scratch.execute("solid.offset_face", &json!({"faces": [at], "distance": distance, "body": face.body})).is_ok() {
+                return Ok(());
+            }
+            push_once(notes, "the walls beside the face are not straight, so a thin edge may be left where it was cut: look it over");
+        }
+        None => {}
+    }
+    scratch.execute("solid.extrude", &ask).map(|_| ()).map_err(|e| bad(cmd, format!("that face could not be moved that far: {e}")))
+}
+
+fn push_once(notes: &mut Vec<String>, note: &str) {
+    if notes.iter().all(|n| n != note) {
+        notes.push(note.to_string());
+    }
+}
+
+fn move_name(units: &str, b: &ModelBody, picked: &[Picked], extra: f64) -> String {
+    if let [p] = picked
+        && let Some(FaceSurface::Cylinder { origin, axis, radius }) = p.surface
+        && let Some(hole) = is_hole(b, p.index, p.point, origin, axis.vec())
+    {
+        let to = if hole { radius - extra } else { radius + extra };
+        let what = if hole { "Hole" } else { "Boss" };
+        return format!("{what} {} to {}", number(units, 2.0 * radius), words(units, 2.0 * to));
+    }
+    let what = if picked.len() == 1 { "Moved face".to_string() } else { format!("Moved {} faces", picked.len()) };
+    let how = if extra > 0.0 { "added" } else { "taken off" };
+    format!("{what}, {} {how}", words(units, extra.abs()))
+}
+
+fn face_size(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.face_size";
+    let r: FaceSizeParams = crate::schema::read(CMD, p)?;
+    let st = s.model.state();
+    let face = pick(&st, &r.face, CMD)?;
+    let b = st.body(&face.body).ok_or_else(|| bad(CMD, format!("{} is no longer in the design", face.body)))?;
+    let out = match face.surface {
+        Some(FaceSurface::Cylinder { origin, axis, radius }) => {
+            let hole = is_hole(b, face.index, face.point, origin, axis.vec()).unwrap_or(false);
+            FaceSize {
+                kind: if hole { "hole" } else { "boss" }.to_string(),
+                size: Some(2.0 * radius),
+                from: None,
+                extra_per_size: Some(if hole { -0.5 } else { 0.5 }),
+            }
+        }
+        Some(FaceSurface::Plane { normal, point }) => {
+            let n = normal.vec();
+            let (from, size) = match &r.from {
+                Some(from) => {
+                    let of = pick(&st, from, CMD)?;
+                    (Some(from.clone()), distance_from(n, point, of.surface))
+                }
+                // The far side: the parallel face looking the other way that is farthest behind.
+                None => (0..b.body.face_count())
+                    .filter(|f| *f != face.index)
+                    .filter_map(|f| match face_surface(&b.body, f) {
+                        Some(FaceSurface::Plane { normal, point: q }) if normal.vec().dot(n) <= SAME_DIRECTION - 1.0 => Some((f, (point - q).dot(n))),
+                        _ => None,
+                    })
+                    .filter(|(_, d)| *d > 0.0)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .and_then(|(f, d)| Some((format_geometry_ref(&b.name, &face_of(&st, b, f)?.name), d)))
+                    .map_or((None, None), |(f, d)| (Some(f), Some(d))),
+            };
+            FaceSize { kind: "flat".to_string(), size: size.map(f64::abs), from, extra_per_size: size.map(|d| if d >= 0.0 { 1.0 } else { -1.0 }) }
+        }
+        _ => FaceSize { kind: "other".to_string(), size: None, from: None, extra_per_size: None },
+    };
+    reply(CMD, out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The list
+
+/// The bodies a feature changes, when it is one of the kinds a change is made of; `Some(empty)`
+/// for the helpers a change makes for itself.
+fn changed(kind: &FeatureKind) -> Option<Vec<String>> {
+    match kind {
+        FeatureKind::DeleteFace { body, .. } => Some(body.iter().map(|b| b.to_string()).collect()),
+        FeatureKind::OffsetFace { body, .. } => Some(body.iter().map(|b| b.to_string()).collect()),
+        FeatureKind::Extrude { targets, .. } | FeatureKind::Thicken { targets, .. } => Some(targets.iter().map(|b| b.to_string()).collect()),
+        FeatureKind::Sketch { .. } | FeatureKind::SurfaceOffset { .. } | FeatureKind::Remove { .. } => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn changes(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.changes";
+    let r: CastingChangesParams = crate::schema::read(CMD, p)?;
+    reply(CMD, casting_changes(s, &r.bodies))
+}
+
+/// The changes made to `copies`, as the setup form lists them.
+pub fn casting_changes(s: &Session, asked: &[String]) -> CastingChanges {
+    let part: Vec<Option<String>> = asked.iter().map(|b| copied_from(s, b)).collect();
+    let copies = !part.is_empty() && part.iter().all(Option::is_some);
+    let mut found: Vec<(usize, CastingChange)> = Vec::new();
+    for g in &s.doc.timeline_groups {
+        // Only a folder made wholly of changes to the copies: one the user made round other work
+        // is theirs.
+        let kinds: Option<Vec<Vec<String>>> = g.features.iter().map(|id| s.doc.feature(*id).and_then(|f| changed(&f.kind))).collect();
+        let bodies: Vec<String> = kinds.unwrap_or_default().into_iter().flatten().collect();
+        if !g.joints.is_empty() || bodies.is_empty() || !bodies.iter().all(|b| asked.contains(b)) {
+            continue;
+        }
+        let at = s.doc.features.iter().position(|f| g.features.contains(&f.id)).unwrap_or(usize::MAX);
+        let error = s.model.results.iter().filter(|f| g.features.contains(&f.id)).find_map(|f| f.error.clone());
+        found.push((at, CastingChange { change: g.id, name: g.name.clone(), error }));
+    }
+    found.sort_by_key(|(at, _)| *at);
+    CastingChanges { copies, part: part.into_iter().flatten().collect(), changes: found.into_iter().map(|(_, c)| c).collect() }
+}
+
+fn undo_change(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.stock.undo_change";
+    let r: UndoChangeParams = crate::schema::read(CMD, p)?;
+    if r.changes.is_empty() {
+        return Err(bad(CMD, "pick a change to take back"));
+    }
+    let mut scratch = workbench(s, CMD)?;
+    let done = scratch.execute("timeline.delete", &json!({"groups": r.changes}))?;
+    let broken: Vec<u64> =
+        done.get("failing").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.get("feature").and_then(Value::as_u64)).collect();
+    let mut failing: Vec<String> = Vec::new();
+    for id in broken {
+        let folder = scratch.doc.timeline_groups.iter().find(|g| g.features.contains(&id)).map(|g| g.name.clone());
+        let name = folder.or_else(|| scratch.doc.feature(id).map(|f| f.name.clone()));
+        failing.extend(name.filter(|n| !failing.contains(n)));
+    }
+    accept(s, scratch)?;
+    reply(CMD, UndoneChanges { removed: r.changes, failing })
+}
+
+#[cfg(test)]
+#[path = "manufacture_casting_tests.rs"]
+mod tests;
