@@ -55,6 +55,20 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 
 Pieces 1 to 3 are the first thing George can use.
 
+7. **Place on the machine**, below. After pieces 1 to 3 are in a Preview.
+
+## Where a fixture sits on the machine
+
+George, 2026-12-22 22:27 UTC: "when using a machine in the setup i would like to be able to select where it a fixture is on the machine. and maybe we can save machine configurations, or maybe they should just be fixtures". He then took the simple version ("okay i like it, build it and I will test it", 22:28 UTC): they are just fixtures.
+
+- **The machine's table is a piece with joint points.** `Machine.table_joints: Vec<Frame>`, on the table (a UMC: the platter) with every rotary at zero, in machine coordinates. Drawn when the setup has a machine; the bottom piece snaps onto one, or is dragged or typed. No joint points are invented: a machine without any is placed by dragging or typing.
+- **Setup**: `FixtureUse.on_machine: Option<Frame>` on a bottom piece, its mount on the table in the same coordinates. It moves nothing in the WCS. From it the setup's `offset_place` is worked out (`OffsetFrom::Fixture`, already in the contract, Wren's #433), which the travel check and the machine simulation read. A typed `offset_place` still wins.
+- **Saved**: `BuiltFixture.places: Vec<{ machine, at }>`, at most one per machine. Picked in a setup on that machine, it comes up there.
+- **One way to save it.** A setup template keeps what is not a fixture (stock, zero, operations) and names a built fixture by id in place of its pieces. The three vises on the VF-2SS are then one built fixture; templates that already list vises keep working.
+- **Two bottom pieces** (three vises straight on the table): the recipe's first piece is the bottom one and the others stand loose against it (`Mount.at`), so the whole set moves together on the table.
+
+Open with Finn: which table models and coordinates each machine record has, and the rotary zero on the UMCs. Open with Wren: templates naming a built fixture.
+
 ## Findings
 
 Two pieces that overlap get a yellow finding naming both; nothing is refused (go-through). Joint points a neighbor covers stay clickable.
