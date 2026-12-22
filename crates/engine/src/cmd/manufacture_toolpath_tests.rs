@@ -877,6 +877,73 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
 }
 
+/// A look-alike of the MD995101S plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
+/// the -X end, a Ø19 hole through at (-27, 0), every edge sharp, read back from a STEP whose
+/// stated uncertainty is `uncertainty` mm (the real one's is 0.01 mm: .0003937 in).
+fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let b = solidcraft_kernel::box_solid(Vec3::new(-47.0, -25.5, 0.0), Vec3::new(47.0, 25.5, 16.0)).unwrap();
+    let b = solidcraft_kernel::fillet(&b, &[Vec3::new(-47.0, 25.5, 8.0), Vec3::new(-47.0, -25.5, 8.0)], 20.0).unwrap();
+    let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
+    let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
+    let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
+    let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
+    let end = start + line[start..].find(')').unwrap();
+    let text = text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]));
+    let read = solidcraft_kernel::step_import(&text).unwrap();
+    solidcraft_doc::ModelBody::new("Part".into(), read.bodies[0].body.clone(), 0)
+}
+
+#[test]
+fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // The kernel refuses a section within the body's tolerance of a face as one that does not
+    // close: the MD995101S plate's STEP states 0.01 mm, and every probe (its part read as
+    // prisms, 0.001 in from each end) and its inside contour (open sides read 0.001 up) were
+    // refused (2026-12-22). Now they are read twice the tolerance in.
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let part = plate_from_step(0.01);
+    assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
+    // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
+    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
+    assert!(section_clear(&frame, &part, &[0.02]).is_ok());
+    let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
+    assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
+    assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 16.0).abs() < 1e-9);
+    // The plate's outline, the R20 corner's middle inside it, the hole out of it.
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.1, y), Vec2::new(x + 0.1, y + 0.1), Vec2::new(x, y + 0.1)]),
+        holes: vec![],
+    };
+    assert!(p[0].regions.iter().any(|r| Solidcore.regions_overlap(&dot(-40.9, 19.2), r, 1e-9) == Some(true)));
+    assert!(p[0].regions.iter().all(|r| Solidcore.regions_overlap(&dot(-27.0, 0.0), r, 1e-9) == Some(false)));
+    // A floor's read just above it (a closed-in counterbore's walls) clears the tolerance too.
+    let up = CLOSED_IN_ABOVE.max(section_clearance(&part));
+    assert!((up - 0.02).abs() < 1e-12);
+    assert!(section_clear(&frame, &part, &[up]).is_ok());
+}
+
+#[test]
+fn a_part_with_a_tight_tolerance_is_read_where_it_always_was() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // No clearance beyond the old 0.001 mm for a body made here (tolerance 1e-6) or read from a
+    // clean STEP: every section stays where it was before (Integrator Iggy on the plate fix).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let st = s.world_state().unwrap();
+    let made = st.body("Part").unwrap();
+    let read = plate_from_step(1e-6);
+    for b in [made, &read] {
+        assert!(section_clearance(b) < CLOSED_IN_ABOVE, "{}", section_clearance(b));
+        assert_eq!(CLOSED_IN_ABOVE.max(section_clearance(b)), CLOSED_IN_ABOVE);
+    }
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let p = prisms(&frame, made, ObstacleKind::Part).unwrap();
+    assert_eq!(p.len(), 1);
+    assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 10.0).abs() < 1e-9);
+}
+
 #[test]
 fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;

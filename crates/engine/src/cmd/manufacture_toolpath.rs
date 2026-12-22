@@ -268,8 +268,10 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
-    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
-    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let floor = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
+    let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
@@ -552,6 +554,49 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
+/// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
+/// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
+/// a plane within the tolerance of an edge's height as a section that does not close: the
+/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
+/// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
+fn section_clearance(b: &ModelBody) -> f64 {
+    let t = b.body.tolerance();
+    if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
+}
+
+/// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
+/// from the face below it. The first refusal is kept for when none reads.
+fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let mut first = None;
+    for &z in heights {
+        match frame
+            .plane_at(z)
+            .map_err(|e| e.to_string())
+            .and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| e.to_string()))
+        {
+            Ok(regions) => return Ok(regions),
+            Err(e) => {
+                first.get_or_insert((z, e));
+            }
+        }
+    }
+    // Said with the height and the frame, so a refusal on a part that can't leave the shop can
+    // be found from the message alone (the MD995101S plate, 2026-12-22).
+    let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+    Err(match first {
+        Some((z, e)) => format!(
+            "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
+            b.name,
+            frame.origin,
+            frame.x,
+            frame.z,
+            tried.join(", ")
+        ),
+        None => format!("body {:?}: no height to read", b.name),
+    })
+}
+
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
 const THIN_SLAB: f64 = 1e-4;
 
@@ -623,16 +668,32 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
         }
     }
     let levels = kept;
+    let clear = section_clearance(b);
     let mut out = Vec::new();
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
         // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
-        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise.
-        let inset = ((top - bottom) * 0.25).min(1e-3);
+        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
+        // body's section clearance when that is more (a STEP's tolerance, see
+        // `section_clearance`).
+        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
         let mut regions = Vec::new();
+        // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
+        // at the slab's middle instead, else a quarter or three quarters up: any height inside
+        // the slab holds all of it but the sloped faces (in their boxes, added below), since a
+        // vertical line between two heights inside a slab leaves the body only through a sloped
+        // face (no flat face lies inside a slab, and an upright face runs along the line).
+        let mut refused = None;
         for z in [bottom + inset, top - inset] {
-            let plane = frame.plane_at(z)?;
-            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+            match section_clear(frame, b, &[z]) {
+                Ok(r) => regions.extend(r),
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let Some(e) = refused {
+            let span = top - bottom;
+            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
         if !regions.is_empty() {
