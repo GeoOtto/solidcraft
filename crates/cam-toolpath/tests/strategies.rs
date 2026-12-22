@@ -4467,6 +4467,44 @@ fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
 }
 
 #[test]
+fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
+    // George (2026-12-22, like Fusion): on an edge already chamfered in the model, the width is
+    // cut past the modelled chamfer; width 0 cuts it as modelled. A 0.5 mm modelled chamfer with
+    // width 0.25 is the same cut as a 0.75 mm chamfer on the sharp edge, and a sharp edge beside
+    // it in the same operation keeps the plain 0.25.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let chamfer = |width: f64| Strategy::Chamfer2d {
+        edges: vec![],
+        width,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate.clone()], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
+    let whole = generate(&K, &setup(), &op(chamfer(0.75)), &t, &sharp).unwrap();
+    let past = generate(&K, &setup(), &op(chamfer(0.25)), &t, &modelled).unwrap();
+    assert_eq!(whole.moves, past.moves);
+    // Width 0 on it cuts exactly the modelled 0.5.
+    let as_modelled = generate(&K, &setup(), &op(chamfer(0.0)), &t, &modelled).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(chamfer(0.5)), &t, &sharp).unwrap().moves, as_modelled.moves);
+    // A sharp hole beside the modelled outline: its own depth, the plain width's.
+    let hole = region(circle(v(0.0, 0.0), 5.0), vec![]);
+    let both = Geometry { regions: vec![plate], region_chamfers: vec![0.5], openings: vec![hole], top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(chamfer(0.25)), &t, &both).unwrap();
+    let depths: Vec<f64> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).collect();
+    let deep = depths.iter().copied().fold(f64::INFINITY, f64::min);
+    let shallow = depths.iter().copied().filter(|z| *z < -1e-9).fold(f64::NEG_INFINITY, f64::max);
+    // A 90° mill: depth = width + tip offset.
+    assert!((deep + 1.25).abs() < 1e-9 && (shallow + 0.75).abs() < 1e-9, "{deep} {shallow}");
+}
+
+#[test]
 fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
     // Vera's condition on the chamfer levels: the fixture keep-out is read at every level's own
     // cutting height. A block 10 high and a plate at 0 stand side by side, both against a low
