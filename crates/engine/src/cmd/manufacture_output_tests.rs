@@ -152,7 +152,7 @@ fn a_report_adds_up_a_toolpath_exactly() {
     assert_eq!(s.doc.manufacture.setup(&setup).unwrap().machine, None);
     let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     let paths = vec![hand_path(&op)];
-    let sheet = build_sheet(&s, &setup, &paths, None);
+    let sheet = build_sheet(&s, &setup, &paths, None, DisplayUnits::Millimetres.into());
     let r = report(&setup, &sheet, &paths, crate::cmd::manufacture_stock_check::StockCheck::default());
     let o = &r.operations[0];
     assert!(o.generated);
@@ -194,6 +194,11 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
     assert_eq!(read.setups.len(), 1);
     assert!(read.warnings.first().is_some_and(|w| w.starts_with("WARNING: ") && w.contains("no part body")), "{:?}", read.warnings);
+    // Dimensions in both units unless the caller says one (the Preferences switch).
+    assert!(read.dual_units);
+    run(&mut s, "cam.post", json!({"setup": setup, "dual_units": false}));
+    let one = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
+    assert!(!one.dual_units);
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
@@ -461,7 +466,7 @@ fn put_setup(s: &mut Session, setup: &solidcraft_doc::manufacture::model::Setup)
 /// The stock check of `setup` (as it is in the design) with `paths` as its toolpaths.
 fn stock_of(s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, paths: Vec<Toolpath>) -> crate::cmd::manufacture_stock_check::StockCheck {
     let own: Vec<(String, Arc<Toolpath>)> = paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect();
-    crate::cmd::manufacture_stock_check::stock_check(s, &[(setup.id.clone(), own)], &|| false)
+    crate::cmd::manufacture_stock_check::stock_check(s, &[(setup.id.clone(), own)], &|| false, DisplayUnits::Millimetres.into())
 }
 
 #[test]
@@ -781,7 +786,7 @@ fn a_stopped_stock_check_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let su = boxed(&mut s, &setup);
     let own = vec![(op.clone(), Arc::new(hand_path(&op)))];
-    let found = crate::cmd::manufacture_stock_check::stock_check(&s, &[(su.id.clone(), own)], &|| true);
+    let found = crate::cmd::manufacture_stock_check::stock_check(&s, &[(su.id.clone(), own)], &|| true, DisplayUnits::Millimetres.into());
     assert!(found.unchecked.iter().any(|w| w.contains("stopped")), "{found:?}");
 }
 
@@ -837,7 +842,7 @@ fn the_stock_follows_the_setup_it_comes_from() {
     // The second rapids along the middle of that slot, 5 mm above its floor.
     let along = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, 15.0], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, 15.0], 0.0)]);
     let one = |paths: Vec<Toolpath>| -> Vec<(String, Arc<Toolpath>)> { paths.into_iter().map(|t| (t.operation.clone(), Arc::new(t))).collect() };
-    let check = |chain: &[(String, Vec<(String, Arc<Toolpath>)>)]| crate::cmd::manufacture_stock_check::stock_check(&s, chain, &|| false);
+    let check = |chain: &[(String, Vec<(String, Arc<Toolpath>)>)]| crate::cmd::manufacture_stock_check::stock_check(&s, chain, &|| false, DisplayUnits::Millimetres.into());
     let carried = check(&[(first.clone(), one(vec![slot])), (second.clone(), one(vec![along.clone()]))]);
     assert!(holding(&carried).is_empty() && carried.unchecked.is_empty(), "through the slot the first setup cut: {carried:?}");
     // Its stock is the first setup's whole box when the first cut nothing: the rapid hits it.
@@ -872,7 +877,7 @@ fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     let along = |z: f64| path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, z], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, z], 0.0)]);
     let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];
     let check =
-        |t: Toolpath| crate::cmd::manufacture_stock_check::stock_check(&s, &[(first.id.clone(), Vec::new()), (second.clone(), one(t))], &|| false);
+        |t: Toolpath| crate::cmd::manufacture_stock_check::stock_check(&s, &[(first.id.clone(), Vec::new()), (second.clone(), one(t))], &|| false, DisplayUnits::Millimetres.into());
     // 15 mm up, through what the saw took away: nothing holds.
     let sawn = check(along(15.0));
     assert!(holding(&sawn).is_empty() && sawn.unchecked.is_empty(), "{sawn:?}");
@@ -1179,6 +1184,9 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
+    let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
+    let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), both);
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in [0.254 mm] deep");
     let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
     assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
     let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
