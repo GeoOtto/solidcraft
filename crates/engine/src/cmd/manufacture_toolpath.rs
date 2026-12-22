@@ -277,7 +277,8 @@ fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> boo
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
     let floor = frame.height(point);
-    let heights = [floor + CLOSED_IN_ABOVE, floor + SECTION_RETRIES[0], floor + SECTION_RETRIES[1]];
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
     let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
@@ -388,7 +389,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     ));
                 };
                 let mut regions = Vec::new();
-                for at in [z, z - 1e-3] {
+                for at in [z, z - 1e-3_f64.max(section_clearance(b))] {
                     regions =
                         frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
                     if regions.iter().any(|r| {
@@ -485,7 +486,6 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
     use solidcraft_math::prelude::*;
     // Keeps the strip off the side's own ends, where the walls meet it.
     const HAIR: f64 = 1e-5;
-    let heights = [z + OPEN_PROBE, z + SECTION_RETRIES[0], z + SECTION_RETRIES[1]];
     let mut above: Vec<Region2> = Vec::new();
     let mut seen: Vec<&String> = Vec::new();
     for name in bodies {
@@ -498,7 +498,8 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
             // A mesh can't be read exactly: every side stays a wall (the loop as before).
             return Ok(Vec::new());
         }
-        above.extend(section_clear(frame, b, &heights)?);
+        let up = OPEN_PROBE.max(section_clearance(b));
+        above.extend(section_clear(frame, b, &[z + up, z + 3.0 * up, z + 10.0 * up])?);
     }
     let mut out = Vec::new();
     for r in regions {
@@ -761,15 +762,19 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
-/// How far (mm) past [`OPEN_PROBE`]/[`CLOSED_IN_ABOVE`] a section just above a floor is read
-/// again when the kernel refuses the first: further up, each a little clear of the one before.
-const SECTION_RETRIES: [f64; 2] = [3e-3, 1e-2];
+/// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
+/// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
+/// a plane within the tolerance of an edge's height as a section that does not close: the
+/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
+/// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
+fn section_clearance(b: &ModelBody) -> f64 {
+    let t = b.body.tolerance();
+    if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
+}
 
-/// `b`'s section at the first of `heights` the kernel reads. The kernel refuses a plane within
-/// about 1e-4 mm of an edge's height as a section that does not close (a look-alike of the
-/// MD995101S plate: a modelled chamfer 0.0011 deep, sectioned 0.001 up, refused; 0.002 up read,
-/// 2026-12-22), and a STEP's edges sit a hair off their faces, so a plane read near a face may
-/// meet one. The first refusal is kept for when none reads.
+/// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
+/// from the face below it. The first refusal is kept for when none reads.
 fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
     let mut first = None;
     for &z in heights {
@@ -780,11 +785,24 @@ fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::
         {
             Ok(regions) => return Ok(regions),
             Err(e) => {
-                first.get_or_insert(e);
+                first.get_or_insert((z, e));
             }
         }
     }
-    Err(format!("body {:?}: {}", b.name, first.unwrap_or_else(|| "no height to read".into())))
+    // Said with the height and the frame, so a refusal on a part that can't leave the shop can
+    // be found from the message alone (the MD995101S plate, 2026-12-22).
+    let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+    Err(match first {
+        Some((z, e)) => format!(
+            "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
+            b.name,
+            frame.origin,
+            frame.x,
+            frame.z,
+            tried.join(", ")
+        ),
+        None => format!("body {:?}: no height to read", b.name),
+    })
 }
 
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
@@ -858,12 +876,15 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
         }
     }
     let levels = kept;
+    let clear = section_clearance(b);
     let mut out = Vec::new();
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
         // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
-        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise.
-        let inset = ((top - bottom) * 0.25).min(1e-3);
+        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
+        // body's section clearance when that is more (a STEP's tolerance, see
+        // `section_clearance`).
+        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
         let mut regions = Vec::new();
         // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
         // at the slab's middle instead, else a quarter or three quarters up: any height inside
