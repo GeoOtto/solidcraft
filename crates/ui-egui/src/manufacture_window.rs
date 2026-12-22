@@ -947,7 +947,7 @@ pub(crate) fn shop_error(error: &str) -> &str {
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
-fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let side = solidcraft_theme::Tokens::get().space_8 as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
@@ -1582,7 +1582,7 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                // A double-click opens the tool's form, as Edit does in the Tools window (George,
+                // A double-click opens the tool's form, as Edit does in the Tools panel (George,
                 // 2026-12-17: "you should be able to edit the tools from here").
                 let row = ui
                     .horizontal(|ui| {

@@ -7,14 +7,79 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::model::ToolKind;
+use solidcraft_theme::Tokens;
 
 use crate::length_input;
+use crate::manufacture_tools::list::{self, tip};
 use crate::manufacture_tools::{kind_icon, kind_label};
 use crate::ui_kit;
 
-/// Rows shown before the library list scrolls.
-const LIST_ROWS: f32 = 14.0;
+/// The tool types the picker's picture chips narrow the list to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    EndMill,
+    Ball,
+    Chamfer,
+    Drill,
+    Spot,
+    Tap,
+    Reamer,
+    Other,
+}
+
+impl Group {
+    pub const ALL: [Self; 8] = [Self::EndMill, Self::Ball, Self::Chamfer, Self::Drill, Self::Spot, Self::Tap, Self::Reamer, Self::Other];
+
+    pub fn of(kind: ToolKind) -> Self {
+        match kind {
+            ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => Self::EndMill,
+            ToolKind::BallEndMill => Self::Ball,
+            ToolKind::ChamferMill | ToolKind::CounterSink => Self::Chamfer,
+            ToolKind::Drill => Self::Drill,
+            ToolKind::SpotDrill | ToolKind::CenterDrill => Self::Spot,
+            ToolKind::Tap => Self::Tap,
+            ToolKind::Reamer => Self::Reamer,
+            _ => Self::Other,
+        }
+    }
+
+    /// The type whose picture and name stand for the group.
+    fn picture(self) -> ToolKind {
+        match self {
+            Self::EndMill => ToolKind::FlatEndMill,
+            Self::Ball => ToolKind::BallEndMill,
+            Self::Chamfer => ToolKind::ChamferMill,
+            Self::Drill => ToolKind::Drill,
+            Self::Spot => ToolKind::SpotDrill,
+            Self::Tap => ToolKind::Tap,
+            Self::Reamer => ToolKind::Reamer,
+            Self::Other => ToolKind::Other,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::EndMill => tr!("ui.cam_tools_group_end_mill_help"),
+            Self::Ball => tr!("ui.cam_tools_group_ball_help"),
+            Self::Chamfer => tr!("ui.cam_tools_group_chamfer_help"),
+            Self::Drill => tr!("ui.cam_tools_group_drill_help"),
+            Self::Spot => tr!("ui.cam_tools_group_spot_help"),
+            Self::Tap => tr!("ui.cam_tools_group_tap_help"),
+            Self::Reamer => tr!("ui.cam_tools_group_reamer_help"),
+            Self::Other => tr!("ui.cam_tools_group_other_help"),
+        }
+    }
+}
+
+/// Whether a diameter (mm) is in the typed range; a blank end is open. A size a hair past an end
+/// still counts, so a metric tool rounded to the same inch size is found.
+pub fn in_range(diameter: f64, from: Option<f64>, to: Option<f64>) -> bool {
+    const HAIR: f64 = 0.0013;
+    from.is_none_or(|v| diameter >= v - HAIR) && to.is_none_or(|v| diameter <= v + HAIR)
+}
 
 /// The picker, open over the job's tool list.
 #[derive(Default)]
@@ -36,6 +101,10 @@ pub struct LibraryPicker {
     pub ticked: BTreeSet<String>,
     pub pockets: BTreeMap<String, String>,
     pub filter: String,
+    /// The one tool type shown (`None` is every type), and the diameters shown, as typed.
+    pub group: Option<Group>,
+    pub from: String,
+    pub to: String,
     pub error: Option<String>,
     /// The library changed: read again after drawing.
     pub reload: bool,
@@ -103,6 +172,14 @@ pub fn offered_pocket(job: &[Value], tool: &Value) -> u32 {
     free_number(&used, number(tool).unwrap_or(1))
 }
 
+/// The pocket number a library tool is offered at when it is ticked: [`offered_pocket`], unless
+/// another ticked tool already has it.
+pub fn offered_among(job: &[Value], tool: &Value, pockets: &BTreeMap<String, String>) -> u32 {
+    let mut used: BTreeSet<u32> = job_numbers(job, tool["id"].as_str()).into_keys().collect();
+    used.extend(pockets.values().filter_map(|t| t.trim().trim_start_matches(['T', 't']).parse::<u32>().ok()));
+    free_number(&used, number(tool).unwrap_or(1))
+}
+
 /// The tools `cam.tools.add` gets for the ticked library tools: each a copy of the library's
 /// record at its typed pocket number. A tool already in the job (same id) is brought up to the
 /// library's record. Refused, with the reason, when a pocket is not a whole number from 1 or is
@@ -145,17 +222,6 @@ pub fn linked(tool: &Value, library: &str) -> Value {
     let mut t = synced.clone();
     t["source"] = json!({ "library": library, "tool": tool["id"], "synced": synced });
     t
-}
-
-/// Whether `tool` matches the typed filter: in its description, type or number.
-pub fn matches(tool: &Value, filter: &str) -> bool {
-    let filter = filter.trim().to_lowercase();
-    if filter.is_empty() {
-        return true;
-    }
-    let kind = serde_json::from_value::<ToolKind>(tool["kind"].clone()).unwrap_or(ToolKind::Other);
-    let words = format!("t{} {} {}", tool["number"], tool["description"].as_str().unwrap_or_default(), kind_label(kind)).to_lowercase();
-    filter.split_whitespace().all(|w| words.contains(w))
 }
 
 impl LibraryPicker {
@@ -267,6 +333,20 @@ impl LibraryPicker {
         out
     }
 
+    /// The [`shown`](Self::shown) tools of the picked type, in the typed diameters, that the find
+    /// box finds. An end that can't be read as a size is taken as blank.
+    pub fn found(&self, doc: &Document) -> Vec<(&Value, &str)> {
+        let size = |text: &str| if text.trim().is_empty() { None } else { length_input::eval(doc, text, ValueKind::Length).ok() };
+        let (from, to) = (size(&self.from), size(&self.to));
+        let mut out = self.shown();
+        out.retain(|(tool, _)| {
+            self.group.is_none_or(|g| Group::of(list::kind_of(tool)) == g)
+                && in_range(num(&tool["diameter"]), from, to)
+                && list::finds(doc, tool, &self.filter)
+        });
+        out
+    }
+
     /// `additions` linked to the libraries they were read from, at their job pocket numbers.
     pub fn linked(&self, additions: Vec<Value>) -> Vec<Value> {
         additions
@@ -289,7 +369,8 @@ impl LibraryPicker {
     /// The one library every ticked tool was read from; `None` when none is ticked or they come
     /// from more than one (a copy or move is from one library at a time).
     pub fn ticked_library(&self) -> Option<&str> {
-        let mut from = self.tools.iter().zip(&self.tool_library).filter(|(t, _)| t["id"].as_str().is_some_and(|id| self.ticked.contains(id))).map(|(_, l)| *l);
+        let mut from =
+            self.tools.iter().zip(&self.tool_library).filter(|(t, _)| t["id"].as_str().is_some_and(|id| self.ticked.contains(id))).map(|(_, l)| *l);
         let first = from.next()?;
         if from.any(|l| l != first) {
             return None;
@@ -301,7 +382,11 @@ impl LibraryPicker {
     /// it can't be asked.
     pub fn copy_command(&self, remove: bool) -> Result<Value, String> {
         let from = self.ticked_library().ok_or_else(|| tr!("ui.cam_tools_copy_one_library").to_string())?;
-        let to = self.libraries.get(self.copy_to).filter(|_| self.copy_to < self.shared).ok_or_else(|| tr!("ui.cam_tools_pick_no_libraries").to_string())?;
+        let to = self
+            .libraries
+            .get(self.copy_to)
+            .filter(|_| self.copy_to < self.shared)
+            .ok_or_else(|| tr!("ui.cam_tools_pick_no_libraries").to_string())?;
         if remove && self.libraries.iter().position(|l| l == from).is_some_and(|i| i >= self.shared) {
             return Err(tr!("ui.cam_tools_move_job").to_string());
         }
@@ -322,53 +407,17 @@ impl LibraryPicker {
 /// Draw the picker. `job` is the program's tools. Add puts `cam.tools.add` in `run`. Returns
 /// whether it stays open.
 pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut LibraryPicker, run: &mut Option<(&'static str, Value)>) -> bool {
-    ui_kit::text(ui, tr!("ui.cam_tools_pick_heading"), ui_kit::Text::Heading("cam_tools_pick"));
-    let folder = app.preferences.cam_tool_library.trim().to_string();
-    let shown = if folder.is_empty() { tr!("ui.cam_tools_pick_folder_none").to_string() } else { folder.clone() };
-    ui_kit::value_row(ui, tr!("ui.cam_tools_pick_folder"), &shown);
-    // The same folder setting as the setup's Material row.
-    if app.services.pick_folder.is_some() && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked() {
-        app.pick_folder(&folder, |app, path| {
-            if let Some(path) = path {
-                app.preferences.cam_tool_library = path;
-            }
-        });
-    }
-    // Another job's file as a library: its tools are read, never changed from here.
-    ui.horizontal_wrapped(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_add_job"), "folder", true, false)
-            .on_hover_text(tr!("ui.cam_tools_pick_add_job_help"))
-            .clicked()
-        {
-            app.pick_file(tr!("ui.cam_tools_pick_add_job"), &[solidcraft_engine::io::DESIGN_EXT], |app, path| {
-                if let (Some(path), Some(p)) = (path, app.manufacture_tools.as_mut().and_then(|w| w.picker.as_mut())) {
-                    if !p.jobs.contains(&path) {
-                        p.jobs.push(path);
-                    }
-                    p.reload = true;
-                }
-            });
-        }
-        if !p.jobs.is_empty()
-            && ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_forget_jobs"), "close", true, false)
-                .on_hover_text(tr!("ui.cam_tools_pick_forget_jobs_help"))
-                .clicked()
-        {
-            p.jobs.clear();
-            p.reload = true;
-        }
+    let t = Tokens::get();
+    ui.horizontal(|ui| {
+        ui_kit::text(ui, tr!("ui.cam_tools_pick_heading"), ui_kit::Text::Inline);
+        settings(app, ui, p);
     });
-    if p.reload {
-        let jobs = p.jobs.clone();
-        ui.ctx().data_mut(|m| m.insert_persisted(jobs_id(), jobs));
+    if let Some(e) = &p.error {
+        ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_pick_error"));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_refresh"), "refresh", true, false)
-        .on_hover_text(tr!("ui.cam_tools_pick_refresh_help"))
-        .clicked()
-    {
-        p.reload = true;
+    if p.problems > 0 {
+        ui_kit::text(ui, &tr!("ui.cam_tools_pick_left_out", count = &p.problems.to_string()), ui_kit::Text::Note("cam_tools_pick_left_out"));
     }
-    let doc = &app.session.doc;
     if !p.libraries.is_empty() {
         let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.names.iter().map(String::as_str)).collect();
         let before = p.library;
@@ -377,91 +426,240 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
             p.remember(ui.ctx());
         }
     }
-    if let Some(e) = &p.error {
-        ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_pick_error"));
-    }
-    if p.problems > 0 {
-        ui_kit::text(ui, &tr!("ui.cam_tools_pick_left_out", count = &p.problems.to_string()), ui_kit::Text::Note("cam_tools_pick_left_out"));
-    }
-    ui_kit::text_row(ui, tr!("ui.cam_tools_pick_filter"), &mut p.filter, tr!("ui.cam_tools_pick_filter_hint"));
-    let in_job: BTreeSet<&str> = job.iter().filter_map(|t| t["id"].as_str()).collect();
-    let size = ui_kit::row_height();
-    egui::ScrollArea::vertical().id_salt("cam_tools_pick_list").max_height(size * LIST_ROWS).show(ui, |ui| {
-        let all = p.library == 0;
-        let shown: Vec<(Value, String)> =
-            p.shown().into_iter().filter(|(t, _)| matches(t, &p.filter)).map(|(t, l)| (t.clone(), l.to_string())).collect();
-        for (tool, library) in &shown {
-            let Some(id) = tool["id"].as_str() else { continue };
-            let kind = serde_json::from_value::<ToolKind>(tool["kind"].clone()).unwrap_or(ToolKind::Other);
-            ui.horizontal(|ui| {
-                let mut on = p.ticked.contains(id);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                if ui_kit::checkbox_at(ui, rect.shrink(size * 0.2), id, &mut on).changed() {
-                    if on {
-                        p.ticked.insert(id.to_string());
-                        p.pockets.entry(id.to_string()).or_insert_with(|| offered_pocket(job, tool).to_string());
-                    } else {
-                        p.ticked.remove(id);
-                    }
-                }
-                if on {
-                    let pocket = p.pockets.entry(id.to_string()).or_default();
-                    ui.allocate_ui(egui::vec2(size * 2.2, size), |ui| ui_kit::text_field(ui, pocket, "T"));
-                }
-                let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), kind_icon(kind), 1.0);
-                let mut line = format!(
-                    "T{}  {}  {}  Ø{}",
-                    tool["number"],
-                    tool["description"].as_str().unwrap_or_default(),
-                    kind_label(kind),
-                    length_input::shown(doc, num(&tool["diameter"]))
-                );
-                if all && !library.is_empty() {
-                    line.push_str("  · ");
-                    line.push_str(library);
-                }
-                if in_job.contains(id) {
-                    line.push_str("  ");
-                    line.push_str(tr!("ui.cam_tools_pick_in_job"));
-                }
-                ui_kit::text(ui, &line, ui_kit::Text::NameCell(false));
-            });
-        }
+    ui_kit::search_field(ui, egui::Id::unique("cam_tools_pick_find"), &mut p.filter, tr!("ui.cam_tools_find_hint"));
+    groups(ui, p);
+    range(ui, p);
+    let doc = &app.session.doc;
+    // Taken out while the list borrows the picker's tools; put back below.
+    let (mut ticked, mut pockets) = (std::mem::take(&mut p.ticked), std::mem::take(&mut p.pockets));
+    let total = p.shown().len();
+    let shown = p.found(doc);
+    let count = shown.len();
+    let full = ui.available_rect_before_wrap();
+    // Copying or moving into another library is offered only once something is ticked.
+    let copying = !ticked.is_empty() && p.shared > 0 && p.libraries.len() > 1;
+    let strip = t.control_height + t.space_8 * 2.0;
+    let footer = if copying { strip * 2.0 } else { strip };
+    let height = (full.height() - footer).max(0.0);
+    egui::ScrollArea::vertical().id_salt("cam_tools_pick_list").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        rows(ui, doc, job, &shown, p.library == 0, &mut ticked, &mut pockets);
     });
+    drop(shown);
+    (p.ticked, p.pockets) = (ticked, pockets);
+
+    // Add and Cancel stay at the panel's bottom, as a form's Save does.
+    let bottom = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - footer), full.max);
+    ui.painter().hline(bottom.x_range(), bottom.top(), egui::Stroke::new(1.0, t.border));
+    let row = |n: f32| {
+        egui::Rect::from_min_size(bottom.min + egui::vec2(0.0, strip * n), egui::vec2(bottom.width(), strip)).shrink2(egui::vec2(0.0, t.space_8))
+    };
+    if copying {
+        let area = egui::UiBuilder::new().id_salt("cam_tools_pick_copy").max_rect(row(0.0));
+        ui.scope_builder(area.layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| copy_to(ui, p, run));
+    }
     let mut open = true;
-    ui.horizontal(|ui| {
-        let label = tr!("ui.cam_tools_pick_add", count = &p.ticked.len().to_string());
-        if ui_kit::icon_label_button(ui, &label, "check", !p.ticked.is_empty(), false).clicked() {
+    let area = egui::UiBuilder::new().id_salt("cam_tools_pick_footer").max_rect(row(if copying { 1.0 } else { 0.0 }));
+    ui.scope_builder(area.layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        let ticked = p.ticked.len();
+        let label = if ticked == 1 {
+            tr!("ui.cam_tools_pick_add_one").to_string()
+        } else {
+            tr!("ui.cam_tools_pick_add", count = &ticked.to_string()).to_string()
+        };
+        let add = ui_kit::icon_label_action(ui, &label, Some("new"), ticked > 0, true);
+        if add.clicked() && ticked > 0 {
             match additions(job, &p.tools, &p.ticked, &p.pockets) {
                 Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": p.linked(tools) }))),
                 Err(e) => p.error = Some(e),
             }
         }
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.cancel"), "close", true, false).clicked() {
+        if ticked > 0 {
+            tip(add, tr!("ui.cam_tools_pick_add_help"));
+        } else {
+            ui_kit::BackingTooltipExt::backing_on_disabled_hover_text(add, tr!("ui.cam_tools_pick_none"));
+        }
+        if tip(ui_kit::icon_label_button(ui, tr!("ui.cam.cancel"), "close", true, false), tr!("ui.cam_tools_pick_cancel_help")).clicked() {
             open = false;
         }
+        let words = tr!("ui.cam_tools_pick_shown", count = &count.to_string(), total = &total.to_string());
+        let room = ui.available_rect_before_wrap();
+        ui_kit::paint_text(ui, room, &words, egui::FontId::proportional(t.font_small), t.form_dim, false);
     });
-    // Copy or move the ticked tools into another library (George, 2026-12-09).
-    if p.shared > 0 && p.libraries.len() > 1 {
-        let names: Vec<&str> = p.names.iter().take(p.shared).map(String::as_str).collect();
-        ui_kit::choice_row(ui, tr!("ui.cam_tools_copy_to"), "cam_tools_copy_to", &mut p.copy_to, &names);
-        ui.horizontal_wrapped(|ui| {
-            let ready = p.copy_command(false);
-            let help = |text: &'static str| ready.as_ref().err().cloned().unwrap_or_else(|| text.to_string());
-            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_copy"), "copy", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_copy_help"))).clicked()
-                && let Ok(params) = p.copy_command(false)
-            {
-                *run = Some(("cam.tools.library_copy", params));
-            }
-            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_move"), "move", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_move_help"))).clicked()
-                && let Ok(params) = p.copy_command(true)
-            {
-                *run = Some(("cam.tools.library_copy", params));
-            }
-        });
-    }
     open
+}
+
+/// The library folder, other jobs' files and Refresh: set once, so they wait behind the dots.
+fn settings(app: &mut crate::SolveApp, ui: &mut egui::Ui, p: &mut LibraryPicker) {
+    let more = ui_kit::icon_action(ui, tr!("ui.cam_tools_pick_more"), "dots", true, false);
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    let entry = |id: &str, label: &str, icon: &str, why: &str| {
+        let mut item = ui_kit::Item::action(id, label, icon);
+        item.tip = Some(why.to_owned());
+        item
+    };
+    let mut items = vec![entry("refresh", tr!("ui.cam_tools_pick_refresh"), "refresh", tr!("ui.cam_tools_pick_refresh_help"))];
+    if app.services.pick_folder.is_some() {
+        let shown = if folder.is_empty() { tr!("ui.cam_tools_pick_folder_none").to_string() } else { folder.clone() };
+        let why = tr!("ui.cam_tools_pick_folder_help", folder = &shown);
+        items.push(entry("folder", tr!("ui.cam_tools_pick_folder_choose"), "folder", &why));
+    }
+    items.push(entry("job", tr!("ui.cam_tools_pick_add_job"), "library", tr!("ui.cam_tools_pick_add_job_help")));
+    if !p.jobs.is_empty() {
+        items.push(entry("forget", tr!("ui.cam_tools_pick_forget_jobs"), "close", tr!("ui.cam_tools_pick_forget_jobs_help")));
+    }
+    match ui_kit::Menu::button_items(&more, &items).map(|i| i.id).as_deref() {
+        Some("refresh") => p.reload = true,
+        // The same folder setting as the setup's Material row.
+        Some("folder") => app.pick_folder(&folder, |app, path| {
+            if let Some(path) = path {
+                app.preferences.cam_tool_library = path;
+            }
+        }),
+        // Another job's file as a library: its tools are read, never changed from here.
+        Some("job") => app.pick_file(tr!("ui.cam_tools_pick_add_job"), &[solidcraft_engine::io::DESIGN_EXT], |app, path| {
+            if let (Some(path), Some(p)) = (path, app.manufacture_tools.as_mut().and_then(|w| w.picker.as_mut())) {
+                if !p.jobs.contains(&path) {
+                    p.jobs.push(path);
+                }
+                p.reload = true;
+            }
+        }),
+        Some("forget") => {
+            p.jobs.clear();
+            p.reload = true;
+        }
+        _ => {}
+    }
+    if p.reload {
+        let jobs = p.jobs.clone();
+        ui.ctx().data_mut(|m| m.insert_persisted(jobs_id(), jobs));
+    }
+}
+
+/// The tool types as pictures; one narrows the list, pressed again it shows every type.
+fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+    let present: Vec<Group> = p.shown().iter().map(|(tool, _)| Group::of(list::kind_of(tool))).collect();
+    ui.horizontal_wrapped(|ui| {
+        for group in Group::ALL {
+            let on = p.group == Some(group);
+            if !on && !present.contains(&group) {
+                continue;
+            }
+            let kind = group.picture();
+            if tip(ui_kit::icon_label_action(ui, kind_label(kind), Some(kind_icon(kind)), true, on), group.help()).clicked() {
+                p.group = if on { None } else { Some(group) };
+            }
+        }
+    });
+}
+
+/// "Diameter from __ to __".
+fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+    let t = Tokens::get();
+    ui.horizontal(|ui| {
+        for (label, value, help) in [
+            (tr!("ui.cam_tools_pick_from"), &mut p.from, tr!("ui.cam_tools_pick_from_help")),
+            (tr!("ui.cam_tools_pick_to"), &mut p.to, tr!("ui.cam_tools_pick_to_help")),
+        ] {
+            ui.label(egui::RichText::new(label).size(t.font_label).color(t.form_dim));
+            ui.push_id(label, |ui| {
+                ui.allocate_ui(egui::vec2(t.control_height * 2.6, ui_kit::row_height()), |ui| ui_kit::text_field_tip(ui, value, "", help));
+            });
+        }
+    });
+}
+
+/// The library's tools, one line each: tick, picture and name, diameter, flute length, and the T
+/// number it takes in this job once ticked.
+fn rows(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    job: &[Value],
+    shown: &[(&Value, &str)],
+    name_library: bool,
+    ticked: &mut BTreeSet<String>,
+    pockets: &mut BTreeMap<String, String>,
+) {
+    let t = Tokens::get();
+    let side = ui_kit::row_height();
+    let columns = [
+        ui_kit::Column::new(tr!("ui.cam_tools_pick_column_add"), 0.1).icon_only().min_content_width(side * 0.8),
+        ui_kit::Column::new(tr!("ui.cam_tools_column_name"), 1.0).flex().min_content_width(side * 3.0),
+        ui_kit::Column::new(tr!("ui.cam_tools_column_diameter"), 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(tr!("ui.cam_tools_column_flutes"), 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
+    ];
+    let in_job: BTreeMap<&str, u32> = job.iter().filter_map(|t| Some((t["id"].as_str()?, number(t)?))).collect();
+    let words = |ui: &mut egui::Ui, text: &str, ink: egui::Color32| {
+        let rect = ui.available_rect_before_wrap();
+        ui_kit::paint_text(ui, rect, text, egui::FontId::proportional(t.font_label), ink, false);
+    };
+    ui_kit::table_fitted(ui, "cam_tools_pick", &columns, tr!("ui.cam_tools_none_found"), |ui, table| {
+        table.headers(ui, |_, _| false);
+        for (tool, library) in shown {
+            let Some(id) = tool["id"].as_str() else { continue };
+            let kind = list::kind_of(tool);
+            let was = ticked.contains(id);
+            let mut on = was;
+            // A row off the screen keeps its place and is not drawn: a shop's libraries hold a
+            // thousand tools.
+            let line = table.row_visible(ui, id, was, false, |cells| {
+                cells.cell(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(side * 0.6, side * 0.6), egui::Sense::hover());
+                    ui_kit::checkbox_at(ui, rect, &list::name_of(tool), &mut on);
+                });
+                cells.cell(|ui| {
+                    let from = (name_library && !library.is_empty()).then_some((*library, t.form_dim));
+                    list::name_cell(ui, kind, &list::name_of(tool), was, from);
+                });
+                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
+                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["flute_length"]), t.form_ink));
+                cells.cell(|ui| {
+                    if was {
+                        ui_kit::text_field_tip(ui, pockets.entry(id.to_string()).or_default(), "T", tr!("ui.cam_tools_pick_pocket_help"));
+                    } else if let Some(n) = in_job.get(id) {
+                        words(ui, &tr!("ui.cam_tools_pick_in_job_as", number = &n.to_string()), t.agent_ok);
+                    } else {
+                        words(ui, &format!("T{}", tool["number"]), t.form_dim);
+                    }
+                });
+            });
+            // The hover says what a narrow panel cuts short.
+            if line.hovered() {
+                tip(line.clone(), &format!("{} ({})\n{library}", list::name_of(tool), kind_label(kind)));
+            }
+            if line.clicked() {
+                on = !was;
+            }
+            if on && !was {
+                let offered = offered_among(job, tool, pockets).to_string();
+                ticked.insert(id.to_string());
+                pockets.insert(id.to_string(), offered);
+            } else if was && !on {
+                ticked.remove(id);
+                pockets.remove(id);
+            }
+        }
+    });
+}
+
+/// Copy or move the ticked tools into another library (George, 2026-12-09).
+fn copy_to(ui: &mut egui::Ui, p: &mut LibraryPicker, run: &mut Option<(&'static str, Value)>) {
+    for (remove, label, icon, help) in [
+        (false, tr!("ui.cam_tools_copy_to_library"), "copy", tr!("ui.cam_tools_copy_to_library_help")),
+        (true, tr!("ui.cam_tools_move_to_library"), "move", tr!("ui.cam_tools_move_to_library_help")),
+    ] {
+        let button = tip(ui_kit::icon_label_action(ui, label, Some(icon), true, false), help);
+        let items: Vec<_> =
+            p.names.iter().take(p.shared).enumerate().map(|(i, name)| ui_kit::Item::action(&i.to_string(), name, "library")).collect();
+        if let Some(to) = ui_kit::Menu::button_items(&button, &items).and_then(|i| i.id.parse::<usize>().ok()) {
+            p.copy_to = to;
+            match p.copy_command(remove) {
+                Ok(params) => *run = Some(("cam.tools.library_copy", params)),
+                Err(e) => p.error = Some(e),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -60,13 +60,39 @@ fn ticked_tools_go_in_at_their_typed_pockets_and_clashes_are_refused() {
 }
 
 #[test]
-fn the_filter_finds_by_description_type_or_number() {
-    let t = tool("x", 12, "EM 1/2 (LN 4F)");
-    assert!(matches(&t, ""));
-    assert!(matches(&t, "em 1/2"));
-    assert!(matches(&t, "T12"));
-    assert!(matches(&t, "end mill 4f"));
-    assert!(!matches(&t, "drill"));
+fn the_picker_narrows_by_type_and_diameter_in_inches() {
+    let doc = solidcraft_engine::doc::Document::default();
+    let sized = |id: &str, n: u32, kind: &str, d: f64| json!({"id": id, "number": n, "kind": kind, "description": id, "diameter": d});
+    let mut p = LibraryPicker {
+        libraries: vec!["VF-2SS".into()],
+        tools: vec![
+            sized("quarter", 1, "flat_end_mill", 6.35),
+            sized("half", 2, "bull_nose_end_mill", 12.7),
+            sized("ball", 3, "ball_end_mill", 6.35),
+            sized("drill", 4, "drill", 8.1),
+        ],
+        tool_library: vec![0; 4],
+        ..Default::default()
+    };
+    let ids = |p: &LibraryPicker| p.found(&doc).iter().map(|(t, _)| t["id"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&p).len(), 4);
+    p.group = Some(Group::EndMill);
+    assert_eq!(ids(&p), ["quarter", "half"], "square and corner radius end mills are one type");
+    p.group = None;
+    (p.from, p.to) = ("1/4 in".into(), "0.32 in".into());
+    assert_eq!(ids(&p), ["quarter", "ball", "drill"], "both ends count");
+    p.to = "not a size".into();
+    assert_eq!(ids(&p).len(), 4, "an end that can't be read is open");
+    p.filter = "t2".into();
+    assert_eq!(ids(&p), ["half"]);
+}
+
+#[test]
+fn two_ticked_tools_are_not_offered_the_same_pocket() {
+    let job = [tool("a", 1, "EM 1/4")];
+    assert_eq!(offered_among(&job, &tool("b", 5, "DR"), &pockets(&[])), 5);
+    assert_eq!(offered_among(&job, &tool("b", 5, "DR"), &pockets(&[("c", "T5")])), 6);
+    assert_eq!(offered_among(&job, &tool("b", 1, "DR"), &pockets(&[("c", "2")])), 3);
 }
 
 #[test]

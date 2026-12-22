@@ -1,10 +1,8 @@
 {
   "en": {
     "ui.cam_tools_copy": "Copy",
-    "ui.cam_tools_copy_help": "Copy the ticked tools into the library picked above. They stay where they are too.",
     "ui.cam_tools_copy_one_library": "Tick tools from one library to copy or move them.",
     "ui.cam_tools_copy_same": "The ticked tools are already in {library}.",
-    "ui.cam_tools_copy_to": "Copy or move to",
     "ui.cam_tools_link_both": "Changed both here and in {library}: {fields}",
     "ui.cam_tools_link_field_presets": "Speeds and feeds",
     "ui.cam_tools_link_gone": "{library} no longer has this tool.",
@@ -22,8 +20,6 @@
     "ui.cam_tools_link_take_help": "Copy the settings changed in the library into this job's tool. Settings changed only here stay.",
     "ui.cam_tools_link_take_replaces": "Copy the settings changed in the library into this job's tool. Your change here to {fields} will be replaced by the library's; settings changed only here stay.",
     "ui.cam_tools_link_unread": "Can't read {library}: {reason}",
-    "ui.cam_tools_move": "Move",
-    "ui.cam_tools_move_help": "Move the ticked tools into the library picked above. Jobs linked to them here follow them.",
     "ui.cam_tools_move_job": "Tools in a job file are copied, never moved out of it.",
     "ui.cam_tools_pick_add_job": "Add a job file",
     "ui.cam_tools_pick_add_job_help": "Use another job's tools as a library. They are read from its file each time; that job is never changed from here.",
@@ -31,7 +27,6 @@
     "ui.cam_tools_pick_forget_jobs_help": "Stop listing the job files added here. The files themselves are not touched.",
     "ui.cam_tools_pick_job_library": "{name} (job)",
     "ui.cam_tools_save": "Save to library",
-    "ui.cam_tools_save_help": "Copy this tool into the shared library picked, and link it to that copy so later changes on either side show here.",
-    "ui.cam_tools_save_to": "Library"
+    "ui.cam_tools_save_help": "Copy this tool into the shared library picked, and link it to that copy so later changes on either side show here."
   }
 }
