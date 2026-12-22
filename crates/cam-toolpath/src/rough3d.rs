@@ -406,7 +406,12 @@ fn rough_with<K: Regions + Sync>(
     // this thread.
     let flag = surface_stop.flag();
     let outlines = Outlines::default();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside, outlines: &outlines };
+    let sums = Sums::default();
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside, outlines: &outlines, sums: &sums };
+    let began = Sums::start();
+    // Levels worked out at once on a guess, and those kept: the rest were guesses that did not
+    // come true, worked out for nothing.
+    let (mut worked, mut redone) = (0_usize, 0_usize);
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -422,7 +427,13 @@ fn rough_with<K: Regions + Sync>(
     let count = if fine.is_some() { 2 * zs.len().max(1) } else { zs.len().max(1) };
     // The share last shown: never shown going back when levels are worked out again.
     let mut shown: f64 = 0.0;
-    let keep = |o: LevelOut, z: f64, out: &mut Roughed, from: &mut f64, done_at: &mut Option<f64>, areas: &mut Vec<(f64, Vec<Region2>)>, quiet: &mut Vec<Quiet>| {
+    let keep = |o: LevelOut,
+                z: f64,
+                out: &mut Roughed,
+                from: &mut f64,
+                done_at: &mut Option<f64>,
+                areas: &mut Vec<(f64, Vec<Region2>)>,
+                quiet: &mut Vec<Quiet>| {
         quiet.extend(o.quiet);
         if o.cut
             && let Some(a) = o.area
@@ -486,6 +497,7 @@ fn rough_with<K: Regions + Sync>(
             shown = shown.max((k0 as f64 + levels) / count as f64).min(1.0);
             surface_stop.report(shown);
         };
+        worked += jobs.len();
         let made = spread(
             jobs.len(),
             &|i| {
@@ -534,7 +546,10 @@ fn rough_with<K: Regions + Sync>(
             if let (true, Some(at), Some(first)) = (o.cut, start, first) {
                 match verify(part, stack, None, &o.moves[..=first], Some(at), s.tolerance, surface_stop) {
                     Ok(()) => {}
-                    Err(SurfaceError::Unsafe { .. }) => o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {}, None)?,
+                    Err(SurfaceError::Unsafe { .. }) => {
+                        redone += 1;
+                        o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {}, None)?;
+                    }
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -551,16 +566,66 @@ fn rough_with<K: Regions + Sync>(
             surface_stop.report(shown);
         }
     }
+    let mut t = Sums::start();
     if let Some(f) = fine {
         job.step_up(&zs, &areas, f, &mut out, surface_stop, spread)?;
     }
+    sums.lap(&mut t, "step-up levels, whole (wall time)");
+    if let Some(b) = began {
+        sums.report();
+        solidcraft_cam_surface::stage_times::print(
+            &format!(
+                "3D adaptive: whole roughing (wall time); {} levels, {worked} worked out at once ({} on guesses not kept), {redone} redone for their link",
+                zs.len(),
+                worked.saturating_sub(zs.len())
+            ),
+            b.elapsed().as_secs_f64(),
+        );
+    }
     surface_stop.report(1.0);
-    if !out.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })) && !out.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)) {
+    if !out.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }))
+        && !out.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached))
+    {
         out.findings.push(Finding { at: [0.0, 0.0, s.bottom], kind: FindingKind::note(nothing_cut(&quiet, zs.len()), &[s.top, s.bottom]) });
     }
     // A corner or note met again on every level is listed once (Theo's `across_levels`).
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
+}
+
+/// Time summed by stage over every level of one roughing, on whichever thread worked it out, for
+/// the stage-time lines (`MILLMOLD_STAGE_TIMES`); nothing is timed when they are off.
+#[derive(Default)]
+struct Sums(std::sync::Mutex<Vec<(&'static str, f64, usize)>>);
+
+impl Sums {
+    /// When a stage starts, if stage times are on.
+    fn start() -> Option<std::time::Instant> {
+        solidcraft_cam_surface::stage_times::on().then(std::time::Instant::now)
+    }
+    /// Adds the time since `t` (and one more of it) to `what`, and restarts `t`.
+    fn lap(&self, t: &mut Option<std::time::Instant>, what: &'static str) {
+        let Some(at) = t else { return };
+        let secs = at.elapsed().as_secs_f64();
+        *t = Some(std::time::Instant::now());
+        if let Ok(mut v) = self.0.lock() {
+            match v.iter_mut().find(|(w, _, _)| *w == what) {
+                Some(e) => {
+                    e.1 += secs;
+                    e.2 += 1;
+                }
+                None => v.push((what, secs, 1)),
+            }
+        }
+    }
+    /// One line a stage: its time summed over the levels (on all cores) and how many times.
+    fn report(&self) {
+        if let Ok(v) = self.0.lock() {
+            for (what, secs, n) in v.iter() {
+                solidcraft_cam_surface::stage_times::print(&format!("3D adaptive: {what} (summed over levels, {n} times)"), *secs);
+            }
+        }
+    }
 }
 
 /// The tool-fit outlines worked out so far in one roughing, by height, slack and area, shared by
@@ -656,6 +721,7 @@ struct Job<'a, K: Regions + Sync> {
     pieces: Option<crate::adaptive::Spread<'a>>,
     outside: Option<Outside<'a>>,
     outlines: &'a Outlines,
+    sums: &'a Sums,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -672,7 +738,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums } = *self;
+        let mut t = Sums::start();
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
@@ -723,6 +790,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 let skin = skin_allowed(skin).min(0.25 * s.stepdown);
                 let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
+                sums.lap(&mut t, "rest: stock section");
                 // A wall an earlier tool cut shows a skin beside it too, joined to the part's own
                 // body in the section. So the cutter counts as reaching material only where it
                 // overlaps the section by more than that skin: the area to clear is the section
@@ -752,6 +820,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| crate::remaining::meet(kernel, boundary, &g).ok()),
                     ));
                 }
+                sums.lap(&mut t, "rest: area to clear");
                 if rest.is_empty() {
                     out.done = true;
                     out.quiet = Some(Quiet::NoMaterial);
@@ -767,6 +836,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             (None, Some(o)) if o.stock.top().is_some() => section_of(o.stock, z, from.max(z), s.tolerance).ok(),
             (m, _) => m,
         };
+        sums.lap(&mut t, "stock band (entered from outside)");
         let bounds = rest.as_deref().unwrap_or(boundary);
         // Room beside the area for the tool to come down outside the stock: the extent reaches
         // that far too, so the level's outline covers it.
@@ -794,6 +864,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Some(level) => level,
                 None => outlines.keep(key, waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
             };
+            sums.lap(&mut t, if k == 0 { "part outline at the level" } else { "part outline, coarser try" });
             if k == 0
                 && let Some(&p) = level.unsettled.first()
             {
@@ -814,7 +885,9 @@ impl<K: Regions + Sync> Job<'_, K> {
             if let Some((wall, whole)) = skinned.take() {
                 let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
-                    Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE).map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, BOOLEAN_TOLERANCE)) {
+                    Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE)
+                        .map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, BOOLEAN_TOLERANCE))
+                    {
                         Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
                         _ => area_of(&all) - area_of(&area) > WALL_SKIN_NOTE_AREA,
                     },
@@ -824,6 +897,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(WALL_SKIN_NOTE, &[wall]) });
                 }
             }
+            sums.lap(&mut t, "area: outline meets boundary");
             if area.is_empty() {
                 out.done = true;
                 out.quiet = Some(Quiet::OutsideBoundary);
@@ -858,6 +932,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 },
                 (None, None) => (area, None, material.clone()),
             };
+            sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
             // A coarser outline tried after a failed one starts the clearing's share over; the
             // share shown holds still until it passes where the first got to.
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
@@ -878,13 +953,17 @@ impl<K: Regions + Sync> Job<'_, K> {
                 air.as_deref(),
             ) {
                 Ok((moves, findings)) => {
+                    sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
                     // outline, then left and named, so the rest of the toolpath is still made.
-                    match verify(part, stack, None, &moves, start.flatten(), s.tolerance, surface_stop) {
+                    let proved = verify(part, stack, None, &moves, start.flatten(), s.tolerance, surface_stop);
+                    sums.lap(&mut t, "proving the level's moves");
+                    match proved {
                         Ok(()) => {}
                         Err(SurfaceError::Unsafe { x, y, z: uz, .. }) => {
                             unsafe_at = Some([x, y, uz]);
+                            sums.lap(&mut t, "level not proved: coarser outline tried");
                             continue;
                         }
                         Err(e) => return Err(e.into()),
@@ -899,7 +978,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
                 // A kernel refusal or a piece too small: try a coarser outline.
-                Err(_) => {}
+                Err(_) => sums.lap(&mut t, "clearing refused: coarser outline tried"),
             }
         }
         // A level no outline could clear is left and named; the levels below still come down
@@ -929,7 +1008,12 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// superset of what is left there, inside `material` when given); `None` when nothing is
     /// left. Few booleans, none on grown outlines, which the kernel refuses most.
     #[allow(clippy::type_complexity)]
-    fn step_left(&self, area: &[Region2], seed: &[Region2], material: Option<&[Region2]>) -> Result<Option<(Vec<Region2>, Vec<Region2>, Vec<Region2>)>, ToolpathError> {
+    fn step_left(
+        &self,
+        area: &[Region2],
+        seed: &[Region2],
+        material: Option<&[Region2]>,
+    ) -> Result<Option<(Vec<Region2>, Vec<Region2>, Vec<Region2>)>, ToolpathError> {
         let kernel = self.kernel;
         let r = self.cutter.radius;
         let w = STEP_SLIVER * self.s.tolerance;
@@ -1094,7 +1178,15 @@ impl<K: Regions + Sync> Job<'_, K> {
                     }
                 };
                 let Some(&(low, high, seed)) = gaps.get(i) else {
-                    return LevelDone(Ok(LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: true, nothing: false, area: None, quiet: None }));
+                    return LevelDone(Ok(LevelOut {
+                        moves: Vec::new(),
+                        findings: Vec::new(),
+                        cut: false,
+                        done: true,
+                        nothing: false,
+                        area: None,
+                        quiet: None,
+                    }));
                 };
                 let o = self.gap(low, high, seed, fine, None, quiet, &reached);
                 reached(1.0);
