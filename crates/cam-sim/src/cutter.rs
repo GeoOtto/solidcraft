@@ -799,11 +799,9 @@ impl Cutter {
         let mut low: Option<f64> = None;
         for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
             let (h0, h1) = piece.h_range();
-            let mut hs = vec![h0, h1];
-            if let Piece::Sphere { hc, .. } = *piece {
-                hs.push(hc.clamp(h0, h1));
-            }
-            for h in hs {
+            // Its ends, and a sphere's equator within it (no allocation: asked at every pose).
+            let equator = if let Piece::Sphere { hc, .. } = *piece { Some(hc.clamp(h0, h1)) } else { None };
+            for h in [Some(h0), Some(h1), equator].into_iter().flatten() {
                 let z = tip.z + axis.z * h - piece.radius_at(h) * tilt;
                 low = Some(low.map_or(z, |l| l.min(z)));
             }
