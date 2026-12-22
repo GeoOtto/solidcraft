@@ -624,7 +624,7 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
             if !at.iter().all(|v| v.is_finite()) {
                 return Err("the click has no usable point".into());
             }
-            ZeroGeometry::OnFace { name, at: Vec3::new(at[0], at[1], at[2]) }
+            ZeroGeometry::OnFace { name, at }
         }
         Clicked::Edge { index, near, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
@@ -635,13 +635,17 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
                 let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
                 let [t0, t1] = exact.interval;
                 let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };
+                let far_apart = |a: [f64; 3], b: [f64; 3]| {
+                    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    dot(d, d).sqrt()
+                };
                 let far = |e: Vec3| {
                     let d = [e.x - near[0], e.y - near[1], e.z - near[2]];
                     dot(d, d)
                 };
                 let end = if far(p) <= far(q) { p } else { q };
                 let names = solidcraft_doc::naming::vertex_names(b);
-                let corner = (0..names.len()).find(|&i| b.body.vertex_point(i).is_some_and(|v| (v - end).length() <= 1e-9));
+                let corner = (0..names.len()).find(|&i| b.body.vertex_point(i).is_some_and(|v| far_apart(arr(v), arr(end)) <= 1e-9));
                 ZeroGeometry::Point { name: corner.and_then(|i| names.get(i).cloned()).ok_or("that corner has no name to keep the spot by")? }
             }
         }
