@@ -115,6 +115,30 @@ fn a_new_operation_starts_from_the_shops_row_and_says_so() {
     }
 }
 
+/// A tool still being edited is asked about whole, and a value from a row says what the row is.
+#[test]
+fn a_tool_not_in_the_program_can_be_asked_about() {
+    let mut s = session();
+    let dir = folder("whole", Some(MADE_UP));
+    let setup = setup_id(&s);
+    let told = run(
+        &mut s,
+        "cam.feeds.suggest",
+        json!({"folder": dir, "setup": setup, "tool": end_mill("new", 9, 0.5, json!([])), "strategy": "adaptive2d"}),
+    );
+    let rpm = &told["values"][0];
+    assert_eq!(num(&rpm["value"]), 7639.0);
+    assert_eq!((&rpm["why"]["material"], num(&rpm["why"]["diameter"])), (&json!("Aluminum"), 12.7));
+    // The tool form has no strategy: an end mill is asked about for 2D milling.
+    let alone = run(&mut s, "cam.feeds.suggest", json!({"folder": dir, "setup": setup, "tool": "half"}));
+    assert_eq!(alone["cut"], "2D and other");
+    // What is filled in is always the file as it is now, however lately it was read.
+    std::fs::write(std::path::Path::new(&dir).join("shop-feeds.json"), MADE_UP.replace("\"sfm\":1000", "\"sfm\":500")).unwrap();
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), 3820.0);
+    assert!(s.execute("cam.feeds.suggest", &json!({"folder": dir, "setup": setup, "tool": {"id": 7}, "strategy": "face"})).is_err());
+}
+
 /// Without the folder nothing changes: a script made before the table gets what it always did.
 #[test]
 fn without_the_folder_nothing_is_filled() {

@@ -8,6 +8,8 @@
 //! over values nobody typed ([`Operation::feeds_filled`] is the list of the filled ones).
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use model::{FeedField, FeedFrom, FeedsSource, FilledFeed, Operation, OperationKind, Setup, Strategy, Tool};
 use serde_json::{Value, json};
@@ -33,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.feeds.suggest", "S
     .noundo()
     .read_only()
     .doc_only()
-    .params("folder: the folder holding shop-feeds.json; operation?: id; or setup: id, tool: id, strategy: tag → material_group, band, tool_kind, cut, values: [{field, value, from}], surface_speed m/min, chip mm, chip_is, feed_per_rev mm, notes: [text]")];
+    .params("folder: the folder holding shop-feeds.json; operation?: id; or setup: id, tool: id or whole tool, strategy?: tag → material_group, band, tool_kind, cut, values: [{field, value, from, why?}], surface_speed m/min, chip mm, chip_is, feed_per_rev mm, notes: [text]")];
 
 const SPEEDS: [FeedField; 3] = [FeedField::SpindleRpm, FeedField::CuttingFeed, FeedField::PlungeFeed];
 
@@ -56,8 +58,49 @@ pub(super) struct Shop {
     materials: Option<Materials>,
 }
 
+/// A file's change time and size; `None` when it isn't there.
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+/// The last folder read, kept so a form that asks as someone types does not read the shared drive
+/// each time.
+struct Kept {
+    folder: String,
+    checked: web_time::Instant,
+    stamps: [Stamp; 2],
+    shop: Arc<Shop>,
+}
+
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+
+/// How long an answer to a question may be old before the files are looked at again.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+fn stamps(folder: &str) -> [Stamp; 2] {
+    [shop_feeds::FILE, MATERIALS_FILE].map(|name| {
+        let m = std::fs::metadata(Path::new(folder).join(name)).ok()?;
+        Some((m.modified().ok(), m.len()))
+    })
+}
+
 impl Shop {
-    pub(super) fn read(folder: &str) -> Shop {
+    /// The folder's files, read again only when one of them changed. `now`: look whether they did,
+    /// however lately they were looked at (what is filled in and saved is always the file's).
+    pub(super) fn kept(folder: &str, now: bool) -> Arc<Shop> {
+        let slot = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if !now && let Some(k) = slot().as_ref().filter(|k| k.folder == folder && k.checked.elapsed() < LOOK_AGAIN) {
+            return k.shop.clone();
+        }
+        let stamps = stamps(folder);
+        if let Some(k) = slot().as_mut().filter(|k| k.folder == folder && k.stamps == stamps) {
+            k.checked = web_time::Instant::now();
+            return k.shop.clone();
+        }
+        let shop = Arc::new(Shop::read(folder));
+        *slot() = Some(Kept { folder: folder.to_string(), checked: web_time::Instant::now(), stamps, shop: shop.clone() });
+        shop
+    }
+
+    fn read(folder: &str) -> Shop {
         let dir = Path::new(folder);
         let path = dir.join(shop_feeds::FILE);
         let table = if folder.trim().is_empty() || !path.exists() {
@@ -104,6 +147,12 @@ impl Shop {
         }
         Some((q, s))
     }
+}
+
+/// The tools that only make or finish holes.
+fn holes_only(kind: model::ToolKind) -> bool {
+    use model::ToolKind::{BoringBar, CenterDrill, CounterBore, CounterSink, Drill, Reamer, SpotDrill, Tap};
+    matches!(kind, Drill | SpotDrill | CenterDrill | CounterSink | CounterBore | Reamer | BoringBar | Tap)
 }
 
 /// The table's word for the kind of cut a strategy makes with a tool; `None` for a strategy that
@@ -308,7 +357,7 @@ pub(super) fn after_edit(
             }
         }
         if !fields.is_empty() {
-            fill(op, &fields, &Shop::read(folder), m, setup);
+            fill(op, &fields, &Shop::kept(folder, true), m, setup);
         }
     }
     settle_source(op);
@@ -322,7 +371,7 @@ pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
         return changed;
     }
-    let shop = Shop::read(folder);
+    let shop = Shop::kept(folder, true);
     for i in 0..setup.operations.len() {
         let Some(before) = setup.operations.get(i) else { break };
         let fields: Vec<FeedField> = before.feeds_filled.iter().map(|x| x.field).collect();
@@ -361,16 +410,26 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     let setup = match (&r.setup, named) {
         (Some(id), _) => m.setups.iter().find(|x| x.id == *id).ok_or_else(|| bad(CMD, format!("no setup {id:?}")))?,
         (None, Some((setup, _))) => setup,
-        (None, None) => return Err(bad(CMD, "give `operation`, or `setup`, `tool` and `strategy`")),
+        (None, None) => return Err(bad(CMD, "give `operation`, or `setup` and `tool`")),
     };
-    let tool = r.tool.as_deref().or(named.map(|(_, o)| o.tool.as_str())).ok_or_else(|| bad(CMD, "`tool`: a tool id"))?;
-    let tool = m.tool(tool).ok_or_else(|| bad(CMD, format!("no tool {tool:?} in the program")))?;
+    let in_program = |id: &str| m.tool(id).ok_or_else(|| bad(CMD, format!("no tool {id:?} in the program")));
+    let given: Tool;
+    let tool = match (&r.tool, named) {
+        (Some(Value::String(id)), _) => in_program(id)?,
+        (Some(whole), _) => {
+            given = serde_json::from_value(whole.clone()).map_err(|e| bad(CMD, format!("`tool`: {e}")))?;
+            &given
+        }
+        (None, Some((_, o))) => in_program(&o.tool)?,
+        (None, None) => return Err(bad(CMD, "`tool`: a tool id")),
+    };
     let cut = match (&r.strategy, named) {
         (Some(tag), _) => cut_of_tag(tag, tool),
         (None, Some((_, o))) => cut_of(&o.kind, tool),
-        (None, None) => return Err(bad(CMD, "`strategy`: the operation's strategy, for example adaptive2d")),
+        // A tool on its own (the tool form): the cut its kind is mostly for.
+        (None, None) => cut_of_tag(if holes_only(tool.kind) { "drill" } else { "contour2d" }, tool),
     };
-    let shop = Shop::read(&r.folder);
+    let shop = Shop::kept(&r.folder, false);
     let (q, g) = cut
         .and_then(|c| shop.suggest(m, setup, tool, c))
         .ok_or_else(|| bad(CMD, "this kind of operation takes no speeds and feeds from the table"))?;
@@ -379,15 +438,24 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     // The same order `fill` keeps: the tool's preset goes before a built-in number.
     let preset = tool.presets.first().filter(|p| p.spindle_rpm > 0.0 && p.cutting_feed > 0.0 && p.plunge_feed > 0.0);
     let preset = preset.filter(|_| matches!(g.spindle_rpm.from, FeedFrom::BuiltIn { .. }));
+    let row = g.row.as_ref();
+    let said = |f: FeedField, v: &Given| {
+        let mut out = json!({ "field": f, "value": v.value, "from": v.from });
+        if let (Some(r), false, Some(o)) = (row, matches!(v.from, FeedFrom::BuiltIn { .. }), out.as_object_mut()) {
+            let material = if r.band == "as supplied" { r.group.clone() } else { format!("{} · {}", r.group, r.band) };
+            o.insert("why".into(), json!({ "tool_kind": r.tool, "diameter": r.size_in * 25.4, "material": material, "parts": r.parts }));
+        }
+        out
+    };
     let mut values: Vec<Value> = match preset {
         Some(p) => SPEEDS
             .into_iter()
             .zip([p.spindle_rpm, p.cutting_feed, p.plunge_feed])
             .map(|(f, v)| json!({ "field": f, "value": v, "from": FeedFrom::ToolPreset { name: p.name.clone() } }))
             .collect(),
-        None => speeds.into_iter().map(|(f, v)| json!({ "field": f, "value": v.value, "from": v.from })).collect(),
+        None => speeds.into_iter().map(|(f, v)| said(f, v)).collect(),
     };
-    values.extend(steps.into_iter().filter_map(|(f, v)| v.as_ref().map(|v| json!({ "field": f, "value": v.value, "from": v.from }))));
+    values.extend(steps.into_iter().filter_map(|(f, v)| v.as_ref().map(|v| said(f, v))));
     let (mut surface_speed, mut feed_per_rev, mut chip) = (g.surface_speed, g.feed_per_rev, g.chip);
     if let Some(p) = preset {
         surface_speed = p.spindle_rpm * std::f64::consts::PI * tool.diameter / 1000.0;

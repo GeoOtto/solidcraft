@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Ask what the shop's table would give, for an operation of the program (`operation`), or for one
-/// not made yet (`setup`, `tool` and `strategy`). Fields given beside `operation` replace its own.
+/// not made yet (`setup`, `tool` and, when there is one, `strategy`). Fields given beside `operation` replace its own.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct FeedsSuggestParams {
@@ -15,9 +15,12 @@ pub struct FeedsSuggestParams {
     pub operation: Option<String>,
     #[serde(default)]
     pub setup: Option<String>,
+    /// A tool id of the program, or a whole tool in the CAM model's form (one being edited).
     #[serde(default)]
-    pub tool: Option<String>,
-    /// The strategy's tag, for example `adaptive2d`.
+    #[schemars(with = "Option<Value>")]
+    pub tool: Option<Value>,
+    /// The strategy's tag, for example `adaptive2d`. Left out for a tool on its own: holes for a
+    /// drill and the like, 2D milling for the rest.
     #[serde(default)]
     pub strategy: Option<String>,
 }
@@ -33,7 +36,9 @@ pub struct FeedsSuggested {
     pub tool_kind: String,
     pub cut: String,
     /// Each `{field, value, from}`; `from.kind` is shop_row, nearest_diameter, tool_preset or
-    /// built_in, with its words in `row`, `name` or `why`.
+    /// built_in, with its words in `row`, `name` or `why`. From a row, `why` beside it is the
+    /// row's `{tool_kind, diameter, material, parts}`: its tool, size in mm, material and how many
+    /// of the shop's parts it was read from.
     #[schemars(with = "Vec<Value>")]
     pub values: Vec<Value>,
     /// m/min.

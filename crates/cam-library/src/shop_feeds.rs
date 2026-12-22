@@ -316,6 +316,8 @@ pub struct Suggestion {
     pub stepover: Option<Given>,
     /// mm.
     pub stepdown: Option<Given>,
+    /// The table row the speeds came from; `None` for built-in ones.
+    pub row: Option<Row>,
     /// Plain notes: the speed held to the machine's top speed, a material not known.
     pub notes: Vec<String>,
 }
@@ -464,6 +466,7 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
         plunge_feed: Given { value: plunge, from: plunge_from },
         stepover,
         stepdown,
+        row: found.map(|(r, _)| r.clone()),
         notes,
     }
 }
