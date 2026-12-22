@@ -1,5 +1,7 @@
 //! Posted programs are filed without ever writing over a different one.
 
+use std::path::PathBuf;
+
 use super::*;
 
 fn op_folder(name: &str) -> (PathBuf, PathBuf) {

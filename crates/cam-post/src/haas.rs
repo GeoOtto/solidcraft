@@ -264,7 +264,8 @@ fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     })
 }
 
-fn program_name(comment: &str, hand: Option<u32>) -> String {
+/// The name of one program of a split job: the job's `comment`, with the hand-loaded tool's number.
+pub fn program_name(comment: &str, hand: Option<u32>) -> String {
     match hand {
         Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
         Some(n) => format!("{comment} - T{n} BY HAND"),

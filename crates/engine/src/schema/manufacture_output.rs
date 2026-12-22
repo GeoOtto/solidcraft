@@ -127,7 +127,8 @@ pub struct PostParams {
     #[serde(default)]
     pub machine: Option<String>,
     /// The control's program number (Haas `O` number, 1 to 99999). Without it: op x 100 + stage
-    /// (`OP50-1` is 5001), the shop's rule.
+    /// (`OP50-1` is 5001), the shop's rule; ops 90 to 99 are 8000 + op x 10 + stage (`OP98-1` is
+    /// 8981). Never in the 9000s, and never one another setup of the job posts under.
     #[serde(default)]
     pub program_number: Option<u32>,
     /// Ignored: a post is always written now, whatever the checks find (George, 2026-12-08); what

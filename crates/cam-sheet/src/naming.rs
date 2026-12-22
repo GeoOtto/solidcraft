@@ -11,25 +11,27 @@ pub const SHEET_SUBFOLDER: &str = "Setup sheet";
 
 /// The standard name of the program a setup posts, `<part>_OP<op>-<stage><rev><try>`, and what is
 /// worth saying about it. The stage, revision and try are the setup name's own; without them the
-/// stage is `-1` (`-0` for a probe setup) and the revision `A` (George, 2026-12-01: "1a for now"),
+/// stage is `-1` (`-0` when the setup only probes, `probe_only`) and the revision `A` (George, 2026-12-01: "1a for now"),
 /// the same defaults ProShop's side gives Fusion's setups. A fixture program's setup
 /// (`7501-201.a-FX50_OP10`) keeps the part its own name gives.
-pub fn setup_program(part: &str, op: u32, setup_name: &str) -> (ProgramName, Vec<String>) {
+pub fn setup_program(part: &str, op: u32, setup_name: &str, probe_only: bool) -> (ProgramName, Vec<String>) {
     let mut notes = Vec::new();
     let read = parse_program_name(setup_name);
     if read.name.is_none() && crate::op_number_in(setup_name).is_some() {
-        notes.push(format!("the ending of \"{}\" is not in the shop's naming standard, so the program is named -1A: check it", setup_name.trim()));
+        notes.push(format!(
+            "the ending of \"{}\" is not in the shop's naming standard, so the program takes the usual one: check it",
+            setup_name.trim()
+        ));
     }
     let own = read.name.as_ref();
     if let Some((mark, n)) = own.and_then(|n| n.try_mark) {
         notes.push(format!("this program is a try ({mark}{n}): it must not run production"));
     }
     let part = own.map(|n| n.part.trim()).filter(|p| !p.is_empty() && is_fixture_program(setup_name)).unwrap_or(part.trim());
-    let probe = setup_name.to_ascii_lowercase().contains("probe");
     let name = ProgramName {
         part: part.to_string(),
         op: op.to_string(),
-        stage: own.and_then(|n| n.stage).or(Some(u32::from(!probe))),
+        stage: own.and_then(|n| n.stage).or(Some(u32::from(!probe_only))),
         rev: own.map(|n| n.rev.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| "A".into()),
         try_mark: own.and_then(|n| n.try_mark),
     };

@@ -139,9 +139,11 @@ folder), on its own, and this file and its pictures into `OP<n>\Setup sheet\` (G
 Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
 Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `7501-201.a_OP50-2B`: the part
 is the name of the folder above G-Code, and the stage and revision are the setup name's own, else
-`-1A` (`-0A` for a probe setup); this
+`-1A` (`-0A` for a setup that only probes); this
 file is `<name>.sheet.json`, and its pictures `<name> setup.png`, `<name> top.png`,
-`<name> T5.png`. The program number is O + op x 100 + stage (`O05002`). Posting over a file of the
+`<name> T5.png`. The program number is O + op x 100 + stage (`O05002`), and for ops 90 to 99,
+which would land among the control's macros, 8000 + op x 10 + stage (`OP98-1` is `O08981`). No two
+programs of a job share a number: a later one takes the next free number and the post says so. Posting over a file of the
 same name moves the old one into the G-Code folder's `Archive G-code` as
 `OP<n> <old name> (replaced YYYY-MM-DD HHMM).<ext>` first, as ProShop's own G-code filer does.
 Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.

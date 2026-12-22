@@ -27,7 +27,8 @@ fn job_folder(app: &SolveApp) -> Option<(PathBuf, String)> {
 pub(crate) fn save_into_part_folder(app: &mut SolveApp) -> bool {
     let Some((folder, name)) = job_folder(app) else { return false };
     let file = folder.join(format!("{name}.{}", solidcraft_engine::io::DESIGN_EXT));
-    if file.exists() || std::fs::create_dir_all(&folder).is_err() {
+    // Only when the drive clearly says no such file: an error reading K: is not "not there".
+    if !matches!(file.try_exists(), Ok(false)) || std::fs::create_dir_all(&folder).is_err() {
         return false;
     }
     let mut params = crate::toolbar::provenance_params(app);

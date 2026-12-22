@@ -4,10 +4,10 @@
 //! written over. Names no longer carry the Work Order, so the next job of a part meets the last
 //! one's program.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::{Datelike, Timelike};
-use solidcraft_cam_sheet::filing::{FileStep, Stamp, filing_plan};
+use solidcraft_cam_sheet::filing::{FileStep, Stamp, archive_name, filing_plan};
 
 use crate::Result;
 
@@ -37,8 +37,9 @@ pub(super) fn file_programs(op: u32, op_folder: &Path, programs: &[(String, &str
     let gcode = listing(sheet_folder)?;
     let op_listing = listing(op_folder)?;
     let archive = solidcraft_cam_sheet::filing::find_archive_folder(&gcode).map_or_else(|| Ok(Vec::new()), |a| listing(&sheet_folder.join(a)))?;
+    let when = now();
     let names: Vec<String> = programs.iter().map(|(n, _)| n.clone()).collect();
-    let plan = filing_plan(&op.to_string(), &names, &op_listing, &gcode, &archive, now());
+    let plan = filing_plan(&op.to_string(), &names, &op_listing, &gcode, &archive, when);
     let archive_folder = sheet_folder.join(&plan.archive_folder);
     let mut notes = plan.warnings;
     for step in plan.steps {
@@ -49,8 +50,10 @@ pub(super) fn file_programs(op: u32, op_folder: &Path, programs: &[(String, &str
             FileStep::New { .. } => super::manufacture_output::write_file(&path, text.as_bytes())?,
             // The same program again changes nothing.
             FileStep::Replace { .. } if std::fs::read(&path).is_ok_and(|old| old == text.as_bytes()) => {}
-            FileStep::Replace { staged, archived, .. } => {
-                let to = archive_folder.join(archived);
+            FileStep::Replace { staged, .. } => {
+                // Named from the archive as it is now: another PC may have archived this same
+                // program since the plan was made, and a rename would write over it.
+                let to = archive_folder.join(archive_name(&op.to_string(), file, when, &listing(&archive_folder)?));
                 replace(&path, &op_folder.join(staged), &to, text)?;
                 notes.push(format!("the {file} that was there is now {}", to.display()));
             }
@@ -60,20 +63,27 @@ pub(super) fn file_programs(op: u32, op_folder: &Path, programs: &[(String, &str
 }
 
 /// The new text beside the old file first, then the old one to the archive, then the new one in its
-/// place. When a move fails the old file is put back, so the folder always holds a program.
-fn replace(path: &Path, staged: &PathBuf, archived: &PathBuf, text: &str) -> Result<()> {
-    let failed = |at: &Path, e: std::io::Error| super::manufacture_output::io_error(at, e);
+/// place. When a move fails the old file is put back; should that fail too, the error says where
+/// both files are.
+fn replace(path: &Path, staged: &Path, archived: &Path, text: &str) -> Result<()> {
+    let failed = |at: &Path, e: &dyn std::fmt::Display| super::manufacture_output::io_error(at, e);
+    for (at, checked) in
+        [(path, solidcraft_io::vfs::check_write(&path.to_string_lossy())), (archived, solidcraft_io::vfs::check_new(&archived.to_string_lossy()))]
+    {
+        checked.map_err(|e| failed(at, &e))?;
+    }
     super::manufacture_output::write_file(staged, text.as_bytes())?;
     let moved = archived.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(path, archived));
     if let Err(e) = moved {
         let _ = std::fs::remove_file(staged);
-        return Err(failed(archived, e));
+        return Err(failed(archived, &e));
     }
     std::fs::rename(staged, path).map_err(|e| {
         if std::fs::rename(archived, path).is_ok() {
             let _ = std::fs::remove_file(staged);
+            return failed(path, &e);
         }
-        failed(path, e)
+        failed(path, &format!("{e}. The program that was there is {}, and the new one is {}", archived.display(), staged.display()))
     })
 }
 

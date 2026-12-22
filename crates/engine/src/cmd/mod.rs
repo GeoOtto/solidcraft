@@ -336,6 +336,7 @@ pub mod manufacture_pick;
 mod manufacture_pictures;
 pub mod manufacture_plane;
 pub mod manufacture_playback;
+mod manufacture_program_names;
 mod manufacture_rebuild;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
