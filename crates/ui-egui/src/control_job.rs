@@ -209,6 +209,10 @@ const READ_ON_A_COPY: &[&str] = &[
     // Reads the links of every design under a folder, never the design open here: 14 to 21 s
     // on a large folder.
     "inspect.where_used",
+    // Changes nothing in the design: the toolpaths it makes join the session's own (a copy
+    // shares the session's design and revision), as the window's own Generate does on its
+    // worker. One tilted rest roughing took 37 minutes, with the window frozen (P-4142).
+    "cam.operation.generate",
 ];
 
 /// Exports and readings computing at once on copies; more wait held until one ends.

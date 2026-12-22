@@ -81,6 +81,8 @@ pub struct ManufactureWindow {
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
+    /// A Generate asked from a menu, started on the worker once none is being made.
+    pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
     pub(crate) live: crate::manufacture_live::Live,
     /// Toolpaths made while an operation's form is open, and made again after an edit to the
@@ -141,7 +143,22 @@ pub fn open(app: &mut SolveApp) {
         live_saved: crate::manufacture_live::Saved::default(),
         live_generating: false,
         folded: Vec::new(),
+        queued_generate: None,
     });
+}
+
+/// Asks the MANUFACTURE window to make `params`' Generate on its worker (with its progress and
+/// Stop), after any being made. `false` when there is no window for this design: the caller runs
+/// it itself.
+pub(crate) fn queue_generate(app: &mut SolveApp, params: &Value) -> bool {
+    let document = app.session.document_id.clone();
+    match app.manufacture.as_mut().filter(|w| w.document == document) {
+        Some(w) => {
+            w.queued_generate = Some(params.clone());
+            true
+        }
+        None => false,
+    }
 }
 
 /// A ribbon button: Program shows or hides the setups and operations panel, New Setup opens it on
@@ -769,6 +786,18 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             w.stopped = stopped.len();
             w.error = result.err();
         }
+    }
+    // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
+    // for the one being made.
+    if w.queued_generate.is_some() && w.live_generating
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.generating.is_none()
+        && let Some(params) = w.queued_generate.take()
+    {
+        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
     }
     let program = program(app);
     // The open operation form's toolpath, made while it is open.

@@ -317,6 +317,66 @@ mod tests {
         panic!("the generate never finished");
     }
 
+    /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
+    /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
+    /// what it made is the window's, and a Cancel stops it before anything more is made.
+    #[test]
+    fn a_control_generate_runs_beside_the_window_and_a_cancel_stops_it() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        h.app.home.open = false;
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        let (req, reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        assert!(req.ticket.take());
+        let ctx = h.ctx.clone();
+        assert!(h.app.offload_control_into(&ctx, req, crate::control_job::JobTarget::App).is_none(), "it runs beside the window");
+        let mut answer = None;
+        for _ in 0..6000 {
+            h.app.poll_control_jobs(&ctx);
+            if let Ok(v) = reply.try_recv() {
+                answer = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let answer = answer.expect("answered");
+        assert_eq!(answer["result"]["generated"][0]["operation"], op.as_str(), "{answer}");
+        assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], true, "the window has it");
+
+        // Cancelled: the command stops between pieces of work and makes nothing.
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
+        progress.cancel();
+        let session = &mut h.app.session;
+        let _ = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
+    }
+
+    /// Generate picked from the right-click menu is made on the window's worker, never on the
+    /// window's thread.
+    #[test]
+    fn generate_from_the_menu_is_made_on_the_worker() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        crate::manufacture_window::open(&mut h.app);
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        h.frame();
+        assert!(h.app.manufacture.as_ref().is_some_and(|w| w.queued_generate.is_none()), "taken up");
+        let mut made = false;
+        for _ in 0..6000 {
+            h.frame();
+            if h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
+                && !solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty()
+            {
+                made = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(made, "the worker made {op}");
+    }
+
     #[test]
     fn generate_is_made_beside_the_window_and_shows_when_done() {
         let mut h = Harness::new();
