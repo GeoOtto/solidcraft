@@ -1464,6 +1464,38 @@ fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_wa
     }
 }
 
+/// A flipped setup looks straight up the stock's Z: its columns stand along the view all the
+/// same, so a Conservative stock reads as tight as straight down (half a cell across, nothing
+/// along), not grown as for a tilted view (a cell and a half across, a cell along). With the
+/// tilted growth a flipped rest roughing saw every wall the first side cut as uncut and went
+/// round them all again (MD995101S, 2026-12-22).
+#[test]
+fn a_flipped_view_reads_the_stock_as_tight_as_straight_down() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    // Flipped about X through (50, 20, 10): view (x, y, z) is design (50 + x, 20 − y, 10 − z).
+    let over = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    for (name, frame) in [("straight down", Rigid3::IDENTITY), ("flipped", over)] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        let z = up.point(Vec3::new(0.0, 0.0, 17.5)).z;
+        let sec = v.section_at(z, 0.1).unwrap();
+        // The slot's wall is at y = 15 (to the grid: the last column cut is centred at 15.25):
+        // material at 14.5 is in, a point 0.6 into the slot is out (half a cell and a square of
+        // 0.1 reach under 0.4; a cell and a half reached 0.75).
+        let wall = up.point(Vec3::new(50.0, 14.5, 17.5));
+        let gap = up.point(Vec3::new(50.0, 15.6, 17.5));
+        assert!(in_regions(&sec, wall.x, wall.y), "{name}: the wall's material is in");
+        assert!(!in_regions(&sec, gap.x, gap.y), "{name}: 0.6 into the slot is out");
+        // The far side of the stock along the view's Z is exact: the block's top straight down,
+        // its bottom (design z 0, view z 10) flipped.
+        let t = v.top().unwrap();
+        assert!(near(t, 10.0, 1e-6) || name == "straight down", "{name}: top {t}");
+        assert!(near(t, 20.0, 1e-6) || name == "flipped", "{name}: top {t}");
+    }
+}
+
 #[test]
 fn a_band_section_holds_the_material_at_every_height_in_it() {
     // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
