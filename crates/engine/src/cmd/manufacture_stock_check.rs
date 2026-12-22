@@ -69,9 +69,17 @@ pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solid
     stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
 }
 
-/// The exact solid of a body stock, all of its bodies as one, under the name the simulation finds
-/// it by; `None` for any other stock. `Err` names a body that is gone or can't be measured.
-pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(String, solidcraft_cam_part::PartSolid)>, String> {
+/// A stock's solid as the simulation reads it, on several cores at once.
+pub(super) type StockSolid = Box<dyn Obstacle + Send + Sync>;
+
+/// How far a body stock's facets may stand off its faces, mm (0.0004 in): far below the stock's
+/// grid.
+const STOCK_CHORD: f64 = 0.01;
+
+/// The solid of a body stock, all of its bodies as one, under the name the simulation finds it
+/// by; `None` for any other stock. Read on its facets, never smaller than the body; a body that
+/// has no closed facets is measured exactly. `Err` names a body that is gone or can't be measured.
+pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(String, StockSolid)>, String> {
     let Some(name) = stock.solid_name() else { return Ok(None) };
     let bodies = stock.bodies();
     let solids = bodies
@@ -80,7 +88,10 @@ pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(Stri
         .collect::<Result<Vec<_>, _>>()?;
     let solid =
         solidcraft_cam_part::PartSolid::new(solids).map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?;
-    Ok(Some((name, solid)))
+    Ok(Some(match solidcraft_cam_part::FacetSolid::for_stock(solid, STOCK_CHORD) {
+        Ok(facets) => (name, Box::new(facets)),
+        Err((exact, _why)) => (name, exact),
+    }))
 }
 
 /// The setups whose cutting `setup` (index `si`) starts from, in the order they run, ending with
@@ -137,7 +148,6 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Ok(st) => st,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be checked: {e}")),
     };
-    // Body stocks are read as exact solids.
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for (id, _) in chain {
@@ -150,7 +160,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             shapes.extend(stock_shapes(&st, &su.stock));
         }
     }
-    let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn Obstacle + Sync))).collect();
     clock.lap("design and stock bodies read");
     let mut missing_tools = Vec::new();
     let mut ran: Vec<&str> = Vec::new();
