@@ -44,6 +44,59 @@ pub struct FixtureSaved {
     pub replaced: bool,
     /// When it was saved, UTC, ISO 8601 (`2026-12-21T14:05:09Z`).
     pub saved: String,
+    /// True for a fixture built from other fixtures: `model` is then its recipe
+    /// (`built/<id>.json`), not a model to attach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub built: bool,
+    /// What was asked of ProShop with this save beyond attaching the model; `None`: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<NumberAsk>,
+    /// The fixtures a built one stands on, one level down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+}
+
+/// The ProShop fixture number a save asks for (George, 2026-12-22: "be able to save that as a
+/// fixture number in proshop"). ProShop gives a new record the next number itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum NumberAsk {
+    /// Make a new fixture record with this description, which ends in [`library_mark`] so a run
+    /// stopped halfway finds the record it made instead of making a second.
+    NewRecord { description: String },
+    /// Use the fixture record that has this number already, as it was typed.
+    Existing { fixture_number: String },
+}
+
+/// One fixture a built fixture is made of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    /// The library entry's id and name.
+    pub fixture: String,
+    pub name: String,
+    /// The piece's own ProShop record page, `https://` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
+    /// How many of it are in the fixture, 1 or more.
+    pub count: u32,
+}
+
+/// The most different pieces one record lists.
+pub const MAX_PIECES: usize = 200;
+
+/// What a new record's description ends with: the library id, to find the record again by.
+#[must_use]
+pub fn library_mark(fixture: &str) -> String {
+    format!("[millmold {fixture}]")
+}
+
+/// The ask for a new ProShop record of the library entry `fixture`, described as typed.
+#[must_use]
+pub fn new_record(fixture: &str, description: &str) -> NumberAsk {
+    let mark = library_mark(fixture);
+    let room = MAX_TEXT_CHARS.saturating_sub(mark.chars().count() + 1);
+    let words: String = description.trim().chars().take(room).collect();
+    NumberAsk::NewRecord { description: format!("{} {mark}", words.trim_end()).trim_start().to_string() }
 }
 
 impl FixtureSaved {
@@ -60,6 +113,9 @@ impl FixtureSaved {
             sha256,
             replaced,
             saved,
+            built: false,
+            number: None,
+            pieces: Vec::new(),
         }
     }
 
@@ -85,7 +141,24 @@ impl FixtureSaved {
         if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) {
             return Some("its SHA-256 is not 64 lower-case hex digits".into());
         }
-        None
+        match &self.number {
+            Some(NumberAsk::NewRecord { .. }) if self.proshop.is_some() => {
+                return Some("it has a ProShop record already, so it can't ask for a new one".into());
+            }
+            Some(NumberAsk::NewRecord { description }) if !plain(description) || !description.ends_with(&library_mark(&self.fixture)) => {
+                return Some("its description for ProShop is too long, holds control characters or has lost its library id".into());
+            }
+            Some(NumberAsk::Existing { fixture_number }) if !plain(fixture_number) => {
+                return Some("its ProShop fixture number is empty, too long or holds control characters".into());
+            }
+            _ => {}
+        }
+        if self.pieces.len() > MAX_PIECES {
+            return Some(format!("it lists more than {MAX_PIECES} pieces"));
+        }
+        let bad =
+            |p: &&Piece| !plain(&p.fixture) || !plain(&p.name) || p.count == 0 || p.proshop.as_deref().is_some_and(|l| !proshop_link_is_valid(l));
+        self.pieces.iter().find(bad).map(|p| format!("its piece {:?} has a bad name, count or ProShop link", p.fixture))
     }
 }
 
@@ -145,11 +218,7 @@ pub fn file_name(record: &FixtureSaved) -> String {
 fn numbered_name(record: &FixtureSaved, n: u32) -> String {
     let stamp: String = record.saved.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let id: String = record.fixture.chars().take(80).map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    if n <= 1 {
-        format!("{stamp} {id}.json")
-    } else {
-        format!("{stamp} {id} {n}.json")
-    }
+    if n <= 1 { format!("{stamp} {id}.json") } else { format!("{stamp} {id} {n}.json") }
 }
 
 /// A temporary file's name in `folder`, starting with `.`: unique to this PC, this run of the
