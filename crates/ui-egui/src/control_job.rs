@@ -2835,6 +2835,19 @@ impl SolveApp {
     }
 }
 
+/// A Generate stopped by its client keeps the toolpaths it made before the stop; its own answer
+/// names those it left, which the stopped reply passes on (Verify Vera on the P-4142 fix): never
+/// a plain success with fewer toolpaths. `None` for any other request.
+pub(crate) fn generate_stop_note(req: &ControlRequest, reply: Option<&Value>) -> Option<String> {
+    let (command, _) = executed(&req.params)?;
+    if spec_id(command) != Some("cam.operation.generate") {
+        return None;
+    }
+    let kept = solidcraft_engine::cmd::manufacture_toolpath::STOPPED_KEPT;
+    let error = reply?.get("error")?.as_str()?;
+    error.find(kept).map(|at| error[at..].to_string())
+}
+
 /// An export's or a reading's reply, from its copy, with the echo an export leaves when it runs
 /// on `session`.
 fn answered_on(
@@ -2857,7 +2870,11 @@ fn answered_on(
     let export = executed(&job.req.params).and_then(|(command, _)| spec_id(command)).is_some_and(|id| ANSWERED_ON_A_COPY.contains(&id));
     let writes_file = export || matches!(job.work, Work::Answer { writes_file: true, .. });
     if !job.req.ticket.back() {
-        let _ = job.req.reply.send(stopped_reply(&job.label, writes_file));
+        let mut stopped = stopped_reply(&job.label, writes_file);
+        if let Some(note) = generate_stop_note(&job.req, reply.as_ref()) {
+            stopped["error"] = json!(format!("stopped: `{}` was cancelled (control.cancel) while it computed; {note}", job.label));
+        }
+        let _ = job.req.reply.send(stopped);
         return;
     }
     let mut reply = reply.unwrap_or_else(|| json!({"ok": false, "error": format!("`{}` ended without a reply", job.label)}));

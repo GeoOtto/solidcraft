@@ -349,8 +349,21 @@ mod tests {
         let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
         progress.cancel();
         let session = &mut h.app.session;
-        let _ = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        let answer = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        let Err(e) = answer else { panic!("a stopped generate is no success: {answer:?}") };
+        assert!(e.to_string().contains("cancelled"), "{e}");
         assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
+
+        // Stopped part way, the reply says it was stopped and names what it left, by name; the
+        // toolpaths made before the stop are kept (Verify Vera).
+        let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
+        let note = solidcraft_engine::cmd::manufacture_toolpath::stopped_note(&h.app.session, std::slice::from_ref(&op));
+        assert!(note.ends_with(&format!("not generated: {name}")), "{note}");
+        let (req, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        let worker = json!({"ok": false, "error": format!("cam.operation.generate: stopped: {note}")});
+        assert_eq!(crate::control_job::generate_stop_note(&req, Some(&worker)).as_deref(), Some(note.as_str()));
+        let (other, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "inspect.measure", "params": {}}));
+        assert_eq!(crate::control_job::generate_stop_note(&other, Some(&worker)), None, "only a Generate's");
     }
 
     /// A batch that starts with Generate (alone or after other readings) has it made on a copy
@@ -392,7 +405,8 @@ mod tests {
     fn generate_from_the_menu_is_made_on_the_worker() {
         let mut h = Harness::new();
         let (setup, op) = faced(&mut h);
-        crate::manufacture_window::open(&mut h.app);
+        // No MANUFACTURE window yet: Generate opens it and is still made on its worker.
+        h.app.manufacture = None;
         assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
         h.frame();
         assert!(h.app.manufacture.as_ref().is_some_and(|w| w.queued_generate.is_none()), "taken up");
