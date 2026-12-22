@@ -97,7 +97,8 @@ gethostname = { workspace = true }
 # browser build does not carry.
 lopdf = { version = "0.48", default-features = false }
 # A print's page drawn as a picture, for the print view beside its feature list (src/print_render.rs),
-# display only: pure Rust, no unsafe, Apache-2.0 OR MIT. `embed-fonts` brings PDFium's 14 standard
+# display only. Apache-2.0 OR MIT; hayro's own crates forbid unsafe (its SIMD and picture-scaling
+# helpers fearless_simd, pic-scale and pxfm use some). `embed-fonts` brings PDFium's 14 standard
 # Type 1 fonts (BSD-3-Clause, the notice in hayro-font's assets/LICENSE_FOXIT) for prints that name
 # a font without carrying it; no CMaps.
 hayro = { version = "0.10", default-features = false, features = ["embed-fonts"] }
