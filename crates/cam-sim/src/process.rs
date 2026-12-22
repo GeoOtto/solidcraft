@@ -731,7 +731,10 @@ impl StockView<'_> {
     /// and a half across and a cell along Z.
     fn growth(&self) -> (f64, f64) {
         let cell = self.stock.cell();
-        if (self.to_stock.vector(Vec3::Z) - Vec3::Z).len() < 1e-9 { (cell * 0.5 * (1.0 + 1e-9), 0.0) } else { (cell * 1.5, cell) }
+        // Up or down the stock's Z (a flipped setup looks up it) the columns stand along the
+        // view's Z all the same, exact along it.
+        let zs = self.to_stock.vector(Vec3::Z);
+        if (zs - Vec3::Z).len() < 1e-9 || (zs + Vec3::Z).len() < 1e-9 { (cell * 0.5 * (1.0 + 1e-9), 0.0) } else { (cell * 1.5, cell) }
     }
 
     /// Each material box of the model (a column's cell times one interval), grown by
@@ -881,9 +884,15 @@ impl StockView<'_> {
             let s = self.stock;
             let (cnx, cny) = s.dims();
             let (g, gz) = self.growth();
+            let flip = if self.to_stock.z == Vec3::Z { 1.0 } else { -1.0 };
             for j in 0..cny {
                 for i in 0..cnx {
-                    if !s.column(i, j).iter().any(|&(a, b)| (a - gz) + up.shift.z <= high && low <= (b + gz) + up.shift.z) {
+                    if !s.column(i, j).iter().any(|&(a, b)| {
+                        // The interval's ends in the view: up the stock's Z, or down it in a
+                        // flipped view, moved by the shift.
+                        let (va, vb) = (flip * (a - gz) + up.shift.z, flip * (b + gz) + up.shift.z);
+                        va.min(vb) <= high && low <= va.max(vb)
+                    }) {
                         continue;
                     }
                     any = true;
@@ -931,12 +940,13 @@ impl StockView<'_> {
         Ok(regions_of(&marked, nx, ny, lo, tol))
     }
 
-    /// Whether the view looks straight down the stock's own Z, exactly (turned about it at most):
-    /// then a point's height in the stock is its height in the view moved by the shift, and its
-    /// XY in one does not depend on its height in the other.
+    /// Whether the view looks straight down the stock's own Z, or straight up it (a flipped
+    /// setup), exactly (turned about it at most): then a point's height in the stock is its
+    /// height in the view moved by the shift (turned over when flipped), and its XY in one does
+    /// not depend on its height in the other.
     fn straight(&self) -> bool {
         let t = &self.to_stock;
-        t.z == Vec3::Z && t.x.z == 0.0 && t.y.z == 0.0
+        (t.z == Vec3::Z || t.z == Vec3::new(0.0, 0.0, -1.0)) && t.x.z == 0.0 && t.y.z == 0.0
     }
 
     /// Which of the `nx × ny` sample squares of `tol` from `lo` (the view's XY) touch material

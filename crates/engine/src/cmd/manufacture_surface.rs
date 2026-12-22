@@ -508,10 +508,11 @@ impl<'a> StockLeft<'a> {
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
-        // Straight down the stock's own Z the columns are read as they stand; any other view
-        // reads them tilted, which shows more.
+        // Straight down the stock's own Z, or straight up it in a flipped setup (turned about it
+        // at most), the columns are read as they stand; any other view reads them tilted, which
+        // shows more.
         let (a, b) = (frame.z, stock.frame.z);
-        let straight_down = a.x * b.x + a.y * b.y + a.z * b.z > 1.0 - 1e-9;
+        let straight_down = (a.x * b.x + a.y * b.y + a.z * b.z).abs() > 1.0 - 1e-9;
         let cell = stock.dexels.cell();
         let along = |p: solidcraft_math::Vec3, q: solidcraft_math::Vec3| (p.x * q.x + p.y * q.y + p.z * q.z).abs() > 1.0 - 1e-9;
         let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
