@@ -41,7 +41,7 @@ fn area(regions: &[Region2]) -> f64 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood }
+    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0 }
 }
 
 fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
@@ -1386,7 +1386,7 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     let r = 0.1875 * inch;
     let ae = 0.015 * inch;
     let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
-    let feeds = Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, feed_plane: None };
+    let feeds = Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, link: 0.0 };
     let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
     let tc = offset_regions(&K, &floor, -r).unwrap();
     let air = vec![region(rect(-gap, -gap, w + gap, h + gap), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
@@ -1422,11 +1422,100 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
+/// straight) runs only where the tool has already cut, so feeding it faster never takes a bite.
+/// A boss near one end of the stock: the fronts reach it and round it while the far end is still
+/// uncut. At every link, the tool's whole disc on the stock is within the tool of where it has
+/// already been at that depth.
+#[test]
+fn adaptive_links_run_only_over_floor_already_cut() {
+    let r = 3.0;
+    let ae = 1.2;
+    let z = -2.0;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0 };
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(15.0, 20.0, 30.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        z,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    // Where the tool has been at this depth, in cells one tool radius wide.
+    let cell = |q: Vec2| ((q.x / r).floor() as i64, (q.y / r).floor() as i64);
+    let mut been: std::collections::HashMap<(i64, i64), Vec<Vec2>> = std::collections::HashMap::new();
+    let near = |been: &std::collections::HashMap<(i64, i64), Vec<Vec2>>, q: Vec2| {
+        let (i, j) = cell(q);
+        (i - 1..=i + 1).any(|a| (j - 1..=j + 1).any(|b| been.get(&(a, b)).is_some_and(|ps| ps.iter().any(|c| c.dist(q) <= r + 0.05))))
+    };
+    let on_stock = |q: Vec2| material.iter().any(|m| K.region_place(m, q).unwrap() == RegionPlace::Inside);
+    let (mut links, mut round, mut over) = (0, 0, Vec::new());
+    for (i, m) in moves.iter().enumerate() {
+        let pts = cut_points_at(&moves[i.saturating_sub(1)..=i], z, 0.5);
+        let pts = if i == 0 { Vec::new() } else { pts };
+        // A link stepping into the next pass takes its bite at the cutting feed: only the
+        // stretches at the link feed must be over cut floor.
+        if m.role == solidcraft_cam_model::MoveRole::Link && m.feed > feeds.cutting && !pts.is_empty() {
+            links += 1;
+            round += usize::from(matches!(m.kind, MoveKind::Arc { .. }));
+            for p in &pts {
+                for a in -6..=6 {
+                    for b in -6..=6 {
+                        let q = *p + v(a as f64, b as f64) * ((r - 0.05) / 6.0);
+                        if q.dist(*p) <= r - 0.05 && on_stock(q) && !near(&been, q) {
+                            over.push((i, q));
+                        }
+                    }
+                }
+            }
+        }
+        for p in pts {
+            been.entry(cell(p)).or_default().push(p);
+        }
+    }
+    assert!(links > 10, "{links} links");
+    assert!(round > 0, "no link rounds the boss");
+    assert!(over.is_empty(), "{} links points over uncut stock, first {:?}", over.len(), over.first());
+}
+
+/// Verify Vera (2026-12-22): a rounder front that keeps stalling halves its round, and once half
+/// is under one stepover goes straight to the round it falls back to; with none (no seed: 0) it
+/// gets there in a few tries, not hundreds.
+#[test]
+fn a_stalled_rounder_front_drops_to_its_fallback_round_in_a_few_tries() {
+    for (start, fallback, ae) in [(10.0, 0.0, 0.381), (10.0, 2.5, 1.2), (0.5, 0.0, 0.381)] {
+        let mut round = start;
+        let mut tries = 0;
+        while round > fallback {
+            round = adaptive::stalled_round(round, fallback, ae);
+            tries += 1;
+            assert!(round >= fallback && tries <= 8, "{start} {fallback} {ae}: {round} after {tries}");
+        }
+        assert_eq!(round, fallback);
+    }
+}
+
 #[test]
 fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 0.0 };
     let stock = rect(0.0, 0.0, 100.0, 60.0);
     let boss = rect(40.0, 20.0, 60.0, 40.0);
     let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
@@ -1480,7 +1569,7 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     // climbs (M03: material on the tool's right), and the whole floor is cut.
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 0.0 };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // How far the floor cuts turn round the middle (50, 30): + counter-clockwise.
     let turn = |moves: &[Move]| {
@@ -1586,7 +1675,7 @@ fn round_an_island_one_side_runs_ahead_and_links_run_on_from_the_lead_arcs() {
     use solidcraft_cam_model::ShownMove;
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 0.0 };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let pocket = vec![region(rect(20.0, 4.0, 80.0, 56.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
     let tc = offset_regions(&K, &pocket, -r).unwrap();
@@ -2097,7 +2186,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
             optimal_load: 1.0,
             from_outside: false,
             heavy_bite: Default::default(),
-            rest: false,
+            rest: false, link_feed: Default::default(),
         }),
         &tool(),
         &geo,
@@ -2162,14 +2251,14 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     // From outside with the stock given as a body: no box to enter beside yet, so it cuts what
     // the helix entry cuts, with one note saying why.
     let outside =
-        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false, link_feed: Default::default() };
     let inside = Strategy::Adaptive2d {
         faces: vec![],
         passes: p.clone(),
         optimal_load: 1.0,
         from_outside: false,
         heavy_bite: Default::default(),
-        rest: false,
+        rest: false, link_feed: Default::default(),
     };
     let mut body = setup();
     body.stock = Stock::Body { body: "Stock".into() };
@@ -2184,7 +2273,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         q.ramp_angle = Some(3f64.to_radians());
         q.helix_diameter = Some(bad);
         let s =
-            Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+            Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false, link_feed: Default::default() };
         assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("No toolpath made: the helix diameter"), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
@@ -2197,7 +2286,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         optimal_load: 1.0,
         from_outside: false,
         heavy_bite: Default::default(),
-        rest: false,
+        rest: false, link_feed: Default::default(),
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let first_arc = tp.moves.iter().find_map(|m| match m.kind {
@@ -2212,7 +2301,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     plunge.helix_diameter = Some(19.0);
     let pieces = &adaptive::plan(&K, &geo.regions, Cutter { radius: 5.0, centre_cutting: None }, 0.0, 1.0, None, Stop::NEVER).unwrap().pieces;
     let s =
-        Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+        Strategy::Adaptive2d { faces: vec![], passes: plunge, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false, link_feed: Default::default() };
     assert!(generate(&K, &setup(), &op(s), &tool(), &geo).is_ok());
     assert!((pieces[0].helix - 2.5).abs() < 1e-12);
     // A set helix that doesn't fit is made smaller to fit, with a note, never the area left uncut
@@ -2224,7 +2313,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     let mut q = p.clone();
     q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(19.5);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false, link_feed: Default::default() };
     let strip_geo = Geometry { regions: strip.to_vec(), ..Default::default() };
     let tp = generate(&K, &setup(), &op(s), &tool(), &strip_geo).unwrap();
     assert!(!tp.moves.is_empty() && !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "{:?}", tp.findings);
@@ -2242,7 +2331,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     let mut q = p.clone();
     q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(19.5);
-    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+    let s = Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false, link_feed: Default::default() };
     let mut no_centre = tool();
     no_centre.centre_cutting = Some(false);
     // Its only piece has no entry, so nothing is cut: refused here, or (once every strategy goes
@@ -2401,7 +2490,7 @@ fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
     let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
     let air = offset_regions(&K, &air, -0.001).unwrap();
     let material = vec![region(stock, vec![boss])];
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood };
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 0.0 };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let (moves, _) = adaptive::clear_level_air(
         &K,
@@ -2618,9 +2707,10 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let (mut over, mut slow_time, mut full_time) = (0, 0.0, 0.0);
         for (from, m) in &cuts {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
-            // Links over cut floor run at the link feed (George 2026-12-22), never slowed.
+            // Links over cut floor run at the link feed (George 2026-12-22), never slowed; their
+            // step into the next pass at the cutting feed.
             if m.role == solidcraft_cam_model::MoveRole::Link {
-                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9, "{}", m.feed);
+                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9 || (m.feed - f.cutting).abs() < 1e-9, "{}", m.feed);
                 continue;
             }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
@@ -2657,7 +2747,7 @@ fn adaptive_heavy_bite_picks_slowed_fast_fronts_or_even_bite_fronts() {
     let mut p = passes(0.0, -3.0, 3.0, 1.0);
     p.ramp_angle = Some(3f64.to_radians());
     let run = |heavy_bite: HeavyBite| {
-        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite, rest: false };
+        let s = Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite, rest: false, link_feed: Default::default() };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
     let (slow, even) = (run(HeavyBite::SlowFeed), run(HeavyBite::EvenBite));
@@ -3055,7 +3145,7 @@ fn a_rest_pocket_or_adaptive_cuts_nothing_and_says_why_until_generate_is_given_t
     let p = passes(0.0, -5.0, 5.0, 4.0);
     for s in [
         Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: true },
-        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true },
+        Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true, link_feed: Default::default() },
     ] {
         assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
     }
@@ -3089,7 +3179,7 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
     for rest in [true, false] {
         for s in [
             Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest },
-            Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest },
+            Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest, link_feed: Default::default() },
         ] {
             let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&RightHalf), None, Stop::NEVER).unwrap();
             let x = min_x(&tp.moves);
@@ -3571,7 +3661,7 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
             optimal_load: 1.0,
             from_outside: false,
             heavy_bite: Default::default(),
-            rest: false,
+            rest: false, link_feed: Default::default(),
         },
     ] {
         let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
@@ -4452,7 +4542,7 @@ fn the_plate_level_cuts_every_point_the_fronts_plan_to_clear() {
 /// 2D adaptive from outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
 /// George, 2026-12-09): a 40 x 30 part (x 30..70, y 10..40) in the 100 x 50 box, the 10 mm mill.
 fn outside_op(p: Passes) -> Operation {
-    op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 2.0, from_outside: true, heavy_bite: Default::default(), rest: false })
+    op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 2.0, from_outside: true, heavy_bite: Default::default(), rest: false, link_feed: Default::default() })
 }
 
 /// The first move down of each level (after its section marker): where the level is entered.

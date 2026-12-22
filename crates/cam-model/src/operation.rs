@@ -199,6 +199,10 @@ pub enum Strategy {
         /// it.
         #[serde(default)]
         rest: bool,
+        /// How fast a link over floor already cut feeds (George 2026-12-22, beside Fusion). A
+        /// file without it reads the built-in [`LinkFeed::default`].
+        #[serde(default)]
+        link_feed: LinkFeed,
     },
     Slot {
         edges: Vec<String>,
@@ -926,6 +930,31 @@ pub enum HeavyBite {
     #[default]
     SlowFeed,
     EvenBite,
+}
+
+/// The feed of an adaptive's links over floor already cut (George 2026-12-22, beside Fusion:
+/// links at cutting feed wasted minutes on his plate): `times` the cutting feed, at most `most`
+/// (mm/min), never slower than the cut. The built-in is three times, at most 200 in/min.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkFeed {
+    pub times: f64,
+    /// mm/min.
+    pub most: f64,
+}
+
+impl Default for LinkFeed {
+    fn default() -> Self {
+        LinkFeed { times: 3.0, most: 5080.0 }
+    }
+}
+
+impl LinkFeed {
+    /// The link feed for cutting feed `cutting`: `times` as fast, at most `most`, never slower
+    /// than `cutting` (a value that is not a number, or under 1 times, leaves it at `cutting`).
+    pub fn feed(&self, cutting: f64) -> f64 {
+        let fast = cutting * self.times.max(1.0);
+        if fast.is_finite() && self.most.is_finite() { fast.min(self.most).max(cutting) } else { cutting }
+    }
 }
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is

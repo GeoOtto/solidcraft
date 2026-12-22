@@ -40,7 +40,7 @@ pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, Machi
 pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
+    Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, LinkFeed, HeightFrom, HeightLevels, HeightRef,
     HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation,
     OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer,
     UnresolvedHeight,

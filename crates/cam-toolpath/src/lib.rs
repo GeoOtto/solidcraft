@@ -62,7 +62,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, LinkFeed, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -112,6 +112,9 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Feed for an adaptive's links over floor already cut (mm/min), never below `cutting`:
+    /// the built-in [`solidcraft_cam_model::LinkFeed`] unless the operation sets its own.
+    pub link: f64,
 }
 
 impl Feeds {
@@ -119,13 +122,14 @@ impl Feeds {
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
             None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant }
+                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant, link: 0.0 }
             }
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant }
+                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant, link: 0.0 }
             }
         };
+        let feeds = Feeds { link: LinkFeed::default().feed(feeds.cutting), ..feeds };
         for (name, v) in
             [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
         {
@@ -568,7 +572,9 @@ fn made<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, link_feed, .. } => {
+            // The operation's own link feed over cut floor (George 2026-12-22).
+            let feeds = Feeds { link: link_feed.feed(feeds.cutting), ..feeds };
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
