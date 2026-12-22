@@ -48,18 +48,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
