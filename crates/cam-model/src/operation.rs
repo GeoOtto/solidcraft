@@ -208,9 +208,8 @@ pub enum Strategy {
     /// below the chamfer's lower edge. Depth is measured from the operation's top.
     ///
     /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
-    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
-    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
-    /// (#237, integrator 2026-12-07).
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane) and the modelled
+    /// chamfer's width; with `past_model` the strategy cuts `width` past the model's chamfer.
     Chamfer2d {
         edges: Vec<String>,
         /// The chamfer's leg (45°), or the edge radius when `profile` is [`EdgeProfile::Radius`].
@@ -231,6 +230,14 @@ pub enum Strategy {
         /// [`Leads::for_tool`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         leads: Option<Leads>,
+        /// `width` is the extra cut past a chamfer already modelled on a picked edge (George,
+        /// 2026-12-22: "extra like Fusion"; 0 cuts it as modelled). `false` in a file saved before
+        /// that, or from a command that leaves it out: `width` is then the whole chamfer from the
+        /// sharp edge, as it was, and a modelled pick is shown red
+        /// ([`crate::toolpath::FindingKind::ChamferWidthUnconfirmed`]) until the operation is
+        /// saved again. The form always writes `true`. Sharp edges cut `width` either way.
+        #[serde(default)]
+        past_model: bool,
     },
     /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
     /// the cycle goes deeper than the hole's depth by the tool's point length
@@ -1064,6 +1071,15 @@ pub enum Side {
 /// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;
 /// the shop sets its own in shop defaults).
 pub const DEFAULT_CHAMFER_CUSP: f64 = 0.0254;
+
+/// The whole chamfer a [`Strategy::Chamfer2d`] cuts on one picked edge, measured from the sharp
+/// edge (mm): with `past_model` the operation's `width` past the model's own `modelled` chamfer
+/// (0 on a sharp edge), else `width` alone, as files saved before 2026-12-22 meant it. The one
+/// rule the strategy, the part check and the sheet read.
+#[must_use]
+pub fn chamfer_whole_width(width: f64, modelled: f64, past_model: bool) -> f64 {
+    if past_model { width + modelled.max(0.0) } else { width }
+}
 
 fn default_chamfer_cusp() -> f64 {
     DEFAULT_CHAMFER_CUSP

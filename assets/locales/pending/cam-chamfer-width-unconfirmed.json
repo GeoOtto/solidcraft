@@ -1,0 +1,8 @@
+{
+  "en": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modeled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the operation, check Width and save it."
+  },
+  "en-GB": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modelled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the operation, check Width and save it."
+  }
+}

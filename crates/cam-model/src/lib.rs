@@ -43,7 +43,7 @@ pub use operation::{
     Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, HeavyBite,
     HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath,
     MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs,
-    ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight,
+    ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};

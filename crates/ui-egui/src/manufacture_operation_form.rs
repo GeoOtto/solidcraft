@@ -451,6 +451,10 @@ pub struct OperationForm {
     /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
+    /// The Width text of a 2D chamfer saved before Width meant the extra past a modelled chamfer
+    /// (2026-12-22): saved unchanged it keeps that meaning (cut as before, red until checked);
+    /// a new Width, or a modelled chamfer picked, gives the new one.
+    pub(crate) chamfer_width_saved_old: Option<String>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
     /// form shows them (Fern).
@@ -787,6 +791,7 @@ impl OperationForm {
             contour_tabs: None,
             contour_entry: None,
             chamfer_width: len(0.5),
+            chamfer_width_saved_old: None,
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
@@ -1070,9 +1075,10 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
+                self.chamfer_width_saved_old = (!*past_model).then(|| self.chamfer_width.clone());
                 self.tip_offset = len(*tip_offset);
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
@@ -1616,6 +1622,7 @@ impl OperationForm {
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
+                past_model: self.chamfer_width_saved_old.as_ref().is_none_or(|old| *old != self.chamfer_width),
                 edges: geometry,
                 width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
                 tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
@@ -2911,12 +2918,15 @@ fn expand_click(
     }
 }
 
-/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
-/// which [`chamfer_angle_off`] checks against the chosen tool.
+/// A modelled chamfer picked: Width becomes what is cut past it, 0 to cut it as modelled
+/// (George, 2026-12-22, like Fusion), with a note giving the modelled chamfer's own width; and
+/// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
 fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
-    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
+    form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
+    form.chamfer_width_saved_old = None;
     form.modelled_chamfer_angle = Some(size.angle);
-    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+    let modelled = length_input::shown(&app.session.doc, size.width);
+    form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
 }
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
