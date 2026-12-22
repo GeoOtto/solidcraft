@@ -1620,7 +1620,17 @@ fn facing_rows_cover_the_area_and_run_past_it() {
     let ys: Vec<f64> = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] == 0.0).map(|m| m.to[1]).collect();
     assert!(ys.contains(&5.0) && ys.contains(&35.0) && ys.iter().all(|y| *y == 5.0 || *y == 35.0));
     let row = 100.0 + 2.0 * (25.0 + face::RUN_OUT);
-    assert!((cut_length_at(&moves, 0.0) - (2.0 * row + 30.0)).abs() < 1e-9);
+    // The rows joined by a half circle past the end (George 2026-12-22: no square corners), not a
+    // straight 30 step.
+    assert!((cut_length_at(&moves, 0.0) - (2.0 * row + PI * 15.0)).abs() < 1e-9);
+    let turn: Vec<&Move> = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).collect();
+    assert_eq!(turn.len(), 1);
+    assert!(
+        matches!(turn[0].kind, MoveKind::Arc { center, ccw: true, .. } if (center[0] - (100.0 + 25.0 + face::RUN_OUT)).abs() < 1e-9 && (center[1] - 20.0).abs() < 1e-9)
+    );
+    // The fixture check's rectangle reaches the turn's far side.
+    let (lo, hi) = face::swept(([0.0, 0.0], [100.0, 50.0]), Cutter { radius: 25.0, centre_cutting: None }, 30.0).unwrap();
+    assert!((hi[0] - (100.0 + 25.0 + face::RUN_OUT + 15.0)).abs() < 1e-9 && (lo[0] + 25.0 + face::RUN_OUT + 15.0).abs() < 1e-9);
 }
 
 #[test]
