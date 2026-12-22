@@ -428,6 +428,10 @@ pub struct OperationForm {
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
     pub chamfer_width: String,
+    /// The Width (mm) of a 2D chamfer saved before Width meant the extra past a modelled chamfer
+    /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
+    /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
+    pub(crate) chamfer_width_saved_old: Option<f64>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
     /// form shows them (Fern).
@@ -739,6 +743,7 @@ impl OperationForm {
             contour_tabs: None,
             contour_entry: None,
             chamfer_width: len(0.5),
+            chamfer_width_saved_old: None,
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
@@ -999,9 +1004,10 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
+                self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
@@ -1452,14 +1458,21 @@ impl OperationForm {
                 Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
-            StrategyChoice::Chamfer => Strategy::Chamfer2d {
-                edges: geometry,
-                width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
-                tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                leads: None,
-                profile: self.chamfer_profile,
-                cusp: self.chamfer_cusp,
-            },
+            StrategyChoice::Chamfer => {
+                let width = len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?;
+                Strategy::Chamfer2d {
+                    // Saved before Width meant the extra past a modelled chamfer: kept so unless the
+                    // length itself changed (retyping it, in other units, or as the form shows it to six
+                    // places of an inch, is no change).
+                    past_model: self.chamfer_width_saved_old.is_none_or(|old| (old - width).abs() > SAME_WIDTH_MM),
+                    edges: geometry,
+                    width,
+                    tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                    leads: None,
+                    profile: self.chamfer_profile,
+                    cusp: self.chamfer_cusp,
+                }
+            }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
@@ -2607,10 +2620,15 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
 /// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
 fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
     form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
+    form.chamfer_width_saved_old = None;
     form.modelled_chamfer_angle = Some(size.angle);
     let modelled = length_input::shown(&app.session.doc, size.width);
     form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
 }
+
+/// Two Width lengths closer than this (mm) are the same Width: above the form's own rounding
+/// (six places of the design's unit, 0.0000005 in = 0.0000127 mm), far below a width anyone types.
+const SAME_WIDTH_MM: f64 = 1e-4;
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
 const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;
