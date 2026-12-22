@@ -292,34 +292,64 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
-/// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from, the height of the first edge and each loop's
-/// own height (the level of the edges that picked it), index for index with the regions.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>, Vec<f64>);
+/// holding the edge is kept, a hole's loop turned round so it encloses the hole. An edge along the
+/// bottom of a chamfer already modelled on the part (a tilted flat face or a cone round the tool
+/// axis, above a wall) stands for the sharp edge the chamfer replaced: its loop is the wall's
+/// outline, read from a section of the part at the edge's height, and the height is the chamfer
+/// face's top.
+pub(crate) struct EdgeLoops {
+    /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
+    /// (the flat face's, or the top of the modelled chamfer the edge is under).
+    pub(crate) loops: Vec<(Region2, bool, f64)>,
+    /// The bodies they came from.
+    pub(crate) used: Vec<String>,
+    /// The height of the first edge, or of the top of the first modelled chamfer.
+    pub(crate) top: Option<f64>,
+    /// Edges whose loop could not be closed, said as findings (where, in words).
+    pub(crate) findings: Vec<Finding>,
+    /// Modelled chamfers the picks stand on: where, and the face's angle from the tool axis
+    /// (radians), to check against the tool.
+    pub(crate) chamfers: Vec<([f64; 3], f64)>,
+}
+
+/// A modelled chamfer along an edge: the chamfer face, its angle from the tool axis (radians),
+/// when the edge borders such a face and a wall along the tool axis.
+fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usize, f64)> {
+    let along = |v: Vec3| dot(arr(v), frame.z);
+    let mut chamfer = None;
+    let mut wall = false;
+    for f in faces.iter().map(|f| *f as usize) {
+        match solidcraft_kernel::face_surface(&b.body, f) {
+            // A flat face tilted toward the spindle: its angle from the axis is asin(n . z).
+            Some(FaceSurface::Plane { normal, .. }) => {
+                let c = along(normal.vec());
+                if c.abs() <= 1e-9 {
+                    wall = true;
+                } else if c > 1e-9 && c < 1.0 - 1e-9 {
+                    chamfer = Some((f, c.clamp(-1.0, 1.0).det_asin()));
+                }
+            }
+            Some(FaceSurface::Cylinder { axis, .. }) if along(axis.vec()).abs() > 1.0 - 1e-9 => wall = true,
+            Some(FaceSurface::Cone { axis, half_angle, .. }) if along(axis.vec()).abs() > 1.0 - 1e-9 => chamfer = Some((f, half_angle)),
+            _ => {}
+        }
+    }
+    chamfer.filter(|_| wall)
+}
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
-    let mut level_z = None;
-    let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
-    let mut out = Vec::new();
-    let mut tops = Vec::new();
-    let mut used = Vec::new();
+    let mut found = EdgeLoops { loops: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
+    let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.body.edge_faces_and_points();
-        let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+        let (faces, pts) =
+            all.get(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
         let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
         if hi - lo > 1e-6 {
             return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
         }
-        let level = faces.iter().map(|f| *f as usize).find(|f| {
-            matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
-        });
-        let Some(face) = level else {
-            return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
-        };
-        let plane = frame.plane_at((lo + hi) / 2.0)?;
-        level_z.get_or_insert((lo + hi) / 2.0);
-        let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+        let z = (lo + hi) / 2.0;
         let local: Vec<Vec2> = pts
             .iter()
             .map(|p| {
@@ -327,41 +357,97 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 Vec2::new(q[0], q[1])
             })
             .collect();
-        let mut hit = false;
-        for f in on.iter().filter(|f| f.face == face) {
-            for (ri, region) in f.regions.iter().enumerate() {
-                for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
-                    // The area the loop encloses: a hole's loop turned round.
-                    let outer = if li == 0 {
-                        lp.clone()
-                    } else {
-                        match lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
-                            Some(segs) => Loop2 { segs },
-                            None => continue,
-                        }
-                    };
-                    let alone = Region2 { outer, holes: Vec::new() };
-                    // The kernel decides exactly whether each of the edge's points lies on this loop.
-                    let holds = local.iter().all(|p| matches!(Solidcore.region_place(&alone, *p), Ok(RegionPlace::Boundary)));
-                    if !holds {
-                        continue;
-                    }
-                    hit = true;
-                    let key = (b.name.clone(), face, ri, li);
-                    if !picked.contains(&key) {
-                        picked.push(key);
-                        out.push(alone);
-                        tops.push((lo + hi) / 2.0);
+        let level = faces.iter().map(|f| *f as usize).find(|f| {
+            matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+        });
+        // The loops to look in: the flat face's own outline, or for an edge under a modelled
+        // chamfer, the part's section at the edge's height (the wall's outline there), then a
+        // hair below it should the section through the edge itself not be read.
+        let (face, regions, loop_top): (Option<usize>, Vec<Region2>, f64) = match level {
+            Some(face) => {
+                let plane = frame.plane_at(z)?;
+                let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z)
+            }
+            None => {
+                let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
+                    return Err(format!(
+                        "`{reference}` is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face"
+                    ));
+                };
+                let mut regions = Vec::new();
+                for at in [z, z - 1e-3] {
+                    regions =
+                        frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
+                    if regions.iter().any(|r| {
+                        std::iter::once(&r.outer)
+                            .chain(r.holes.iter())
+                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
+                    }) {
+                        break;
                     }
                 }
+                let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
+                found.top.get_or_insert(top);
+                let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+                found.chamfers.push(([first[0], first[1], top], angle));
+                (None, regions, top)
+            }
+        };
+        found.top.get_or_insert(z);
+        let mut hit = false;
+        for (ri, region) in regions.iter().enumerate() {
+            for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
+                // The area the loop encloses: a hole's loop turned round.
+                let outer = if li == 0 {
+                    lp.clone()
+                } else {
+                    match lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
+                        Some(segs) => Loop2 { segs },
+                        None => continue,
+                    }
+                };
+                let alone = Region2 { outer, holes: Vec::new() };
+                // Each of the edge's points lies on this loop.
+                if !edge_on_loop(&alone, &local) {
+                    continue;
+                }
+                hit = true;
+                // One loop once, however many of its edges are picked.
+                let key = (b.name.clone(), face, if face.is_some() { 0 } else { z.to_bits() }, ri, li);
+                if picked.contains(&key) {
+                    continue;
+                }
+                picked.push(key);
+                found.loops.push((alone, li > 0, loop_top));
             }
         }
         if !hit {
-            return Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"));
+            // Said where it is, and the rest of the picks still cut (George's rule: a toolpath
+            // with warnings, never a refusal).
+            let at = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+            found.findings.push(Finding {
+                at,
+                kind: FindingKind::note("A picked edge was left out: the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face", &[]),
+            });
+            continue;
         }
-        used.push(b.name.clone());
+        found.used.push(b.name.clone());
     }
-    Ok((out, used, level_z, tops))
+    // Every pick left out leaves nothing to cut: said once, in shop words.
+    if found.loops.is_empty() && !edges.is_empty() {
+        return Err("the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face".into());
+    }
+    Ok(found)
+}
+
+/// Whether every point of an edge (in the loop's plane) lies on `alone`'s outline: exactly, as the
+/// kernel decides, or within the plane tolerance, since points read back from a body carry
+/// rounding noise (about 1e-13 mm on George's plate) that can read as just inside or outside.
+fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
+    points
+        .iter()
+        .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -680,15 +766,33 @@ fn geometry(
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let (regions, from, z, tops) = edge_loops(st, bodies, frame, edges)?;
-                g.regions = regions;
-                // A chamfer is cut at the height of the face its edges are on; picks at several
-                // heights are each cut at theirs (George, 2026-12-07).
-                g.top = z;
-                if matches!(strategy, Strategy::Chamfer2d { .. }) {
-                    g.region_tops = tops;
+                let found = edge_loops(st, bodies, frame, edges)?;
+                // A chamfer cuts a picked hole's loop from inside (an opening: material outside
+                // it); a contour follows every loop as an area, its side chosen by the operation.
+                // Each loop keeps its own height: a chamfer cuts every pick at the height of the
+                // face its edges are on (a modelled chamfer's top), so picks at several heights
+                // are each cut at theirs (George, 2026-12-07).
+                let chamfer = matches!(strategy, Strategy::Chamfer2d { .. });
+                for (region, hole, z) in found.loops {
+                    if chamfer && hole {
+                        g.openings.push(region);
+                        g.opening_tops.push(z);
+                    } else {
+                        g.regions.push(region);
+                        if chamfer {
+                            g.region_tops.push(z);
+                        }
+                    }
                 }
-                used.extend(from);
+                // A chamfer is cut at the height of the face its edges are on.
+                g.top = found.top;
+                used.extend(found.used);
+                read_notes.extend(found.findings);
+                // The modelled chamfers the picks stand on, which the strategy checks against
+                // its tool's angle.
+                if chamfer {
+                    g.modelled_chamfers = found.chamfers;
+                }
             }
         }
         Strategy::Slot { edges, .. } => {

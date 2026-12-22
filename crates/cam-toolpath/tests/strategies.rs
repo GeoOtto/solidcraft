@@ -1944,6 +1944,39 @@ fn a_ball_chamfer_steps_down_round_the_loop_without_lifting_between_steps() {
     assert!(downs <= 1, "{downs} lifts for {} steps", steps.len());
 }
 
+/// Verify Vera (on the modelled-chamfer picks): a chamfer mill on a modelled chamfer of another
+/// angle cuts a different chamfer; the finding names both angles, and a matching one says nothing.
+#[test]
+fn a_chamfer_mill_on_a_modelled_chamfer_of_another_angle_names_both() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(90f64.to_radians());
+    let s =
+        Strategy::Chamfer2d { edges: vec![], width: 1.0, tip_offset: 0.5, leads: None, profile: EdgeProfile::Chamfer, cusp: DEFAULT_CHAMFER_CUSP };
+    let notes = |angle_deg: f64| {
+        let geo = Geometry {
+            regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])],
+            top: Some(0.0),
+            modelled_chamfers: vec![([0.0, 0.0, 0.0], angle_deg.to_radians())],
+            ..Default::default()
+        };
+        let tp = generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap();
+        assert!(!tp.moves.is_empty());
+        tp.findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } if text.contains("chamfer in the model") => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let off = notes(30.0);
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert!(off[0].contains("30.0° from vertical") && off[0].contains("90° chamfer mill cuts 45.0°"), "{off:?}");
+    assert!(notes(45.0).is_empty());
+    assert!(notes(45.4).is_empty(), "within half a degree");
+}
+
 // ---- engagement ----------------------------------------------------------------------------
 
 #[test]

@@ -84,6 +84,10 @@ pub struct Geometry {
     /// height). Empty, or shorter than its list, the rest are at `top`.
     pub region_tops: Vec<f64>,
     pub opening_tops: Vec<f64>,
+    /// For a 2D chamfer picked by the bottom edges of chamfers already modelled on the part:
+    /// where each is (on its top) and its face's angle from the tool axis (radians), which the
+    /// strategy checks against its tool's.
+    pub modelled_chamfers: Vec<([f64; 3], f64)>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
     /// The features a probing operation measures.
@@ -583,6 +587,17 @@ fn made<K: Regions>(
                         findings.push(Finding { at: [x, y, *top], kind: FindingKind::TooNarrow { needs } });
                     }
                     Err(e) => return Err(e),
+                }
+            }
+            // A chamfer mill on a modelled chamfer of another angle cuts a different chamfer, and
+            // can cut into the face beside it (Verify Vera): said with both angles. On a tilted
+            // (3+2) work plane "vertical" is not the tool's way.
+            if let Some(tip) = tool.tip_angle.filter(|_| profile.is_chamfer()) {
+                let half = tip / 2.0;
+                for (at, angle) in &geometry.modelled_chamfers {
+                    if (angle - half).abs() > MODELLED_ANGLE_TOL {
+                        findings.push(Finding { at: *at, kind: FindingKind::note(modelled_angle_note(*angle, tip, work_plane.is_some()), &[]) });
+                    }
                 }
             }
             if moves.is_empty() {
@@ -1133,6 +1148,28 @@ fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, Vec<Region2>, Vec<Region2
     }
     levels.sort_by(|a, b| b.0.total_cmp(&a.0));
     levels
+}
+
+/// How far a modelled chamfer's angle may differ from the chamfer mill's half angle before it is
+/// said (0.5°).
+pub const MODELLED_ANGLE_TOL: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// The note for a modelled chamfer at `angle` from the tool axis (radians) cut with a chamfer
+/// mill whose included angle is `tip`, naming both angles.
+pub fn modelled_angle_note(angle: f64, tip: f64, tilted: bool) -> String {
+    format!(
+        "The chamfer in the model is {:.1}° from {}; this {}° chamfer mill cuts {:.1}°, so the chamfer won't match the model, and it may cut into the face beside it. Check it in Simulate.",
+        angle.to_degrees(),
+        if tilted { "the tool" } else { "vertical" },
+        included_degrees(tip),
+        (tip / 2.0).to_degrees()
+    )
+}
+
+/// A tool's included angle as its label gives it: whole degrees bare (90), else to 0.1° (82.5).
+fn included_degrees(angle: f64) -> String {
+    let d = (angle.to_degrees() * 10.0).round() / 10.0;
+    if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") }
 }
 
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
