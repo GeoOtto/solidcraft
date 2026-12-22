@@ -1,5 +1,26 @@
 {
   "en": {
     "cmd.model_curves": "List Imported Curves"
+  },
+  "ar": {
+    "cmd.model_curves": "سرد المنحنيات المستوردة"
+  },
+  "de": {
+    "cmd.model_curves": "Importierte Kurven auflisten"
+  },
+  "he": {
+    "cmd.model_curves": "רשימת עקומות מיובאות"
+  },
+  "ja": {
+    "cmd.model_curves": "読み込んだ曲線の一覧"
+  },
+  "ko": {
+    "cmd.model_curves": "가져온 곡선 목록"
+  },
+  "vi": {
+    "cmd.model_curves": "Liệt kê đường cong đã nhập"
+  },
+  "zh": {
+    "cmd.model_curves": "列出导入的曲线"
   }
 }
