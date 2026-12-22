@@ -276,6 +276,90 @@ fn a_ray_keeps_clear_of_the_level_as_far_as_it_is_told() {
     assert_eq!(rays, 3 * 3 * 180);
 }
 
+/// Every ray `clear_along` lets run keeps off the level by the margin, checked every 0.01 mm
+/// against the exact distance, for each level, margin and tilt. Returns how many rays ran.
+fn rays_keep_clear(part: &PartSolid, points: &[Vec3], reach_cap: f64) -> usize {
+    let mut ran = 0;
+    for (level, margin) in [(0.0, 0.001), (0.09, 0.001), (0.3, 0.0005)] {
+        for tilt in [0.0_f64, 22.0, 90.0, 158.0] {
+            let a = tilt.to_radians();
+            let dir = Vec3::new(0.0, -a.sin(), a.cos());
+            let lengths = part.clear_along(points, dir, level, margin).unwrap();
+            for (p, l) in points.iter().zip(lengths) {
+                assert!(l >= 0.0, "{p:?}: {l}");
+                if l == 0.0 {
+                    continue;
+                }
+                ran += 1;
+                let reach = l.min(reach_cap);
+                let n = (reach / 0.01).ceil().max(1.0) as usize;
+                for s in 0..=n {
+                    let q = *p + dir * (reach * s as f64 / n as f64);
+                    let d = part.signed_distance(q).unwrap().abs();
+                    assert!(
+                        (d - level).abs() > margin - 1e-9,
+                        "{p:?} along {dir:?} for {l}: at {q:?} the distance {d} is within {margin} of {level}"
+                    );
+                }
+            }
+        }
+    }
+    ran
+}
+
+/// A plate with a round notch cut out of one corner: a quarter of a cylinder (radius 20 about
+/// the corner (114, 113)) and two arc edges that bow off their chords by almost 6 mm.
+fn plate_with_a_round_notch() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let notch = cylinder(Vec3::new(114.0, 113.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+    let cut = solidcraft_kernel::boolean(&plate, &notch, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    PartSolid::new(vec![cut]).unwrap()
+}
+
+/// A curved seam stands off its chord: a ray between the chord and the arc, or just over the
+/// arc, still stops before the true edge comes within the level. Upward and tilted rays start
+/// on and beside the arc's chord, between chord and arc, and just past the arc.
+#[test]
+fn a_ray_beside_a_curved_seam_stops_before_the_true_edge() {
+    let part = plate_with_a_round_notch();
+    let c = Vec2::new(114.0, 113.0);
+    let mut points = Vec::new();
+    for k in [1, 5, 10, 16, 20, 24, 30, 35, 39] {
+        let a = std::f64::consts::PI + std::f64::consts::FRAC_PI_2 * f64::from(k) / 40.0;
+        let (cos, sin) = (a.cos(), a.sin());
+        // 20 is the arc, about 14.1 the chord at the middle; the chord is 20 cos(pi/4) off c.
+        for rho in [13.0, 14.2, 17.0, 19.7, 19.995, 20.004, 20.3, 21.0] {
+            let xy = c + Vec2::new(cos, sin) * rho;
+            for z in [17.95, 18.06, 18.2, -0.3] {
+                points.push(Vec3::new(xy.x, xy.y, z));
+            }
+        }
+    }
+    // Far past the arc, the stretches end on other faces: 12 mm covers every way past the seam.
+    let ran = rays_keep_clear(&part, &points, 12.0);
+    assert!(ran > 300, "{ran}");
+}
+
+/// A partial cylinder's nearest point on the whole cylinder can lie off the patch: inside the
+/// notch, near the axis and beyond it, the full cylinder is near but the quarter face is not.
+/// Rays from there still keep off every level as far as they are told.
+#[test]
+fn a_ray_whose_foot_on_a_partial_cylinder_is_off_the_patch_keeps_clear() {
+    let part = plate_with_a_round_notch();
+    let mut points = Vec::new();
+    for i in 0..6 {
+        for j in 0..6 {
+            // From 6 mm inside the notch's axis to 9 mm beyond it, both ways.
+            let (x, y) = (108.0 + 3.0 * f64::from(i), 107.0 + 3.0 * f64::from(j));
+            for z in [-0.5, 9.0, 18.1] {
+                points.push(Vec3::new(x, y, z));
+            }
+        }
+    }
+    let ran = rays_keep_clear(&part, &points, 25.0);
+    assert!(ran > 200, "{ran}");
+}
+
 /// A body stock walked into columns, grown and tilted, is what a plain walk that asks the exact
 /// distance at every step finds: the same runs of material, to within the walk's step.
 #[test]
