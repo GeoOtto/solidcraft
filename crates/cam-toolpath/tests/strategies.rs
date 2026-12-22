@@ -3768,6 +3768,61 @@ fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
 }
 
+/// Stock seen from above, from `z` -10 to 0.
+struct Slab(Vec<Region2>);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for Slab {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low <= 0.0 && high >= -10.0 { self.0.clone() } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(0.0)
+    }
+}
+
+#[test]
+fn a_contour_trimmed_to_its_stock_among_jaws_and_tabs_leaves_only_what_full_laps_leave() {
+    // The 40 mm square in the vise, its stock 1 mm out on three sides and 9 mm on +X: the outer
+    // passes meet stock only there. Two 6 mm tabs hold the part.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 2 }, width: 6.0, height: 1.0, ramp: false };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 5,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: Some(tabs),
+        entry: None,
+    };
+    let stock = Slab(vec![region(rect(-1.0, -1.0, 49.0, 41.0), vec![])]);
+    let made = |rem: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| {
+        generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, rem, Some(&vise_jaws()), Stop::NEVER).unwrap()
+    };
+    let (full, trimmed) = (made(None), made(Some(&stock)));
+    assert_clear_of_jaws(&trimmed);
+    // Each jaw is named once, as full laps name it.
+    let blocked = |t: &Toolpath| t.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. })).count();
+    assert_eq!((blocked(&trimmed), blocked(&full)), (2, 2), "{:?}", trimmed.findings);
+    let r = tool().diameter / 2.0;
+    let (whole, kept) = (cut_points_at(&full.moves, -5.0, 0.5), cut_points_at(&trimmed.moves, -5.0, 0.5));
+    assert!(kept.len() < whole.len() * 3 / 4, "{} of {}", kept.len(), whole.len());
+    let clears = |cuts: &[Vec2], p: Vec2, r: f64| cuts.iter().any(|c| c.dist(p) <= r);
+    let (mut cleared, mut missed) = (0, 0);
+    for i in 0..=100 {
+        for j in 0..=84 {
+            let p = Vec2::new(-1.0 + 0.5 * f64::from(i), -1.0 + 0.5 * f64::from(j));
+            if clears(&whole, p, r - 0.01) {
+                cleared += 1;
+                missed += usize::from(!clears(&kept, p, r + 0.02));
+            }
+        }
+    }
+    assert!(cleared > 500, "{cleared}");
+    assert_eq!(missed, 0, "of {cleared}");
+}
+
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
     // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
