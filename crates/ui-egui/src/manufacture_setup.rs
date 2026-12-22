@@ -393,8 +393,10 @@ impl Placement {
     /// out when every one is in.
     pub fn toggle_parts(&mut self, bodies: &[String]) {
         let all_in = bodies.iter().all(|b| self.part.contains(b));
-        for b in bodies.iter().filter(|b| self.part.contains(b) == all_in) {
-            self.toggle_part(b);
+        for b in bodies {
+            if self.part.contains(b) == all_in {
+                self.toggle_part(b);
+            }
         }
     }
 
