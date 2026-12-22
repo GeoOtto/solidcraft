@@ -305,22 +305,40 @@ pub fn uncut_area<K: Regions>(
         }
     }
     let curves = split_full_circles(curves);
+    // Two curves whose boxes lie apart cannot meet: only the pairs that might are tried (the
+    // same points, in the same order, as trying every pair; Sully 2026-12-22: this was half of
+    // rest roughing's time).
+    let boxes: Vec<(Vec2, Vec2)> = curves.iter().map(seg_box).collect();
+    let apart = |i: usize, j: usize| {
+        let ((a0, a1), (b0, b1)) = (boxes[i], boxes[j]);
+        a1.x + BOX_SLACK < b0.x || b1.x + BOX_SLACK < a0.x || a1.y + BOX_SLACK < b0.y || b1.y + BOX_SLACK < a0.y
+    };
     let mut pieces: Vec<Seg2> = Vec::new();
+    // Each kept piece by the cell of its start, so a repeat is looked for only among pieces
+    // that start within a cell of its own start or end (a repeat's ends agree within 1e-9).
+    let mut starts: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    let cell = |q: Vec2| ((q.x / DUP_CELL).floor() as i64, (q.y / DUP_CELL).floor() as i64);
     for (i, a) in curves.iter().enumerate() {
         let mut points = Vec::new();
         for (j, b) in curves.iter().enumerate() {
-            if i != j {
+            if i != j && !apart(i, j) {
                 points.extend(seg_meets_seg(a, b));
             }
         }
         for piece in split_at_points(a, &points) {
             let (m0, m1) = (piece.start(), piece.end());
-            let dup = pieces.iter().any(|p| {
+            let near = |q: Vec2| {
+                let (cx, cy) = cell(q);
+                (-1..=1).flat_map(move |dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)))
+            };
+            let dup = near(m0).chain(near(m1)).filter_map(|k| starts.get(&k)).flatten().any(|&k| {
+                let p = &pieces[k];
                 let same = p.start().dist(m0) <= 1e-9 && p.end().dist(m1) <= 1e-9;
                 let flipped = p.start().dist(m1) <= 1e-9 && p.end().dist(m0) <= 1e-9;
                 (same || flipped) && p.mid().dist(piece.mid()) <= 1e-9
             });
             if !dup && piece.length() > 1e-12 {
+                starts.entry(cell(m0)).or_default().push(pieces.len());
                 pieces.push(piece);
             }
         }
@@ -342,6 +360,32 @@ pub fn uncut_area<K: Regions>(
 
 /// Rounding (mm) in judging a point against a sweep's edge.
 const SWEEP_SLACK: f64 = 1e-9;
+
+/// How far apart (mm) two curves' boxes must lie to be passed over: well above the rounding a
+/// meeting point is allowed off either curve (`geom2::TOL`, 1e-7 mm).
+const BOX_SLACK: f64 = 1e-6;
+
+/// The cell size (mm) pieces are filed by when looking for repeats: far above the 1e-9 mm two
+/// repeats' ends may differ by, so a repeat's start is always in a neighbouring cell.
+const DUP_CELL: f64 = 1e-6;
+
+/// The box (least and most corner) that holds a line or arc. An arc's box is taken from its
+/// ends and whichever of its four quarter points it passes.
+fn seg_box(s: &Seg2) -> (Vec2, Vec2) {
+    let (a, b) = (s.start(), s.end());
+    let mut lo = Vec2::new(a.x.min(b.x), a.y.min(b.y));
+    let mut hi = Vec2::new(a.x.max(b.x), a.y.max(b.y));
+    if let Seg2::Arc { center, radius, start, sweep } = *s {
+        for (k, d) in [(0.0, Vec2::new(1.0, 0.0)), (0.5, Vec2::new(0.0, 1.0)), (1.0, Vec2::new(-1.0, 0.0)), (1.5, Vec2::new(0.0, -1.0))] {
+            if crate::geom2::angle_on_arc(k * std::f64::consts::PI, start, sweep) {
+                let q = center + d * radius;
+                lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
+                hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
+            }
+        }
+    }
+    (lo, hi)
+}
 
 /// The material [`engagement_after`] and [`uncut_area`] measure near one tool position.
 struct Material<'a, K> {
