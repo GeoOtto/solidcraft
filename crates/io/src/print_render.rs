@@ -2,6 +2,19 @@
 //! 2026-12-21: "show the pdf with the tags and a linked list"). The picture is the sheet as
 //! viewed (the page's `Rotate` applied), white behind, so a feature's area (shares of the viewed
 //! sheet from the top left) lands on it as it does on the paper.
+//!
+//! **Display only.** The picture never feeds a model decision or a callout match: callouts come
+//! from [`crate::print_read`]'s text layer. A font a print names without carrying it is drawn with
+//! a stand-in (PDFium's standard 14, BSD-3-Clause), so its letters may look slightly different
+//! from the paper's; nothing read from the print depends on that stand-in.
+//!
+//! A customer's print is hostile input: it is read whole only up to [`MAX_PRINT_BYTES`], the
+//! drawing runs on its own thread with a large stack and a panic in it becomes an error, the
+//! picture is at most [`MAX_SIDE_PX`] on its longest side, and a page that takes longer than
+//! [`DRAW_SECONDS`] is given up (its thread finishes on its own, its answer dropped).
+
+use std::sync::mpsc;
+use std::time::Duration;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -12,8 +25,12 @@ use crate::{IoError, Result};
 
 /// The longest side a page is drawn at, pixels.
 pub const MAX_SIDE_PX: u32 = 4096;
-/// Most pages a print is looked through for the one asked.
-const MAX_PAGES: usize = 200;
+/// The largest print drawn, bytes (as `print.read` reads).
+pub const MAX_PRINT_BYTES: usize = 256 << 20;
+/// Most pages a print may have for one of them to be drawn.
+pub const MAX_PAGES: u32 = 200;
+/// The longest a page's drawing may take, seconds.
+pub const DRAW_SECONDS: u64 = 20;
 
 /// A page drawn: straight (not premultiplied) RGBA rows, top row first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,38 +41,48 @@ pub struct PagePicture {
 }
 
 /// Draw page `page` (from 1) of the print `bytes`, its longest side `side_px` pixels (at most
-/// [`MAX_SIDE_PX`]).
-///
-/// A customer's print is hostile input: the drawing runs on its own thread with a large stack,
-/// and a panic in it becomes an error, never a crash.
+/// [`MAX_SIDE_PX`]). Every failure is an error saying the page could not be drawn.
 pub fn render_page(bytes: &[u8], page: u32, side_px: u32) -> Result<PagePicture> {
-    let side = side_px.clamp(16, MAX_SIDE_PX);
-    let bytes = bytes.to_vec();
-    std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new()
-            .name("print-render".to_owned())
-            .stack_size(READ_STACK_BYTES)
-            .spawn_scoped(scope, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_unguarded(bytes, page, side))));
-        match worker {
-            Ok(handle) => match handle.join() {
-                Ok(Ok(picture)) => picture,
-                _ => Err(IoError::Invalid("this print's page could not be drawn".to_owned())),
-            },
-            Err(e) => Err(IoError::Invalid(format!("this print's page could not be drawn: {e}"))),
-        }
-    })
+    render_within(bytes, page, side_px, Duration::from_secs(DRAW_SECONDS))
 }
 
-fn render_unguarded(bytes: Vec<u8>, page: u32, side: u32) -> Result<PagePicture> {
-    let pdf = Pdf::new(bytes).map_err(|e| IoError::Invalid(format!("this PDF could not be read: {e:?}")))?;
+fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Result<PagePicture> {
+    let not_drawn = |why: &str| IoError::Invalid(format!("page {page} could not be drawn: {why}"));
+    if bytes.len() > MAX_PRINT_BYTES {
+        return Err(not_drawn(&format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20)));
+    }
+    if page == 0 || page > MAX_PAGES {
+        return Err(not_drawn("there is no such page"));
+    }
+    let side = side_px.clamp(16, MAX_SIDE_PX);
+    let owned = bytes.to_vec();
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::Builder::new().name("print-render".to_owned()).stack_size(READ_STACK_BYTES).spawn(move || {
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_unguarded(owned, page, side)));
+        let _ = tx.send(drawn.unwrap_or_else(|_| Err("the print broke the drawing".to_owned())));
+    });
+    if let Err(e) = worker {
+        return Err(not_drawn(&e.to_string()));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(drawn) => drawn.map_err(|why| not_drawn(&why)),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(not_drawn(&format!("it took longer than {} s", limit.as_secs()))),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(not_drawn("the drawing stopped")),
+    }
+}
+
+fn render_unguarded(bytes: Vec<u8>, page: u32, side: u32) -> std::result::Result<PagePicture, String> {
+    let pdf = Pdf::new(bytes).map_err(|e| format!("this PDF could not be read ({e:?})"))?;
     let pages = pdf.pages();
-    let index = usize::try_from(page).ok().and_then(|p| p.checked_sub(1)).filter(|p| *p < MAX_PAGES);
-    let Some(page) = index.and_then(|i| pages.get(i)) else {
-        return Err(IoError::Invalid(format!("the print has no page {page}")));
+    if pages.len() > MAX_PAGES as usize {
+        return Err(format!("the print has more than {MAX_PAGES} pages"));
+    }
+    let Some(page) = usize::try_from(page - 1).ok().and_then(|i| pages.get(i)) else {
+        return Err("there is no such page".to_owned());
     };
     let (w, h) = page.render_dimensions();
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-        return Err(IoError::Invalid("the page has no size".to_owned()));
+        return Err("the page has no size".to_owned());
     }
     let scale = side as f32 / w.max(h);
     let settings = PixmapSettings { x_scale: scale, y_scale: scale, ..Default::default() };
