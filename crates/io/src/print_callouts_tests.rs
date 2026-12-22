@@ -453,4 +453,12 @@ fn a_right_aligned_hole_count_under_its_note_joins_it() {
     short.length = 15.0;
     let c = read(vec![long, short]);
     assert_eq!(c.len(), 2, "{c:#?}");
+    // A free note set right-aligned under a dimension is no count of it: it stays apart (Vera).
+    let mut size = span("2.362", 80.0, 100.0, 3.0, 0.0);
+    size.length = 10.0;
+    let mut note = span("BREAK ALL EDGES", 62.0, 95.0, 3.0, 0.0);
+    note.length = 28.0;
+    let c = read(vec![size, note]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+    assert!(c.iter().any(|k| k.value == Some(2.362)), "{c:#?}");
 }

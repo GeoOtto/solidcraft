@@ -108,8 +108,13 @@ pub struct PrintRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckOp {
-    Setup { id: String },
+    Setup {
+        id: String,
+    },
     FinalInspection,
+    /// A pick a newer build saved: read as no pick, with a warning on the feature list (Vera).
+    #[serde(other)]
+    Unknown,
 }
 
 /// A scan row's crop of its page's picture.
@@ -346,6 +351,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
         let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
         assert_eq!(older.check_op, None);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":4,"check_op":{"kind":"cmm"}}"#).expect("read");
+        assert_eq!(newer.check_op, Some(CheckOp::Unknown));
         assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
     }
 

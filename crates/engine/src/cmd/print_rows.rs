@@ -108,7 +108,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
     let size = row.size.as_ref();
     let found = super::print_list::op_for(s, row);
     let check_op = match &row.check_op {
-        None => None,
+        None | Some(solidcraft_doc::manufacture_print::CheckOp::Unknown) => None,
         Some(solidcraft_doc::manufacture_print::CheckOp::FinalInspection) => Some("final".to_owned()),
         Some(solidcraft_doc::manufacture_print::CheckOp::Setup { id }) => Some(id.clone()),
     };

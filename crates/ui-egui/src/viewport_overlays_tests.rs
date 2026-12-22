@@ -3438,6 +3438,33 @@ fn notes_close_together_never_draw_over_each_other() {
     }
 }
 
+/// Spreading notes runs every frame, so 500 notes all on one spot take next to no time: the first
+/// `MAX_SPREAD` (lowest anchors first) are moved apart and the rest stay put (Vera).
+#[test]
+fn spreading_many_notes_on_one_spot_is_quick() {
+    let mut h = Harness::new();
+    h.app.run("note.add", json!({"anchor": [10.0, 5.0, 20.0], "text": "F1  34.29 [1.350]"})).unwrap();
+    h.settle();
+    let proj = display_proj(&h.app);
+    let mut out = Vec::new();
+    draw(&h.ctx, |ui| out = note_callouts(&h.app, ui.painter(), &proj));
+    let one = out.pop().unwrap();
+    let mut many: Vec<DrawnNote> = (0..500)
+        .map(|k| DrawnNote { id: k, anchor: pos2(100.0, k as f32), text_rect: one.text_rect, text: one.text.clone(), galley: one.galley.clone() })
+        .collect();
+    let started = std::time::Instant::now();
+    spread_notes(&mut many);
+    assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    let spread: Vec<&DrawnNote> = many.iter().filter(|n| n.anchor.y >= (500 - MAX_SPREAD) as f32).collect();
+    assert_eq!(spread.len(), MAX_SPREAD);
+    for (i, a) in spread.iter().enumerate() {
+        for b in &spread[i + 1..] {
+            assert!(!a.text_rect.intersects(b.text_rect), "{} over {}", a.id, b.id);
+        }
+    }
+    assert!(many.iter().filter(|n| n.anchor.y < (500 - MAX_SPREAD) as f32).all(|n| n.text_rect == one.text_rect));
+}
+
 /// Notes: a long note wraps inside its box. The box was sized from a layout wrapped at
 /// `NOTE_WRAP_WIDTH` while the text was drawn on one line, so a sentence ran out of its box.
 #[test]

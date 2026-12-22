@@ -16,7 +16,7 @@ use serde_json::Value;
 use solidcraft_cam_sheet::features::{self as fl, Feature, FeatureKind, FeatureList, FeatureOp, FeatureStatus, PartId, PrintFile, PrintUnits};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Operation, Setup};
-use solidcraft_doc::manufacture_print::{CheckOp, PrintCandidate, PrintRecord, PrintRow};
+use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate, PrintRecord, PrintRow};
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{RefKind, locate};
@@ -85,7 +85,7 @@ pub(super) fn op_for(s: &Session, row: &PrintRow) -> OpFor {
             }
             None => OpFor { gone: Some(id.clone()), ..suggested(s, row) },
         },
-        None => suggested(s, row),
+        Some(CheckOp::Unknown) | None => suggested(s, row),
     }
 }
 
@@ -243,7 +243,7 @@ fn check_op(s: &mut Session, p: &Value) -> Result<Value> {
     let reply = PrintCheckOpSet {
         row: request.row,
         check_op: match &pick {
-            None => None,
+            None | Some(CheckOp::Unknown) => None,
             Some(CheckOp::FinalInspection) => Some(FINAL.to_owned()),
             Some(CheckOp::Setup { id }) => Some(id.clone()),
         },
@@ -285,8 +285,13 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
             f.status = FeatureStatus::Confirmed;
         }
         // The model's value from the size a person picked (kept first on accepting), in the
-        // print's units (degrees for an angle).
-        if let Some(size) = &row.size
+        // print's units (degrees for an angle), as the model has it now: never the copy kept
+        // when the print was read. A row kept as an OK'd note has none, and no in/out verdict.
+        f.model_value = None;
+        f.in_tolerance = None;
+        let as_note = accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. }));
+        if !as_note
+            && let Some(size) = &row.size
             && let Some(c) = size.candidates.first()
         {
             let angle = f.kind == FeatureKind::Angle || c.what == "angle";
@@ -297,6 +302,9 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
             };
         }
         let found = op_for(s, row);
+        if row.check_op == Some(CheckOp::Unknown) {
+            list.warnings.push(format!("F{n}: its op was picked in a newer build and is not known here: the suggested op is used"));
+        }
         if let Some(id) = &found.gone {
             let then = match &found.op {
                 Some(op) => format!("suggested {}", op_words(op, found.name.as_deref())),

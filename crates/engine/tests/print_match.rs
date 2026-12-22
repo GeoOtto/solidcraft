@@ -1533,10 +1533,50 @@ fn the_size_that_reads_as_written_is_the_match() {
         {"number": 1, "kind": "dimension", "value": 30.0, "places": 2, "bracketed": 1.181},
         {"number": 2, "kind": "tolerance_note", "defaults": [{"places": 2, "tolerance": 0.13}]},
     ]);
-    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts.clone()}));
     let r = row(&reply, 1);
     assert_eq!(r["status"], "matched", "{r}");
     assert_eq!(r["candidates"][0]["what"], "hole_spacing", "{r}");
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 30.004).abs() < 1e-6, "{r}");
     assert!(r["candidates"].as_array().unwrap().iter().any(|c| c["what"] == "hole_to_face" && c["within"] == true), "{r}");
+
+    // Two different sizes that both read 30.00 as written stay a person's pick (Vera).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20}));
+    for x in [10.0, 40.004, 70.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts}));
+    let r = row(&reply, 1);
+    assert_eq!(r["status"], "several", "{r}");
+}
+
+/// A row a person kept as an OK'd note is listed with no model value and no in/out verdict (Vera:
+/// it is a note, not a measured size), taken from the model now, not the copy kept at reading.
+#[test]
+fn a_row_kept_as_a_note_has_no_model_value_in_the_feature_list() {
+    let mut s = drilled_block();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "deviations": [0.005, -0.005], "lines": ["2.362 \u{00B1}.005"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996", "revision": "A"},
+        "print": {"file": "2-99996_Rev_A.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    // F1 has no tolerance: accepted by itself, it is kept as a note. F2 is a dimension.
+    let kept = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert!(kept["accepted"][0]["kept_as_note"].is_string(), "{kept}");
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    let dir = std::env::temp_dir().join(format!("print-note-list-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = run(&mut s, "print.features.save", json!({"plane": plane, "folder": dir.to_string_lossy(), "overwrite": true}));
+    let list = solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let (f1, f2) = (&list.features[0], &list.features[1]);
+    assert!(f1.accepted_by_person && f1.model_value.is_none() && f1.in_tolerance.is_none(), "{f1:?}");
+    assert!(f2.model_value.is_some_and(|v| (v - 2.362).abs() < 1e-3) && f2.in_tolerance == Some(true), "{f2:?}");
 }

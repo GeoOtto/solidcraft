@@ -536,14 +536,21 @@ fn has_words(text: &str) -> bool {
     letters >= 1 || symbols
 }
 
-/// Words with no value in them but a count: "(3) HOLES", "4X", "TYP".
+/// A line that only counts or qualifies the callout over it, and so may sit right-aligned or
+/// centred under it: every word a count (`(3)`, `4X`, `4`) or one of [`COUNT_WORDS`] (Vera:
+/// never a free note such as "BREAK ALL EDGES").
 fn no_value(text: &str) -> bool {
-    text.split_whitespace().all(|w| {
-        let up = w.to_ascii_uppercase();
-        let count = up.strip_prefix('(').and_then(|r| r.strip_suffix(')')).or_else(|| up.strip_suffix('X')).unwrap_or(&up);
-        !count.is_empty() && (count.chars().all(|c| c.is_ascii_digit()) || !w.chars().any(|c| c.is_ascii_digit()))
-    })
+    let mut words = text.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|w| {
+            let up = w.to_ascii_uppercase();
+            let count = up.strip_prefix('(').and_then(|r| r.strip_suffix(')')).or_else(|| up.strip_suffix('X')).unwrap_or(&up);
+            (!count.is_empty() && count.chars().all(|c| c.is_ascii_digit())) || COUNT_WORDS.contains(&up.trim_end_matches('.'))
+        })
 }
+
+/// The words a count line under a callout may carry besides its number.
+const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
 
 /// A line just under another continues it when it carries words.
 fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
