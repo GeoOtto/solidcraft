@@ -2,6 +2,8 @@
 
 George, 2026-12-22: "i want to be able to build fixtures quickly during the setup from my library pcs, like pick and choose what jaws go on each vise and where to put my vises on risers or to create a new fixture plate with the pull stud template in the bottom. add a clamp here or whatever I need to do and to be able to save that as a fixture number in proshop. so fixtures can be made with other fixtures."
 
+George on the first sketch, 2026-12-22 22:24 UTC: "i dont like the terminology of spot 1 and 2. I dont think we need to number what goes where, it just has positions you can click like joints. all fixtures will have joint points and we can define a new one in position if we need to."
+
 The form's picture and the plain-words version are in the Claude Doc "Build a fixture in the setup: plan" (https://claude.ai/artifact/3P9ujuiAvxa6aSWutb9DmE). Owner: Felix (fixtures). Contract review: Vera. Form review: Ben.
 
 ## What exists
@@ -17,9 +19,10 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 ### Contract, `cam-model`
 
 1. `FixtureUse.idle: bool` (default false, left out when false). It holds no stock. `holding_use` becomes: has a seat, no `at`, not `idle`. A use with `at` stays idle as now, so old designs mean the same.
-2. `Mount.at: Option<Frame>`: a free place in the parent's frame, used in place of the station. This is the clamp on a riser's top. `station` is ignored when it is given.
-3. `FixtureUse.group: Option<FixtureGroup { id, assembly, name, proshop }>`: which built fixture the use came from. `id` is the pick's own id within the setup, so one built fixture can stand in a setup twice. Only the form, the sheet and Save read it; no geometry does.
-4. `FixtureAssembly { id, name, proshop, pieces: Vec<AssemblyPiece> }`, `AssemblyPiece { id, of: Fixture(id) | Assembly(id), config, at }`. `config.on` names a piece by its id. `at` is a place in the assembly's frame, which is its first piece's mount frame; the first piece has none.
+2. **Joint points.** `FixtureDef.stations` are the fixture's joint points, on every kind of fixture, vises too. The number stays inside the files; no screen, finding or sheet shows it. A new one made in position is added to the end of the use's own `def.stations` and, unless George unticks it, to the library fixture, so it is there next time.
+3. `Mount.at: Option<Frame>`: a place in the parent's frame, used in place of the station: a piece dragged off its joint point, or one standing loose on the table. `station` is ignored when it is given.
+4. `FixtureUse.group: Option<FixtureGroup { id, assembly, name, proshop }>`: which built fixture the use came from. `id` is the pick's own id within the setup, so one built fixture can stand in a setup twice. Only the form, the sheet and Save read it; no geometry does.
+5. `FixtureAssembly { id, name, proshop, pieces: Vec<AssemblyPiece> }`, `AssemblyPiece { id, of: Fixture(id) | Assembly(id), config, joint }`. The first piece is the bottom one; every other has `config.on`, naming a piece by its id. A piece standing loose on the table is saved with a `Mount.at` on the first. `joint` is the joint point's frame when it was saved: when the library's has moved since, the library's is used and a yellow finding says so.
 
 ### Placement, `cam-fixture`
 
@@ -43,18 +46,18 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 
 ## Pieces of work
 
-1. **Contract and placement**: items 1 to 4, the upward step, tests. Two vises on one riser with different jaws; the holder changed from one to the other leaves the riser where it is on the table (`hold_stock_in`).
+1. **Contract and placement**: items 1 to 5, the upward step, tests. Two vises on one riser with different jaws; the holder changed from one to the other leaves the riser where it is on the table (`hold_stock_in`).
 2. **Files and commands.**
-3. **Form**: the Build a fixture view in the setup's Fixture section. A spot is clicked in the view or picked in the list. The jaw picture cards already exist (#386).
-4. **Clamps**: a free place on a parent, dragged or typed. The library has no clamp models yet.
-5. **New plate**: length, width, thickness and the shop's pull stud pattern, made as a Design component, then `save_from_design`. The template is not found yet; until it is measured no hole size is assumed.
+3. **Form**: the Build a fixture view in the setup's Fixture section. Joint points are drawn on every piece; one is clicked, then the piece for it is picked and snaps on. **New joint point** makes one from a face, edge or hole of any piece (`cam.fixtures.pick` already reads these for the library editor), then dragged or typed. The list shows only what stands on what, with no empty rows and no numbers. The jaw picture cards already exist (#386).
+4. **Clamps**: a new joint point on any piece. The library has one clamp model so far, the 8 in center slot clamp.
+5. **New plate**: length, width, thickness and the shop's pull stud pattern, made as a Design component, then `save_from_design`. The template is not among the exported files. The nearest, FX 16, has 4 holes on a 3.780 in square: 0.630 in counterbore 0.250 deep, 0.336 in hole to 0.750. The template itself is measured before any size is built in.
 6. **ProShop number**: Lou. `addFixture` exists and takes no number; the route from Millmold is his call.
 
 Pieces 1 to 3 are the first thing George can use.
 
 ## Findings
 
-Two pieces that overlap get a yellow finding naming both; nothing is refused (go-through). Spots a neighbor covers are shown as covered but can still be picked.
+Two pieces that overlap get a yellow finding naming both; nothing is refused (go-through). Joint points a neighbor covers stay clickable.
 
 ## Questions for Vera
 
