@@ -146,8 +146,8 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     let mut linked = Linked::default();
     let mut go_to: Option<u32> = None;
     let page = view.page;
-    let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_print_view"), "measure", &title)
-        .placed(egui::Align2::RIGHT_TOP, ctx.screen_rect().right_top() + egui::vec2(-16.0, 64.0))
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_view"), "measure", &title)
+        .placed(egui::Align2::RIGHT_TOP, ctx.content_rect().right_top() + egui::vec2(-16.0, 64.0))
         .actions("", tr!("ui.close"), None)
         .cards(VIEW_WIDTH / 240.0)
         .show(ctx, true, |ui| {
@@ -165,8 +165,12 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
             }
             ui_kit::text(ui, tr!("ui.print_view.key"), ui_kit::Text::Note("print_view_key"));
             match &view.picture {
-                None => ui_kit::text(ui, tr!("ui.print_view.drawing"), ui_kit::Text::Note("print_view_drawing")),
-                Some(Err(why)) => ui_kit::text(ui, why, ui_kit::Text::Error("print_view_error")),
+                None => {
+                    ui_kit::text(ui, tr!("ui.print_view.drawing"), ui_kit::Text::Note("print_view_drawing"));
+                }
+                Some(Err(why)) => {
+                    ui_kit::text(ui, why, ui_kit::Text::Error("print_view_error"));
+                }
                 Some(Ok(texture)) => {
                     let (on_page, shown) = page_with_tags(ui, texture, view.plane, page, &rows, lit);
                     linked = on_page;
