@@ -82,7 +82,10 @@ pub fn axes_picks(rows: &[AxisFrom; 3]) -> Result<Vec<Value>, String> {
     for (i, row) in rows.iter().enumerate() {
         let inner = match row {
             AxisFrom::Side { part, side } => {
-                picks.push(json!({"on": "side", "of": if *part { "part" } else { "stock" }, "axis": AXIS_NAMES[i], "side": ["min", "mid", "max"][(*side).min(2)]}));
+                let of = if *part { "part" } else { "stock" };
+                let side = ["min", "mid", "max"][(*side).min(2)];
+                let axis = AXIS_NAMES[i];
+                picks.push(json!({"on": "side", "of": of, "axis": axis, "side": side}));
                 continue;
             }
             AxisFrom::Spot(None) => return Err(tr!("ui.cam.axis_spot_first", axis = &AXIS_NAMES[i].to_uppercase()).to_string()),
