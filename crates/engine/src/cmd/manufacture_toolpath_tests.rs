@@ -2101,6 +2101,59 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
 }
 
+/// A look-alike of the MD995101S plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
+/// the -X end, a Ø19 hole through at (-27, 0), every outline and hole edge chamfered `depth`.
+fn chamfered_plate(depth: f64) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 94, "width": 51, "height": 16, "corner": [-47, -25.5, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[-47, 25.5, 8], [-47, -25.5, 8]], "radius": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 9.5, "height": 18, "base": [-27, 0, -1], "axis": "Z", "operation": "cut", "targets": ["Part"]}));
+    let d = std::f64::consts::FRAC_1_SQRT_2 * 20.0;
+    let mut edges = Vec::new();
+    for z in [0.0, 16.0] {
+        edges.extend([
+            json!([0, 25.5, z]),
+            json!([47, 0, z]),
+            json!([0, -25.5, z]),
+            json!([-47, 0, z]),
+            json!([-27.0 - d, 5.5 + d, z]),
+            json!([-27.0 - d, -5.5 - d, z]),
+        ]);
+    }
+    run(&mut s, "solid.chamfer", json!({"edges": edges, "distance": depth, "body": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[-17.5, 0, 0], [-17.5, 0, 16]], "distance": depth, "body": "Part"}));
+    s
+}
+
+#[test]
+fn a_plane_a_hair_from_a_chamfers_edge_is_read_a_little_further_in() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // The kernel refuses a plane within about 1e-4 of an edge's height as a section that does not
+    // close: on the MD995101S plate every probe (its part read as prisms) and the inside contour
+    // on its hole (its open sides read 0.001 above the floor) were refused (2026-12-22). On the
+    // look-alike, chamfers 0.0004 deep put the prisms' end sections 0.0001 from the chamfers'
+    // edges, and chamfers 0.0011 deep put the open-side read 0.0001 under theirs.
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let s = chamfered_plate(0.0004);
+    let st = s.world_state().unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    // Every slab read, the bottom chamfer's at its middle: the plate stands from 0 to 16, and the
+    // slab over the chamfer holds the plate's whole outline (the R20 corner's middle, inside).
+    assert!((p[0].bottom).abs() < 1e-9 && (p[p.len() - 1].top - 16.0).abs() < 1e-9, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
+    let corner = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(-40.9, 19.2), Vec2::new(-40.8, 19.2), Vec2::new(-40.8, 19.3), Vec2::new(-40.9, 19.3)]),
+        holes: vec![],
+    };
+    assert!(p[0].regions.iter().any(|r| Solidcore.regions_overlap(&corner, r, 1e-9) == Some(true)), "{:?}", p[0]);
+    let s = chamfered_plate(0.0011);
+    let st = s.world_state().unwrap();
+    let floor = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(-10.0, -10.0), Vec2::new(10.0, -10.0), Vec2::new(10.0, 10.0), Vec2::new(-10.0, 10.0)]),
+        holes: vec![],
+    };
+    open_sides(&st, &["Part".to_string()], &frame, &[floor], 0.0).unwrap();
+}
+
 #[test]
 fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;

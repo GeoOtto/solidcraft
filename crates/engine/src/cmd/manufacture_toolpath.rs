@@ -276,8 +276,9 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
-    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
-    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let floor = frame.height(point);
+    let heights = [floor + CLOSED_IN_ABOVE, floor + SECTION_RETRIES[0], floor + SECTION_RETRIES[1]];
+    let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
@@ -484,7 +485,7 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
     use solidcraft_math::prelude::*;
     // Keeps the strip off the side's own ends, where the walls meet it.
     const HAIR: f64 = 1e-5;
-    let plane = frame.plane_at(z + OPEN_PROBE)?;
+    let heights = [z + OPEN_PROBE, z + SECTION_RETRIES[0], z + SECTION_RETRIES[1]];
     let mut above: Vec<Region2> = Vec::new();
     let mut seen: Vec<&String> = Vec::new();
     for name in bodies {
@@ -497,7 +498,7 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
             // A mesh can't be read exactly: every side stays a wall (the loop as before).
             return Ok(Vec::new());
         }
-        above.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+        above.extend(section_clear(frame, b, &heights)?);
     }
     let mut out = Vec::new();
     for r in regions {
@@ -760,6 +761,32 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
+/// How far (mm) past [`OPEN_PROBE`]/[`CLOSED_IN_ABOVE`] a section just above a floor is read
+/// again when the kernel refuses the first: further up, each a little clear of the one before.
+const SECTION_RETRIES: [f64; 2] = [3e-3, 1e-2];
+
+/// `b`'s section at the first of `heights` the kernel reads. The kernel refuses a plane within
+/// about 1e-4 mm of an edge's height as a section that does not close (a look-alike of the
+/// MD995101S plate: a modelled chamfer 0.0011 deep, sectioned 0.001 up, refused; 0.002 up read,
+/// 2026-12-22), and a STEP's edges sit a hair off their faces, so a plane read near a face may
+/// meet one. The first refusal is kept for when none reads.
+fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let mut first = None;
+    for &z in heights {
+        match frame
+            .plane_at(z)
+            .map_err(|e| e.to_string())
+            .and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| e.to_string()))
+        {
+            Ok(regions) => return Ok(regions),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    Err(format!("body {:?}: {}", b.name, first.unwrap_or_else(|| "no height to read".into())))
+}
+
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
 const THIN_SLAB: f64 = 1e-4;
 
@@ -838,9 +865,22 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
         // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise.
         let inset = ((top - bottom) * 0.25).min(1e-3);
         let mut regions = Vec::new();
+        // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
+        // at the slab's middle instead, else a quarter or three quarters up: any height inside
+        // the slab holds all of it but the sloped faces (in their boxes, added below), since a
+        // vertical line between two heights inside a slab leaves the body only through a sloped
+        // face (no flat face lies inside a slab, and an upright face runs along the line).
+        let mut refused = None;
         for z in [bottom + inset, top - inset] {
-            let plane = frame.plane_at(z)?;
-            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+            match section_clear(frame, b, &[z]) {
+                Ok(r) => regions.extend(r),
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let Some(e) = refused {
+            let span = top - bottom;
+            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
         if !regions.is_empty() {
