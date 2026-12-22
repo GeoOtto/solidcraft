@@ -33,6 +33,7 @@ fn settings(kind: ProbeKind) -> Probe {
         feed: FEED,
         clearance: RC,
         from_stock: false,
+        stock_left: 0.0,
         update: Default::default(),
         angle: Default::default(),
         print: Default::default(),
@@ -402,9 +403,9 @@ fn an_internal_corner_starts_inside_both_walls_above_the_floor() {
 }
 
 #[test]
-fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_any_other() {
+fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_a_surface() {
     use solidcraft_cam_model::ProbeUpdate;
-    let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0 };
+    let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0, limit: 0.127 };
     let bore =
         [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })];
     let mut s = settings(ProbeKind::Bore);
@@ -420,7 +421,64 @@ fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_any_other() {
     s.update = update;
     let east = target("e", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0));
     let r = probe(&K, &s, &[east], &[], &ball(), SAFE);
-    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("bore or a boss")), "{r:?}");
+    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("only from a size")), "{r:?}");
+}
+
+#[test]
+fn two_bores_in_one_operation_correct_the_tool_once() {
+    // Both bores carry the same tool error e: correcting from each would move the offset by 2e.
+    // The first corrects, the second is checked to the same limit.
+    use solidcraft_cam_model::ProbeUpdate;
+    let bore = |name: &str, x: f64| {
+        target(name, ProbeFeature::Cylinder { center: Vec2::new(x, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })
+    };
+    let mut s = settings(ProbeKind::Bore);
+    s.update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0, limit: 0.05 };
+    let (moves, _) = probe(&K, &s, &[bore("a", 20.0), bore("b", 70.0)], &[], &ball(), SAFE).unwrap();
+    let updates: Vec<_> = moves
+        .iter()
+        .filter_map(|m| match &m.kind {
+            MoveKind::Probe { update, .. } => Some(update.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates, vec![s.update.clone(), ProbeUpdate::CheckSize { tolerance: 0.05 }]);
+}
+
+#[test]
+fn stock_left_is_measured_as_part_of_the_size() {
+    // 0.25 left all round: a 30 bore is expected at 29.5, a 30 boss at 30.5, a web 0..100 at
+    // 100.5, a pocket 0..100 at 99.5, a top at 0 at 0.25.
+    let cycle = |kind: ProbeKind, targets: &[ProbeTarget]| {
+        let mut s = settings(kind);
+        s.stock_left = 0.25;
+        let (moves, findings) = probe(&K, &s, targets, &[], &ball(), SAFE).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        moves
+            .iter()
+            .find_map(|m| match &m.kind {
+                MoveKind::Probe { cycle, .. } => Some(cycle.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let round = |internal: bool| {
+        [target("c", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal, bottom: -20.0, top: 0.0 })]
+    };
+    assert_eq!(cycle(ProbeKind::Bore, &round(true)), ProbeCycle::Bore { diameter: 29.5 });
+    assert!(matches!(cycle(ProbeKind::Boss, &round(false)), ProbeCycle::Boss { diameter, .. } if diameter == 30.5));
+    let walls = |out: f64| {
+        [
+            target("w", side(ProbeAxis::X, -out, 0.0, (0.0, 50.0), -20.0, 0.0)),
+            target("e", side(ProbeAxis::X, out, 100.0, (0.0, 50.0), -20.0, 0.0)),
+        ]
+    };
+    assert!(matches!(cycle(ProbeKind::WebX, &walls(1.0)), ProbeCycle::Web { width, .. } if width == 100.5));
+    assert!(matches!(cycle(ProbeKind::PocketX, &walls(-1.0)), ProbeCycle::Pocket { width, .. } if width == 99.5));
+    // Not a length above or at 0: refused by name.
+    let mut s = settings(ProbeKind::Bore);
+    s.stock_left = -0.1;
+    assert!(matches!(probe(&K, &s, &round(true), &[], &ball(), SAFE), Err(ToolpathError::Parameter { .. })));
 }
 
 #[test]

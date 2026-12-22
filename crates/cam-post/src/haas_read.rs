@@ -732,8 +732,9 @@ impl Reader {
         let Some((condition, then)) = if_parts(without_sequence(raw)) else {
             return self.unread(raw, "an IF the reader can't take apart");
         };
-        if !then.trim_start().starts_with("#3000=") {
-            return self.unread(raw, "an IF that does more than raise an alarm (#3000): the reader can't follow it");
+        // #3006 is the control's message stop: the program waits and goes on at Cycle Start.
+        if !["#3000=", "#3006="].iter().any(|stop| then.trim_start().starts_with(stop)) {
+            return self.unread(raw, "an IF that does more than raise an alarm or a stop (#3000, #3006): the reader can't follow it");
         }
         if let Some(guard) = guard(condition) {
             self.guards.retain(|(v, _)| *v != guard.0);
@@ -741,7 +742,7 @@ impl Reader {
         }
         self.out.findings.push(NcFinding::NotFollowed {
             line: self.line,
-            what: "a check the control makes at the machine (IF ... #3000 alarm): read as passing".into(),
+            what: "a check the control makes at the machine (IF ... #3000 alarm or #3006 stop): read as passing".into(),
         });
     }
 
