@@ -10,6 +10,7 @@
 //! its own; the pose and the tool's outline are cheap.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use solidcraft_cam_sim::machine::{MachineAt, machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
@@ -92,77 +93,68 @@ impl PlaybackJob {
         &self.setup
     }
 
-    /// Reads the setup for playing; `stop` is asked between operations and while cutting.
+    /// Reads the setup for playing and cuts it once through ([`PlaybackJob::open`], then
+    /// [`Player::prepare`]); `stop` is asked between operations and while cutting.
     ///
     /// # Errors
     /// Stopped ([`STOPPED`]), a stock that cannot be made, or a setup none of whose operations
     /// has a toolpath (it says which).
     pub fn build(self, stop: &AtomicBool) -> Result<Player, String> {
+        let player = self.open(stop)?;
+        player.prepare(stop)?;
+        Ok(player)
+    }
+
+    /// Reads the setup for playing without cutting it: ready to play at once, its stock cut from
+    /// the start at every moment asked for until [`Player::prepare`] (on another thread, while it
+    /// plays) has kept copies of it on the way. `stop` is asked between operations.
+    ///
+    /// # Errors
+    /// As [`PlaybackJob::build`].
+    pub fn open(self, stop: &AtomicBool) -> Result<Player, String> {
         let cancel = || stop.load(Ordering::Relaxed);
+        let (playback, mut notes) = self.plan(None, &cancel)?;
+        let s = &self.session;
+        let mfg = &s.doc.manufacture;
+        let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
+        notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
+        let ops: Vec<PlayerOp> = playback
+            .operations()
+            .iter()
+            .map(|o| {
+                let found = mfg.find_operation(&o.operation).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b));
+                let tool =
+                    found.and_then(|x| mfg.tool(&x.tool)).map_or(String::new(), |t| format!("T{} {}", t.number, t.description).trim().to_string());
+                PlayerOp { id: o.operation.clone(), name: found.map_or(o.operation.clone(), |x| x.name.clone()), tool, start: o.start, end: o.end }
+            })
+            .collect();
+        let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
+        let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
+        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, machine })
+    }
+
+    /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
+    /// the notes of reading the setup.
+    fn plan(&self, cell: Option<f64>, cancel: &dyn Fn() -> bool) -> Result<(Playback, Vec<String>), String> {
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
         let gathered = gather(s, &st, si, None, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
-        let mut notes = gathered.notes.clone();
+        let notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {
                 Some(first) => format!("nothing to play: {first}"),
                 None => "nothing to play: this setup has no operation with a toolpath".into(),
             });
         }
-        let mut cell = None;
-        // A stock too fine to draw many times a second is read again on a grid twice as coarse,
-        // twice at most; the grid then stays the same for the whole playback.
-        for _ in 0..3 {
-            let options = PlaybackOptions {
-                process: ProcessOptions { cell, ..ProcessOptions::default() },
-                rapid_rate: RAPID_RATE,
-                ..PlaybackOptions::default()
-            };
-            let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
-                return Err(STOPPED.into());
-            };
-            let Some(end) = playback.stock_at(playback.duration(), &cancel) else { return Err(STOPPED.into()) };
-            let used = end.dexels.cell();
-            match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
-                Ok(_) => {}
-                Err(SimError::TooMuchWork(_)) => {
-                    // Straight to a grid the mesh fits whatever was cut (a 3D-finished top gives
-                    // each column about six triangles: its top and its share of the walls), so
-                    // the setup is cut at most once more instead of twice (George, 2026-12-09:
-                    // "why does the simulation take so long").
-                    let (nx, ny) = end.dexels.dims();
-                    let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
-                    cell = Some((used * 2.0).max(fits));
-                    continue;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-            notes.extend(playback.notes().iter().map(|n| name_in(n, mfg)));
-            let ops: Vec<PlayerOp> = playback
-                .operations()
-                .iter()
-                .map(|o| {
-                    let found = mfg.find_operation(&o.operation).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b));
-                    let tool = found
-                        .and_then(|x| mfg.tool(&x.tool))
-                        .map_or(String::new(), |t| format!("T{} {}", t.number, t.description).trim().to_string());
-                    PlayerOp {
-                        id: o.operation.clone(),
-                        name: found.map_or(o.operation.clone(), |x| x.name.clone()),
-                        tool,
-                        start: o.start,
-                        end: o.end,
-                    }
-                })
-                .collect();
-            let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-            let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
-            return Ok(Player { playback, ops, skipped, notes, cell: used, machine });
-        }
-        Err("the stock has too much detail to play".into())
+        let options =
+            PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: RAPID_RATE, ..PlaybackOptions::default() };
+        let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
+            return Err(STOPPED.into());
+        };
+        Ok((playback, notes))
     }
 }
 
@@ -247,19 +239,58 @@ fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String
 
 /// A setup ready to play. Owns all it needs, so it can be handed between threads.
 pub struct Player {
-    playback: Playback,
+    /// The playback: replaced by one on a coarser grid when [`Player::prepare`] finds the stock
+    /// too fine to draw many times a second.
+    current: RwLock<Arc<Playback>>,
+    /// What the playback was read from, to read it again on a coarser grid.
+    job: Mutex<PlaybackJob>,
     ops: Vec<PlayerOp>,
     skipped: Vec<SkippedOp>,
     notes: Vec<String>,
-    cell: f64,
     machine: Option<PlayedMachine>,
 }
 
 impl Player {
+    fn playback(&self) -> Arc<Playback> {
+        self.current.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Cuts the setup once through, keeping copies of the stock that every later moment is cut
+    /// from (see [`Playback::prepare`]); `stop` is asked while cutting. A stock too fine to draw
+    /// many times a second is read again on a grid twice as coarse, twice at most, and played on
+    /// that grid from then on. Slow: for a thread of its own, while the setup plays.
+    ///
+    /// # Errors
+    /// Stopped ([`STOPPED`]), or a stock that still has too much detail to play.
+    pub fn prepare(&self, stop: &AtomicBool) -> Result<(), String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        for _ in 0..3 {
+            let playback = self.playback();
+            let Some(end) = playback.prepare(&cancel) else { return Err(STOPPED.into()) };
+            let used = end.dexels.cell();
+            match end.solid_mesh(MAX_PLAYED_TRIANGLES) {
+                Ok(_) => return Ok(()),
+                Err(SimError::TooMuchWork(_)) => {
+                    // Straight to a grid the mesh fits whatever was cut (a 3D-finished top gives
+                    // each column about six triangles: its top and its share of the walls), so
+                    // the setup is cut at most once more instead of twice (George, 2026-12-09:
+                    // "why does the simulation take so long").
+                    let (nx, ny) = end.dexels.dims();
+                    let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
+                    let cell = (used * 2.0).max(fits);
+                    let (coarser, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), &cancel)?;
+                    *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("the stock has too much detail to play".into())
+    }
+
     /// The setup's length on the display clock, seconds.
     #[must_use]
     pub fn duration(&self) -> f64 {
-        self.playback.duration()
+        self.playback().duration()
     }
 
     /// The operations played, in order.
@@ -285,21 +316,21 @@ impl Player {
     /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
     #[must_use]
     pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
-        self.playback.time_of(operation, move_index)
+        self.playback().time_of(operation, move_index)
     }
 
     /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
     /// [`Playback::step`].
     #[must_use]
     pub fn step(&self, t: f64, forward: bool) -> f64 {
-        self.playback.step(t, forward)
+        self.playback().step(t, forward)
     }
 
     /// Where the tool is at `t` seconds (any number: it is brought into the playback), in design
     /// coordinates. Cheap.
     #[must_use]
     pub fn pose(&self, t: f64) -> Option<PlayedPose> {
-        self.playback.pose_at(t)
+        self.playback().pose_at(t)
     }
 
     /// The operation being run at `t`.
@@ -311,7 +342,8 @@ impl Player {
     /// The shape of the tool in the spindle at `t`. Cheap.
     #[must_use]
     pub fn tool(&self, t: f64) -> Option<ToolOutline> {
-        let cutter = self.playback.tool_at(t)?;
+        let playback = self.playback();
+        let cutter = playback.tool_at(t)?;
         let mut out = ToolOutline::default();
         for (part, piece) in cutter.pieces() {
             let into = match part {
@@ -353,11 +385,12 @@ impl Player {
     /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
-        let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        let playback = self.playback();
+        let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
         let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, &mesh, self.cell, Vec::new()))
+        Ok(shown(&operation, &mesh, playback.cell(), Vec::new()))
     }
 }
 

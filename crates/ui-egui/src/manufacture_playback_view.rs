@@ -69,6 +69,14 @@ struct Building {
     worker: crate::starting::Worker<Result<Player, String>>,
 }
 
+/// The setup being cut once through behind the playback, keeping copies of its stock
+/// ([`Player::prepare`]).
+struct Preparing {
+    stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: crate::starting::Worker<Result<(), String>>,
+}
+
 struct Cutting {
     at: f64,
     stop: Arc<AtomicBool>,
@@ -83,6 +91,10 @@ struct State {
     on: bool,
     building: Option<Building>,
     player: Option<(Key, Arc<Player>)>,
+    /// The cut behind the playback, while it runs.
+    preparing: Option<Preparing>,
+    /// Whether the player's cut behind it has been started (it runs once per player).
+    prepare_started: bool,
     failed: Option<String>,
     /// Where the playback is, seconds of the setup's time.
     at: f64,
@@ -131,6 +143,9 @@ fn close(st: &mut State) {
     }
     if let Some(c) = st.cutting.take() {
         c.stop.store(true, Ordering::Relaxed);
+    }
+    if let Some(p) = st.preparing.take() {
+        p.stop.store(true, Ordering::Relaxed);
     }
     *st = State { speed: st.speed, marks: st.marks.take(), ..State::default() };
 }
@@ -204,7 +219,8 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let f = flag.clone();
-        match crate::starting::Worker::spawn("cam-playback", ctx.clone(), move || job.build(&f)) {
+        // Read without cutting, so it plays at once; the cut follows behind (`start_preparing`).
+        match crate::starting::Worker::spawn("cam-playback", ctx.clone(), move || job.open(&f)) {
             Ok(worker) => st.building = Some(Building { key, stop: flag, worker }),
             Err(e) => st.failed = Some(e.to_string()),
         }
@@ -225,7 +241,30 @@ fn ready(st: &mut State, key: Key, player: Player) {
     st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
     st.moved = None;
+    st.prepare_started = false;
     st.player = Some((key, Arc::new(player)));
+}
+
+/// Starts the cut behind a player that has just been read: once per player, on a thread of its
+/// own. The browser's player was cut through while it was read.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_preparing(ctx: &egui::Context, st: &mut State) {
+    let Some((_, player)) = st.player.clone() else { return };
+    if st.prepare_started {
+        return;
+    }
+    st.prepare_started = true;
+    let flag = Arc::new(AtomicBool::new(false));
+    let f = flag.clone();
+    match crate::starting::Worker::spawn("cam-playback-prepare", ctx.clone(), move || player.prepare(&f)) {
+        Ok(worker) => st.preparing = Some(Preparing { stop: flag, worker }),
+        Err(e) => st.failed = Some(e.to_string()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_preparing(_: &egui::Context, st: &mut State) {
+    st.prepare_started = true;
 }
 
 /// Takes the reader's and the cutter's answers when they have them.
@@ -249,6 +288,28 @@ fn poll(st: &mut State) {
                 // Stopped by Close or a newer open: nothing to say. Never otherwise: a reader that
                 // answers "stopped" unasked must not leave "Getting ready" up for good.
                 Err(e) if e == STOPPED && b.stop.load(Ordering::Relaxed) => {}
+                Err(e) => st.failed = Some(e),
+            }
+        }
+    }
+    if let Some(p) = st.preparing.as_ref() {
+        let answer = match p.worker.poll() {
+            Poll::Running => None,
+            Poll::Done(a) => Some(a),
+            Poll::Failed => Some(Err(tr!("ui.cam.stock_crashed").to_string())),
+        };
+        if let Some(answer) = answer
+            && let Some(p) = st.preparing.take()
+        {
+            match answer {
+                // The grid may have been made coarser: the stock drawn is asked for again (and
+                // stays drawn until the new one comes).
+                Ok(()) => {
+                    if let Some((at, _)) = st.stock.as_mut() {
+                        *at = f64::NAN;
+                    }
+                }
+                Err(e) if e == STOPPED && p.stop.load(Ordering::Relaxed) => {}
                 Err(e) => st.failed = Some(e),
             }
         }
@@ -324,8 +385,9 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     } else {
         st.moved = None;
     }
+    start_preparing(ctx, st);
     ask_stock(ctx, st, now);
-    if st.cutting.is_some() {
+    if st.cutting.is_some() || st.preparing.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 }
