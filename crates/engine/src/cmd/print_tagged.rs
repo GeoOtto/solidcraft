@@ -103,16 +103,3 @@ fn status(s: &Session, row: &PrintRow) -> solidcraft_io::print_tags::TagStatus {
 fn in_approved_folder(path: &str) -> bool {
     path.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case(APPROVED_FOLDER))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::in_approved_folder;
-
-    #[test]
-    fn a_copy_is_never_put_with_the_approved_prints() {
-        assert!(in_approved_folder("K:/Jobs/ACME/123/Approved_Prints/123_Rev_A_Tagged.pdf"));
-        assert!(in_approved_folder(r"K:\Jobs\ACME\123\APPROVED_PRINTS\x.pdf"));
-        assert!(!in_approved_folder(r"K:\Jobs\ACME\123\Part Information\123_Rev_A_Tagged.pdf"));
-        assert!(!in_approved_folder("/tmp/Approved_Prints_old.pdf"));
-    }
-}

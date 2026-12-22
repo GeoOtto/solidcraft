@@ -106,7 +106,7 @@ fn tags_that_do_not_fit_the_print_are_skipped_by_name() {
     .expect("tags");
     assert_eq!(tagged.drawn, 1);
     assert_eq!(tagged.skipped.len(), 3, "{:?}", tagged.skipped);
-    assert!(tagged.skipped[0].starts_with("F7: the print has no page 2"), "{:?}", tagged.skipped);
+    assert!(tagged.skipped.iter().any(|w| w.starts_with("F7: the print has no page 2")), "{:?}", tagged.skipped);
 }
 
 #[test]

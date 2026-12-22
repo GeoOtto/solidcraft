@@ -1617,6 +1617,12 @@ fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("Approved_Prints"), "{err}");
+    std::fs::create_dir_all(folder.path().join("APPROVED_PRINTS")).unwrap();
+    for out in [approved.join("x.pdf"), folder.path().join("APPROVED_PRINTS").join("y.pdf")] {
+        let refused = s.execute("print.tagged_copy", &json!({"plane": plane, "pdf": print.to_string_lossy(), "out": out.to_string_lossy()}));
+        assert!(refused.is_err(), "{}: any case", out.display());
+    }
+    assert!(!approved.join("x.pdf").exists() && !folder.path().join("APPROVED_PRINTS").join("y.pdf").exists());
     let other = folder.path().join("other.pdf");
     std::fs::write(&other, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
     let err = s

@@ -1,4 +1,4 @@
-use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
+use pdf_writer::{Finish, Pdf, Rect, Ref};
 
 use super::*;
 
