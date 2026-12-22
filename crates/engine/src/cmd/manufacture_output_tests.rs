@@ -168,11 +168,15 @@ fn a_report_adds_up_a_toolpath_exactly() {
 }
 
 #[test]
-fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
+fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_sheet_inside_it() {
     let (mut s, setup, _) = session_with_setup("OP20 rough");
     with_machine(&mut s, &setup);
-    let gcode = scratch("op-folder");
-    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
+    // The part's G-Code folder, as ProShop's Open in SolidCraft passes it: the part slot of the
+    // program's name is the K: part folder's name, not ProShop's part number.
+    let root = scratch("op-folder");
+    let gcode = root.join("102936-1007-0010").join("G-Code");
+    std::fs::create_dir_all(&gcode).unwrap();
+    run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "FAL1-102936-1007-0010", "sheet_folder": gcode.to_string_lossy()}));
     let folder = gcode.join("OP20");
     // The setup has no part body to check against: said in red at the top, and posted all the
     // same (George, 2026-12-08: the programmer takes responsibility).
@@ -181,19 +185,44 @@ fn posting_files_the_sheet_in_the_ops_folder_under_the_sheet_folder() {
     assert!(r["unchecked"][0].as_str().unwrap().contains("no part body"), "{r}");
     assert!(r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("no part body")), "{r}");
     assert!(folder.is_dir(), "the OP folder is made");
-    let sheet = folder.join("OP20 ACME-1234 26-1177.sheet.json");
+    // The program alone in the op's folder, named <part>_OP<op>-<stage><rev> (proshop-project #14)
+    // with that name in its first comment line; the sheet in the Setup sheet folder inside it.
+    let program = folder.join("102936-1007-0010_OP20-1A.nc");
+    assert_eq!(r["program"], json!(program.to_string_lossy()));
+    let text = std::fs::read_to_string(&program).unwrap();
+    assert!(text.contains("O02001") && text.contains("102936-1007-0010_OP20-1A"), "O = op x 100 + stage: {text}");
+    let sheet = folder.join("Setup sheet").join("102936-1007-0010_OP20-1A.sheet.json");
     assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
     assert_eq!(r["folder"], json!(folder.to_string_lossy()));
-    // The program goes beside it, named the same.
-    let program = folder.join("OP20 ACME-1234 26-1177.nc");
-    assert_eq!(r["program"], json!(program.to_string_lossy()));
-    assert!(std::fs::read_to_string(&program).unwrap().contains("O00020"));
+    let only: Vec<String> = std::fs::read_dir(&folder).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(only.iter().all(|n| n == "102936-1007-0010_OP20-1A.nc" || n == "Setup sheet"), "{only:?}");
     let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
     assert_eq!(read.job.work_order.as_deref(), Some("26-1177"));
-    assert_eq!(read.program.and_then(|p| p.number), Some(20), "the op number is the program number by default");
+    assert_eq!(read.program.as_ref().and_then(|p| p.number), Some(2001), "op x 100 + stage by default");
+    assert_eq!(read.program.and_then(|p| p.file).as_deref(), Some("102936-1007-0010_OP20-1A.nc"));
     assert_eq!(read.setups.len(), 1);
     assert!(read.warnings.first().is_some_and(|w| w.starts_with("WARNING: ") && w.contains("no part body")), "{:?}", read.warnings);
-    let _ = std::fs::remove_dir_all(&gcode);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_probe_setup_is_stage_0_and_a_named_ending_is_kept() {
+    let (mut s, setup, _) = session_with_setup("OP50-2B finish");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    std::fs::create_dir_all(&gcode).unwrap();
+    run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
+    assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().name = "OP50 probe".into();
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    let program = gcode.join("OP50").join("7501-201.a_OP50-0A.nc");
+    assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
+    assert!(std::fs::read_to_string(&program).unwrap().contains("O05000"));
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
 #[test]
@@ -213,7 +242,7 @@ fn an_operation_with_no_toolpath_is_left_out_in_red_and_the_rest_is_posted() {
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     assert_eq!(r["held"], json!(false), "{r}");
     assert!(r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Ghost face has no toolpath, so it is left out")), "{r}");
-    assert!(std::fs::read_to_string(&path).unwrap().contains("O00020"), "the rest is posted");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("O02001"), "the rest is posted");
     // Simulate says the same and checks the rest.
     let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(sim["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("Ghost face has no toolpath")), "{sim}");
@@ -263,8 +292,8 @@ fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted(
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(alerts.first().is_some_and(|a| a.starts_with("Control comp face is left out of the program: cutter compensation")), "{r}");
     let program = std::fs::read_to_string(&path).unwrap();
-    assert!(program.contains("O00020") && program.contains("LEFT OUT"), "{program}");
-    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    assert!(program.contains("O02001") && program.contains("LEFT OUT"), "{program}");
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -296,8 +325,8 @@ fn posting_to_a_path_writes_beside_it() {
     let dir = scratch("path");
     let file = dir.join("first try.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": file.to_string_lossy(), "program_number": 1234}));
-    assert_eq!(r["sheet"], json!(dir.join("first try.sheet.json").to_string_lossy()));
-    assert!(dir.join("first try.sheet.json").is_file());
+    assert_eq!(r["sheet"], json!(dir.join("Setup sheet").join("first try.sheet.json").to_string_lossy()));
+    assert!(dir.join("Setup sheet").join("first try.sheet.json").is_file());
     assert!(std::fs::read_to_string(dir.join("first try.nc")).unwrap().contains("O01234"));
     // A folder named in `path` is never made.
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("new").join("a.nc").to_string_lossy(), "program_number": 1}));
@@ -577,8 +606,8 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let p = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     assert_eq!(p["programs"].as_array().unwrap().len(), 1, "{p}");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
-    let sheet = std::fs::read_to_string(dir.join("OP20.sheet.json")).unwrap();
+    assert!(text.contains("O02001") && text.contains("G54") && text.contains("S9000"), "{text}");
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP20.sheet.json")).unwrap();
     assert!(sheet.contains("OP20.nc"), "{sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -620,9 +649,9 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     assert_eq!(posted["held"], json!(false), "{posted}");
     assert_eq!(posted["part_hits"][0]["kind"], json!("gouge"), "{posted}");
-    assert!(path.is_file() && dir.join("OP10.sheet.json").is_file());
+    assert!(path.is_file() && dir.join("Setup sheet").join("OP10.sheet.json").is_file());
     assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
-    let sheet = std::fs::read_to_string(dir.join("OP10.sheet.json")).unwrap();
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1030,12 +1059,12 @@ fn the_sheet_names_only_the_pictures_written_beside_it() {
     let dir = scratch("pictures");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
-    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+    let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap()).unwrap();
     let su = &sheet["setups"][0];
     let mut named: Vec<&str> = [&su["picture"], &su["plan_picture"]].into_iter().filter_map(Value::as_str).collect();
     named.extend(su["tools"].as_array().into_iter().flatten().filter_map(|t| t["picture"].as_str()));
     for name in &named {
-        let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let bytes = std::fs::read(dir.join("Setup sheet").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(bytes.starts_with(b"\x89PNG"), "{name} is a PNG");
     }
     // Whatever renderer this test process has: drawn pictures are named with the sheet's stem, and
