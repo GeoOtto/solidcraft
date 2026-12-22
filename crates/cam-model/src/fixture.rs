@@ -491,6 +491,11 @@ pub enum SetupFinding {
     /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
     /// dovetail step, so no parallels are placed under it.
     ParallelsLeftOut { fixture: String },
+    /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
+    /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
+    /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
+    /// set (typed, moved or picked).
+    ZeroNotFromTemplate { why: String },
     /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
     /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
     PreOpMissing { pre_op: String },
@@ -509,6 +514,11 @@ pub enum SetupFinding {
     /// read before cutting; it still posts, with the setup's offset. Worked out each time
     /// ([`crate::Setup::offset_findings`]), never stored.
     OffsetDiffersFromFixture { fixture: String, fixture_offset: crate::WorkOffset, setup_offset: crate::WorkOffset },
+    /// This setup's zero was taken from another setup's (`ZeroPick::Setup`) and followed it when
+    /// that zero was moved, by `by` mm (George, 2026-12-21: "i would like it to follow"). `from` is
+    /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
+    /// takes it off.
+    ZeroFollowed { from: String, by: f64 },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -520,7 +530,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
@@ -534,6 +544,7 @@ impl SetupFinding {
             | SetupFinding::OpeningNotOnStock { .. }
             | SetupFinding::OperationsNotFollowed { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
+            | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::Other => true,
         }
     }

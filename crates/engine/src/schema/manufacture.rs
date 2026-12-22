@@ -438,6 +438,29 @@ pub struct SetupId {
     pub offset_changed: Option<String>,
 }
 
+/// The result of `cam.setup.update`: the setup, and the later setups whose zero was taken from
+/// this one's and followed it (George, 2026-12-21: "i would like it to follow").
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupUpdated {
+    pub setup: String,
+    /// As [`SetupId::offset_changed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_changed: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedZero>,
+}
+
+/// A setup whose zero followed an earlier setup's zero it was taken from.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowedZero {
+    pub setup: String,
+    /// How far its zero moved, mm (0 when it could not follow).
+    pub by: f64,
+    /// Why it could not follow, in words; its zero then stayed where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
 /// The result of the operation commands that make or change one.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OperationId {

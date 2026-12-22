@@ -113,3 +113,52 @@ fn save_as_template_writes_the_setups_choices() {
     f.name = "x".into();
     assert!(save_params(&h.app, &f).is_err());
 }
+
+/// George (2026-12-07): each VF-2SS vise has its own work offset and its zero is the fixed jaw
+/// face, the vise bed and the center. A template that holds that fills the form's zero picks.
+#[test]
+fn a_template_fills_the_zero_on_its_vises_named_places() {
+    let root = folder("zero");
+    std::fs::write(root.join("vise.step"), b"vise model").unwrap();
+    let mut h = harness(&root);
+    let seat = [0.0, 0.0, 50.0];
+    let frame = |z: [i32; 3], x: [i32; 3]| json!({"origin": seat, "x_axis": x, "z_axis": z});
+    let vise = json!({
+        "id": "vise", "name": "6 in vise", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [
+            {"name": "body", "bodies": ["Body"], "role": "base"},
+            {"name": "fixed", "bodies": ["Fixed"], "role": "fixed_jaw"},
+            {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"},
+        ],
+        "slide": {"axis": [0, 1, 0], "model_opening": 50, "open_max": 200},
+        "seat": {"frame": frame([0, 0, 1], [1, 0, 0]), "jaw_height": 40},
+        "min_grip": 5,
+        "datums": [
+            {"id": "fixed-jaw", "name": "Fixed jaw face", "kind": "plane", "frame": frame([0, 1, 0], [1, 0, 0])},
+            {"id": "bed", "name": "Vise bed (under the parallels)", "kind": "plane", "frame": frame([0, 0, 1], [1, 0, 0])},
+            {"id": "center", "name": "Center of the jaws", "kind": "plane", "frame": frame([1, 0, 0], [0, 1, 0])},
+        ],
+    });
+    h.app.run("cam.fixtures.add", json!({"folder": root.to_string_lossy(), "fixture": vise})).unwrap();
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise", "datum": d});
+    let picks = json!([datum("fixed-jaw"), datum("bed"), datum("center")]);
+    let b = json!({
+        "id": "vf-2ss-b", "name": "B", "machine": "vf-2ss",
+        "offset": {"kind": "standard", "number": 56},
+        "workholding": [{"fixture": "vise", "config": {}}],
+        "zero_from": picks,
+    });
+    std::fs::write(root.join("templates/vf-2ss-b.json"), b.to_string()).unwrap();
+    h.app.start("cam.setup.from_template");
+    h.frames(2);
+    let mut f = setup_form(&h);
+    crate::manufacture_templates::fill(&mut h.app, &mut f, "vf-2ss-b").unwrap();
+    assert_eq!(f.offset, "G56");
+    assert_eq!(f.place.origin, crate::manufacture_setup::Origin::Picks(picks.as_array().unwrap().clone()));
+    let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["wcs"]["origin_at"], json!({"at": "picks", "picks": picks}), "{p}");
+    h.app.run("cam.setup.create", p).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups[0].zero_from.as_ref().map(Vec::len), Some(3));
+}
