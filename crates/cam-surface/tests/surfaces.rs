@@ -639,6 +639,11 @@ fn a_region_with_no_area_crossing_or_running_the_wrong_way_is_refused() {
     ] {
         assert!(check_region(&loops).is_err(), "{what} was taken");
     }
+    // A refusal says what is wrong and where, never "NaN": the two squares first cross at (10, 5).
+    let why = check_region(&[sq(0.0, 0.0, 10.0), sq(5.0, 5.0, 10.0)]).unwrap_err().to_string();
+    assert!(why.contains("cross") && why.contains("(10.000, 5.000)") && !why.contains("NaN"), "{why}");
+    let why = check_region(&[vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]]]).unwrap_err().to_string();
+    assert!(why.contains("no area") && !why.contains("NaN"), "{why}");
 }
 
 #[test]

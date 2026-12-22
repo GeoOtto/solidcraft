@@ -203,6 +203,32 @@ fn points_asked_together_measure_as_each_alone() {
     assert!(part.signed_distances(&[Vec3::new(f64::NAN, 0.0, 0.0)]).is_err());
 }
 
+/// The cheap bound on the distance to the surface (no classification) is never above the true
+/// distance, inside or outside, and is close to it beside a flat wall (where a column of the
+/// stock walks up past it).
+#[test]
+fn the_distance_bound_is_never_above_the_distance() {
+    let bar = cylinder(Vec3::new(100.0, 0.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap();
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(), bar]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..400 {
+        let t = f64::from(i) / 400.0;
+        points.push(Vec3::new(-10.0 + 130.0 * t, 40.0 * (t * 11.0).sin(), 10.0 + 20.0 * (t * 7.0).cos()));
+    }
+    points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(-0.3, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(f64::NAN, 0.0, 0.0)]);
+    let bounds = part.distance_bounds(&points).unwrap();
+    for (p, b) in points.iter().zip(&bounds) {
+        if !p.is_finite() {
+            assert_eq!(*b, 0.0);
+            continue;
+        }
+        let d = part.signed_distance(*p).unwrap().abs();
+        assert!(*b >= 0.0 && *b <= d + 1e-9, "{p:?}: bound {b} over the distance {d}");
+    }
+    // Beside the block's wall, 0.3 out, at mid height: the wall's plane gives it.
+    assert!((bounds[401] - 0.3).abs() < 1e-9, "{}", bounds[401]);
+}
+
 /// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
 fn pass_at(y: f64, z: f64) -> Toolpath {
     let mut t = wall_pass(y);

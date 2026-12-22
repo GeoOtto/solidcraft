@@ -452,6 +452,21 @@ impl Obstacle for PartSolid {
         Ok(best)
     }
 
+    fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        // From the faces' boxes and surfaces alone, no classification: the nearest face is at
+        // least this far whichever side of the body `p` lies.
+        Ok(points
+            .iter()
+            .map(|&p| {
+                if !p.is_finite() {
+                    return 0.0;
+                }
+                self.members.iter().map(|m| box_gap(p, m.lo, m.hi).max(self.outside(m, p)).max(0.0)).fold(f64::INFINITY, f64::min)
+            })
+            .map(|b| if b.is_finite() { b } else { 0.0 })
+            .collect())
+    }
+
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // Without asking the kernel: a box clear of every body's box is at least that far from
         // the bodies. One that reaches into a body's box goes no deeper into the body than it

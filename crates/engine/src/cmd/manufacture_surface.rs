@@ -342,6 +342,13 @@ fn make_3d(
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
+            // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
+            // (George, 2026-12-08: Generate never refuses).
+            let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
+                FindingKind::note("Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes", &[*optimal_load, cutter.radius])
+            });
+            let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
             let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
             let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
@@ -350,7 +357,7 @@ fn make_3d(
                 top: passes.top,
                 bottom: passes.bottom,
                 stepdown: passes.stepdown,
-                ae: *optimal_load,
+                ae,
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
@@ -393,7 +400,11 @@ fn make_3d(
                 outside,
             )
             .map_err(|e| e.to_string())?;
-            (got.moves, got.findings)
+            let mut found = got.findings;
+            if let Some(kind) = load_note {
+                found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
+            }
+            (got.moves, found)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
             // Smoothed by default at half the tolerance (George, 2026-12-06), the passes made at

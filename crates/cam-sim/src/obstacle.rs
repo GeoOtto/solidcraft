@@ -52,6 +52,18 @@ pub trait Obstacle {
         self.signed_distance(p)
     }
 
+    /// A lower bound on how far `p` is from the solid's surface (on either side), for each of
+    /// `points`, cheaper than the signed distance: a solid that can bound it without classifying
+    /// the point (a kernel body, from its faces' boxes and surfaces) lets a walk up a column step
+    /// past a wall without asking the kernel at every step. Never above the true distance; 0
+    /// says nothing. The default asks [`Obstacle::signed_distances`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        Ok(self.signed_distances(points)?.into_iter().map(f64::abs).collect())
+    }
+
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 

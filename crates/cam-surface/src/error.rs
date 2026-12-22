@@ -6,6 +6,10 @@ pub enum SurfaceError {
     /// A value that is not finite or is out of its range.
     #[error("the {name} {value} is not usable")]
     Parameter { name: &'static str, value: f64 },
+    /// A boundary region that can't be used, and where: a point of the loop at fault (mm, in the
+    /// work plane's XY).
+    #[error("the boundary can't be used: {why}, at ({x:.3}, {y:.3})")]
+    Region { why: &'static str, x: f64, y: f64 },
     /// A tool this crate cannot model for 3D milling, with the reason.
     #[error("tool {number} ({tool}) can't be used for 3D milling: {why}")]
     Tool { tool: String, number: u32, why: &'static str },
