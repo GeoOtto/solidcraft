@@ -808,14 +808,16 @@ impl DexelStock {
         }
         let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
         let eps = s.cell / 100.0;
-        // Every column steps up its own way, by a distance no point of the step can be from the
-        // surface: so the side it is on can only change where a step ends on the surface. A
-        // cheap bound (`distance_bounds`) is asked first; where it is under `eps` the signed
-        // distance is. All columns' points are asked together, so a solid whose every query has
-        // a costly set-up pays it once a round, not once a point.
+        // Every column steps up its own way, only where its side cannot change: along a stretch
+        // the solid says is clear of its surface (`clear_along`: a wall beside the column, never
+        // crossed, does not shorten it), or within the exact distance last measured. Where
+        // neither reaches past `eps`, the column steps `eps` and the signed distance there
+        // decides its side, so a surface is found to within `eps`. All columns are asked
+        // together, so a solid whose every query has a costly set-up pays it once a round.
         struct Walk {
             z: f64,
-            step: f64,
+            /// How far the column may go before its side can change, from the last exact look.
+            sphere: f64,
             start: Option<f64>,
             steps: usize,
             col: Vec<(f64, f64)>,
@@ -826,40 +828,45 @@ impl DexelStock {
             let (x, y) = xy.get(k).copied().unwrap_or_default();
             to_solid.point(Vec3::new(x, y, z))
         };
+        let up = to_solid.vector(Vec3::Z);
         let finite = |d: f64| {
             if d.is_finite() { Ok(d) } else { Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}")))) }
         };
-        let first = solid.signed_distances(&(0..n).map(|k| at(k, min[2])).collect::<Vec<_>>())?;
-        let mut walks: Vec<Walk> = Vec::with_capacity(n);
-        for d in first {
+        // A column's foot outside the solid's box is outside it: only the others are asked.
+        let (blo, bhi) = solid.bounds();
+        let feet: Vec<Vec3> = (0..n).map(|k| at(k, min[2])).collect();
+        let gaps: Vec<f64> = feet.iter().map(|p| crate::obstacle::point_box_gap(*p, blo, bhi)).collect();
+        let ask: Vec<usize> = (0..n).filter(|&k| gaps.get(k).is_none_or(|g| !(*g > 0.0))).collect();
+        let asked = solid.signed_distances(&ask.iter().filter_map(|&k| feet.get(k).copied()).collect::<Vec<_>>())?;
+        let mut walks: Vec<Walk> =
+            gaps.iter().map(|&g| Walk { z: min[2], sphere: if g > 0.0 { g } else { 0.0 }, start: None, steps: 0, col: Vec::new() }).collect();
+        for (k, d) in ask.into_iter().zip(asked) {
             let d = finite(d)?;
-            walks.push(Walk { z: min[2], step: d.abs(), start: (d < 0.0).then_some(min[2]), steps: 0, col: Vec::new() });
+            if let Some(w) = walks.get_mut(k) {
+                w.sphere = d.abs();
+                w.start = (d < 0.0).then_some(min[2]);
+            }
         }
         let mut active: Vec<usize> = (0..n).filter(|_| min[2] < max[2]).collect();
+        let margin = eps / 100.0;
         while !active.is_empty() {
-            let mut points = Vec::with_capacity(active.len());
-            // A step lengthened to `eps` may cross the surface: its end is always asked exactly.
-            let mut forced = Vec::with_capacity(active.len());
-            for &k in &active {
+            let points: Vec<Vec3> = active.iter().map(|&k| at(k, walks.get(k).map_or(max[2], |w| w.z))).collect();
+            let clear = solid.clear_along(&points, up, 0.0, margin)?;
+            let mut near = Vec::new();
+            for (&k, c) in active.iter().zip(clear) {
                 let Some(w) = walks.get_mut(k) else { continue };
-                forced.push(w.step < eps);
                 w.steps += 1;
                 if w.steps > MAX_COLUMN_STEPS {
                     return Err(SimError::TooMuchWork(format!("over {MAX_COLUMN_STEPS} steps in one column of the solid: use a larger cell")));
                 }
-                w.z = (w.z + w.step.max(eps)).min(max[2]);
-                points.push(at(k, w.z));
-            }
-            let bounds = solid.distance_bounds(&points)?;
-            // Where the bound says the surface is near, the signed distance decides the side.
-            let mut near = Vec::new();
-            for (((&k, b), p), forced) in active.iter().zip(bounds).zip(&points).zip(forced) {
-                if !forced && b.is_finite() && b > eps {
-                    if let Some(w) = walks.get_mut(k) {
-                        w.step = b;
-                    }
+                let step = if c.is_nan() { w.sphere } else { c.max(w.sphere) };
+                w.sphere = 0.0;
+                if step > eps {
+                    // Its side is the same at the end of the step.
+                    w.z = if step.is_finite() { (w.z + step).min(max[2]) } else { max[2] };
                 } else {
-                    near.push((k, *p));
+                    w.z = (w.z + eps).min(max[2]);
+                    near.push((k, at(k, w.z)));
                 }
             }
             if !near.is_empty() {
@@ -867,7 +874,7 @@ impl DexelStock {
                 for ((k, _), d) in near.into_iter().zip(ds) {
                     let d = finite(d)?;
                     let Some(w) = walks.get_mut(k) else { continue };
-                    w.step = d.abs();
+                    w.sphere = d.abs();
                     match (w.start, d < 0.0) {
                         (None, true) => w.start = Some(w.z),
                         (Some(a), false) => {
