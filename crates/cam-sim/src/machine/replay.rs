@@ -468,7 +468,10 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         mark(st);
         for k in 1..=n {
             let t = k as f64 / n as f64;
-            let w = path.at(t);
+            // The control ends the arc at its programmed end, which may sit off the start's
+            // circle by the program's rounding: the last step goes there, so the next move starts
+            // where the machine is, and a chain of arcs (a helix down) never drifts.
+            let w = if k == n { b } else { path.at(t) };
             let ang: Vec<Option<f64>> = a0.iter().zip(&a1).map(|(x, y)| Some(x + (y - x) * t)).collect();
             let words = NcAxes { x: Some(w[0]), y: Some(w[1]), z: Some(w[2]), ..m.target };
             let j = joints_for(ax, st, m.mode, &words, &ang, o, l);
@@ -918,6 +921,37 @@ mod tests {
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
         let r = posted([2.5172 + 0.00025, -1.6287 - 0.00043], step);
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
+    }
+
+    /// A helix down in half turns, each posted to 4 places in inch: every end is off the start's
+    /// circle by the rounding alone. Each arc ends where it was posted, so the next starts there,
+    /// and the rounding never adds up into an arc that is "not on one circle" (MD995101S plate,
+    /// 3D Adaptive entry helix, 2026-12-21).
+    #[test]
+    fn a_long_posted_inch_helix_is_followed_to_the_end() {
+        let inch = |v: f64| v * 25.4;
+        let (x0, x1, y, i) = (-1.6887, -1.8762, -1.1005, 0.0938);
+        let mut motions = vec![mv(1, NcMotionKind::Linear, work(G54), xyz(inch(x0), inch(y), inch(0.02)), None)];
+        let mut z = 0.02;
+        for k in 0..400 {
+            let (from, to) = if k % 2 == 0 { (x0, x1) } else { (x1, x0) };
+            let c = if k % 2 == 0 { from - i } else { from + i };
+            z -= 0.0103;
+            motions.push(mv(
+                k + 2,
+                NcMotionKind::Arc { center: [inch(c), inch(y), inch(z + 0.0103)], normal: [0.0, 0.0, 1.0], ccw: true },
+                work(G54),
+                xyz(inch(to), inch(y), inch((z * 1e4).round() / 1e4)),
+                None,
+            ));
+        }
+        let mut p = program(motions);
+        p.resolution = inch(0.0001);
+        let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0));
+        assert!(r.not_checked.is_empty(), "{:?}", r.not_checked.first());
+        let word = |s: &JointSample| [s.joints[2] + 400.0, s.joints[1] + 200.0];
+        let last = word(r.samples.last().unwrap_or_else(|| panic!("no samples")));
+        assert!((last[0] - inch(x0)).abs() < 1e-6 && (last[1] - inch(y)).abs() < 1e-6, "{last:?}");
     }
 
     #[test]
