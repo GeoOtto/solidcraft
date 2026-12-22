@@ -18,7 +18,9 @@ use std::time::Duration;
 use web_time::Instant;
 
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
-use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_fixtures};
+use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
+use solidcraft_engine::cmd::manufacture_soft_jaws;
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
 use solidcraft_theme::Tokens;
 
@@ -146,10 +148,25 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// The last drawing worked out, kept on screen while the next one is worked out.
 static SHOWN: Mutex<Option<Arc<Result<ShownFixtures, String>>>> = Mutex::new(None);
 
+/// The part as it is now, for a setup with soft jaws cut to it: the design and its revision, which
+/// change the drawing's key, and the model. `None` for every other setup, whose fixtures don't
+/// depend on the part.
+type CutTo = Option<(String, u64)>;
+
+fn cut_to(app: &SolveApp, setup: &Setup) -> CutTo {
+    manufacture_soft_jaws::wanted(&setup.workholding).then(|| (app.session.document_id.to_string(), app.session.doc_revision()))
+}
+
+/// What a drawing is worked out from, as its key.
+fn key_of(app: &SolveApp, setup: &Setup, stock_box: Option<&StockBox>, folder: &str) -> Option<String> {
+    let cut = cut_to(app, setup);
+    serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, folder, cut.as_ref().map(|c| (c, &setup.part_bodies)))).ok()
+}
+
 /// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
 /// the last drawing (of this or an earlier setup), else `None`.
-fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &folder)).ok()?;
+fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
+    let key = key_of(app, &setup, stock_box.as_ref(), &folder)?;
     let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
     if let Some((k, a)) = last.as_ref()
@@ -166,9 +183,11 @@ fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), fo
     }
     *last = Some((key.clone(), Answer::Working));
     drop(last);
+    let world = cut_to(app, &setup).and_then(|_| app.session.world_state().ok());
     let work = move || {
+        let held = world.map(|st| manufacture_soft_jaws::held(&setup, &st)).unwrap_or_default();
         let dir = (!folder.is_empty()).then(|| PathBuf::from(&folder));
-        shown_fixtures(&setup, dir.as_deref(), stock_box, &|| false)
+        shown_with_part(&setup, &held, dir.as_deref(), stock_box, &|| false)
     };
     let store = move |r: Result<ShownFixtures, String>| {
         let r = Arc::new(r);
@@ -212,7 +231,7 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     let (setup, stock_box) = shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &library_folder(app, false))).ok()?;
+    let key = key_of(app, &setup, stock_box.as_ref(), &library_folder(app, false))?;
     if let Some((k, Answer::Done(r))) = LAST.lock().ok()?.as_ref()
         && *k == key
     {
@@ -310,7 +329,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     if setup.0.workholding.is_empty() {
         return;
     }
-    let shown = answer(painter.ctx(), setup, library_folder(app, false));
+    let shown = answer(app, painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
     let area = painter.clip_rect();
     let hidden = HIDDEN.load(Ordering::Acquire);
@@ -348,7 +367,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     let notes = match shown.as_deref() {
         _ if hidden => Vec::new(),
-        Some(Ok(shown)) => notes(shown),
+        Some(Ok(shown)) => notes(shown, &app.session.doc),
         Some(Err(e)) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
         None => Vec::new(),
     };
@@ -360,8 +379,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.
-fn notes(shown: &ShownFixtures) -> Vec<String> {
+fn notes(shown: &ShownFixtures, doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = shown.unchecked.iter().map(|u| format!("{} {}: {}", tr!("ui.cam.fix_view_not_drawn"), u.fixture, u.reason)).collect();
+    out.extend(manufacture_soft_jaws::lines(&shown.soft_jaws, doc));
     if shown.cut_short {
         out.push(tr!("ui.cam.fix_view_part").to_string());
     }

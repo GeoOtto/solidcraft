@@ -300,6 +300,53 @@ pub struct JawCut {
     /// Room left all round the part, 0 and up. 0 is an exact cut.
     #[serde(default)]
     pub clearance: f64,
+    /// What was held when the setup was last saved: the jaws on the shelf were cut to that, so a
+    /// part changed since is said ([`SoftJawNote::PartChanged`]). `None` before the first save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<HeldShape>,
+}
+
+/// Enough of a held shape to tell it has changed: volume (mm³), corner points (mm, in the WCS) and
+/// how many faces it has.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeldShape {
+    pub volume: f64,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub faces: u32,
+}
+
+impl HeldShape {
+    /// Whether `other` is the same shape, as far as these numbers tell: corners within 0.001 mm,
+    /// volumes within a millionth, the same number of faces.
+    #[must_use]
+    pub fn same(&self, other: &HeldShape) -> bool {
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-3);
+        self.faces == other.faces
+            && near(self.min, other.min)
+            && near(self.max, other.max)
+            && (self.volume - other.volume).abs() <= 1e-6 * self.volume.abs().max(1.0)
+    }
+}
+
+/// What a person should know about soft jaws cut to the part. mm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "note", rename_all = "snake_case")]
+pub enum SoftJawNote {
+    /// The pocket is the finished part's shape: the setup's stock is not a solid, so material
+    /// still on the part here is not in it.
+    FinishedPart,
+    /// The pocket could not be carried straight up to the jaws' top (`why`): it is the part's own
+    /// shape, and where the part is undercut a cutter can't reach it from above.
+    NotStraightDown { why: String },
+    /// The part is not the one these jaws were saved with.
+    PartChanged,
+    /// Only `left` of `jaw` is behind the pocket.
+    ThinBehind { jaw: String, left: f64 },
+    /// The part goes `into` each jaw, half of its `width` or more: the jaws meet.
+    TooFarIn { into: f64, width: f64 },
+    /// The part does not reach `jaw`, so nothing is cut out of it.
+    NotReached { jaw: String },
 }
 
 /// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
@@ -561,6 +608,9 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
+    /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
+    /// time the jaws are cut, never stored.
+    SoftJaws { fixture: String, what: SoftJawNote },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -573,6 +623,9 @@ impl SetupFinding {
     pub fn is_red(&self) -> bool {
         match self {
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
+            SetupFinding::SoftJaws { what, .. } => {
+                matches!(what, SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
+            }
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }

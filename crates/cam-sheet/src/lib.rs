@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
+    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy, Tool, ToolKind, Toolpath,
     Vec3, WorkOffset,
 };
 
@@ -542,6 +542,24 @@ fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: DisplayUnits) -
     out
 }
 
+/// What is said about soft jaws cut to the part, in shop words.
+fn soft_jaws(what: &SoftJawNote, units: DisplayUnits) -> String {
+    let len = |mm: f64| length(mm, units, true);
+    match what {
+        SoftJawNote::FinishedPart => "cut to the finished part; leave room for any material still on it in this setup".into(),
+        SoftJawNote::NotStraightDown { why } => {
+            format!("the pocket follows the part's own shape and may be undercut; it could not be carried straight up ({why})")
+        }
+        SoftJawNote::PartChanged => "the part changed since these jaws were set; check the real jaws".into(),
+        SoftJawNote::ThinBehind { jaw, left } if *left <= 0.0 => format!("the pocket goes right through {jaw}: use a thicker blank"),
+        SoftJawNote::ThinBehind { jaw, left } => format!("only {} of {jaw} is left behind the pocket", len(*left)),
+        SoftJawNote::TooFarIn { into, width } => {
+            format!("the part goes {} into each jaw, but it is only {} wide: the jaws meet", len(*into), len(*width))
+        }
+        SoftJawNote::NotReached { jaw } => format!("the part does not reach {jaw}, so nothing is cut out of it"),
+    }
+}
+
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
 pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
@@ -601,6 +619,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
                 length(*stock, units, true)
             ),
         ),
+        SetupFinding::SoftJaws { fixture, what } => ("soft_jaws", format!("{fixture}, soft jaws: {}", soft_jaws(what, units))),
         SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
             "offset_differs_from_fixture",
             format!(

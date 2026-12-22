@@ -19,7 +19,7 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, SoftJawNote, Stock, StockAxis, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -464,6 +464,10 @@ fn by_stock(
     // Soft jaws cut to the part stand as far inside it as they were told to.
     if let Some(cut) = &u.config.cut {
         crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
+    }
+    if let Some(cut) = u.config.cut.filter(|c| 2.0 * c.into >= hi - lo) {
+        let what = SoftJawNote::TooFarIn { into: cut.into, width: hi - lo };
+        findings.push(SetupFinding::SoftJaws { fixture: id.to_string(), what });
     }
     let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
 

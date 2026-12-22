@@ -840,7 +840,11 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
+    let holds = r.workholding.is_some();
     let (i, mut setup, was) = updated_setup(CMD, s, r)?;
+    if holds {
+        super::manufacture_soft_jaws::remember(&mut setup, s);
+    }
     let said = offset_changed(&setup, was);
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
@@ -959,6 +963,8 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     match r.workholding {
         Some(v) => {
             setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            // What its soft jaws were set to stays until the setup is saved.
+            super::manufacture_soft_jaws::keep_set_to(&mut setup.workholding, &before.workholding);
             // Another vise holding the stock, or the holding vise given another offset: the
             // setup runs in that offset. Left alone otherwise, so a typed offset stays (and is
             // said, not red, when it differs).

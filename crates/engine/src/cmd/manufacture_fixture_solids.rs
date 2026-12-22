@@ -128,6 +128,8 @@ pub struct FixtureSolids {
     /// Placement findings, then a `ModelMissing` or `ModelChanged` per fixture whose file is so.
     pub findings: Vec<SetupFinding>,
     pub unchecked: Vec<Unchecked>,
+    /// The jaw version in each fixture that has one fitted, by its name in the setup.
+    pub fitted: Vec<(String, String)>,
 }
 
 /// The column-major matrix of a frame: model coordinates to the frame's parent.
@@ -235,7 +237,13 @@ fn solids_where(
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
     let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
-    let mut out = FixtureSolids { solids: Vec::new(), parallels: placed.parallels.clone(), findings: placed.findings.clone(), unchecked: Vec::new() };
+    let mut out = FixtureSolids {
+        solids: Vec::new(),
+        parallels: placed.parallels.clone(),
+        findings: placed.findings.clone(),
+        unchecked: Vec::new(),
+        fitted: placed.fixtures.iter().filter_map(|f| f.jaw_set.clone().map(|j| (f.id.clone(), j))).collect(),
+    };
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
     let library = if by_stamp { None } else { folder.and_then(library_now) };
     for u in workholding.iter().filter(|u| wanted(u)) {
@@ -617,6 +625,12 @@ pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(Str
     for f in &placed.fixtures {
         let Some(u) = setup.workholding.iter().find(|u| u.use_id() == f.id) else { continue };
         let Some(grip) = f.grip else { continue };
+        // Soft jaws hold the part by its own shape: it is in their grip on purpose. What still
+        // runs into metal once they are cut is measured on the jaws themselves
+        // (`manufacture_soft_jaws::overlaps`).
+        if u.config.cut.is_some() {
+            continue;
+        }
         let top = (b.0[2] + grip).min(b.1[2]);
         if let (Stock::Box { tenon: Some(t), .. }, solidcraft_doc::manufacture::model::FixtureKind::Dovetail) = (&setup.stock, u.def.kind) {
             zones.push((f.id.clone(), (b.0, [b.1[0], b.1[1], b.0[2] + t.height])));

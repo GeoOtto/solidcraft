@@ -15,7 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -41,6 +41,10 @@ pub struct UseFields {
     pub jaw_set: usize,
     /// Square stock held in the gripper jaws.
     pub gripper: bool,
+    /// The jaws cut to the part (soft jaws): how far it goes into each and the room round it.
+    pub cut: bool,
+    pub cut_into: String,
+    pub cut_clearance: String,
     /// An index into [`TURNS`].
     pub turn: usize,
     /// 0: closed on the stock; 1: the typed opening.
@@ -135,9 +139,12 @@ pub struct WorkholdingFields {
     pub stock_height: Option<f64>,
 }
 
+/// How far the part goes into each soft jaw until another depth is typed, mm (1/8 in).
+const CUT_INTO: f64 = 3.175;
+
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, c, cut: Noneut: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -156,6 +163,9 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         config: saved,
         jaw_set,
         gripper: config.gripper,
+        cut: config.cut.is_some(),
+        cut_into: config.cut.map(|c| len(c.into)).unwrap_or_default(),
+        cut_clearance: config.cut.map(|c| len(c.clearance)).unwrap_or_default(),
         turn: turn_index(config.turn),
         opening: usize::from(matches!(config.opening, Opening::Value { .. })),
         opening_value: match config.opening {
@@ -303,7 +313,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
         on,
         parallels,
-        cut: None,
+        cut: if seat && u.cut { Some(JawCut { into: mm(&u.cut_into)?, clearance: opt(&u.cut_clearance)?.unwrap_or(0.0), to: None }) } else { None },
     };
     // A saved setup left as it was keeps its name.
     if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {
@@ -640,6 +650,22 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::text(ui, tr!("ui.cam.fix_gripper_tip"), ui_kit::Text::Note("cam_fix_gripper_tip"));
         }
     }
+    if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
+        if ui_kit::checkbox_row(ui, "cam_fix_cut", tr!("ui.cam.fix_cut"), u.cut) {
+            u.cut = !u.cut;
+            if u.cut && u.cut_into.trim().is_empty() {
+                (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
+                // Jaws cut to the part carry it on their own floor.
+                u.parallels = false;
+            }
+        }
+        if u.cut {
+            ui_kit::text(ui, tr!("ui.cam.fix_cut_tip"), ui_kit::Text::Note("cam_fix_cut_tip"));
+            ui_kit::hint_row(ui, tr!("ui.cam.fix_cut_depth"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_into"), &mut u.cut_into);
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_clearance"), &mut u.cut_clearance);
+        }
+    }
     if seated(&u.def) {
         let kinds = [tr!("ui.cam.fix_holds_stock"), tr!("ui.cam.fix_holds_nothing")];
         let was = usize::from(u.table || u.idle);
@@ -720,7 +746,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
                 ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
-            } else {
+            } else if !u.cut {
                 ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
             }
         }

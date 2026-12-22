@@ -322,12 +322,16 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let mut unchecked = Vec::new();
     if r.check_models {
         let Some(folder) = &r.folder else { return Err(bad(CMD, "`check_models` needs `folder`")) };
-        let solids =
+        let mut solids =
             super::manufacture_fixture_solids::fixture_solids(setup, Some(Path::new(folder)), stock_box, &|| false).map_err(|e| bad(CMD, e))?;
-        unchecked = solids.unchecked.iter().map(|u| json!({"fixture": u.fixture, "reason": u.reason})).collect();
         // The file findings were added above; add only what reading the models found besides.
         let st = s.world_state()?;
-        let parts = setup.part_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect::<Vec<_>>();
+        let parts = super::manufacture_soft_jaws::part_bodies(setup, st);
+        let held = super::manufacture_soft_jaws::held(setup, st);
+        let cut = super::manufacture_soft_jaws::cut_to_part(&mut solids, setup, &held, &|| false);
+        findings.extend(super::manufacture_soft_jaws::overlaps(&solids, setup, &held, &cut.done).map_err(|e| bad(CMD, e))?);
+        findings.extend(cut.findings);
+        unchecked = solids.unchecked.iter().map(|u| json!({"fixture": u.fixture, "reason": u.reason})).collect();
         findings.extend(super::manufacture_fixture_solids::part_in_workholding(setup, &parts, stock_box, &|| false).map_err(|e| bad(CMD, e))?);
     }
     let parallels = placed.parallels.iter().map(|b| json!({"fixture": b.fixture, "min": b.min, "max": b.max})).collect::<Vec<_>>();

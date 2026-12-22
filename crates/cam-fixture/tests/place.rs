@@ -93,7 +93,7 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None, c, cut: Noneut: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None, cut: None }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {

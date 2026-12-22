@@ -340,6 +340,7 @@ mod manufacture_rebuild;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
 mod manufacture_shop_defaults;
+pub mod manufacture_soft_jaws;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_view;

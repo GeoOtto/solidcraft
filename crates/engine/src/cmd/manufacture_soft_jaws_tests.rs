@@ -1,0 +1,176 @@
+//! Soft jaws cut to the part: the material each jaw loses against the hand formula, that the pocket
+//! follows the part, the clearance, and a jaw that can't be cut left out with why.
+
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
+
+use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
+use super::*;
+use crate::Session;
+
+/// A jaw of the test vise, 120 x 20 x 40.
+const JAW: f64 = 96_000.0;
+
+/// A session with the part made by `command`, and its setup: 60 x 50 x 30 stock held 10 deep in the
+/// test vise, the part `into` mm into each jaw.
+fn held(dir: &std::path::Path, command: &str, params: serde_json::Value, cut: JawCut) -> (Session, Setup) {
+    let hash = solids_tests::write_vise(dir);
+    let mut s = Session::default();
+    s.execute(command, &params).unwrap();
+    s.execute("cam.setup.create", &json!({})).unwrap();
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    let config = FixtureConfig { grip: Some(10.0), cut: Some(cut), ..solids_tests::plain() };
+    let made = solids_tests::setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, solids_tests::vise(&hash), config);
+    (setup.stock, setup.workholding, setup.wcs) = (made.stock, made.workholding, made.wcs);
+    (s, setup)
+}
+
+fn cut_with_notes(dir: &std::path::Path, s: &Session, setup: &Setup) -> (FixtureSolids, Vec<SetupFinding>) {
+    let mut solids = fixture_solids(setup, Some(dir), None, &|| false).unwrap();
+    let held = held_now(s, setup);
+    let mut cut = cut_to_part(&mut solids, setup, &held, &|| false);
+    cut.findings.extend(overlaps(&solids, setup, &held, &cut.done).unwrap());
+    (solids, cut.findings)
+}
+
+fn cut(dir: &std::path::Path, s: &Session, setup: &Setup) -> FixtureSolids {
+    cut_with_notes(dir, s, setup).0
+}
+
+fn held_now(s: &Session, setup: &Setup) -> Held {
+    super::held(setup, &s.world_state().unwrap())
+}
+
+fn said(what: SoftJawNote) -> SetupFinding {
+    SetupFinding::SoftJaws { fixture: "vise".into(), what }
+}
+
+/// What each jaw lost, fixed then moving, mm3.
+fn lost(solids: &FixtureSolids) -> [f64; 2] {
+    ["Fixed", "Moving"].map(|n| {
+        let jaw = solids.solids.iter().find(|s| s.body == n).unwrap_or_else(|| panic!("{n}: {:?}", solids.unchecked));
+        JAW - jaw.solid.volume_at(0.0).unwrap()
+    })
+}
+
+#[test]
+fn a_block_leaves_its_own_pocket_in_each_jaw() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let (solids, notes) = cut_with_notes(dir.path(), &s, &setup);
+    // Touching the pocket all round is not running into it.
+    assert_eq!(notes, vec![said(SoftJawNote::FinishedPart)]);
+    // 60 long, 5 into the jaw, 10 deep.
+    for v in lost(&solids) {
+        assert!((v - 3000.0).abs() < 1e-3, "{v}");
+    }
+    // The base is not a jaw: whole, though the part is over it.
+    assert!((solids.solids.iter().find(|s| s.body == "Body").unwrap().solid.volume_at(0.0).unwrap() - 120.0 * 130.0 * 50.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_round_part_leaves_its_round_and_the_pocket_follows_the_part() {
+    let dir = solids_tests::folder();
+    let round = |r: f64| json!({"radius": r, "height": 30, "base": [30, 25, -30], "body_name": "Part"});
+    // Circle of radius r cut by a jaw face 20 from its middle: r2 acos(20/r) - 20 sqrt(r2 - 400), 10 deep.
+    let segment = |r: f64| 10.0 * (r * r * solidcraft_math::det::acos(20.0 / r) - 20.0 * (r * r - 400.0).sqrt());
+    for r in [25.0, 23.0] {
+        let (s, setup) = held(dir.path(), "solid.cylinder", round(r), JawCut { into: 5.0, clearance: 0.0, to: None });
+        for v in lost(&cut(dir.path(), &s, &setup)) {
+            assert!((v - segment(r)).abs() < 0.5, "radius {r}: {v}, not {}", segment(r));
+        }
+    }
+}
+
+#[test]
+fn clearance_makes_the_pocket_that_much_bigger_all_round() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 1.0, to: None });
+    // Square corners would leave 62 x 6 x 11 (the pocket goes 1 below the part); round ones a little less.
+    for v in lost(&cut(dir.path(), &s, &setup)) {
+        assert!(v > 4050.0 && v < 4092.0 + 1e-3, "{v}");
+    }
+}
+
+#[test]
+fn jaws_that_cant_be_cut_are_left_out_with_why() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (_s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let mut solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
+    assert!(cut_to_part(&mut solids, &setup, &Held::default(), &|| false).done.is_empty());
+    assert!(solids.solids.is_empty());
+    assert_eq!(solids.unchecked.len(), 1);
+    assert!(solids.unchecked[0].reason.contains("no part"), "{}", solids.unchecked[0].reason);
+}
+
+#[test]
+fn an_undercut_leaves_no_metal_over_the_part() {
+    let dir = solids_tests::folder();
+    // A round bar lying along the jaws, 10 across, its middle 5 up from the stock's bottom: the
+    // half over its middle is narrower going up.
+    let bar = json!({"radius": 5, "height": 60, "base": [0, 5, -25], "axis": [1, 0, 0], "body_name": "Part"});
+    let (s, setup) = held(dir.path(), "solid.cylinder", bar, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let mut solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
+    let cut = cut_to_part(&mut solids, &setup, &held_now(&s, &setup), &|| false);
+    assert!(
+        !cut.findings.iter().any(|f| matches!(f, SetupFinding::SoftJaws { what: SoftJawNote::NotStraightDown { .. }, .. })),
+        "{:?}",
+        cut.findings
+    );
+    // The jaw's face is on the bar's middle: a quarter circle under it, and straight up 5 to the
+    // jaw's top above it. 60 long.
+    let fixed = solids.solids.iter().find(|s| s.body == "Fixed").unwrap();
+    let want = 60.0 * (std::f64::consts::PI * 25.0 / 4.0 + 25.0);
+    assert!((JAW - fixed.solid.volume_at(0.0).unwrap() - want).abs() < 0.1, "{}", JAW - fixed.solid.volume_at(0.0).unwrap());
+    // The bar is nowhere near the other jaw.
+    assert!(cut.findings.contains(&said(SoftJawNote::NotReached { jaw: "Moving".into() })), "{:?}", cut.findings);
+}
+
+#[test]
+fn a_part_down_in_the_base_still_runs_into_it() {
+    let dir = solids_tests::folder();
+    // Held 10 deep the jaws' floor is 30 under the stock's bottom (z -60): a peg to z -70 is in the base.
+    let peg = json!({"length": 60, "width": 50, "height": 70, "corner": [0, 0, -70], "body_name": "Part"});
+    let (s, setup) = held(dir.path(), "solid.box", peg, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let (_, notes) = cut_with_notes(dir.path(), &s, &setup);
+    let hit = notes.iter().find_map(|f| match f {
+        SetupFinding::PartInWorkholding { fixture, volume, .. } if fixture == "vise" => Some(*volume),
+        _ => None,
+    });
+    assert!(hit.is_some_and(|v| (v - 60.0 * 50.0 * 10.0).abs() < 1e-3), "{notes:?}");
+}
+
+#[test]
+fn a_part_changed_since_the_jaws_were_set_is_said() {
+    let dir = solids_tests::folder();
+    let block = |height: i32| json!({"length": 60, "width": 50, "height": height, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, mut setup) = held(dir.path(), "solid.box", block(30), JawCut { into: 5.0, clearance: 0.0, to: None });
+    remember(&mut setup, &s);
+    assert!(setup.workholding[0].config.cut.unwrap().to.is_some());
+    assert!(!cut_with_notes(dir.path(), &s, &setup).1.contains(&said(SoftJawNote::PartChanged)));
+    let mut now = Session::default();
+    now.execute("solid.box", &block(29)).unwrap();
+    assert!(cut_with_notes(dir.path(), &now, &setup).1.contains(&said(SoftJawNote::PartChanged)));
+    // A form that sends the fixtures again keeps it until the setup is saved.
+    let mut sent = setup.workholding.clone();
+    sent[0].config.cut.as_mut().unwrap().to = None;
+    keep_set_to(&mut sent, &setup.workholding);
+    assert_eq!(sent, setup.workholding);
+}
+
+#[test]
+fn a_pocket_near_or_through_the_back_of_the_blank_is_said() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    // The jaws are 20 thick.
+    let (s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 18.0, clearance: 0.0, to: None });
+    let notes = cut_with_notes(dir.path(), &s, &setup).1;
+    let left = notes.iter().find_map(|f| match f {
+        SetupFinding::SoftJaws { what: SoftJawNote::ThinBehind { jaw, left }, .. } if jaw == "Fixed" => Some(*left),
+        _ => None,
+    });
+    assert!(left.is_some_and(|l| (l - 2.0).abs() < 1e-6), "{notes:?}");
+}
