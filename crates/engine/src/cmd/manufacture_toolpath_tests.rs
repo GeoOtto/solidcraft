@@ -998,6 +998,47 @@ fn a_kept_stock_gone_on_from_is_the_stock_of_a_whole_run_on_one_core_and_on_all(
     }
 }
 
+#[test]
+fn a_contour_stepping_in_is_trimmed_to_the_stock_before_it_the_same_on_one_core_and_on_four() {
+    let (mut s, setup) = plate();
+    let edge = front_bottom_edge(&s);
+    // The stock stands 2 mm out from the plate. Six passes 1.5 mm apart leave 7.5, 6, 4.5, 3,
+    // 1.5 and 0 mm: the first four never touch it, the last two run through it all round.
+    let mut steps = passes(20.0, 0.0);
+    steps["stepover"] = json!(1.5);
+    let stepping = |stepovers: u32| {
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": steps, "side": "outside",
+               "stepovers": stepovers})
+    };
+    let first = add_op(&mut s, &setup, stepping(6));
+    // It reads its setup's own stock.
+    let (si, fi) = s.doc.manufacture.find_operation(&first).unwrap();
+    assert!(rest_chain(&s.doc.manufacture, si, fi).is_some());
+    let one = add_op(&mut s, &setup, stepping(1));
+    assert!(rest_chain(&s.doc.manufacture, si, fi + 1).is_none(), "one pass reads no stock");
+    run(&mut s, "cam.operation.generate", json!({"operation": one}));
+    let lap = cut_length(&moves_of(&mut s, &one));
+    run(&mut s, "cam.operation.generate", json!({"operation": first}));
+    let trimmed = moves_of(&mut s, &first);
+    let cut = cut_length(&trimmed);
+    assert!(cut > 1.9 * lap && cut < 2.2 * lap, "{cut} for laps of {lap}");
+    // The same again finds nothing left but its own last lap, and follows the one before it.
+    let second = add_op(&mut s, &setup, stepping(6));
+    run(&mut s, "cam.operation.generate", json!({"operation": second}));
+    let again = cut_length(&moves_of(&mut s, &second));
+    assert!((again - lap).abs() < 0.01 * lap, "{again} for a lap of {lap}");
+    let key = key_of(&s, &second).unwrap().0;
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": stepping(5)}));
+    assert_ne!(key_of(&s, &second).unwrap().0, key);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": stepping(6)}));
+    for cores in [1, 4] {
+        store().retain(|e| e.session != s.uid);
+        stocks().retain(|e| e.session != s.uid);
+        solidcraft_cam_par::with_threads(cores, || run(&mut s, "cam.operation.generate", json!({"operation": first})));
+        assert_eq!(moves_of(&mut s, &first), trimmed, "{cores} cores");
+    }
+}
+
 /// The rest operation's findings that name an operation before it as left out.
 fn rest_skipped(s: &mut Session, rest: &str) -> Vec<(String, String)> {
     run(s, "cam.operation.generate", json!({"operation": rest}));
