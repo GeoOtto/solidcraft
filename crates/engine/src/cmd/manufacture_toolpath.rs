@@ -1989,7 +1989,12 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let r: GenerateParams = crate::schema::read(CMD, p)?;
     let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
-    let made = make_all(s, &st, &ops, Flags::None, &|_, _| {});
+    // Run for a control request off the window's thread, its Cancel (`control.cancel`, the chip's
+    // Stop) stops the work between pieces, as the window's own Stop does (P-4142: a 37 minute
+    // generate could not be stopped).
+    let watch = solidcraft_doc::progress::current();
+    let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
+    let made = make_all(s, &st, &ops, flags, &|_, _| {});
     answer(s, &r, made)
 }
 
