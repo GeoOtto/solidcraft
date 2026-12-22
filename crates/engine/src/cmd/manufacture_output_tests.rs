@@ -322,7 +322,7 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     assert!(said(&r) && !picked(&r), "{r}");
     assert!(path.is_file());
     // The sheet still says to fit them.
-    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
     assert!(sheet.contains("gripper jaws, picked for this stock"), "{sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
