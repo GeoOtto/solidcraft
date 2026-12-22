@@ -740,7 +740,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
     Ok(serde_json::to_value(SetupUpdated { setup: id, followed }).map_err(|e| bad(CMD, e.to_string()))?)
 }
-
+    serde_json::to_value(SetupUpdated { setup: id, followed }).map_err(|e| bad(CMD, e.to_string()))
 /// The later setups whose zero was taken from setup `from`'s (or from one that followed it), solved
 /// again and moved there in this same step, each with its operations and table fixtures staying
 /// where they were on the part (George, 2026-12-21: "i would like it to follow"). A setup whose
