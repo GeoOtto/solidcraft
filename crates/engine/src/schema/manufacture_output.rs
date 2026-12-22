@@ -17,6 +17,10 @@ pub struct SimulateParams {
     /// left out as they cannot cut into it (George, 2026-12-10). Slow on a big 3D finish.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Dimensions on the setup sheet and in the red lines in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
 }
 
 /// One operation's share of a simulation.
@@ -117,6 +121,10 @@ pub struct PostParams {
     /// As `cam.simulate`'s `check_every_operation`.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Dimensions on the setup sheet and in the red lines in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
 }
 
 /// The result of `cam.post`.
