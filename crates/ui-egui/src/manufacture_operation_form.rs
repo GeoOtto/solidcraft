@@ -451,10 +451,10 @@ pub struct OperationForm {
     /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
     pub chamfer_width: String,
-    /// The Width text of a 2D chamfer saved before Width meant the extra past a modelled chamfer
-    /// (2026-12-22): saved unchanged it keeps that meaning (cut as before, red until checked);
-    /// a new Width, or a modelled chamfer picked, gives the new one.
-    pub(crate) chamfer_width_saved_old: Option<String>,
+    /// The Width (mm) of a 2D chamfer saved before Width meant the extra past a modelled chamfer
+    /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
+    /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
+    pub(crate) chamfer_width_saved_old: Option<f64>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
     /// form shows them (Fern).
@@ -1078,7 +1078,7 @@ impl OperationForm {
             Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
-                self.chamfer_width_saved_old = (!*past_model).then(|| self.chamfer_width.clone());
+                self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
@@ -1621,15 +1621,21 @@ impl OperationForm {
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
-            StrategyChoice::Chamfer => Strategy::Chamfer2d {
-                past_model: self.chamfer_width_saved_old.as_ref().is_none_or(|old| *old != self.chamfer_width),
-                edges: geometry,
-                width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
-                tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                leads: None,
-                profile: self.chamfer_profile,
-                cusp: self.chamfer_cusp,
-            },
+            StrategyChoice::Chamfer => {
+                let width = len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?;
+                Strategy::Chamfer2d {
+                    // Saved before Width meant the extra past a modelled chamfer: kept so unless the
+                    // length itself changed (retyping it, in other units, or as the form shows it to six
+                    // places of an inch, is no change).
+                    past_model: self.chamfer_width_saved_old.is_none_or(|old| (old - width).abs() > SAME_WIDTH_MM),
+                    edges: geometry,
+                    width,
+                    tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                    leads: None,
+                    profile: self.chamfer_profile,
+                    cusp: self.chamfer_cusp,
+                }
+            }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
@@ -2928,6 +2934,10 @@ fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_
     let modelled = length_input::shown(&app.session.doc, size.width);
     form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
 }
+
+/// Two Width lengths closer than this (mm) are the same Width: above the form's own rounding
+/// (six places of the design's unit, 0.0000005 in = 0.0000127 mm), far below a width anyone types.
+const SAME_WIDTH_MM: f64 = 1e-4;
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
 const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;
