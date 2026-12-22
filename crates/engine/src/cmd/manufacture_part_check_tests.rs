@@ -366,7 +366,8 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
         &mut s,
         "cam.operation.create",
         json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 1.0 + width, "tip_offset": 0.5}}),
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 1.0 + width, "tip_offset": 0.5,
+                        "past_model": false}}),
     )["operation"]
         .as_str()
         .unwrap()
