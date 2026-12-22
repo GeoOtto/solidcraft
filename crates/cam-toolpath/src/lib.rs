@@ -741,6 +741,10 @@ fn made<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
+            // A load past the tool's radius is cut at the radius and said, never refused
+            // (George's go-through rule; P-4142's benchmark, 2026-12-22, as 3D adaptive does).
+            let over = optimal_load.is_finite() && *optimal_load > cutter.radius;
+            let load = if over { cutter.radius } else { *optimal_load };
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
@@ -793,21 +797,9 @@ fn made<K: Regions>(
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
-                            rest::adaptive_levels(
-                                kernel,
-                                &floor,
-                                cutter,
-                                &lifted,
-                                *optimal_load,
-                                &feeds,
-                                style,
-                                rem,
-                                Some(&mut keep),
-                                Some(&beside),
-                                stop,
-                            )?
+                            rest::adaptive_levels(kernel, &floor, cutter, &lifted, load, &feeds, style, rem, Some(&mut keep), Some(&beside), stop)?
                         }
-                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
@@ -829,11 +821,11 @@ fn made<K: Regions>(
                     let (moves, mut found) = match (*rest, remaining) {
                         (rest, rem) if fixtures.is_some() => {
                             let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
-                            let how = Around::Adaptive { ae: *optimal_load, style };
+                            let how = Around::Adaptive { ae: load, style };
                             clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
                         }
-                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
-                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
@@ -851,6 +843,11 @@ fn made<K: Regions>(
                 }
             };
             findings = found;
+            if over {
+                let at =
+                    moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
+                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_RADIUS_NOTE, &[*optimal_load, cutter.radius]) });
+            }
             moves
         }
         Strategy::ThreadMill {
@@ -1389,6 +1386,10 @@ fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, f64, Vec<Region2>, Vec<Re
 
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;
+
+/// The note on a 2D adaptive whose optimal load is more than its tool's radius: its lengths are
+/// the load asked for and the radius it was cut at.
+pub const LOAD_OVER_RADIUS_NOTE: &str = "The optimal load {} is more than the tool's radius: cut at the radius, {}";
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
