@@ -1496,6 +1496,46 @@ fn a_flipped_view_reads_the_stock_as_tight_as_straight_down() {
     }
 }
 
+/// A flipped view a hair (under 1e-12) off straight up the stock's Z is not read the quick way
+/// but gets the same tight growth: its section still holds every column with material in the
+/// band, out to the corners of its square. (Beside the material the two ways may differ by a
+/// sample square, where a square and a column share an edge and rounding decides.)
+#[test]
+fn a_view_a_hair_off_flipped_still_holds_all_the_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let at = Vec3::new(50.0, 20.0, 10.0);
+    let mut held = 0;
+    for off in [5e-13, -5e-13, 9e-13] {
+        let hair = Rigid3::frame(at, Vec3::X, Vec3::new(0.0, -1.0, off)).unwrap();
+        assert!(hair.z != Vec3::new(0.0, 0.0, -1.0) && (hair.z + Vec3::Z).len() < 1e-12, "{:?}", hair.z);
+        let (v, up) = (stock.view(&hair), hair.inverse());
+        // Design heights: through the slot, over its floor (15), under it, up to the top.
+        for (lo, hi) in [(16.0_f64, 17.5_f64), (12.0, 17.5), (15.0, 15.0), (19.99, 20.0), (0.0, 0.5)] {
+            for tol in [0.5, 0.13] {
+                let sec = v.section_between(10.0 - hi, 10.0 - lo, tol).unwrap();
+                let (nx, ny) = stock.dexels.dims();
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let (cx, cy) = stock.dexels.center(i, j);
+                        let solid = stock.dexels.column(i, j).iter().any(|&(a, b)| a < hi.max(lo + 1e-6) && b > lo);
+                        if !solid {
+                            continue;
+                        }
+                        for (dx, dy) in [(0.0, 0.0), (-0.249, -0.249), (0.249, -0.249), (-0.249, 0.249), (0.249, 0.249)] {
+                            let q = up.point(Vec3::new(cx + dx, cy + dy, lo));
+                            assert!(in_regions(&sec, q.x, q.y), "off {off}, band {lo}..{hi}, squares of {tol}: material at ({cx}, {cy}) is out");
+                            held += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(held > 100_000, "{held}");
+}
+
 #[test]
 fn a_band_section_holds_the_material_at_every_height_in_it() {
     // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's

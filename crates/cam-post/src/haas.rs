@@ -135,6 +135,11 @@ pub(crate) struct Carry {
     /// Setups whose work offset's C was turned by an angle measured in an earlier program, so
     /// this program takes it back off at the setup's end (unless the setup goes on).
     pub turned_c: Vec<usize>,
+    /// In a split job, the probe this program's last tool stages for the next run: only the
+    /// job's last program, and only when the job's first program starts with that probe. Unused
+    /// (`split` false) in a job that is one program, which finds its own.
+    pub next_run_probe: Option<u32>,
+    pub split: bool,
 }
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
@@ -156,6 +161,8 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
         return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
     }
     let mut out = Vec::with_capacity(runs.len());
+    // The probe the job's first program starts with, if it does.
+    let first_probe = runs.first().and_then(|r| first_tool(job, r)).filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change).map(|t| t.number);
     // The changer tool the control believes is in the spindle.
     let mut in_spindle: Option<u32> = None;
     for (i, run) in runs.iter().enumerate() {
@@ -171,7 +178,10 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             return Err(PostError::ProgramNumberTwice(number));
         }
         let mut setups = Vec::new();
-        let mut carry = Carry::default();
+        let mut carry = Carry { split: true, ..Carry::default() };
+        if i + 1 == runs.len() {
+            carry.next_run_probe = first_probe;
+        }
         for (si, from, to) in &run.ranges {
             let (Some(s), true) = (job.setups.get(*si), from <= to) else { continue };
             if let Some(toolpaths) = s.toolpaths.get(*from..*to) {
@@ -236,6 +246,14 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
         out.push(crate::Piece { hand_loaded_tool: run.hand_loaded, tools });
     }
     Ok(out)
+}
+
+/// The first tool a run uses (Manual NC entries, which have none, are passed over).
+fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
+    run.ranges.iter().find_map(|(si, from, to)| {
+        let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
+        toolpaths.iter().filter(|tp| !is_manual(tp)).find_map(|tp| job.tools.iter().find(|t| t.id == tp.tool))
+    })
 }
 
 /// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
@@ -369,7 +387,8 @@ struct Haas<'a> {
     pos: Option<Vec3>,
     /// The tool axis in WCS, in a simultaneous toolpath.
     axis: Option<Vec3>,
-    /// The spindle speed of the current toolpath, for tapping feeds.
+    /// The spindle speed of the current toolpath as its S word posts it (whole rpm), for tapping
+    /// feeds.
     rpm: f64,
     /// Z is at machine home (`G53 Z0.`) and nothing has moved it since.
     retracted: bool,
@@ -882,7 +901,8 @@ impl<'a> Haas<'a> {
                     .flatten()
                     .find(|t| t.number != tool.number)
                     .filter(|t| !t.manual_tool_change)
-                    .map(|t| t.number);
+                    .map(|t| t.number)
+                    .or_else(|| probe_for_next_run(order, index, tool, &self.carry));
                 if let Err(e) = self.toolpath(tp, tool, next, &offset) {
                     let why = match e {
                         PostError::Toolpath(_, why) => why,
@@ -1109,7 +1129,7 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
-        self.rpm = rpm;
+        self.rpm = rpm.round();
         self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
@@ -2092,9 +2112,12 @@ impl<'a> Haas<'a> {
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::Tap { .. } => {
+                        // From the S word as posted, a whole number: the tap must feed one pitch a
+                        // turn at the speed the control runs. With no pitch on the tool, the
+                        // move's own feed a turn is kept.
                         let feed = match tool.thread_pitch {
                             Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
-                            _ => m.feed,
+                            _ => m.feed / tp.spindle_rpm * self.rpm,
                         };
                         ("G84", String::new(), feed)
                     }
@@ -2381,6 +2404,28 @@ pub(crate) fn no_moves_why(name: &str) -> String {
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
+}
+
+/// The probe a program starts with, staged by its last tool so the next run's probe is ready
+/// (George, 2026-12-21: "always", as the shop's own programs do). Only after the last tool, only
+/// when the program's first tool is a probe the changer holds, and never the tool in the spindle.
+/// A job split for hand-loaded tools stages it only at the end of its last program (Verify Vera).
+fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], index: usize, tool: &Tool, carry: &Carry) -> Option<u32> {
+    // Only the last tool: a later operation on this same tool changes nothing.
+    if order.iter().skip(index + 1).flatten().flatten().any(|t| t.number != tool.number) {
+        return None;
+    }
+    // A split job: only its last program stages, and only the probe its first program starts with.
+    if carry.split {
+        return carry.next_run_probe.filter(|&n| n != tool.number);
+    }
+    order
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change && t.number != tool.number)
+        .map(|t| t.number)
 }
 
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
