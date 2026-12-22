@@ -1,7 +1,6 @@
 //! Simulation tests. Every expected value is derived by hand from the geometry in the test (the
 //! derivation is in the comment beside it); none comes from another CAM product.
 
-use cad_geom::det::DetMath;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
@@ -476,7 +475,7 @@ fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
         for k in 0..48 {
             let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
             let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
-            let axis = Vec3::new(lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos());
+            let axis = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
             let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
             let mut s = block();
             // Uneven material: an earlier upright cut.
