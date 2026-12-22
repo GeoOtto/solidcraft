@@ -380,9 +380,20 @@ fn a_body_walked_by_clear_stretches_is_the_same_as_one_walked_by_exact_steps() {
         }
     }
     let part = plate_with_a_boss();
-    for (tilt, grow) in [(0.0_f64, 0.0), (0.0, 0.2), (22.0, 0.2), (37.0, 0.05)] {
-        let a = tilt.to_radians();
-        let frame = solidcraft_math::Rigid3::frame(Vec3::new(-2.0, -2.0, -6.0), Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
+    // Turned over (the second side up), exactly and a hair off it, as well as tilted.
+    let flip = std::f64::consts::PI;
+    let (low, high) = (Vec3::new(-2.0, -2.0, -6.0), Vec3::new(-2.0, 116.0, 31.0));
+    for (tilt, grow, origin) in [
+        (0.0_f64, 0.0, low),
+        (0.0, 0.2, low),
+        (22.0_f64.to_radians(), 0.2, low),
+        (37.0_f64.to_radians(), 0.05, low),
+        (flip, 0.2, high),
+        (flip - 1e-12, 0.2, high),
+        (flip + 3e-13, 0.0, high),
+    ] {
+        let a = tilt;
+        let frame = solidcraft_math::Rigid3::frame(origin, Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
         let g = Grown(&part, grow);
         let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
         let s = DexelStock::from_solid(&g, &frame, min, max, 1.3).unwrap();
