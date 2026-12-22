@@ -116,9 +116,10 @@ pub fn axes_rows(picks: &[Value]) -> Option<[AxisFrom; 3]> {
     let from = |inner: &Value| -> Option<AxisFrom> {
         match inner["on"].as_str()? {
             "setup" => Some(AxisFrom::Setup(inner["setup"].as_str()?.to_string())),
-            "part" | "stock" | "design_fixture" if inner["geometry"]["kind"] == "point" || inner["geometry"]["kind"] == "on_face" => {
+            "part" | "stock" | "design_fixture" if ["point", "on_face", "axis"].iter().any(|k| inner["geometry"]["kind"] == *k) => {
                 Some(AxisFrom::Spot(Some(inner.clone())))
             }
+            "construction" | "sketch" => Some(AxisFrom::Spot(Some(inner.clone()))),
             _ => None,
         }
     };
@@ -163,12 +164,25 @@ pub fn axis_words(axis: usize, row: &AxisFrom, earlier: &[(String, String)]) -> 
     }
 }
 
+/// A pick on the design's own reference geometry in words; `None` for any other pick.
+fn reference_words(pick: &Value) -> Option<String> {
+    match pick["on"].as_str()? {
+        "construction" => Some(tr!("ui.cam.zero_what_construction", name = pick["name"].as_str().unwrap_or_default()).to_string()),
+        "sketch" => Some(tr!("ui.cam.zero_what_sketch").to_string()),
+        _ => None,
+    }
+}
+
 /// A clicked spot in words, by what it snapped to.
 fn spot_words(pick: &Value) -> String {
+    if let Some(words) = reference_words(pick) {
+        return words;
+    }
     let body = pick["body"].as_str().map_or_else(|| tr!("ui.cam.origin_word_stock").to_string(), str::to_string);
     match pick["geometry"]["kind"].as_str() {
         Some("on_face") => tr!("ui.cam.spot_on_face", body = &body).to_string(),
         Some("point") => tr!("ui.cam.spot_point", body = &body).to_string(),
+        Some("axis") => tr!("ui.cam.zero_what_axis", body = &body).to_string(),
         _ => tr!("ui.cam.zero_what_unknown").to_string(),
     }
 }
@@ -216,6 +230,9 @@ fn datum_pick(fixture: &str, datum: &str) -> Value {
 /// One zero pick in words: what was picked, on what.
 pub fn zero_pick_words(pick: &Value, fixtures: &[ZeroFixture]) -> String {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    if let Some(words) = reference_words(pick) {
+        return words;
+    }
     let on = text(&pick["on"]);
     if on == "datum" {
         let (id, datum) = (text(&pick["fixture"]), text(&pick["datum"]));
@@ -490,6 +507,55 @@ impl Placement {
         }
     }
 
+    /// A zero pick of `geometry` on design body `body`: on the stock, a fixture or the part, as
+    /// the form has the body now.
+    fn on_body(&self, body: &str, geometry: &solidcraft_engine::doc::manufacture::model::ZeroGeometry) -> Result<Value, String> {
+        let geometry = serde_json::to_value(geometry).map_err(|e| e.to_string())?;
+        Ok(if self.stock_body.as_deref() == Some(body) {
+            json!({"on": "stock", "geometry": geometry})
+        } else if self.fixture_bodies.iter().any(|b| b == body) {
+            json!({"on": "design_fixture", "body": body, "geometry": geometry})
+        } else {
+            json!({"on": "part", "body": body, "geometry": geometry})
+        })
+    }
+
+    /// The zero pick a click gives when it is on a corner, a construction point, axis or plane, a
+    /// sketch point or a sketch circle, or, for the plain origin click, the wall of a bore or
+    /// boss (George, 2026-12-22); `None` leaves the click to the face and edge rules.
+    fn point_pick(&self, st: &solidcraft_engine::doc::ModelState, item: &Sel, want: PickFor) -> Result<Option<Value>, String> {
+        use solidcraft_engine::cmd::{manufacture_pick::Clicked, manufacture_zero};
+        if let Sel::Vertex { body, point } = item
+            && !body.is_empty()
+        {
+            return self.on_body(body, &manufacture_zero::corner(st, body, [point.x, point.y, point.z])?).map(Some);
+        }
+        if let (PickFor::Origin, Sel::Face { body, index, point }) = (want, item) {
+            let (body, geometry) = manufacture_zero::spot(st, Clicked::Face { body, index: *index }, [point.x, point.y, point.z])?;
+            let wall = matches!(geometry, solidcraft_engine::doc::manufacture::model::ZeroGeometry::Axis { .. });
+            return if wall { self.on_body(&body, &geometry).map(Some) } else { Ok(None) };
+        }
+        manufacture_zero::reference(st, item).map(|p| serde_json::to_value(p?).map_err(|e| e.to_string())).transpose()
+    }
+
+    /// Put a [`Placement::point_pick`] where `want` says: on the list, on the ticked axes, or,
+    /// for the plain origin click, on all three axes for a point and on X and Y for a hole's
+    /// center, whose Z stays as the axis rows have it.
+    fn take_point(&mut self, want: PickFor, pick: Value) -> Result<(), String> {
+        match want {
+            PickFor::Zero => self.toggle_zero_pick(pick),
+            PickFor::Origin => {
+                let ticked = self.spot_axes;
+                self.spot_axes = [true, true, pick["geometry"]["kind"] != "axis"];
+                let set = self.set_spot(pick);
+                self.spot_axes = ticked;
+                self.pick = None;
+                set
+            }
+            _ => self.set_spot(pick),
+        }
+    }
+
     /// Take one click in the view for what [`Placement::pick`] is waiting for, then wait for the
     /// next thing in George's order (tool axis, X, zero). The engine reads every direction and
     /// point from exact geometry.
@@ -499,6 +565,11 @@ impl Placement {
         // Bodies are taken by the form, which can read a component's.
         if matches!(want, PickFor::Part | PickFor::Stock) {
             return Ok(());
+        }
+        if matches!(want, PickFor::Spot | PickFor::Zero | PickFor::Origin)
+            && let Some(pick) = self.point_pick(st, item, want)?
+        {
+            return self.take_point(want, pick);
         }
         let clicked = match item {
             Sel::Face { body, index, .. } => Clicked::Face { body, index: *index },
@@ -512,26 +583,12 @@ impl Placement {
                     _ => [f64::NAN; 3],
                 };
                 let (body, geometry) = solidcraft_engine::cmd::manufacture_zero::spot(st, clicked, at)?;
-                let geometry = serde_json::to_value(&geometry).map_err(|e| e.to_string())?;
-                let pick = if self.stock_body.as_deref() == Some(body.as_str()) {
-                    json!({"on": "stock", "geometry": geometry})
-                } else if self.fixture_bodies.contains(&body) {
-                    json!({"on": "design_fixture", "body": body, "geometry": geometry})
-                } else {
-                    json!({"on": "part", "body": body, "geometry": geometry})
-                };
+                let pick = self.on_body(&body, &geometry)?;
                 self.set_spot(pick)?;
             }
             PickFor::Zero => {
                 let (body, geometry) = solidcraft_engine::cmd::manufacture_zero::clicked(st, clicked)?;
-                let geometry = serde_json::to_value(&geometry).map_err(|e| e.to_string())?;
-                let pick = if self.stock_body.as_deref() == Some(body.as_str()) {
-                    json!({"on": "stock", "geometry": geometry})
-                } else if self.fixture_bodies.contains(&body) {
-                    json!({"on": "design_fixture", "body": body, "geometry": geometry})
-                } else {
-                    json!({"on": "part", "body": body, "geometry": geometry})
-                };
+                let pick = self.on_body(&body, &geometry)?;
                 self.toggle_zero_pick(pick)?;
             }
             PickFor::ToolAxis => {
@@ -1253,6 +1310,19 @@ mod tests {
         f.origin = Origin::Axes(same);
         let same_words = tr!("ui.cam.axis_same_as", setup = "OP 10").to_string();
         assert_eq!(origin_words(&f, None).unwrap(), tr!("ui.cam.origin_axes_words", x = &same_words, y = &same_words, z = &same_words).to_string());
+        // The plain origin click takes a construction point for all three axes (George,
+        // 2026-12-22), a corner too, and its rows open again as they were saved.
+        f.pick = Some(PickFor::Origin);
+        f.take_click(&st, &Sel::ConstructionPoint { name: "Peg".into(), feature: Some(7) }).unwrap();
+        let peg = json!({"on": "construction", "feature": 7, "name": "Peg"});
+        assert_eq!(f.zero_picks(), Some(vec![peg.clone()]));
+        assert_eq!((f.pick, f.spot_axes), (None, [false; 3]), "the ticks are left as they were");
+        assert_eq!(zero_pick_words(&peg, &[]), tr!("ui.cam.zero_what_construction", name = "Peg").to_string());
+        let Origin::Axes(rows) = f.origin.clone() else { panic!("{:?}", f.origin) };
+        assert_eq!(axes_rows(&[peg]), Some(rows));
+        f.pick = Some(PickFor::Origin);
+        f.take_click(&st, &Sel::Vertex { body: "Part".into(), point: b.body.vertex_point(0).unwrap() }).unwrap();
+        assert!(f.zero_picks().is_some_and(|p| p.len() == 1 && p[0]["geometry"]["kind"] == "point"), "{:?}", f.origin);
         // A spot row not clicked yet is said at Save, and other pick lists stay as picks.
         let waiting = [AxisFrom::Spot(None), AxisFrom::Side { part: true, side: 1 }, AxisFrom::Side { part: true, side: 2 }];
         f.origin = Origin::Axes(waiting);

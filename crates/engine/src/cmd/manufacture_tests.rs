@@ -1160,6 +1160,86 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     assert!(close(origin(&mut s, 0), stored));
 }
 
+/// George (2026-12-22): clicking a circle should put zero at its center, and a construction point
+/// should be pickable. A hole's or boss's wall and rim, a corner, a construction point, axis and
+/// plane, and a sketch point and circle all give zero; one that is gone says so.
+#[test]
+fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
+    use crate::Sel;
+    use crate::cmd::manufacture_pick::Clicked;
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup, corner, read, reference, spot};
+    use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 25.4, "height": 25.4, "base": [12.7, 25.4, 0], "body_name": "Part"}));
+    let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 50.8, "name": "Two inch"}))["feature"].as_u64().unwrap();
+    let axis = run(&mut s, "construct.axis.two_planes", json!({"a": "XZ", "b": "YZ", "name": "Spine"}))["feature"].as_u64().unwrap();
+    let point =
+        run(&mut s, "construct.point.three_planes", json!({"a": "Two inch", "b": "XZ", "c": "YZ", "name": "Peg"}))["feature"].as_u64().unwrap();
+    let sketch = run(&mut s, "sketch.create", json!({"plane": "XY"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.circle.center", json!({"center": [76.2, 50.8], "radius": 12.7}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [10, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let st = s.world_state().unwrap();
+    let ss = st.sketch(sketch).unwrap();
+    let round = |c: &&solidcraft_sketch::Curve| matches!(c.kind, solidcraft_sketch::CurveKind::Circle { .. });
+    let circle = ss.sketch.curves.iter().find(round).unwrap().id.clone();
+    let line = ss.sketch.curves.iter().find(|c| !round(c)).unwrap().id.clone();
+
+    // Clicks: the round wall and the rim give the center.
+    let b = st.body("Part").unwrap();
+    let wall = (0..b.body.face_count())
+        .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
+        .unwrap();
+    let (_, wall) = spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0]).unwrap();
+    assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
+    let rim = (0..b.body.edge_count())
+        .find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center[2] - 25.4).abs() < 1e-9))
+        .unwrap();
+    let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4]).unwrap();
+    assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
+    let named = |f: u64, n: &str| ZeroPick::Construction { feature: f, name: n.into() };
+    let peg = named(point, "Peg");
+    assert_eq!(reference(&st, &Sel::ConstructionPoint { name: "Peg".into(), feature: Some(point) }), Some(Ok(peg.clone())));
+    let round = ZeroPick::Sketch { sketch, id: circle.clone() };
+    assert_eq!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: circle }), Some(Ok(round.clone())));
+    assert!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: line }).unwrap().is_err(), "a line has no center");
+    assert_eq!(reference(&st, &Sel::Axis { name: "X".into(), feature: None }), None, "the origin's own axis is no feature");
+
+    // What each gives.
+    let params = json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let at = |picks: &[ZeroPick]| read(&s, &params, picks).unwrap();
+    let part = |geometry: ZeroGeometry| ZeroPick::Part { body: "Part".into(), geometry };
+    let zero = |picks: &[ZeroPick], want: [f64; 3]| {
+        let got = at(picks);
+        assert!(got.zero.as_ref().is_ok_and(|p| close(*p, want)), "{picks:?}: {got:?}");
+    };
+    zero(&[part(rim)], [12.7, 25.4, 25.4]);
+    zero(&[part(wall), named(plane, "Two inch")], [12.7, 25.4, 50.8]);
+    zero(std::slice::from_ref(&peg), [0.0, 0.0, 50.8]);
+    zero(std::slice::from_ref(&round), [76.2, 50.8, 0.0]);
+    assert_eq!(at(&[named(axis, "Spine")]).pins, vec![Ok("X Y".to_string())]);
+    // Inside an axis-by-axis zero: X and Y at the sketch circle's center, Z at the stock's bottom.
+    let rows = json!([
+        {"on": "axes", "axes": ["x", "y"], "pick": round},
+        {"on": "side", "of": "stock", "axis": "z", "side": "min"},
+    ]);
+    zero(&serde_json::from_value::<Vec<ZeroPick>>(rows).unwrap(), [76.2, 50.8, 0.0]);
+    let gone = at(&[named(9999, "Gone"), ZeroPick::Sketch { sketch, id: "nope".into() }]);
+    assert!(gone.pins.iter().all(Result::is_err), "{gone:?}");
+
+    // Saved on the construction point, the zero holds against it; a point that is gone leaves it
+    // unresolved, by name.
+    let picks = json!([peg]);
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    let setup = s.doc.manufacture.setups[0].clone();
+    assert!(close(setup.wcs.origin, [0.0, 0.0, 50.8]));
+    assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
+    let mut lost = setup;
+    lost.zero_from = Some(vec![named(9999, "Peg")]);
+    assert!(matches!(check_setup(&s, &lost), ZeroCheck::Unresolved(why) if why.contains("Peg")));
+}
+
 /// The setup form's helpers: a click read as a pick, and the picks read before anything is
 /// saved, with the axes each pins and what is still missing.
 #[test]

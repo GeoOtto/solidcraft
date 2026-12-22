@@ -4,13 +4,14 @@
 //! where zero is. Plan: `cam-plan/Plan - Zero from picks on part, stock and fixture
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
-use solidcraft_kernel::api::eval::CurveEval as _;
+use cad_geom::det::DetMath;
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
-use solidcraft_math::Vec3;
+use solidcraft_math::{Vec3, Vec3Geom};
 
 /// Said for a kind of geometry a newer version wrote.
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
@@ -33,6 +34,67 @@ pub struct ZeroContext<'a> {
     /// being made): a pick of an earlier setup's zero reads them.
     pub setups: &'a [Setup],
     pub this: &'a str,
+    /// The picks on the design's own reference geometry (construction points, axes and planes,
+    /// sketch points and circle centers) as [`design_rules`] read them from the session: the
+    /// solver works on the model state, which does not hold that geometry in a form it can read.
+    pub design: &'a [(ZeroPick, Result<ZeroRule, String>)],
+}
+
+/// The picks of `picks` (inside axes picks too) that are on the design's own reference geometry,
+/// each read from the open design as it stands: a construction point is a corner, an axis a line,
+/// a plane a face; a sketch point, or a sketch circle's or arc's center, is a point. A feature,
+/// sketch or id that is gone is said in words.
+pub fn design_rules(s: &Session, picks: &[ZeroPick]) -> Vec<(ZeroPick, Result<ZeroRule, String>)> {
+    let mut out: Vec<(ZeroPick, Result<ZeroRule, String>)> = Vec::new();
+    let mut walk: Vec<&ZeroPick> = picks.iter().collect();
+    while let Some(p) = walk.pop() {
+        let read = match p {
+            ZeroPick::Axes { pick, .. } => {
+                walk.push(pick);
+                continue;
+            }
+            ZeroPick::Construction { feature, name } => on_construction(s, *feature, name),
+            ZeroPick::Sketch { sketch, id } => on_sketch(s, *sketch, id),
+            _ => continue,
+        };
+        if !out.iter().any(|(q, _)| q == p) {
+            out.push((p.clone(), read));
+        }
+    }
+    out
+}
+
+/// A construction point, axis or plane by its feature id, as it is now.
+fn on_construction(s: &Session, feature: u64, name: &str) -> Result<ZeroRule, String> {
+    let finite = |v: Vec3| v.is_finite();
+    if let Some((.., p)) = crate::view::construction_points(s).into_iter().find(|(f, ..)| *f == feature) {
+        return if finite(p) { Ok(ZeroRule::Point(arr(p))) } else { Err(format!("construction point {name:?} has no usable place")) };
+    }
+    if let Some((.., origin, dir)) = crate::view::construction_axes(s).into_iter().find(|(f, ..)| *f == feature) {
+        return if finite(origin) && finite(dir) && dir.len() > 0.0 {
+            Ok(ZeroRule::Line { point: arr(origin), direction: arr(dir) })
+        } else {
+            Err(format!("construction axis {name:?} has no usable line"))
+        };
+    }
+    if let Some((.., plane)) = crate::view::construction_planes(s).into_iter().find(|(f, ..)| *f == feature) {
+        let normal = plane.x.cross(plane.y);
+        return if finite(plane.origin) && finite(normal) && normal.len() > 0.0 {
+            Ok(ZeroRule::Plane { point: arr(plane.origin), normal: arr(normal) })
+        } else {
+            Err(format!("construction plane {name:?} has no usable plane"))
+        };
+    }
+    Err(format!("construction {name:?} is no longer in the design (or is suppressed)"))
+}
+
+/// A sketch point, or the center of a sketch circle or arc, as it is now.
+fn on_sketch(s: &Session, sketch: u64, id: &str) -> Result<ZeroRule, String> {
+    let at = super::selection::sketch_point(s, Some(sketch), id).or_else(|| super::selection::sketch_center(s, sketch, id));
+    match at {
+        Some(p) if p.is_finite() => Ok(ZeroRule::Point(arr(p))),
+        _ => Err("the sketch point or circle it was on is no longer in the design".into()),
+    }
 }
 
 fn arr(v: Vec3) -> [f64; 3] {
@@ -375,6 +437,11 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
         // Each is one or more planes, not one rule: read through [`rules`].
         ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes gives one plane per axis: read it with `rules`".into()),
         ZeroPick::Setup { setup } => on_setup(c, setup),
+        ZeroPick::Construction { .. } | ZeroPick::Sketch { .. } => c
+            .design
+            .iter()
+            .find(|(q, _)| q == pick)
+            .map_or_else(|| Err("the design's reference geometry was not read for this pick".into()), |(_, r)| r.clone()),
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
 }
@@ -483,7 +550,10 @@ fn axis_letter(w: &Wcs, d: [f64; 3]) -> Option<&'static str> {
     if !(long.is_finite() && long > 0.0) {
         return None;
     }
-    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > long * zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
+    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")]
+        .into_iter()
+        .find(|(a, _)| dot(*a, d).abs() > long * zero::ZERO_SAME_DIRECTION.det_cos())
+        .map(|(_, l)| l)
 }
 
 /// The solver's words name a rule by its place from 1 ("pick 4"); a pick that sets several axes
@@ -562,7 +632,7 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
 }
 
 /// Run `f` with what `setup`'s picks are resolved against, in the open design as it stands.
-fn with_context<R>(s: &Session, setup: &Setup, f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
+fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
@@ -577,6 +647,7 @@ fn with_context<R>(s: &Session, setup: &Setup, f: impl FnOnce(&ModelState, &Zero
         workholding: &setup.workholding,
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
+        design: &design_rules(s, picks),
     };
     Ok(f(&st, &context))
 }
@@ -584,7 +655,7 @@ fn with_context<R>(s: &Session, setup: &Setup, f: impl FnOnce(&ModelState, &Zero
 /// [`check`] for a setup of the open design as it stands.
 pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
     let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
-    with_context(s, setup, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+    with_context(s, setup, picks, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
 }
 
 /// What a click on a design body picks for zero, read from the exact face or edge: a flat face
@@ -622,8 +693,9 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
 
 /// What a click for a zero spot gives, snapped as the shop expects (Verify Vera on #630): on an
 /// edge, a round edge gives its center and a straight edge the end nearer the click (a corner);
-/// on a face, the spot clicked, kept while it stays on that face. The body and the geometry, by
-/// names that survive edits.
+/// on the wall of a bore or boss, its axis (the hole's center: George, 2026-12-22); on any other
+/// face, the spot clicked, kept while it stays on that face. The body and the geometry, by names
+/// that survive edits.
 ///
 /// # Errors
 /// In words, when the click is on nothing a spot can be kept by.
@@ -637,7 +709,10 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
             if !at.iter().all(|v| v.is_finite()) {
                 return Err("the click has no usable point".into());
             }
-            ZeroGeometry::OnFace { name, at }
+            match solidcraft_kernel::face_surface(&b.body, index) {
+                Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
+                _ => ZeroGeometry::OnFace { name, at },
+            }
         }
         Clicked::Edge { index, near, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
@@ -664,6 +739,55 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
         }
     };
     Ok((body.to_string(), geometry))
+}
+
+/// How far, mm, a clicked corner's drawn point may be from the exact vertex it stands for.
+const CORNER_CLICK_TOL: f64 = 1e-3;
+
+/// What a click on a body's corner picks for zero: the exact vertex at `at`, by its name.
+///
+/// # Errors
+/// In words, when the body is gone or has no named corner there.
+pub fn corner(st: &ModelState, body: &str, at: [f64; 3]) -> Result<ZeroGeometry, String> {
+    let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+    let away = |p: Vec3| {
+        let d = [p.x - at[0], p.y - at[1], p.z - at[2]];
+        dot(d, d).sqrt()
+    };
+    solidcraft_doc::naming::vertex_names(b)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| b.body.vertex_point(i).map(|p| (away(p), name)))
+        .filter(|(d, name)| *d <= CORNER_CLICK_TOL && !name.is_empty())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, name)| ZeroGeometry::Point { name })
+        .ok_or_else(|| "that corner has no name to keep the pick by".into())
+}
+
+/// What a click on the design's own reference geometry picks for zero: a construction point,
+/// axis or plane, a sketch point, or a sketch circle or arc for its center. `None` when `item` is
+/// none of these (the origin's own axes and planes too: they are no feature of the design).
+pub fn reference(st: &ModelState, item: &crate::Sel) -> Option<Result<ZeroPick, String>> {
+    use crate::Sel;
+    match item {
+        Sel::ConstructionPoint { name, feature: Some(feature) }
+        | Sel::Axis { name, feature: Some(feature) }
+        | Sel::Plane { name, feature: Some(feature) } => Some(Ok(ZeroPick::Construction { feature: *feature, name: name.clone() })),
+        Sel::ExternalSketchPoint { sketch, id } => Some(Ok(ZeroPick::Sketch { sketch: *sketch, id: id.clone() })),
+        Sel::ExternalSketchCurve { sketch, id } => {
+            use solidcraft_sketch::CurveKind;
+            let round = st.sketch(*sketch).is_some_and(|ss| {
+                let curve = ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i));
+                curve.is_some_and(|c| matches!(c.kind, CurveKind::Circle { .. } | CurveKind::Arc { .. } | CurveKind::Ellipse { .. }))
+            });
+            Some(if round {
+                Ok(ZeroPick::Sketch { sketch: *sketch, id: id.clone() })
+            } else {
+                Err("pick a sketch circle or arc for its center, or a sketch point".into())
+            })
+        }
+        _ => None,
+    }
 }
 
 /// What a form's picks give, before anything is saved.
@@ -694,7 +818,7 @@ fn pins(w: &Wcs, rule: &ZeroRule) -> String {
 /// The command's own words when the parameters make no setup.
 pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<ZeroRead, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
-    with_context(s, &setup, |st, c| ZeroRead {
+    with_context(s, &setup, picks, |st, c| ZeroRead {
         // Through `rules`, so a pick for some axes reads as the axes it sets (Verify Vera on #656).
         pins: picks
             .iter()
