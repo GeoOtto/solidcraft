@@ -39,6 +39,21 @@ pub struct LibraryPicker {
     pub error: Option<String>,
     /// The library changed: read again after drawing.
     pub reload: bool,
+    /// The library ticked tools are copied or moved into (an index in `libraries`, among the
+    /// shared ones).
+    pub copy_to: usize,
+    /// Other job files read as libraries (George, 2026-12-09: each job file is a library of its
+    /// own), as picked; kept between sessions.
+    pub jobs: Vec<String>,
+    /// How each library is shown, beside `libraries`; the first `shared` are the folder's, the
+    /// rest job files (whose `libraries` entry is the path a link keeps).
+    pub names: Vec<String>,
+    pub shared: usize,
+}
+
+/// Where the job files read as libraries are kept between sessions.
+fn jobs_id() -> egui::Id {
+    egui::Id::unique("sc_cam_tool_library_jobs")
 }
 
 /// Most libraries read from one folder.
@@ -119,6 +134,19 @@ pub fn additions(job: &[Value], library: &[Value], ticked: &BTreeSet<String>, po
     Ok(out)
 }
 
+/// A job copy of library tool `tool` from `library`, linked to it (George, 2026-12-09): the
+/// library's record is kept as the link's copy, so a later change on either side shows in the
+/// job's tool list.
+pub fn linked(tool: &Value, library: &str) -> Value {
+    let mut synced = tool.clone();
+    if let Some(o) = synced.as_object_mut() {
+        o.remove("source");
+    }
+    let mut t = synced.clone();
+    t["source"] = json!({ "library": library, "tool": tool["id"], "synced": synced });
+    t
+}
+
 /// Whether `tool` matches the typed filter: in its description, type or number.
 pub fn matches(tool: &Value, filter: &str) -> bool {
     let filter = filter.trim().to_lowercase();
@@ -135,7 +163,8 @@ impl LibraryPicker {
     /// afresh each time it opens, so a library exported since shows without an import.
     pub fn open(ctx: &egui::Context) -> Self {
         let library: String = ctx.data_mut(|m| m.get_persisted(remembered_id())).unwrap_or_default();
-        LibraryPicker { libraries: vec![library], library: 1, reload: true, ..Default::default() }
+        let jobs: Vec<String> = ctx.data_mut(|m| m.get_persisted(jobs_id())).unwrap_or_default();
+        LibraryPicker { libraries: vec![library], library: 1, reload: true, jobs, ..Default::default() }
     }
 
     fn library_name(&self) -> Option<&str> {
@@ -157,45 +186,72 @@ impl LibraryPicker {
         self.error = None;
         self.tools.clear();
         self.tool_library.clear();
+        self.libraries.clear();
+        self.names.clear();
         self.problems = 0;
-        if folder.is_empty() {
-            self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
-            return;
-        }
-        let listing = match app.session.execute("cam.tools.library", &json!({ "folder": folder })) {
-            Ok(v) => v,
-            Err(e) => {
-                self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &e.to_string()).to_string());
-                return;
-            }
-        };
-        self.libraries =
-            listing["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).take(MAX_LIBRARIES).collect();
-        if self.libraries.is_empty() {
-            self.error = Some(tr!("ui.cam_tools_pick_no_libraries").to_string());
-            return;
-        }
         let mut seen = BTreeSet::new();
         let mut failed = Vec::new();
-        for (i, name) in self.libraries.iter().enumerate() {
+        if folder.is_empty() {
+            self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
+        } else {
+            match app.session.execute("cam.tools.library", &json!({ "folder": folder })) {
+                Ok(listing) => {
+                    self.libraries = listing["libraries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_string))
+                        .take(MAX_LIBRARIES)
+                        .collect();
+                    self.names = self.libraries.clone();
+                }
+                Err(e) => self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &e.to_string()).to_string()),
+            }
+        }
+        self.shared = self.libraries.len();
+        for i in 0..self.shared {
+            let name = self.libraries[i].clone();
             match app.session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
                 Ok(v) => {
                     let library = &v["library"];
                     self.problems += library["problems"].as_array().map_or(0, Vec::len);
-                    for tool in library["tools"].as_array().into_iter().flatten() {
-                        if tool["id"].as_str().is_some_and(|id| seen.insert(id.to_string())) {
-                            self.tools.push(tool.clone());
-                            self.tool_library.push(i);
-                        }
-                    }
+                    self.take_tools(&library["tools"], i, &mut seen);
                 }
-                Err(_) => failed.push(name.clone()),
+                Err(_) => failed.push(name),
+            }
+        }
+        // Job files after the shared libraries: a tool both hold is listed from the shared one.
+        for path in self.jobs.clone().iter().take(MAX_LIBRARIES) {
+            match app.session.execute("cam.tools.design_library", &json!({ "path": path })) {
+                Ok(v) => {
+                    let i = self.libraries.len();
+                    self.libraries.push(v["library"].as_str().unwrap_or(path).to_string());
+                    self.names.push(tr!("ui.cam_tools_pick_job_library", name = v["name"].as_str().unwrap_or(path)).to_string());
+                    self.problems += v["left_out"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+                    self.take_tools(&v["tools"], i, &mut seen);
+                }
+                Err(_) => failed.push(std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string())),
             }
         }
         if !failed.is_empty() {
             self.error = Some(tr!("ui.cam_tools_pick_not_read", reason = &failed.join(", ")).to_string());
+        } else if self.libraries.is_empty() && self.error.is_none() {
+            self.error = Some(tr!("ui.cam_tools_pick_no_libraries").to_string());
+        }
+        if self.copy_to >= self.shared {
+            self.copy_to = 0;
         }
         self.library = wanted.and_then(|w| self.libraries.iter().position(|n| *n == w)).map_or(0, |i| i + 1);
+    }
+
+    /// List a library's tools not listed yet (by id), from library `i`.
+    fn take_tools(&mut self, tools: &Value, i: usize, seen: &mut BTreeSet<String>) {
+        for tool in tools.as_array().into_iter().flatten() {
+            if tool["id"].as_str().is_some_and(|id| seen.insert(id.to_string())) {
+                self.tools.push(tool.clone());
+                self.tool_library.push(i);
+            }
+        }
     }
 
     /// The listed tools in the library shown, in T order, with their library's name.
@@ -205,10 +261,55 @@ impl LibraryPicker {
             .iter()
             .zip(&self.tool_library)
             .filter(|(_, lib)| self.library == 0 || **lib + 1 == self.library)
-            .map(|(t, lib)| (t, self.libraries.get(*lib).map_or("", String::as_str)))
+            .map(|(t, lib)| (t, self.names.get(*lib).or(self.libraries.get(*lib)).map_or("", String::as_str)))
             .collect();
         out.sort_by(|a, b| num(&a.0["number"]).total_cmp(&num(&b.0["number"])));
         out
+    }
+
+    /// `additions` linked to the libraries they were read from, at their job pocket numbers.
+    pub fn linked(&self, additions: Vec<Value>) -> Vec<Value> {
+        additions
+            .into_iter()
+            .map(|t| {
+                let from = self.tools.iter().position(|x| x["id"] == t["id"]);
+                let library = from.and_then(|i| self.tool_library.get(i)).and_then(|l| self.libraries.get(*l));
+                match (from.and_then(|i| self.tools.get(i)), library) {
+                    (Some(original), Some(library)) => {
+                        let mut l = linked(original, library);
+                        l["number"] = t["number"].clone();
+                        l
+                    }
+                    _ => t,
+                }
+            })
+            .collect()
+    }
+
+    /// The one library every ticked tool was read from; `None` when none is ticked or they come
+    /// from more than one (a copy or move is from one library at a time).
+    pub fn ticked_library(&self) -> Option<&str> {
+        let mut from = self.tools.iter().zip(&self.tool_library).filter(|(t, _)| t["id"].as_str().is_some_and(|id| self.ticked.contains(id))).map(|(_, l)| *l);
+        let first = from.next()?;
+        if from.any(|l| l != first) {
+            return None;
+        }
+        self.libraries.get(first).map(String::as_str)
+    }
+
+    /// `cam.tools.library_copy` for the ticked tools into the library picked to copy to, or why
+    /// it can't be asked.
+    pub fn copy_command(&self, remove: bool) -> Result<Value, String> {
+        let from = self.ticked_library().ok_or_else(|| tr!("ui.cam_tools_copy_one_library").to_string())?;
+        let to = self.libraries.get(self.copy_to).filter(|_| self.copy_to < self.shared).ok_or_else(|| tr!("ui.cam_tools_pick_no_libraries").to_string())?;
+        if remove && self.libraries.iter().position(|l| l == from).is_some_and(|i| i >= self.shared) {
+            return Err(tr!("ui.cam_tools_move_job").to_string());
+        }
+        if from == to {
+            return Err(tr!("ui.cam_tools_copy_same", library = to).to_string());
+        }
+        let ids: Vec<&str> = self.ticked.iter().map(String::as_str).collect();
+        Ok(json!({ "folder": self.folder.clone().unwrap_or_default(), "from": from, "to": to, "tools": ids, "remove": remove }))
     }
 
     /// Keep the library shown for next time.
@@ -233,6 +334,34 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
             }
         });
     }
+    // Another job's file as a library: its tools are read, never changed from here.
+    ui.horizontal_wrapped(|ui| {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_add_job"), "folder", true, false)
+            .on_hover_text(tr!("ui.cam_tools_pick_add_job_help"))
+            .clicked()
+        {
+            app.pick_file(tr!("ui.cam_tools_pick_add_job"), &[solidcraft_engine::io::DESIGN_EXT], |app, path| {
+                if let (Some(path), Some(p)) = (path, app.manufacture_tools.as_mut().and_then(|w| w.picker.as_mut())) {
+                    if !p.jobs.contains(&path) {
+                        p.jobs.push(path);
+                    }
+                    p.reload = true;
+                }
+            });
+        }
+        if !p.jobs.is_empty()
+            && ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_forget_jobs"), "close", true, false)
+                .on_hover_text(tr!("ui.cam_tools_pick_forget_jobs_help"))
+                .clicked()
+        {
+            p.jobs.clear();
+            p.reload = true;
+        }
+    });
+    if p.reload {
+        let jobs = p.jobs.clone();
+        ui.ctx().data_mut(|m| m.insert_persisted(jobs_id(), jobs));
+    }
     if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_refresh"), "refresh", true, false)
         .on_hover_text(tr!("ui.cam_tools_pick_refresh_help"))
         .clicked()
@@ -241,7 +370,7 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     }
     let doc = &app.session.doc;
     if !p.libraries.is_empty() {
-        let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.libraries.iter().map(String::as_str)).collect();
+        let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.names.iter().map(String::as_str)).collect();
         let before = p.library;
         ui_kit::choice_row(ui, tr!("ui.cam_tools_pick_library"), "cam_tools_pick_library", &mut p.library, &names);
         if p.library != before {
@@ -305,7 +434,7 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
         let label = tr!("ui.cam_tools_pick_add", count = &p.ticked.len().to_string());
         if ui_kit::icon_label_button(ui, &label, "check", !p.ticked.is_empty(), false).clicked() {
             match additions(job, &p.tools, &p.ticked, &p.pockets) {
-                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": tools }))),
+                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": p.linked(tools) }))),
                 Err(e) => p.error = Some(e),
             }
         }
@@ -313,6 +442,25 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
             open = false;
         }
     });
+    // Copy or move the ticked tools into another library (George, 2026-12-09).
+    if p.shared > 0 && p.libraries.len() > 1 {
+        let names: Vec<&str> = p.names.iter().take(p.shared).map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!("ui.cam_tools_copy_to"), "cam_tools_copy_to", &mut p.copy_to, &names);
+        ui.horizontal_wrapped(|ui| {
+            let ready = p.copy_command(false);
+            let help = |text: &'static str| ready.as_ref().err().cloned().unwrap_or_else(|| text.to_string());
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_copy"), "copy", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_copy_help"))).clicked()
+                && let Ok(params) = p.copy_command(false)
+            {
+                *run = Some(("cam.tools.library_copy", params));
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_move"), "move", ready.is_ok(), false).on_hover_text(help(tr!("ui.cam_tools_move_help"))).clicked()
+                && let Ok(params) = p.copy_command(true)
+            {
+                *run = Some(("cam.tools.library_copy", params));
+            }
+        });
+    }
     open
 }
 

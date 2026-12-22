@@ -366,3 +366,32 @@ fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
     edit(&mut app, &other);
     assert_eq!(app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).map(|f| f.description.as_str()), Some("typed, not saved"));
 }
+
+#[test]
+fn a_linked_tool_says_what_differs_and_which_way_it_can_go() {
+    let entry = |status: &str, job: Value, master: Value, conflict: Value| {
+        json!({"tool": "t", "library": "VF-2SS", "status": status, "job": job, "master_changed": master, "conflict": conflict})
+    };
+    let same = entry("same", json!([]), json!([]), json!([]));
+    assert_eq!(drift_mark(&same), None);
+    assert_eq!(drift_lines(&same), (vec![], false, false));
+    let here = entry("job_changed", json!(["body_length"]), json!([]), json!([]));
+    let (lines, take, send) = drift_lines(&here);
+    assert_eq!((lines.len(), take, send), (1, false, true));
+    assert!(lines[0].contains("VF-2SS") && lines[0].contains(&setting_label("body_length")), "{lines:?}");
+    let both = entry("both_changed", json!(["coolant"]), json!(["presets"]), json!([]));
+    assert!(drift_lines(&both).1);
+    assert!(drift_lines(&both).2);
+    let clash = entry("conflict", json!(["coolant"]), json!([]), json!(["flutes"]));
+    let (lines, take, send) = drift_lines(&clash);
+    assert_eq!((lines.len(), take, send), (2, true, false), "a clash can be taken, never sent");
+    assert_eq!(drift_mark(&clash).map(|(_, warn)| warn), Some(false), "a clash is the user's pick, not a warning");
+    let gone = entry("master_gone", json!(["coolant"]), json!([]), json!([]));
+    assert!(!drift_lines(&gone).1);
+    assert!(!drift_lines(&gone).2);
+    assert_eq!(drift_mark(&gone).map(|(_, warn)| warn), Some(true), "a missing library copy is a warning");
+    let unread = json!({"tool": "t", "library": "VF-2SS", "status": "unread", "reason": "newer format"});
+    assert_eq!(drift_mark(&unread).map(|(_, warn)| warn), Some(true));
+    assert_eq!(drift_lines(&unread).0.len(), 1);
+    assert_eq!(setting_label("shoulder_length"), "shoulder length");
+}
