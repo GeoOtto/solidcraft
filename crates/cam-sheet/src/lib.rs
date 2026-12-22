@@ -576,6 +576,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::FixtureTwiceInTemplate { fixture } => {
             ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
         }
+        SetupFinding::ZeroNotFromTemplate { why } => {
+            ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
+        }
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
@@ -613,6 +616,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
+        SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

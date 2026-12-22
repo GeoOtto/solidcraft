@@ -4,7 +4,8 @@
 //! library folder's `templates/` folder, so every PC sees the same list and two PCs never write one
 //! file. It holds the setup's choices, not a design: the machine, the stock (sized around the part
 //! or of fixed sizes), which way the part sits, the work offset, and the fixtures by their library
-//! ids with how each is set up. Making a setup copies each fixture's current definition from the
+//! ids with how each is set up, and a zero on those fixtures' named places (a vise's fixed jaw
+//! face, bed and center). Making a setup copies each fixture's current definition from the
 //! library, as the setup form does.
 //!
 //! George's rule (2026-12-05): a template always makes its setup. A fixture or machine it names
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -55,7 +56,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding} as a setup holds them), findings: [text]"),
+        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
         .icon("cam_template")
         .contract(&FROM)
@@ -122,6 +123,11 @@ pub struct Template {
     pub offset: Option<WorkOffset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding: Vec<TemplateFixture>,
+    /// The zero, by named places on the template's own fixtures (`ZeroPick::Datum`: "fixed jaw
+    /// face, vise bed, center"). Picks on a part or a stock belong to one job and are never
+    /// kept in a template.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zero_from: Vec<ZeroPick>,
     /// Operations a setup starts with (probing, later); kept, not used yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Value>,
@@ -227,11 +233,7 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What template `t` fills a new setup with: its `cam.setup.create` parameters, the same as a
 /// setup's JSON, what it named that is not there (as text), and the ids of the fixtures left out.
-/// The fixtures a template's fill leaves out: those the library lacks (or that stand on one it
-/// lacks), and use ids the template names a second time.
-type LeftOut = (Vec<String>, Vec<String>);
-
-fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, LeftOut) {
+fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Left) {
     let mut findings = Vec::new();
     let mut missing = Vec::new();
     let mut twice = Vec::new();
@@ -254,9 +256,6 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     }
     if let Some(o) = t.offset {
         wcs.insert("offset".into(), json!(o));
-    }
-    if !wcs.is_empty() {
-        params.insert("wcs".into(), Value::Object(wcs.clone()));
     }
     if let Some((key, value)) = t.stock.as_ref().and_then(|st| stock_param(st, t.stock_rule.as_ref())) {
         params.insert(key.into(), value);
@@ -330,14 +329,34 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
     }
+    // The zero on the fixtures' named places, when every place it names is there. Otherwise zero
+    // is left for the job to set, and the template says which place is gone.
+    let mut zero_gone = None;
+    let zero_from = match t.zero_from.iter().find_map(|pick| zero_place_gone(pick, &uses)) {
+        _ if t.zero_from.is_empty() => Vec::new(),
+        Some(gone) => {
+            findings.push(format!("the template's zero is on {gone}, which is not there: set the zero for this job"));
+            zero_gone = Some(format!("{gone} is not there"));
+            Vec::new()
+        }
+        None => t.zero_from.clone(),
+    };
+    let mut wcs_params = wcs.clone();
+    if !zero_from.is_empty() {
+        wcs_params.insert("origin_at".into(), json!({"at": "picks", "picks": zero_from}));
+    }
+    if !wcs_params.is_empty() {
+        params.insert("wcs".into(), Value::Object(wcs_params));
+    }
     let preview = json!({
         "machine": machine,
         "stock": t.stock,
         "stock_rule": t.stock_rule,
         "wcs": Value::Object(wcs),
         "workholding": uses,
+        "zero_from": zero_from,
     });
-    (params, preview, findings, (missing, twice))
+    (params, preview, findings, Left { fixtures: missing, twice, zero: zero_gone })
 }
 
 /// Where a template's vise `id` with no place of its own starts: on the table beside `beside`
@@ -355,6 +374,27 @@ fn stand_beside(id: &str, beside: &str, found: std::result::Result<Frame, String
             None
         }
     }
+}
+
+/// What a template named that the setup is made without: fixtures the library lacks, by id, and
+/// why its zero on the fixtures' named places could not be set.
+struct Left {
+    fixtures: Vec<String>,
+    /// Use ids the template names a second time.
+    twice: Vec<String>,
+    zero: Option<String>,
+}
+
+/// What a template's zero pick names that the filled fixtures lack, in words; `None` when it is
+/// there. Only named places of fixtures are kept in a template, so any other pick counts as gone.
+fn zero_place_gone(pick: &ZeroPick, uses: &[FixtureUse]) -> Option<String> {
+    let ZeroPick::Datum { fixture, datum } = pick else {
+        return Some("a pick that is not a fixture's named place".into());
+    };
+    let Some(u) = uses.iter().find(|u| u.use_id() == fixture) else {
+        return Some(format!("fixture {fixture:?}"));
+    };
+    if u.def.datums.iter().any(|d| &d.id == datum) { None } else { Some(format!("{datum:?} of fixture {fixture:?}")) }
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized
@@ -420,7 +460,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.from_template";
     let r: SetupFromTemplateParams = crate::schema::read(CMD, p)?;
     let t = find(CMD, &r.folder, &r.template)?;
-    let (mut params, _, mut findings, (missing, twice)) = fill_of(s, &r.folder, &t);
+    let (mut params, _, mut findings, mut left) = fill_of(s, &r.folder, &t);
     match r.setup {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => {
@@ -428,7 +468,14 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
                 // The work coordinates merge key by key, so an origin typed for the job keeps the
                 // template's axes and offset.
                 match (k.as_str(), params.get_mut("wcs"), v) {
-                    ("wcs", Some(Value::Object(base)), Value::Object(w)) => base.extend(w),
+                    ("wcs", Some(Value::Object(base)), Value::Object(w)) => {
+                        // A zero typed for the job replaces the template's.
+                        if w.contains_key("origin") || w.contains_key("origin_at") {
+                            base.remove("origin_at");
+                            left.zero = None;
+                        }
+                        base.extend(w);
+                    }
                     (_, _, v) => {
                         // A stock typed for the job replaces the template's, whatever its form.
                         if matches!(k.as_str(), "stock" | "stock_around" | "stock_fixed") {
@@ -452,6 +499,13 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
             let mut without = params.clone();
             if let Some(m) = without.as_object_mut() {
                 m.remove("workholding");
+                // The template's zero is on those fixtures: it goes with them.
+                if let Some(Value::Object(w)) = m.get_mut("wcs")
+                    && w.get("origin_at").is_some_and(|o| o["at"] == "picks")
+                {
+                    w.remove("origin_at");
+                    left.zero = Some("its fixtures could not be placed".into());
+                }
             }
             let v = super::manufacture::setup_create(s, &without).map_err(|_| e)?;
             findings.push(format!("the template's fixtures could not be placed ({why}): the setup is made without them"));
@@ -464,8 +518,9 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = made["setup"].as_str()
         && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
     {
-        let left_out = missing.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture });
-        for f in left_out.chain(twice.into_iter().map(|fixture| SetupFinding::FixtureTwiceInTemplate { fixture })) {
+        let zero = left.zero.map(|why| SetupFinding::ZeroNotFromTemplate { why });
+        let left_out = left.fixtures.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture });
+        for f in left_out.chain(left.twice.into_iter().map(|fixture| SetupFinding::FixtureTwiceInTemplate { fixture })).chain(zero) {
             if !setup.findings.contains(&f) {
                 setup.findings.push(f);
             }
@@ -509,6 +564,10 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
                 extra: Map::new(),
             })
             .collect(),
+        zero_from: match &setup.zero_from {
+            Some(picks) if picks.iter().all(|p| matches!(p, ZeroPick::Datum { .. })) => picks.clone(),
+            _ => Vec::new(),
+        },
         operations: Vec::new(),
         extra: Map::new(),
     }

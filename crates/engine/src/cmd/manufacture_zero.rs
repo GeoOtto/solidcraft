@@ -5,14 +5,17 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use solidcraft_kernel::api::eval::CurveEval as _;
-use solidcraft_doc::manufacture::model::zero::{self, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
+use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_math::Vec3;
 
-use super::manufacture::{from_wcs, stock_box};
+/// Said for a kind of geometry a newer version wrote.
+const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
+
+use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
 use crate::Session;
 
 /// What a setup's picks are resolved against: the setup as it stands (or as the form would make
@@ -26,6 +29,10 @@ pub struct ZeroContext<'a> {
     pub part_bodies: &'a [String],
     pub fixture_bodies: &'a [String],
     pub workholding: &'a [FixtureUse],
+    /// The program's setups as they stand, and this setup's id (not among them yet while it is
+    /// being made): a pick of an earlier setup's zero reads them.
+    pub setups: &'a [Setup],
+    pub this: &'a str,
 }
 
 fn arr(v: Vec3) -> [f64; 3] {
@@ -104,6 +111,29 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             Err(format!("no corner or round edge {name:?} on body {:?}", b.name))
         }
+        ZeroGeometry::OnFace { name, at } => {
+            let i = solidcraft_doc::naming::face_names(b)
+                .iter()
+                .position(|n| n == name)
+                .ok_or_else(|| format!("no face {name:?} on body {:?}", b.name))?;
+            spot_on_face(b, i, *at).map(ZeroRule::Point)
+        }
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
+    }
+}
+
+/// A spot clicked on face `face` of `b`, while it still lies on that face: measured to the
+/// face's exact surface and edges, within [`zero::ZERO_AGREE_TOL`]. A face that grew or shrank but
+/// still holds the spot keeps it where it was.
+fn spot_on_face(b: &ModelBody, face: usize, at: [f64; 3]) -> Result<[f64; 3], String> {
+    if !at.iter().all(|v| v.is_finite()) {
+        return Err("the spot on the face has no usable point".into());
+    }
+    let p = Vec3::new(at[0], at[1], at[2]);
+    match solidcraft_kernel::point_closest(p, &b.body, solidcraft_kernel::Members::Faces(&[face])) {
+        Ok(Some(d)) if d.exact && d.distance <= zero::ZERO_AGREE_TOL => Ok(at),
+        Ok(Some(d)) if d.exact => Err(format!("the spot is no longer on that face: it is {:.4} mm off it", d.distance)),
+        _ => Err("the face could not be measured exactly: pick a corner, a round edge or the face".into()),
     }
 }
 
@@ -173,6 +203,18 @@ fn on_box(w: &Wcs, min: [f64; 3], max: [f64; 3], geometry: &ZeroGeometry) -> Res
         }
         ZeroGeometry::Point { name } => sides(name, 3).map(|s| ZeroRule::Point(at(s))),
         ZeroGeometry::Axis { .. } => Err("a box stock has no axis: pick its faces, edges or corners".into()),
+        ZeroGeometry::OnFace { name, at } => {
+            let s = sides(name, 1)?;
+            let q = to_wcs(w, *at);
+            let tol = zero::ZERO_AGREE_TOL;
+            let on = (0..3).all(|i| match s[i] {
+                Some(true) => (q[i] - max[i]).abs() <= tol,
+                Some(false) => (q[i] - min[i]).abs() <= tol,
+                None => q[i] >= min[i] - tol && q[i] <= max[i] + tol,
+            });
+            if on { Ok(ZeroRule::Point(*at)) } else { Err(format!("the spot is no longer on the stock's {name} face")) }
+        }
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
 }
 
@@ -184,7 +226,7 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
         Stock::FromSetup { .. } => Err("the stock from an earlier setup has no exact faces to put zero on: pick the part or the fixture".into()),
         Stock::Box { min, max, .. } => on_box(c.wcs, *min, *max, geometry),
         Stock::Body { body } => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
-        Stock::Cylinder { center, z_min, z_max, .. } | Stock::Tube { center, z_min, z_max, .. } => {
+        Stock::Cylinder { center, z_min, z_max, radius: outer } | Stock::Tube { center, z_min, z_max, outer_radius: outer, .. } => {
             let end = |high: bool| from_wcs(c.wcs, [center[0], center[1], if high { *z_max } else { *z_min }]);
             let z = wcs_vector(c.wcs, [0.0, 0.0, 1.0]);
             let face = |name: &str| match name {
@@ -201,6 +243,19 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                 ZeroGeometry::Axis { .. } => Ok(ZeroRule::Line { point: end(false), direction: z }),
                 ZeroGeometry::Point { name } => face(name).map(ZeroRule::Point),
                 ZeroGeometry::Edge { .. } => Err("a round stock has no straight edge: pick its axis or a flat end".into()),
+                ZeroGeometry::OnFace { name, at } => {
+                    let e = face(name)?;
+                    let q = to_wcs(c.wcs, *at);
+                    let tol = zero::ZERO_AGREE_TOL;
+                    let r = (q[0] - center[0]).hypot(q[1] - center[1]);
+                    let inner = if let Stock::Tube { inner_radius, .. } = c.stock { *inner_radius } else { 0.0 };
+                    if (q[2] - to_wcs(c.wcs, e)[2]).abs() <= tol && r <= outer + tol && r >= inner - tol {
+                        Ok(ZeroRule::Point(*at))
+                    } else {
+                        Err(format!("the spot is no longer on the stock's {name} end"))
+                    }
+                }
+                ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
             }
         }
     }
@@ -241,6 +296,50 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     })
 }
 
+/// The setups whose stored zero `picks` read ([`ZeroPick::Setup`], inside an axes pick too).
+pub fn setups_named(picks: &[ZeroPick]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for p in picks {
+        match p {
+            ZeroPick::Setup { setup } => out.push(setup.as_str()),
+            ZeroPick::Axes { pick, .. } => out.extend(setups_named(std::slice::from_ref(&**pick))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How a machinist names a setup: its OP number, else its name.
+fn setup_words(setup: &Setup) -> String {
+    setup.op_number.map_or_else(|| format!("setup {:?}", setup.name), |n| format!("OP {n}"))
+}
+
+/// An earlier setup's stored zero, read as a spot in design coordinates (George, 2026-12-21:
+/// "same origin as previous setup"). Never its picks. When `cam.setup.update` moves that zero,
+/// `follow_zero` moves this setup's with it in the same step (George, 2026-12-21: "i would like it
+/// to follow"); moved any other way, this pick stops agreeing and is reported. This setup, one
+/// that is gone, or one a reorder put later does not resolve (Verify Vera's ruling on #630).
+fn on_setup(c: &ZeroContext, id: &str) -> Result<ZeroRule, String> {
+    if id == c.this {
+        return Err("a setup can not take its zero from itself: pick an earlier setup".into());
+    }
+    let (at, other) = c
+        .setups
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.id == id)
+        .ok_or_else(|| "the setup it took its zero from is no longer in the program".to_string())?;
+    let here = c.setups.iter().position(|s| s.id == c.this).unwrap_or(c.setups.len());
+    if at > here {
+        return Err(format!("{} now comes after this setup: pick an earlier setup's zero", setup_words(other)));
+    }
+    let o = other.wcs.origin;
+    if !o.iter().all(|v| v.is_finite()) {
+        return Err(format!("{} has no usable zero", setup_words(other)));
+    }
+    Ok(ZeroRule::Point(o))
+}
+
 /// One pick as exact geometry in design coordinates, or why it does not resolve, in words.
 pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRule, String> {
     let body = |name: &str, among: &[String], what: &str| -> Result<&ModelBody, String> {
@@ -263,7 +362,104 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
                 Err(format!("fixture {fixture:?} is no longer in this setup"))
             }
         }
+        // Each is one or more planes, not one rule: read through [`rules`].
+        ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes gives one plane per axis: read it with `rules`".into()),
+        ZeroPick::Setup { setup } => on_setup(c, setup),
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
+    }
+}
+
+/// The setup axis `a` as a direction in design coordinates.
+fn setup_axis(w: &Wcs, a: SetupAxis) -> [f64; 3] {
+    match a {
+        SetupAxis::X => w.x_axis,
+        SetupAxis::Y => cross(w.z_axis, w.x_axis),
+        SetupAxis::Z => w.z_axis,
+    }
+}
+
+/// The setup axis's letter, as the form and the sheet name it.
+pub fn axis_name(a: SetupAxis) -> &'static str {
+    match a {
+        SetupAxis::X => "X",
+        SetupAxis::Y => "Y",
+        SetupAxis::Z => "Z",
+    }
+}
+
+/// What a carried stock's box pick is refused with (Verify Vera on #630): the box of what an
+/// earlier setup left is deliberately too big, so a zero on any of its sides would be off by that much.
+pub const CARRIED_STOCK_BOX: &str =
+    "This stock is carried from the setup before, so its exact size isn't known. Pick a face of the part, or of the stock as modelled, instead.";
+
+/// The box a [`ZeroPick::Side`] reads, in the WCS axes: the stock's own box, or the part bodies'
+/// exact reach along each setup axis.
+fn side_box(st: &ModelState, c: &ZeroContext, of: BoxOf) -> Result<([f64; 3], [f64; 3]), String> {
+    match of {
+        BoxOf::Stock => match c.stock {
+            Stock::FromSetup { .. } => Err(CARRIED_STOCK_BOX.into()),
+            Stock::Box { min, max, .. } => Ok((*min, *max)),
+            Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
+                Ok(([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max]))
+            }
+            Stock::Body { body } => {
+                let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+                body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("the stock body could not be measured: {e}"))
+            }
+        },
+        BoxOf::Part => {
+            if c.part_bodies.is_empty() {
+                return Err("the setup has no part bodies to take a side from".into());
+            }
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            for name in c.part_bodies {
+                let b = st.body(name).ok_or_else(|| format!("no body named {name:?}"))?;
+                let (lo, hi) = body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("body {name:?} could not be measured: {e}"))?;
+                for i in 0..3 {
+                    min[i] = min[i].min(lo[i]);
+                    max[i] = max[i].max(hi[i]);
+                }
+            }
+            Ok((min, max))
+        }
+    }
+}
+
+/// One pick as the exact planes, lines and points it pins, in design coordinates: one rule for
+/// a whole pick, one plane per axis for a pick that sets only some axes or a box side. Why it does
+/// not resolve, in words, names the axes it was to set.
+pub fn rules(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<Vec<ZeroRule>, String> {
+    pick.check()?;
+    match pick {
+        ZeroPick::Axes { axes, pick: inner } => {
+            let letters: Vec<&str> = axes.iter().map(|a| axis_name(*a)).collect();
+            let named = |e: String| format!("{}: {e}", letters.join(", "));
+            let one = rule(st, c, inner).map_err(named)?;
+            let dirs: Vec<[f64; 3]> = axes.iter().map(|a| setup_axis(c.wcs, *a)).collect();
+            zero::on_axes(one, &dirs).map_err(named)
+        }
+        ZeroPick::Side { of, axis, side } => {
+            let named = |e: String| format!("{}: {e}", axis_name(*axis));
+            let (min, max) = side_box(st, c, *of).map_err(named)?;
+            let i = match axis {
+                SetupAxis::X => 0,
+                SetupAxis::Y => 1,
+                SetupAxis::Z => 2,
+            };
+            let level = match side {
+                BoxSide::Min => min[i],
+                BoxSide::Max => max[i],
+                BoxSide::Mid => (min[i] + max[i]) / 2.0,
+            };
+            if !level.is_finite() {
+                return Err(named("the box has no usable side".into()));
+            }
+            let mut p = [0.0; 3];
+            p[i] = level;
+            Ok(vec![ZeroRule::Plane { point: from_wcs(c.wcs, p), normal: setup_axis(c.wcs, *axis) }])
+        }
+        _ => rule(st, c, pick).map(|r| vec![r]),
     }
 }
 
@@ -271,7 +467,23 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
 /// along none of them.
 fn axis_letter(w: &Wcs, d: [f64; 3]) -> Option<&'static str> {
     let y = cross(w.z_axis, w.x_axis);
-    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
+    let long = dot(d, d).sqrt();
+    if !(long.is_finite() && long > 0.0) {
+        return None;
+    }
+    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > long * zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
+}
+
+/// The solver's words name a rule by its place from 1 ("pick 4"); a pick that sets several axes
+/// gives several rules, so say it again with the pick's own place.
+fn renumber(why: &str, of_pick: &[usize]) -> String {
+    let Some(at) = why.find("pick ") else { return why.to_string() };
+    let rest = &why[at + 5..];
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    match rest[..digits].parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|r| of_pick.get(r)) {
+        Some(p) => format!("{}pick {}{}", &why[..at], p + 1, &rest[digits..]),
+        None => why.to_string(),
+    }
 }
 
 /// Where `picks` put zero, in design coordinates, or why they do not, in words a machinist reads
@@ -280,11 +492,17 @@ pub fn solve(st: &ModelState, c: &ZeroContext, picks: &[ZeroPick]) -> Result<[f6
     if picks.len() > zero::MAX_ZERO_PICKS {
         return Err(format!("a zero takes at most {} picks", zero::MAX_ZERO_PICKS));
     }
-    let mut rules = Vec::with_capacity(picks.len());
+    // Each rule remembers its pick, so what is said names the picks the form shows.
+    let mut all = Vec::with_capacity(picks.len());
+    let mut of_pick = Vec::with_capacity(picks.len());
     for (i, p) in picks.iter().enumerate() {
-        rules.push(rule(st, c, p).map_err(|e| format!("zero pick {}: {e}", i + 1))?);
+        for r in rules(st, c, p).map_err(|e| format!("zero pick {}: {e}", i + 1))? {
+            all.push(r);
+            of_pick.push(i);
+        }
     }
-    match zero::solve(&rules)? {
+    let pick_of = |r: usize| of_pick.get(r).copied().unwrap_or(r);
+    match zero::solve(&all).map_err(|e| renumber(&e, &of_pick))? {
         ZeroSolve::Pinned(p) if p.iter().all(|v| v.is_finite()) => Ok(p),
         ZeroSolve::Pinned(_) => Err("the picks give no usable point".into()),
         ZeroSolve::Free(free) => {
@@ -300,9 +518,11 @@ pub fn solve(st: &ModelState, c: &ZeroContext, picks: &[ZeroPick]) -> Result<[f6
             Err(format!("zero can still slide {ways}: pick one more face, edge or corner"))
         }
         ZeroSolve::Clash { first, second, by } => {
+            let (first, second) = (pick_of(first), pick_of(second));
             Err(format!("zero picks {} and {} do not agree: they are {by:.4} mm apart. Remove one of them", first + 1, second + 1))
         }
         ZeroSolve::NearlyParallel { first, second } => {
+            let (first, second) = (pick_of(first), pick_of(second));
             Err(format!("zero picks {} and {} are nearly parallel: pick a face square to them", first + 1, second + 1))
         }
     }
@@ -329,13 +549,9 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
     }
 }
 
-/// [`check`] for a setup of the open design as it stands.
-pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
-    let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
-    let st = match s.world_state() {
-        Ok(st) => st,
-        Err(e) => return ZeroCheck::Unresolved(e.to_string()),
-    };
+/// Run `f` with what `setup`'s picks are resolved against, in the open design as it stands.
+fn with_context<R>(s: &Session, setup: &Setup, f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -347,8 +563,138 @@ pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
         part_bodies: &setup.part_bodies,
         fixture_bodies: &setup.fixture_bodies,
         workholding: &setup.workholding,
+        setups: &s.doc.manufacture.setups,
+        this: &setup.id,
     };
-    check(&st, &context, Some(picks))
+    Ok(f(&st, &context))
+}
+
+/// [`check`] for a setup of the open design as it stands.
+pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
+    let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
+    with_context(s, setup, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+}
+
+/// What a click on a design body picks for zero, read from the exact face or edge: a flat face
+/// is a plane, the wall of a bore or boss its axis, a straight edge a line, a round edge its
+/// center. Returns the body and the pick's geometry by persistent name.
+///
+/// # Errors
+/// In words, when the face or edge is none of those.
+pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Result<(String, ZeroGeometry), String> {
+    use super::manufacture_pick::Clicked;
+    let (Clicked::Face { body, .. } | Clicked::Edge { body, .. }) = clicked;
+    let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+    let geometry = match clicked {
+        Clicked::Face { index, .. } => {
+            let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the pick by")?;
+            match solidcraft_kernel::face_surface(&b.body, index) {
+                Some(FaceSurface::Plane { .. }) => ZeroGeometry::Face { name },
+                Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
+                _ => return Err("pick a flat face, or the wall of a bore or boss for its axis".into()),
+            }
+        }
+        Clicked::Edge { index, .. } => {
+            let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the pick by")?;
+            if b.body.edge_exact(index).is_some_and(|e| matches!(e.curve, Curve::Line { .. })) {
+                ZeroGeometry::Edge { name }
+            } else if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+                ZeroGeometry::Point { name }
+            } else {
+                return Err("pick a straight edge, or a round edge for its center".into());
+            }
+        }
+    };
+    Ok((body.to_string(), geometry))
+}
+
+/// What a click for a zero spot gives, snapped as the shop expects (Verify Vera on #630): on an
+/// edge, a round edge gives its center and a straight edge the end nearer the click (a corner);
+/// on a face, the spot clicked, kept while it stays on that face. The body and the geometry, by
+/// names that survive edits.
+///
+/// # Errors
+/// In words, when the click is on nothing a spot can be kept by.
+pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64; 3]) -> Result<(String, ZeroGeometry), String> {
+    use super::manufacture_pick::Clicked;
+    let (Clicked::Face { body, .. } | Clicked::Edge { body, .. }) = clicked;
+    let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+    let geometry = match clicked {
+        Clicked::Face { index, .. } => {
+            let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the spot by")?;
+            if !at.iter().all(|v| v.is_finite()) {
+                return Err("the click has no usable point".into());
+            }
+            ZeroGeometry::OnFace { name, at }
+        }
+        Clicked::Edge { index, near, .. } => {
+            let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
+            if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+                ZeroGeometry::Point { name }
+            } else {
+                let exact = b.body.edge_exact(index).ok_or("the edge could not be read")?;
+                let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+                let [t0, t1] = exact.interval;
+                let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };
+                let far_apart = |a: [f64; 3], b: [f64; 3]| {
+                    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    dot(d, d).sqrt()
+                };
+                let far = |e: Vec3| {
+                    let d = [e.x - near[0], e.y - near[1], e.z - near[2]];
+                    dot(d, d)
+                };
+                let end = if far(p) <= far(q) { p } else { q };
+                let names = solidcraft_doc::naming::vertex_names(b);
+                let corner = (0..names.len()).find(|&i| b.body.vertex_point(i).is_some_and(|v| far_apart(arr(v), arr(end)) <= 1e-9));
+                ZeroGeometry::Point { name: corner.and_then(|i| names.get(i).cloned()).ok_or("that corner has no name to keep the spot by")? }
+            }
+        }
+    };
+    Ok((body.to_string(), geometry))
+}
+
+/// What a form's picks give, before anything is saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZeroRead {
+    /// For each pick, the WCS axes it pins zero along ("Y", "X Z", "X Y Z"; empty when it runs
+    /// along none of them), or why it can not be read, in words.
+    pub pins: Vec<Result<String, String>>,
+    /// Where the picks put zero, in design coordinates, or what is still missing, in words.
+    pub zero: Result<[f64; 3], String>,
+}
+
+/// The axes a rule pins zero along, as letters.
+fn pins(w: &Wcs, rule: &ZeroRule) -> String {
+    match rule {
+        ZeroRule::Plane { normal, .. } => axis_letter(w, *normal).unwrap_or_default().to_string(),
+        ZeroRule::Line { direction, .. } => axis_letter(w, *direction)
+            .map_or_else(String::new, |along| ["X", "Y", "Z"].into_iter().filter(|l| *l != along).collect::<Vec<_>>().join(" ")),
+        ZeroRule::Point(_) => "X Y Z".to_string(),
+    }
+}
+
+/// Read `picks` against the setup the form's `cam.setup.create` or `cam.setup.update` parameters
+/// `params` would make (sent without the picks, so the setup can be made while they are still
+/// being gathered). Nothing changes.
+///
+/// # Errors
+/// The command's own words when the parameters make no setup.
+pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<ZeroRead, String> {
+    let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
+    with_context(s, &setup, |st, c| ZeroRead {
+        // Through `rules`, so a pick for some axes reads as the axes it sets (Verify Vera on #656).
+        pins: picks
+            .iter()
+            .map(|p| {
+                rules(st, c, p).map(|rs| {
+                    let set: Vec<String> = rs.iter().map(|r| pins(c.wcs, r)).collect();
+                    ["X", "Y", "Z"].into_iter().filter(|l| set.iter().any(|p| p.split(' ').any(|x| x == *l))).collect::<Vec<_>>().join(" ")
+                })
+            })
+            .collect(),
+        zero: solve(st, c, picks),
+    })
 }
 
 /// The finding that holds Post for a setup whose zero picks no longer give its stored zero
