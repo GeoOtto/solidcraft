@@ -1,0 +1,63 @@
+# Plan: fixtures built from fixtures
+
+George, 2026-12-22: "i want to be able to build fixtures quickly during the setup from my library pcs, like pick and choose what jaws go on each vise and where to put my vises on risers or to create a new fixture plate with the pull stud template in the bottom. add a clamp here or whatever I need to do and to be able to save that as a fixture number in proshop. so fixtures can be made with other fixtures."
+
+The form's picture and the plain-words version are in the Claude Doc "Build a fixture in the setup: plan" (https://claude.ai/artifact/3P9ujuiAvxa6aSWutb9DmE). Owner: Felix (fixtures). Contract review: Vera. Form review: Ben.
+
+## What exists
+
+- A setup's `workholding` is a flat list of `FixtureUse`. A use can stand on another's station (`FixtureConfig.on`) and pick its jaws (`jaw_set`).
+- `place()` starts at the vise that holds the stock and works DOWN: what it stands on follows from it. Nothing places a vise UP from the riser it stands on. So two vises on one riser fail today: the second counts as holding the stock too (`StockHeldTwice`), unless somebody types its place on the table.
+- `cam.fixtures.save_from_design` (#632) saves one fixture from design bodies. Setup templates keep uses, but per machine, with no ProShop number, and not inside one another.
+
+## The rule: a built fixture is a recipe, and the setup holds its pieces
+
+A built fixture is a list of pieces with their places and jaws. Picking one in a setup puts its pieces in `workholding` as ordinary uses. Everything that reads workholding (placement, solids, keep-out, simulation, part check, sheet, Post, design view) keeps working on the same flat list, and a design opens without the library.
+
+### Contract, `cam-model`
+
+1. `FixtureUse.idle: bool` (default false, left out when false). It holds no stock. `holding_use` becomes: has a seat, no `at`, not `idle`. A use with `at` stays idle as now, so old designs mean the same.
+2. `Mount.at: Option<Frame>`: a free place in the parent's frame, used in place of the station. This is the clamp on a riser's top. `station` is ignored when it is given.
+3. `FixtureUse.group: Option<FixtureGroup { id, assembly, name, proshop }>`: which built fixture the use came from. `id` is the pick's own id within the setup, so one built fixture can stand in a setup twice. Only the form, the sheet and Save read it; no geometry does.
+4. `FixtureAssembly { id, name, proshop, pieces: Vec<AssemblyPiece> }`, `AssemblyPiece { id, of: Fixture(id) | Assembly(id), config, at }`. `config.on` names a piece by its id. `at` is a place in the assembly's frame, which is its first piece's mount frame; the first piece has none.
+
+### Placement, `cam-fixture`
+
+- Step 2 of `place()` also works upward: an unplaced use whose parent is placed, stands on the parent. This runs in the same loop, so riser on riser on table settles whichever end is known.
+- An idle use's jaws open as typed, else as the model is drawn (step 1b's rule).
+- With no use holding stock, the group stands where its root's `at` says.
+- `agree()` still refuses a use placed two different ways.
+
+### Files
+
+- One file per built fixture, `assemblies/<id>.json` in the fixture library folder, written new-then-rename with the usual dated backup. Not inside `library.json`: a build from before this would drop the list on its next library save, and two PCs saving different fixtures would meet in one file.
+- Pieces are named by library id, so a corrected vise reaches every built fixture. A setup keeps its own copies, as today.
+- Nesting is flattened on pick, with use ids `<group>/<piece>/<piece>`. A loop or a missing piece is refused by name on SAVE. On PICK a missing piece is left out with a red finding and the rest comes in. Depth is limited to 8 and pieces to 200, since the file is hostile input.
+- The design format gets one new file in `crates/doc/src/format/pending/`.
+
+### Commands, `engine`
+
+- `cam.fixtures.assemblies {folder}`: list, with problems named.
+- `cam.fixtures.assembly.save {setup, uses, name, id?, proshop?, as: new|replace, was?}`: from uses in a setup. Uses that came from one group and were not changed are saved as that built fixture (fixtures made of fixtures); changed ones as single pieces, said in the reply.
+- `cam.fixtures.assembly.expand {folder, id, group}`: the uses for the setup form. The form then writes them with `cam.setup.update`, as one undo step.
+
+## Pieces of work
+
+1. **Contract and placement**: items 1 to 4, the upward step, tests. Two vises on one riser with different jaws; the holder changed from one to the other leaves the riser where it is on the table (`hold_stock_in`).
+2. **Files and commands.**
+3. **Form**: the Build a fixture view in the setup's Fixture section. A spot is clicked in the view or picked in the list. The jaw picture cards already exist (#386).
+4. **Clamps**: a free place on a parent, dragged or typed. The library has no clamp models yet.
+5. **New plate**: length, width, thickness and the shop's pull stud pattern, made as a Design component, then `save_from_design`. The template is not found yet; until it is measured no hole size is assumed.
+6. **ProShop number**: Lou. `addFixture` exists and takes no number; the route from Millmold is his call.
+
+Pieces 1 to 3 are the first thing George can use.
+
+## Findings
+
+Two pieces that overlap get a yellow finding naming both; nothing is refused (go-through). Spots a neighbor covers are shown as covered but can still be picked.
+
+## Questions for Vera
+
+1. `idle` as a flag, or the holder named once on the setup? The flag keeps old files readable and matches `at`.
+2. `Mount.at` beside a required `station`: an older build reads the clamp as standing on that station, in the wrong place without a word. Should the design format version stop an older build from opening it?
+3. A setup moved to another vise of the group: is keeping the root's place on the table the right rule for the zero as well?
