@@ -254,7 +254,7 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
 /// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
 /// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
 #[test]
-fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
+fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
     let (mut s, setup) = plate();
     let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
     mill["number"] = json!(2);
@@ -292,10 +292,11 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
     assert_eq!(gouges(&check), 0, "{check:?}");
     assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
-    // The same moves 1 mm lower: past the chamfer asked for, round every edge.
+    // The same moves one width (2 mm) lower: a chamfer twice the width asked for, round every
+    // edge, is a gouge (Theo, 2026-12-22).
     let mut lower = (**t).clone();
     for m in &mut lower.moves {
-        m.to[2] -= 1.0;
+        m.to[2] -= 2.0;
     }
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");

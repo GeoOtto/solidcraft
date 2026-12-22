@@ -3343,6 +3343,11 @@ fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
     let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     let g = gouges(&r);
     assert!(g.iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Cut at twice the width asked for (the tip one width lower): still a gouge, w / √2 deep in
+    // the middle of the deeper chamfer (Theo, 2026-12-22).
+    let r = check_part(&chamfer_pass(CHAMFER_W), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
     // Asked for on a hole's edge only: the outside edge is still a gouge.
     let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 5.0), holes: vec![] };
     let elsewhere = EdgeChamfer::new(&[], std::slice::from_ref(&hole), 20.0, CHAMFER_W, CHAMFER_W).unwrap();

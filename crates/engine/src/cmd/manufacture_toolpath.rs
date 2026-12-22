@@ -1845,19 +1845,20 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
     }
 }
 
-/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame:
-/// the chamfer `width` across the top face and `width / tan(half the tool's tip angle)` down the
-/// wall, round the loops its picked edges make, read as the strategy reads them (the same
-/// regions, openings and top). The part check measures the chamfer against the part less this,
-/// so the chamfer asked for is no gouge (the coordinator, 2026-12-22, MD995101S). `None` for any
-/// other operation; `Some(Err)` says why a chamfer's could not be read (the part is then checked
-/// as modelled, as before).
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame,
+/// read as the strategy reads it (the same regions, openings and top): each picked loop at its
+/// own height (`region_tops`/`opening_tops`), `width` across the top face and `width / tan(half
+/// the tool's tip angle)` down the wall (45°, `width` down, for a 90° tool). The part check
+/// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
+/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// chamfer's could not be read (the part is then checked as modelled, as before).
 pub(crate) fn asked_chamfer(
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
 ) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    use solidcraft_cam_sim::EdgeChamfer;
     let (strategy, plane) = match &op.kind {
         OperationKind::ThreeAxis(s) => (s, None),
         OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
@@ -1873,7 +1874,20 @@ pub(crate) fn asked_chamfer(
             Some(z) => z,
             None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
         };
-        solidcraft_cam_sim::EdgeChamfer::new(&g.regions, &g.openings, top, *width, *width / half.det_tan()).map_err(|e| e.to_string())
+        let down = *width / half.det_tan();
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i))));
+        let mut all: Option<EdgeChamfer> = None;
+        for (r, opening, z) in picks {
+            let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
+            let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
+            let c = EdgeChamfer::new(regions, openings, z, *width, down).map_err(|e| e.to_string())?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        all.ok_or_else(|| "no edge was read".to_string())
     })())
 }
 
