@@ -284,6 +284,22 @@ pub struct FixtureConfig {
     /// the jaw height less their height, so `grip` is left `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallels: Option<Parallels>,
+    /// The part's shape cut into the jaws fitted (soft jaws; George, 2026-12-22): the jaws are the
+    /// blank ones less the part where it sits, worked out again whenever either changes. `None`:
+    /// the jaws as they are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<JawCut>,
+}
+
+/// Soft jaws cut to the part they hold. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawCut {
+    /// How far the stock's side goes into each jaw past its face, 0 and up: the jaw faces stand
+    /// this far inside the stock (as [`JawSet::grip_inset`], which it takes the place of).
+    pub into: f64,
+    /// Room left all round the part, 0 and up. 0 is an exact cut.
+    #[serde(default)]
+    pub clearance: f64,
 }
 
 /// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on

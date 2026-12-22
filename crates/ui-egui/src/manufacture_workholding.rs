@@ -137,7 +137,7 @@ pub struct WorkholdingFields {
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, c, cut: Noneut: None }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -303,6 +303,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
         on,
         parallels,
+        cut: None,
     };
     // A saved setup left as it was keeps its name.
     if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {

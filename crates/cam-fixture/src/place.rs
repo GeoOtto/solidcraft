@@ -461,7 +461,11 @@ fn by_stock(
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
     // opening (measured at the jaw faces) is the stock less both insets.
-    let inset = set.and_then(|s| s.grip_inset).unwrap_or(0.0);
+    // Soft jaws cut to the part stand as far inside it as they were told to.
+    if let Some(cut) = &u.config.cut {
+        crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
+    }
+    let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     let mx = (mx_lo + mx_hi) / 2.0;
