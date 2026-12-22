@@ -16,6 +16,7 @@
 
 use cad_geom::det::DetMath;
 pub mod features;
+pub mod filing;
 pub mod job;
 pub mod motion;
 pub mod pictures;
