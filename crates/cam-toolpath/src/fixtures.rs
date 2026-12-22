@@ -26,7 +26,7 @@
 use std::collections::BTreeSet;
 
 use cad_values::Region2;
-use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool};
+use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool, ToolKind};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
@@ -34,6 +34,7 @@ use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+use crate::probe::Obstacle;
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
@@ -66,6 +67,65 @@ pub trait Fixtures {
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
     }
+    /// The setup's other part bodies (not the ones the operation's picks are on), kept off with
+    /// the fixtures but by [`Fixtures::part_stock`] instead of the avoid distances: a part body
+    /// may stand against the picked one, so only a cut into it is left out.
+    fn parts(&self) -> &[Obstacle] {
+        &[]
+    }
+    /// The radial stock the operation leaves, left on the other part bodies too (mm).
+    fn part_stock(&self) -> f64 {
+        0.0
+    }
+}
+
+/// How far a cut may touch an other part body before it counts as in the way (mm): a wall flush
+/// with the picked body's, or a floor at the other body's top, is cut along, not left out. Less
+/// than half a thousandth of an inch.
+pub const PART_TOUCH: f64 = 0.01;
+
+/// How far over the highest other part body the links and rapids run (mm).
+pub const PART_CLEAR_OVER: f64 = 1.0;
+
+/// What one operation keeps out of: the setup's fixtures, when any are given, and its other
+/// part bodies (George's comparison part 3, 2026-12-22: a contour round a plate ran through the
+/// two corner bodies beside it).
+pub(crate) struct Surroundings<'a> {
+    pub fixtures: Option<&'a dyn Fixtures>,
+    pub parts: &'a [Obstacle],
+    pub stock: f64,
+}
+
+impl Fixtures for Surroundings<'_> {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.fixtures.map_or(Ok(Vec::new()), |f| f.section(low, high, tol))
+    }
+    fn top(&self) -> Option<f64> {
+        self.fixtures.and_then(|f| f.top())
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.fixtures.map_or_else(Vec::new, |f| f.unchecked())
+    }
+    fn names(&self) -> Vec<String> {
+        self.fixtures.map_or_else(Vec::new, |f| f.names())
+    }
+    fn avoid(&self) -> FixtureAvoid {
+        self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
+    }
+    fn parts(&self) -> &[Obstacle] {
+        self.parts
+    }
+    fn part_stock(&self) -> f64 {
+        if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
+    }
+}
+
+/// The height every link and rapid must stay at or above: over the tallest fixture by the axial
+/// avoid distance, and over the highest other part body by [`PART_CLEAR_OVER`].
+fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
+    let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
+    let parts = fixtures.parts().iter().map(|o| o.top + PART_CLEAR_OVER).filter(|t| t.is_finite());
+    over.into_iter().chain(parts).reduce(f64::max)
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
@@ -74,6 +134,9 @@ fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
     let a = fixtures.avoid();
     if a.is_valid() { a } else { FixtureAvoid::DEFAULT }
 }
+
+/// How many steps a chamfer mill's cone is read in ([`Column::beside_a_part`]).
+const CONE_STEPS: u32 = 16;
 
 /// One band of the tool column: heights `low..high` above the tip, radius `radius`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +181,33 @@ impl Column {
         }
         Column { bands, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
     }
+
+    /// The column other part bodies are kept out of: as [`Column::of`], with a chamfer mill's
+    /// point as steps up its cone, each as wide as the cone at the step's top (still never
+    /// thinner than the tool). A chamfer only a few thousandths deep then runs along an edge with
+    /// another body beside it, where the full diameter would leave the edge out.
+    pub fn beside_a_part(tool: &Tool) -> Column {
+        let mut column = Column::of(tool);
+        let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
+        let (ToolKind::ChamferMill, Some(half), Some(flutes)) = (tool.kind, half, column.bands.first().copied()) else { return column };
+        let flat = tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0) / 2.0;
+        let cone = ((flutes.radius - flat) / half.tan()).min(flutes.high);
+        if !(cone.is_finite() && cone > 0.0) {
+            return column;
+        }
+        let step = cone / f64::from(CONE_STEPS);
+        let mut bands: Vec<Band> = (0..CONE_STEPS)
+            .map(|i| Band {
+                low: f64::from(i) * step,
+                high: f64::from(i + 1) * step,
+                radius: (flat + f64::from(i + 1) * step * half.tan()).min(flutes.radius),
+            })
+            .collect();
+        bands.push(Band { low: cone, ..flutes });
+        bands.extend(column.bands.drain(1..));
+        column.bands = bands;
+        column
+    }
 }
 
 /// The fixture a red [`FindingKind::FixtureUnchecked`] names when there was none to check an
@@ -128,6 +218,8 @@ pub const NO_WORKHOLDING: &str = "workholding";
 pub struct KeepOut<'a> {
     fixtures: &'a dyn Fixtures,
     column: Column,
+    /// The column as the other part bodies are kept out of ([`Column::beside_a_part`]).
+    part_column: Column,
     retract: f64,
     /// How far past each band's radius the keep-out reaches: the radial avoid distance, or the
     /// radial stock where that is more ([`KeepOut::with_stock`]).
@@ -143,7 +235,15 @@ impl<'a> KeepOut<'a> {
     pub fn new(fixtures: &'a dyn Fixtures, tool: &Tool, passes: &Passes) -> KeepOut<'a> {
         let lifted = Self::lift(fixtures, passes);
         let avoid = avoid_of(fixtures);
-        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
+        KeepOut {
+            fixtures,
+            column: Column::of(tool),
+            part_column: Column::beside_a_part(tool),
+            retract: lifted.retract_height,
+            margin: avoid.radial,
+            axial: avoid.axial,
+            named: BTreeSet::new(),
+        }
     }
 
     /// The keep-out of `tool` among `fixtures` for a hole cycle whose links run at `clearance`:
@@ -153,15 +253,20 @@ impl<'a> KeepOut<'a> {
     pub fn for_holes(fixtures: &'a dyn Fixtures, tool: &Tool, clearance: f64) -> KeepOut<'a> {
         let retract = Self::clearance_over(fixtures, clearance);
         let avoid = avoid_of(fixtures);
-        KeepOut { fixtures, column: Column::of(tool), retract, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
+        KeepOut {
+            fixtures,
+            column: Column::of(tool),
+            part_column: Column::beside_a_part(tool),
+            retract,
+            margin: avoid.radial,
+            axial: avoid.axial,
+            named: BTreeSet::new(),
+        }
     }
 
     /// `clearance` raised, where needed, above the tallest fixture plus the axial avoid distance.
     pub fn clearance_over(fixtures: &dyn Fixtures, clearance: f64) -> f64 {
-        match fixtures.top().filter(|t| t.is_finite()) {
-            Some(top) => clearance.max(top + avoid_of(fixtures).axial),
-            None => clearance,
-        }
+        clear_height(fixtures).map_or(clearance, |over| clearance.max(over))
     }
 
     /// The first fixture whose `K(z)` meets the tool centres `area` (on the way down to `z` or
@@ -198,8 +303,7 @@ impl<'a> KeepOut<'a> {
     /// every link and rapid. Raising a move is safe and gives no finding.
     pub fn lift(fixtures: &dyn Fixtures, passes: &Passes) -> Passes {
         let mut p = passes.clone();
-        if let Some(top) = fixtures.top().filter(|t| t.is_finite()) {
-            let above = top + avoid_of(fixtures).axial;
+        if let Some(above) = clear_height(fixtures) {
             p.retract_height = p.retract_height.max(above);
             p.clearance_height = p.clearance_height.max(p.retract_height);
         }
@@ -242,7 +346,47 @@ impl<'a> KeepOut<'a> {
                 }
             }
         }
+        self.parts_at(kernel, z, &mut out)?;
         Ok(out)
+    }
+
+    /// The other part bodies' share of `K(z)`, added to `out`: each body's prisms standing in a
+    /// band of the tool, a touch not counted, grown by the band's radius and the operation's own
+    /// stock.
+    fn parts_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
+        let parts = self.fixtures.parts();
+        let union = |a: &[Region2], b: &[Region2]| kernel.region_boolean(a, b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+        let mut names: Vec<&str> = Vec::new();
+        for o in parts {
+            if !names.contains(&o.name.as_str()) {
+                names.push(&o.name);
+            }
+        }
+        for name in names {
+            let mut kept: Vec<Region2> = Vec::new();
+            for band in &self.part_column.bands {
+                let (low, high) = (z + band.low + PART_TOUCH, self.retract.max(z) + band.high - PART_TOUCH);
+                let mut standing: Vec<Region2> = Vec::new();
+                for o in parts.iter().filter(|o| o.name == name && o.top > low && o.bottom < high) {
+                    // A prism's regions may overlap one another, and stacked prisms are often alike.
+                    for r in &o.regions {
+                        if !standing.contains(r) {
+                            standing = if standing.is_empty() { vec![r.clone()] } else { union(&standing, std::slice::from_ref(r))? };
+                        }
+                    }
+                }
+                let grown = offset_regions(kernel, &standing, band.radius + self.fixtures.part_stock() - PART_TOUCH)?;
+                kept = match (kept.is_empty(), grown.is_empty()) {
+                    (_, true) => kept,
+                    (true, false) => grown,
+                    (false, false) => union(&kept, &grown)?,
+                };
+            }
+            if !kept.is_empty() {
+                out.push((name.to_string(), kept));
+            }
+        }
+        Ok(())
     }
 
     /// `area` (tool centres at depth `z`) less `K(z)`. The first time a fixture takes some of an

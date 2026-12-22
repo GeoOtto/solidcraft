@@ -1563,3 +1563,64 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
+
+#[test]
+fn a_pocket_wall_is_read_where_a_step_elsewhere_lies_at_its_middle_height() {
+    // George's comparison part 3 (2026-12-22): the pocket's walls run from 15 to 20, and a step
+    // in the plate's far corner has its flat at 17.5, their middle, where the kernel refuses a
+    // section. The loop of walls is read at another height.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 8, "width": 8, "height": 2.5, "corner": [52, 32, 17.5], "operation": "cut", "targets": ["Part"]}));
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9));
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T1",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)}),
+    );
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.wall_loops.len(), 1);
+    use solidcraft_math::prelude::*;
+    let area: f64 = g.wall_loops[0].outer.signed_area();
+    assert!((area - 400.0).abs() < 1e-6, "{area}");
+}
+
+#[test]
+fn a_contour_round_one_part_body_keeps_out_of_another_in_the_setup() {
+    // George's comparison part 3 (2026-12-22): two part bodies in one setup, only the plate
+    // picked. The plate's outside contour runs its front on y = -5, through a corner body
+    // standing against the front's right end (x 50..70, y -12..0, as tall as the plate).
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 12, "height": 20, "corner": [50, -12, 0], "operation": "new", "body_name": "Corner"}));
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"}),
+    );
+    let found = |s: &mut Session| -> Vec<Finding> {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap()
+    };
+    let front_ends = |s: &mut Session| {
+        let on = |m: &&Move| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 && (m.to[1] + 5.0).abs() < 1e-6;
+        moves_of(s, &op).iter().filter(on).map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max)
+    };
+    // The corner body not in the setup: the front is cut to its end, through where it stands.
+    assert!(!found(&mut s).iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })));
+    assert!(front_ends(&mut s) > 59.0);
+    // In it: the front stops the tool's radius short of it (a touch, .01, allowed) and the body
+    // is named in red; it is never taken for a fixture.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Corner"]}));
+    let with = found(&mut s);
+    assert!(with.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Corner") && f.kind.holds_post()), "{with:?}");
+    assert!(!with.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::PartNotKept { .. })), "{with:?}");
+    let end = front_ends(&mut s);
+    assert!((40.0..=45.0 + 0.02).contains(&end), "the front ends at x {end}");
+    for m in moves_of(&mut s, &op) {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 19.9 {
+            let (dx, dy) = ((50.0 - m.to[0]).max(m.to[0] - 70.0).max(0.0), (-12.0 - m.to[1]).max(m.to[1]).max(0.0));
+            assert!(dx.hypot(dy) >= 5.0 - 0.02, "a cut at {:?}", m.to);
+        }
+    }
+}

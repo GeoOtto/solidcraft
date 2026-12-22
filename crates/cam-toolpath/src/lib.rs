@@ -101,6 +101,10 @@ pub struct Geometry {
     /// Slots whose walls open onto the stock's edge: bored round the walls and out through the
     /// mouth, entered from beside the stock ([`bore::OpenSlot`]).
     pub open_slots: Vec<bore::OpenSlot>,
+    /// The setup's part bodies the picks are not on, as prisms: every 2.5D strategy keeps its
+    /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
+    /// left cutting out for ([`FindingKind::PartBlocked`]).
+    pub other_parts: Vec<probe::Obstacle>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -415,6 +419,21 @@ fn made<K: Regions>(
             | Strategy::Bore { .. }
             | Strategy::Trace { .. }
     );
+    // Beside the fixtures, the setup's other part bodies.
+    let workholding = fixtures;
+    let other_parts: &[probe::Obstacle] = if keeps_out { &geometry.other_parts } else { &[] };
+    let stock = match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. } => passes.radial_stock_to_leave,
+        _ => 0.0,
+    };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, stock };
+    let fixtures: Option<&dyn fixtures::Fixtures> = if other_parts.is_empty() { workholding } else { Some(&surroundings) };
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if geometry.regions.is_empty() {
@@ -638,7 +657,7 @@ fn made<K: Regions>(
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
                     // warning"), as 3D adaptive says it.
-                    if fixtures.is_none()
+                    if workholding.is_none()
                         && let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))
                     {
                         found.push(Finding {
@@ -857,7 +876,7 @@ fn made<K: Regions>(
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
-        } else if !fixtures::Column::of(tool).holder && !moves.is_empty() {
+        } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
             let text = "The tool has no holder: only its flutes and shank were kept out of the fixtures";
             fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
         }
@@ -869,8 +888,19 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).collect(),
+        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, other_parts)).collect(),
     })
+}
+
+/// `f` as it is said: cutting left out for one of `parts` (the setup's other part bodies) names
+/// the body as a part, in red, not as a fixture.
+fn in_the_way_of(f: Finding, parts: &[probe::Obstacle]) -> Finding {
+    match f.kind {
+        FindingKind::FixtureBlocked { fixture, length } if parts.iter().any(|o| o.name == fixture) => {
+            Finding { at: f.at, kind: FindingKind::PartBlocked { body: fixture, length } }
+        }
+        kind => Finding { at: f.at, kind },
+    }
 }
 
 /// How [`clear_around`] clears each level.
@@ -1026,7 +1056,10 @@ fn face_around<K: Regions>(
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
-        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture stands where the rows would run", &[]),
+        kind: FindingKind::note(
+            "Faced in rings round what stands in the way instead of rows: a fixture or another part body is where the rows would run",
+            &[],
+        ),
     });
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
