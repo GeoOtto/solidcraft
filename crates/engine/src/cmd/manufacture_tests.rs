@@ -947,6 +947,8 @@ fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
     assert_eq!(followed[2]["setup"], fourth.as_str());
     assert!(followed[2]["why"].as_str().unwrap().contains("do not agree"), "{got}");
     assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
+    // A follower left behind says so from what is saved, after the answer is gone (Verify Vera on
+    // #648): its picks no longer agree.
     assert!(matches!(check_setup(&s, &s.doc.manufacture.setups[3]), ZeroCheck::Unresolved(_)));
     // The followers carry a note naming the setup they followed; saving one again takes it off.
     assert_eq!(program(&mut s)["setups"][1]["findings"], json!([{"kind": "zero_followed", "from": "First", "by": 44.0}]));
