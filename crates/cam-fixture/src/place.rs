@@ -852,7 +852,7 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
         }
     }
     // The table keeps its direction under the machine: of the new holder's four turns, the one that
-    // moves it without turning it. When none does, the holder keeps the turn it was given.
+    // moves it without turning it. When none does, the stock stays where it was.
     let motion_of = |uses: &[FixtureUse]| -> Result<Rigid3, PlaceError> {
         let after = place(uses, stock, stand_in)?;
         let now_at = mount_place(uses, &after, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
@@ -861,17 +861,18 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
     let mut motion = motion_of(&out)?;
     let still = Rigid3::IDENTITY;
     if motion.angle_to(&still) > AGREE_TOL {
-        for turn in [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270] {
+        let turned = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270].into_iter().find_map(|turn| {
             let mut turned = out.clone();
             for u in turned.iter_mut().filter(|u| u.use_id() == holder) {
                 u.config.turn = turn;
             }
-            let Ok(moved) = motion_of(&turned) else { continue };
-            if moved.angle_to(&still) <= AGREE_TOL {
-                (out, motion) = (turned, moved);
-                break;
-            }
-        }
+            let moved = motion_of(&turned).ok()?;
+            (moved.angle_to(&still) <= AGREE_TOL).then_some((turned, moved))
+        });
+        let Some(turned) = turned else {
+            return Err(bad(format!("`{holder}` stands at an angle on the table, so the stock can't go in it without turning the table")));
+        };
+        (out, motion) = turned;
     }
     for u in &mut out {
         if let Some(at) = &u.at {
