@@ -348,6 +348,57 @@ impl PartSolid {
         Ok(Lease { part: self, spare: Some(spare), owns_primary: false })
     }
 
+    /// [`Obstacle::signed_distances`] on this thread, with one lease of the bodies.
+    fn signed_distances_here(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        let lease = self.lease()?;
+        let mut best = vec![f64::INFINITY; points.len()];
+        for (k, m) in self.members.iter().enumerate() {
+            let body = lease.body(k, m);
+            // The points this body's box could still bring nearer, and of those the ones near
+            // enough for its exact faces: classified together, one classification of the body.
+            let mut exact: Vec<usize> = Vec::new();
+            for (i, (p, b)) in points.iter().zip(best.iter_mut()).enumerate() {
+                let gap = box_gap(*p, m.lo, m.hi);
+                if gap >= *b {
+                    continue;
+                }
+                if gap > self.exact_within {
+                    *b = gap;
+                } else {
+                    exact.push(i);
+                }
+            }
+            if exact.is_empty() {
+                continue;
+            }
+            let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
+            let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
+            if classes.len() != at.len() {
+                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
+            }
+            // Inside points need the kernel's nearest point; asked together, one shape of the
+            // faces and one set of the body's search objects serve them all.
+            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
+            let mut nearest = if inside.is_empty() {
+                Vec::new()
+            } else {
+                body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
+            }
+            .into_iter();
+            for ((&i, &p), class) in exact.iter().zip(&at).zip(classes) {
+                let d = if class == PointClass::Inside {
+                    inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
+                } else {
+                    self.located(m, body, p, class)?
+                };
+                if let Some(b) = best.get_mut(i) {
+                    *b = b.min(d);
+                }
+            }
+        }
+        Ok(best)
+    }
+
     /// The signed distance of `p` once the kernel has said where it lies.
     fn located(&self, m: &Member, body: &Body, p: Vec3, class: PointClass) -> Result<f64, ObstacleError> {
         if class == PointClass::OnBoundary {
@@ -403,53 +454,81 @@ impl Obstacle for PartSolid {
         if let Some(p) = points.iter().find(|p| !p.is_finite()) {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let lease = self.lease()?;
-        let mut best = vec![f64::INFINITY; points.len()];
-        for (k, m) in self.members.iter().enumerate() {
-            let body = lease.body(k, m);
-            // The points this body's box could still bring nearer, and of those the ones near
-            // enough for its exact faces: classified together, one classification of the body.
-            let mut exact: Vec<usize> = Vec::new();
-            for (i, (p, b)) in points.iter().zip(best.iter_mut()).enumerate() {
-                let gap = box_gap(*p, m.lo, m.hi);
-                if gap >= *b {
-                    continue;
-                }
-                if gap > self.exact_within {
-                    *b = gap;
-                } else {
-                    exact.push(i);
-                }
-            }
-            if exact.is_empty() {
-                continue;
-            }
-            let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
-            let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
-            if classes.len() != at.len() {
-                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
-            }
-            // Inside points need the kernel's nearest point; asked together, one shape of the
-            // faces and one set of the body's search objects serve them all.
-            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
-            let mut nearest = if inside.is_empty() {
-                Vec::new()
-            } else {
-                body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
-            }
-            .into_iter();
-            for ((&i, &p), class) in exact.iter().zip(&at).zip(classes) {
-                let d = if class == PointClass::Inside {
-                    inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
-                } else {
-                    self.located(m, body, p, class)?
-                };
-                if let Some(b) = best.get_mut(i) {
-                    *b = b.min(d);
-                }
-            }
+        // A large batch is spread over the cores, each piece with its own copies of the bodies
+        // ([`PartSolid::lease`]); every point's distance is the same however it is batched.
+        let pieces = solidcraft_cam_par::threads().min(points.len() / PAR_POINTS);
+        if pieces > 1 {
+            let size = points.len().div_ceil(pieces);
+            let parts = solidcraft_cam_par::try_map(pieces, |k| {
+                let from = (k * size).min(points.len());
+                let to = ((k + 1) * size).min(points.len());
+                points.get(from..to).map_or_else(|| Ok(Vec::new()), |chunk| self.signed_distances_here(chunk))
+            })?;
+            return Ok(parts.into_iter().flatten().collect());
         }
-        Ok(best)
+        self.signed_distances_here(points)
+    }
+
+    fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        // From the faces' boxes and surfaces alone, no classification: the nearest face is at
+        // least this far whichever side of the body `p` lies.
+        Ok(points
+            .iter()
+            .map(|&p| {
+                if !p.is_finite() {
+                    return 0.0;
+                }
+                self.members.iter().map(|m| box_gap(p, m.lo, m.hi).max(self.outside(m, p)).max(0.0)).fold(f64::INFINITY, f64::min)
+            })
+            .map(|b| if b.is_finite() { b } else { 0.0 })
+            .collect())
+    }
+
+    fn clear_along(&self, points: &[Vec3], dir: Vec3, level: f64, margin: f64) -> Result<Vec<f64>, ObstacleError> {
+        // A face lies inside its box and within the body's tolerance of its surface: the ray
+        // keeps clear of the distance `level` from the face while it is short of the box (grown
+        // by that much) or while its surface says so, whichever is longer. The least over the
+        // faces holds for the body's whole surface.
+        if !(dir.is_finite() && margin.is_finite() && margin >= 0.0 && level.is_finite() && level >= 0.0) {
+            return Ok(vec![0.0; points.len()]);
+        }
+        Ok(points
+            .iter()
+            .map(|&p| {
+                if !p.is_finite() {
+                    return 0.0;
+                }
+                let mut least = f64::INFINITY;
+                for m in &self.members {
+                    let grow = level + margin + m.tolerance;
+                    let by = Vec3::new(grow, grow, grow);
+                    if bound::ray_to_box(p, dir, m.lo - by, m.hi + by) >= least {
+                        continue;
+                    }
+                    // Asked once a member, when a face needs it.
+                    let mut edges: Option<f64> = None;
+                    for f in &m.bounds {
+                        let near = bound::ray_to_box(p, dir, f.lo - by, f.hi + by);
+                        if near >= least {
+                            continue;
+                        }
+                        let (surface, slab) =
+                            f.surface.clear_along(p, dir, level, margin, m.tolerance, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET);
+                        let along = if slab {
+                            let e = *edges.get_or_insert_with(|| m.seams.as_ref().map_or(0.0, |s| s.ray_clear(p, dir, level + margin)));
+                            surface.min(e)
+                        } else {
+                            surface
+                        };
+                        least = least.min(near.max(along));
+                        if least <= 0.0 {
+                            return 0.0;
+                        }
+                    }
+                }
+                least.max(0.0)
+            })
+            .collect())
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
@@ -471,6 +550,9 @@ impl Obstacle for PartSolid {
         (self.lo, self.hi)
     }
 }
+
+/// The fewest points a core is given when a batch of signed distances is spread over cores.
+const PAR_POINTS: usize = 512;
 
 /// The bodies one call measures with ([`PartSolid::lease`]): given back when the call ends.
 struct Lease<'a> {
