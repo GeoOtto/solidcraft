@@ -392,9 +392,6 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
         return 0.0;
     }
-    if cut.iter().all(|&(c0, c1)| col.iter().all(|&(a, b)| c1 <= a || c0 >= b)) {
-        return 0.0;
-    }
     cut.sort_by(|a, b| a.0.total_cmp(&b.0));
     let before: f64 = col.iter().map(|(a, b)| b - a).sum();
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
@@ -464,7 +461,7 @@ fn overlap_in(
         let Some((i0, i1)) = band.row(g, j, i0, i1) else { continue };
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
-            if col.last().is_none_or(|top| top.1 <= low) {
+            if col.is_empty() {
                 continue;
             }
             let (x, y) = g.center(i, j);
