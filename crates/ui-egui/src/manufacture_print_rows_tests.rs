@@ -338,6 +338,8 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let image = drawn.expect("the page is drawn");
+    let (pages, bytes) = crate::manufacture_print_view::kept_pages();
+    assert!(pages == 1 && bytes > 0, "the drawn page is kept while the view is open");
 
     // The pointer on a row's tag lights that row in the list and its faces on the model.
     let row = rows().into_iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))).expect("the hole row");
@@ -356,6 +358,7 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     // Pressed again, the print goes; another PDF is never shown under these tags.
     ask(&mut h, Ask::ViewPrint { plane });
     assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+    assert_eq!(crate::manufacture_print_view::kept_pages().0, 0, "closed, nothing is kept");
     std::fs::write(&pdf, tiny_print(&[(600.0, 300.0, "2.362")])).unwrap();
     ask(&mut h, Ask::ViewPrint { plane });
     let mut refused = None;

@@ -25,6 +25,9 @@ const TAG_RADIUS: f32 = 8.0;
 const TAG_GAP: f32 = 2.0;
 /// How wide the print first shows, points.
 const VIEW_WIDTH: f32 = 720.0;
+/// The most memory the drawn pages kept for going back to them may take, bytes (about eight
+/// pages at [`SIDE_PX`]).
+const KEPT_BYTES: usize = 128 << 20;
 
 /// Why a page could not be drawn, said in the window's language once it is back on the window
 /// thread.
@@ -51,8 +54,49 @@ struct View {
     shown: Option<egui::Rect>,
 }
 
+/// A page already drawn, kept by the print's fingerprint and the page so going back to it while
+/// the view is open never draws it twice. Closing the view lets every kept page go, so the next
+/// opening reads the file again and a print changed on disk is refused, not shown from memory.
+struct Kept {
+    sha: String,
+    page: u32,
+    texture: egui::TextureHandle,
+    bytes: usize,
+}
+
 thread_local! {
     static VIEW: std::cell::RefCell<Option<View>> = const { std::cell::RefCell::new(None) };
+    static KEPT: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The page drawn before, newest kept last.
+fn kept(sha: &str, page: u32) -> Option<egui::TextureHandle> {
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        let at = k.iter().position(|d| d.sha == sha && d.page == page)?;
+        let d = k.remove(at);
+        let texture = d.texture.clone();
+        k.push(d);
+        Some(texture)
+    })
+}
+
+/// Keep a drawn page, the oldest let go while the kept pages take more than [`KEPT_BYTES`].
+fn keep(sha: &str, page: u32, texture: &egui::TextureHandle, bytes: usize) {
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        k.retain(|d| !(d.sha == sha && d.page == page));
+        k.push(Kept { sha: sha.to_owned(), page, texture: texture.clone(), bytes });
+        while k.len() > 1 && k.iter().map(|d| d.bytes).sum::<usize>() > KEPT_BYTES {
+            k.remove(0);
+        }
+    })
+}
+
+/// How many pages are kept and the memory they take (for the tests).
+#[cfg(test)]
+pub(crate) fn kept_pages() -> (usize, usize) {
+    KEPT.with(|k| (k.borrow().len(), k.borrow().iter().map(|d| d.bytes).sum()))
 }
 
 /// What the view did this frame: the row whose tag is under the pointer, and a row whose tag
@@ -65,12 +109,15 @@ pub(crate) struct Linked {
 
 /// Show the print on `plane` from `pdf` (its fingerprint `sha`), on `page`.
 pub(crate) fn open_view(app: &SolveApp, plane: u64, pdf: String, sha: String, page: u32) {
+    // Another print opened in its place reads its file afresh too.
+    KEPT.with(|k| k.borrow_mut().clear());
     let view = View { document: app.session.document_id.clone(), plane, page, pdf, sha, picture: None, drawing: None, shown: None };
     VIEW.with(|v| *v.borrow_mut() = Some(view));
 }
 
 pub(crate) fn close_view() {
     VIEW.with(|v| *v.borrow_mut() = None);
+    KEPT.with(|k| k.borrow_mut().clear());
 }
 
 /// The print the view shows, if it is open on this design.
@@ -132,7 +179,9 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
         view.picture = None;
         view.drawing = None;
     }
-    if !(closed || action == ui_kit::Action::Cancel) {
+    if closed || action == ui_kit::Action::Cancel {
+        KEPT.with(|k| k.borrow_mut().clear());
+    } else {
         VIEW.with(|v| *v.borrow_mut() = Some(view));
     }
     if view_busy() {
@@ -150,6 +199,12 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
     if view.picture.is_some() {
         return;
     }
+    if view.drawing.is_none()
+        && let Some(texture) = kept(&view.sha, view.page)
+    {
+        view.picture = Some(Ok(texture));
+        return;
+    }
     if let Some(rx) = &view.drawing {
         match rx.try_recv() {
             Ok(drawn) => {
@@ -157,7 +212,9 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
                 view.picture = Some(match drawn {
                     Ok(p) => {
                         let image = egui::ColorImage::from_rgba_unmultiplied([p.width as usize, p.height as usize], &p.rgba);
-                        Ok(ctx.load_texture(format!("print_view:{}:{}", view.plane, view.page), image, egui::TextureOptions::LINEAR))
+                        let texture = ctx.load_texture(format!("print_view:{}:{}", view.sha, view.page), image, egui::TextureOptions::LINEAR);
+                        keep(&view.sha, view.page, &texture, p.rgba.len());
+                        Ok(texture)
                     }
                     Err(fail) => Err(said(fail)),
                 });
