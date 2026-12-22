@@ -4,7 +4,8 @@
 use solidcraft_cam_fixture::built::{BuiltFixture, FORMAT, Piece, PieceOf, VERSION, check, expand, from_uses, read, write};
 use solidcraft_cam_fixture::{Placement, place};
 use solidcraft_cam_model::{
-    FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, PartRole, QuarterTurn, Seat, Stock,
+    FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount, PartRole, QuarterTurn, Seat,
+    Stock,
 };
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -162,15 +163,29 @@ fn a_piece_the_library_lost_is_left_out_with_what_stands_on_it() {
 }
 
 #[test]
-fn a_joint_point_moved_in_the_library_is_said() {
-    let two = save("two-vises", &ALL, &setup(), &[]);
+fn a_joint_point_is_known_by_its_place_and_one_that_is_gone_leaves_the_piece_where_it_was() {
+    let w = setup();
+    let two = save("two-vises", &ALL, &w, &[]);
+    let then = placed(&w);
+    let lands = |lib: &FixtureLibrary| {
+        let e = expand("two-vises", std::slice::from_ref(&two), lib, "fx").unwrap();
+        let now = placed(&on_table(e.uses));
+        for (was, is) in [("vise", "fx/vise"), ("vise-2", "fx/vise-2")] {
+            assert!(near(apart(&then, "riser", was), apart(&now, "fx/riser", is)), "{was}");
+        }
+        e.notes
+    };
+    // The second joint point, which nothing stands on, taken out: the third is now the second.
     let mut lib = library();
-    lib.fixtures[0].stations[2].origin[0] = 100.0;
-    let e = expand("two-vises", std::slice::from_ref(&two), &lib, "fx").unwrap();
-    assert!(matches!(&e.notes[..], [n] if n.contains("fx/vise-2") && n.contains("moved")), "{:?}", e.notes);
+    lib.fixtures[0].stations.remove(1);
+    assert_eq!(lands(&lib), Vec::<String>::new());
+    // The one the second vise stands on, taken out too, or moved.
     lib.fixtures[0].stations.pop();
-    let e = expand("two-vises", &[two], &lib, "fx").unwrap();
-    assert!(matches!(&e.notes[..], [n] if n.contains("no longer has the joint point")), "{:?}", e.notes);
+    let gone = lands(&lib);
+    assert!(matches!(&gone[..], [n] if n.contains("fx/vise-2") && n.contains("no longer on")), "{gone:?}");
+    let mut lib = library();
+    lib.fixtures[0].stations[2].origin[0] += 4.0;
+    assert_eq!(lands(&lib), gone);
 }
 
 #[test]

@@ -217,6 +217,7 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_view;

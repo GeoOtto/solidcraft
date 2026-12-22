@@ -1998,6 +1998,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
     refresh_preview(app, f, shown);
+    // Saved as one fixture from the setup as it now stands.
+    let made = f.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone());
+    crate::manufacture_fixture_build::settle_save(app, &mut f.workholding, made.as_ref());
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
         ui,

@@ -1,0 +1,164 @@
+//! Building a fixture in the setup: pieces go on the joint point clicked or the next free one,
+//! one vise holds the stock, what it stands on follows the stock, and the rest stand beside it.
+
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat};
+
+use super::*;
+
+fn frame(x: f64, z: f64) -> Frame {
+    Frame { origin: [x, 0.0, z], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }
+}
+
+fn def(id: &str, kind: FixtureKind, seat: bool, joints: u32) -> FixtureDef {
+    FixtureDef {
+        proshop: None,
+        id: id.into(),
+        name: id.to_uppercase(),
+        kind,
+        source: "test".into(),
+        model: ModelRef { path: format!("{id}.step"), sha256: "0".repeat(64) },
+        parts: vec![FixturePart { name: "base".into(), bodies: vec!["Body".into()], role: PartRole::Base }],
+        slide: None,
+        jaw_sets: vec![],
+        seat: seat.then(|| Seat { frame: frame(0.0, 50.0), jaw_height: 40.0, jaw_width: None }),
+        mounts: vec![],
+        stations: (0..joints).map(|k| frame(f64::from(k) * 96.0, 100.0)).collect(),
+        min_grip: None,
+        dovetail: None,
+        configs: vec![],
+        datums: vec![],
+    }
+}
+
+fn vise() -> FixtureDef {
+    def("vise", FixtureKind::Vise, true, 0)
+}
+
+fn riser() -> FixtureDef {
+    def("riser", FixtureKind::Plate, false, 3)
+}
+
+fn built(pieces: &[FixtureDef]) -> WorkholdingFields {
+    let (doc, mut f) = (Document::default(), WorkholdingFields::default());
+    for p in pieces {
+        add(&doc, &mut f, p);
+    }
+    f
+}
+
+/// Each piece: its id, what it stands on, whether it holds the stock, whether it is on the table.
+fn state(f: &WorkholdingFields) -> Vec<(&str, Option<At>, bool, bool)> {
+    f.uses.iter().map(|u| (u.use_id(), u.on.clone().map(|on| (on, u.station)), u.holds(), u.table)).collect()
+}
+
+fn on(id: &str, joint: u32) -> Option<At> {
+    Some((id.into(), joint))
+}
+
+#[test]
+fn vises_added_after_a_riser_take_its_free_joint_points_and_one_holds_the_stock() {
+    let f = built(&[riser(), vise(), vise()]);
+    assert_eq!(
+        state(&f),
+        [("riser", None, false, false), ("vise", on("riser", 1), true, false), ("vise-2", on("riser", 2), false, false)],
+        "the riser goes where the stock's vise needs it"
+    );
+}
+
+#[test]
+fn a_piece_goes_on_the_joint_point_clicked_and_a_second_click_takes_that_back() {
+    let mut f = built(&[riser()]);
+    clicked(&mut f, ("riser".into(), 3));
+    add(&Document::default(), &mut f, &vise());
+    assert_eq!(state(&f)[1], ("vise", on("riser", 3), true, false));
+    assert_eq!(f.build.target, None, "used up");
+    clicked(&mut f, ("riser".into(), 1));
+    clicked(&mut f, ("riser".into(), 1));
+    assert_eq!(f.build.target, None);
+}
+
+#[test]
+fn a_moved_piece_goes_to_the_joint_point_clicked_and_still_holds_the_stock() {
+    let mut f = built(&[riser(), vise()]);
+    f.build.moving = Some("vise".into());
+    clicked(&mut f, ("riser".into(), 2));
+    assert_eq!(state(&f)[1], ("vise", on("riser", 2), true, false));
+    assert_eq!((f.build.moving, f.build.target), (None, None));
+}
+
+#[test]
+fn the_stocks_vise_moved_to_another_riser_takes_that_riser_under_the_stock() {
+    let mut f = built(&[riser(), vise(), riser()]);
+    assert_eq!(state(&f)[2], ("riser-2", None, false, true), "beside the first");
+    assert_eq!(f.uses[2].place_beside.as_deref(), Some("riser"));
+    stand_on(&mut f, "vise", "riser-2", 1);
+    assert_eq!(state(&f), [("riser", None, false, true), ("vise", on("riser-2", 1), true, false), ("riser-2", None, false, false)]);
+    assert_eq!(f.uses[0].place_beside.as_deref(), Some("riser-2"));
+}
+
+#[test]
+fn a_piece_never_stands_on_what_stands_on_it() {
+    let mut f = built(&[riser(), riser()]);
+    stand_on(&mut f, "riser-2", "riser", 1);
+    let before = f.clone();
+    stand_on(&mut f, "riser", "riser-2", 1);
+    assert_eq!(f, before);
+    assert!(parents(&f, "riser").is_empty());
+    assert_eq!(parents(&f, "riser-2"), [("riser".to_string(), "RISER".to_string())]);
+}
+
+#[test]
+fn taking_out_the_riser_stands_its_vises_on_the_table() {
+    let mut f = built(&[riser(), vise(), vise()]);
+    remove(&mut f, 0);
+    assert_eq!(state(&f), [("vise", None, true, false), ("vise-2", None, false, true)]);
+    assert_eq!(f.uses[1].place_beside.as_deref(), Some("vise"));
+}
+
+#[test]
+fn taking_out_the_stocks_vise_gives_the_stock_to_the_next() {
+    let mut f = built(&[riser(), vise(), vise()]);
+    remove(&mut f, 1);
+    assert_eq!(state(&f), [("riser", None, false, false), ("vise-2", on("riser", 2), true, false)]);
+}
+
+#[test]
+fn with_nothing_holding_the_stock_the_bottom_piece_stands_at_zero() {
+    let mut f = built(&[riser(), vise()]);
+    f.uses[1].idle = true;
+    give_places(&mut f);
+    let r = &f.uses[0];
+    assert_eq!((r.table, r.table_x.as_str(), r.table_y.as_str(), r.table_z.as_str()), (true, "0", "0", "0"));
+}
+
+/// The pieces of a saved "two vises on a riser", as the engine hands them over.
+fn saved_pieces(group: &str) -> Vec<FixtureUse> {
+    let of = |d: FixtureDef, name: &str, idle: bool, at: Option<u32>| FixtureUse {
+        id: format!("{group}/{name}"),
+        config: FixtureConfig {
+            on: at.map(|station| Mount { fixture: format!("{group}/riser"), station, turn: QuarterTurn::R0, at: None }),
+            ..crate::manufacture_workholding::plain_config()
+        },
+        def: d,
+        at: None,
+        offset: None,
+        idle,
+        group: Some(FixtureGroup { id: group.into(), assembly: "two".into(), name: "Two vises".into(), proshop: None }),
+    };
+    vec![of(riser(), "riser", false, None), of(vise(), "vise", true, Some(1)), of(vise(), "vise-2", true, Some(2))]
+}
+
+#[test]
+fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_stands_beside() {
+    let (doc, mut f) = (Document::default(), WorkholdingFields::default());
+    add_pieces(&doc, &mut f, saved_pieces("two"));
+    assert_eq!(
+        state(&f),
+        [("two/riser", None, false, false), ("two/vise", on("two/riser", 1), true, false), ("two/vise-2", on("two/riser", 2), false, false)]
+    );
+    assert_eq!(groups(&f), ["two", "two", "two"]);
+    add_pieces(&doc, &mut f, saved_pieces("two-2"));
+    assert_eq!(state(&f)[3], ("two-2/riser", None, false, true));
+    assert_eq!(f.uses[3].place_beside.as_deref(), Some("two/riser"));
+    assert_eq!(f.uses.iter().filter(|u| u.holds()).count(), 1);
+}

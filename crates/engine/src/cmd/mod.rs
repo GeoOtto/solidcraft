@@ -315,6 +315,7 @@ mod machinability;
 mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
+mod manufacture_built_fixtures;
 pub(crate) mod manufacture_ceiling;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
@@ -1039,6 +1040,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::COMMANDS.iter());
     v.extend(manufacture_output::COMMANDS.iter());
     v.extend(manufacture::TYPED_OPERATIONS.iter());
+    v.extend(manufacture_built_fixtures::COMMANDS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_heights::COMMANDS.iter());

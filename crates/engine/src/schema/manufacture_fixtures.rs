@@ -335,3 +335,68 @@ pub struct FixturePicked {
     #[schemars(with = "Option<Value>")]
     pub hit: Option<Value>,
 }
+
+/// Save fixtures standing in a setup as one built fixture.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct BuiltFixtureSaveParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The setup they stand in: its id, or the parameters of `cam.setup.create` or
+    /// `cam.setup.update` that would make it.
+    #[schemars(with = "Value")]
+    pub setup: Value,
+    /// The fixtures to save together, by what the setup knows each one by.
+    pub uses: Vec<String>,
+    pub name: String,
+    /// The built fixture to replace (with `was`), or a new one's id; made from the name if left out.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The replaced one's hash, as `cam.fixtures.built` listed it.
+    #[serde(default)]
+    pub was: Option<String>,
+    /// Its record page in ProShop (`https://`).
+    #[serde(default)]
+    pub proshop: Option<String>,
+}
+
+/// Bring a built fixture's pieces out of the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct BuiltFixtureExpandParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The built fixture's id.
+    pub id: String,
+    /// What the setup will know this one by, different for every one in it.
+    pub group: String,
+}
+
+/// A library folder's built fixtures.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BuiltFixtureList {
+    /// By name.
+    pub fixtures: Vec<Value>,
+    /// Each one's file hash, in the same order: `was` for replacing it.
+    pub hashes: Vec<String>,
+    /// Files that don't read: `file` and `message`.
+    pub problems: Vec<Value>,
+}
+
+/// The built fixture as saved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BuiltFixtureSaved {
+    pub id: String,
+    pub fixture: Value,
+    pub sha256: String,
+    pub replaced: bool,
+}
+
+/// A built fixture's pieces.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BuiltFixturePieces {
+    /// Entries for a setup's `workholding`, the bottom one first; none holds the stock yet.
+    pub uses: Vec<Value>,
+    /// What came in differently from how it was saved.
+    pub notes: Vec<String>,
+}

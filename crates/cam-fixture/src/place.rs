@@ -194,7 +194,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             }
             let parent = &workholding[p].def;
             let parent_id = workholding[p].use_id();
-            let station = station_of(mount, parent, parent_id)?;
+            let station = station_of(workholding[i].use_id(), mount, parent, parent_id)?;
             let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
             let want = station.inverse().then(&child_mount.then(&child));
             match placed[p] {
@@ -236,7 +236,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                 return bad(format!("fixture `{id}` stands on itself"));
             }
             let Some(parent) = placed[p] else { continue };
-            let station = station_of(mount, &workholding[p].def, workholding[p].use_id())?;
+            let station = station_of(id, mount, &workholding[p].def, workholding[p].use_id())?;
             let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
             placed[i] = Some(child_mount.inverse().then(&station.then(&parent)));
             progress = true;
@@ -313,12 +313,12 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
 
 /// Where `mount` puts a fixture's own mount, in its parent's model frame: the parent's station,
 /// or the free place given, turned about its Z.
-fn station_of(mount: &solidcraft_cam_model::Mount, parent: &FixtureDef, parent_id: &str) -> Result<Rigid3, PlaceError> {
+fn station_of(id: &str, mount: &solidcraft_cam_model::Mount, parent: &FixtureDef, parent_id: &str) -> Result<Rigid3, PlaceError> {
     let frame = match &mount.at {
         Some(at) => rigid(at, "place on the fixture")?,
         None => {
             let Some(station) = (mount.station as usize).checked_sub(1).and_then(|k| parent.stations.get(k)) else {
-                return bad(format!("`{parent_id}` has no station {} (it has {})", mount.station, parent.stations.len()));
+                return bad(format!("the joint point `{id}` stands on is not on `{parent_id}`"));
             };
             rigid(station, "station")?
         }
@@ -689,6 +689,35 @@ fn first_mount(def: &FixtureDef) -> &Frame {
     def.mounts.first().unwrap_or(&Frame::IDENTITY)
 }
 
+/// One joint point of a placed fixture: where a vise, clamp or riser can stand on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joint {
+    /// The fixture it is on, by what the setup knows it by.
+    pub on: String,
+    /// Its place in the fixture's list, counted from 1 (`Mount::station`).
+    pub station: u32,
+    /// Where it is, in the WCS.
+    pub frame: Frame,
+    /// What stands on it.
+    pub holds: Option<String>,
+}
+
+/// Every joint point of the fixtures `placement` placed, in `workholding`'s order.
+#[must_use]
+pub fn joints(workholding: &[FixtureUse], placement: &Placement) -> Vec<Joint> {
+    let mut out = Vec::new();
+    for u in workholding {
+        let Some(at) = placement.fixtures.iter().find(|f| f.id == u.use_id()).and_then(|f| rigid(&f.frame, "place").ok()) else { continue };
+        for (station, s) in (1u32..).zip(&u.def.stations) {
+            let Ok(local) = rigid(s, "joint point") else { continue };
+            let on_it = |o: &&FixtureUse| o.config.on.as_ref().is_some_and(|m| m.at.is_none() && m.fixture == u.use_id() && m.station == station);
+            let holds = workholding.iter().find(on_it).map(|o| o.use_id().to_string());
+            out.push(Joint { on: u.use_id().to_string(), station, frame: frame_of(&local.then(&at)), holds });
+        }
+    }
+    out
+}
+
 /// The least and most of `dir · p` over the box (`dir` a unit vector).
 fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
     let mut lo = f64::INFINITY;
@@ -804,21 +833,46 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
     let was_at = mount_place(workholding, &before, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
     let old = solidcraft_cam_model::holding_use(workholding).map(|u| u.use_id().to_string());
     // Two vises on one riser: the riser stays under both, so the old holder just stands idle on it.
-    let together = old.as_deref().is_some_and(|o| root(workholding, o) == root(workholding, holder));
+    // On two risers, the old holder's riser is what keeps its place on the table, and the new
+    // holder's follows the stock.
+    let under_new = root(workholding, holder).to_string();
+    let under_old = old.as_deref().map(|o| root(workholding, o).to_string());
     let mut out = workholding.to_vec();
     for u in &mut out {
-        if u.use_id() == holder {
+        let id = u.use_id().to_string();
+        if id == under_new {
             u.at = None;
+        } else if under_old.as_ref() == Some(&id) {
+            u.at = Some(mount_place(workholding, &before, &id).ok_or_else(|| bad(format!("fixture {id:?} is not placed")))?);
+        }
+        if id == holder {
             u.idle = false;
-        } else if together && old.as_deref() == Some(u.use_id()) {
+        } else if old.as_ref() == Some(&id) && u.at.is_none() {
             u.idle = true;
-        } else if old.as_deref() == Some(u.use_id()) {
-            u.at = Some(mount_place(workholding, &before, u.use_id()).ok_or_else(|| bad(format!("fixture {:?} is not placed", u.use_id())))?);
         }
     }
-    let after = place(&out, stock, stand_in)?;
-    let now_at = mount_place(&out, &after, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
-    let motion = rigid(&was_at, "place")?.inverse().then(&rigid(&now_at, "place")?);
+    // The table keeps its direction under the machine: of the new holder's four turns, the one that
+    // moves it without turning it. When none does, the holder keeps the turn it was given.
+    let motion_of = |uses: &[FixtureUse]| -> Result<Rigid3, PlaceError> {
+        let after = place(uses, stock, stand_in)?;
+        let now_at = mount_place(uses, &after, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
+        Ok(rigid(&was_at, "place")?.inverse().then(&rigid(&now_at, "place")?))
+    };
+    let mut motion = motion_of(&out)?;
+    let still = Rigid3::IDENTITY;
+    if motion.angle_to(&still) > AGREE_TOL {
+        for turn in [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270] {
+            let mut turned = out.clone();
+            for u in turned.iter_mut().filter(|u| u.use_id() == holder) {
+                u.config.turn = turn;
+            }
+            let Ok(moved) = motion_of(&turned) else { continue };
+            if moved.angle_to(&still) <= AGREE_TOL {
+                (out, motion) = (turned, moved);
+                break;
+            }
+        }
+    }
     for u in &mut out {
         if let Some(at) = &u.at {
             u.at = Some(frame_of(&rigid(at, "place")?.then(&motion)));

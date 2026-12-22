@@ -48,8 +48,8 @@ pub struct Piece {
     /// How it is set up. The first piece stands on the table and has no `on`; every other has one,
     /// naming another piece. Of a built piece only `on` is read: its own pieces keep theirs.
     pub config: FixtureConfig,
-    /// The joint point it stands on, as it was when this was saved: tells a joint point moved in
-    /// the library since. `None` for a free place.
+    /// The joint point it stands on, as it was when this was saved. It says which joint point was
+    /// meant when the library's fixture gained or lost some since. `None` for a free place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joint: Option<Frame>,
 }
@@ -191,6 +191,7 @@ impl<'a> Expander<'a> {
                 self.leave_out(path, "what it stands on is not in");
                 continue;
             }
+            let on = self.on_joint(&path, on, p.joint.as_ref());
             match &p.of {
                 PieceOf::Built(id) => match self.built.iter().find(|o| &o.id == id) {
                     Some(inner) => self.add(inner, &format!("{path}/"), on.as_ref())?,
@@ -198,7 +199,6 @@ impl<'a> Expander<'a> {
                 },
                 PieceOf::Fixture(id) => match self.library.fixtures.iter().find(|f| &f.id == id) {
                     Some(def) => {
-                        self.joint_moved(&path, on.as_ref(), p.joint.as_ref());
                         self.out.uses.push(FixtureUse {
                             id: path,
                             def: def.clone(),
@@ -225,23 +225,31 @@ impl<'a> Expander<'a> {
         self.left_out.insert(path);
     }
 
-    /// Said when the joint point a piece stands on is not where it was when this was saved.
-    fn joint_moved(&mut self, path: &str, on: Option<&Mount>, saved: Option<&Frame>) {
-        let (Some(m), Some(was)) = (on, saved) else { return };
-        if m.at.is_some() {
-            return;
+    /// `on` as the library's fixture has it now. A joint point is known by where it was when this
+    /// was saved, never by its number, which changes when another is taken out. One that is no
+    /// longer there leaves the piece at its saved place, and that is said.
+    fn on_joint(&mut self, path: &str, on: Option<Mount>, saved: Option<&Frame>) -> Option<Mount> {
+        let mut m = on?;
+        let (None, Some(was)) = (&m.at, saved) else { return Some(m) };
+        let Some(parent) = self.out.uses.iter().find(|u| u.id == m.fixture) else { return Some(m) };
+        let same = |now: &Frame| {
+            let near = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= JOINT_TOL);
+            near(&now.origin, &was.origin) && near(&now.x_axis, &was.x_axis) && near(&now.z_axis, &was.z_axis)
+        };
+        let joints = &parent.def.stations;
+        if (m.station as usize).checked_sub(1).and_then(|k| joints.get(k)).is_some_and(same) {
+            return Some(m);
         }
-        let Some(parent) = self.out.uses.iter().find(|u| u.id == m.fixture) else { return };
-        let now = (m.station as usize).checked_sub(1).and_then(|k| parent.def.stations.get(k));
-        let far = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > JOINT_TOL);
-        let name = &parent.def.name;
-        match now {
-            None => self.out.notes.push(format!("`{path}`: {name} no longer has the joint point it stands on")),
-            Some(now) if far(&now.origin, &was.origin) || far(&now.x_axis, &was.x_axis) || far(&now.z_axis, &was.z_axis) => {
-                self.out.notes.push(format!("`{path}`: the joint point it stands on was moved on {name} since this was saved"));
+        match joints.iter().position(same).and_then(|k| u32::try_from(k + 1).ok()) {
+            Some(now) => m.station = now,
+            None => {
+                self.out
+                    .notes
+                    .push(format!("`{path}`: the joint point it stood on is no longer on {}, so it stands where it was saved", parent.def.name));
+                (m.station, m.at) = (0, Some(*was));
             }
-            Some(_) => {}
         }
+        Some(m)
     }
 }
 
@@ -333,7 +341,7 @@ pub fn from_uses(
         let under = world(placement.fixtures.iter().find(|f| f.id == bottom.use_id()).map(|f| f.frame))?;
         let rigid = |f: &Frame| place::rigid(f, "place").map_err(|e| e.0);
         let free = place::frame_of(&rigid(&mount)?.then(&rigid(&under)?.inverse()));
-        Ok(Mount { fixture: bottom.use_id().to_string(), station: 1, turn: QuarterTurn::R0, at: Some(free) })
+        Ok(Mount { fixture: bottom.use_id().to_string(), station: 0, turn: QuarterTurn::R0, at: Some(free) })
     };
     for u in &order {
         let group = u.group.as_ref().filter(|g| whole(g));
@@ -382,14 +390,7 @@ pub fn from_uses(
         pieces.push(Piece { id, of, config: kept(&u.config, on), joint });
     }
     let (id, name, proshop) = head;
-    let b = BuiltFixture {
-        format: FORMAT.into(),
-        version: VERSION,
-        id: id.into(),
-        name: name.into(),
-        proshop: proshop.map(Into::into),
-        pieces,
-    };
+    let b = BuiltFixture { format: FORMAT.into(), version: VERSION, id: id.into(), name: name.into(), proshop: proshop.map(Into::into), pieces };
     check(&b)?;
     Ok(b)
 }
