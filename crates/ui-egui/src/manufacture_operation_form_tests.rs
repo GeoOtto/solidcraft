@@ -836,8 +836,9 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     app.session.selection = vec![sloped[0].clone()];
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 4, "one click: the wall-side edges all round: {:?}", form.geometry);
-    assert_eq!(form.chamfer_width, "2 mm");
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    // Width is what is cut past the modelled chamfer: 0, as modelled (George, 2026-12-22).
+    assert_eq!(form.chamfer_width, "0 mm");
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_past_model", width = "2 mm").as_ref()));
     {
         // Every edge picked runs along the wall, 2 mm down: where the sharp edge was.
         let st = app.session.world_state().unwrap();
@@ -861,7 +862,7 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     form.tool = "em10".into();
     click_edge(&mut app, wall_edge);
     live_pick(&mut app, &mut form, false);
-    assert_eq!((form.geometry.len(), form.chamfer_width.as_str()), (4, "2 mm"));
+    assert_eq!((form.geometry.len(), form.chamfer_width.as_str()), (4, "0 mm"));
 
     // A 60° spot drill's side is 30° from the axis: not this 45° chamfer.
     let mut spot = end_mill();
@@ -875,7 +876,7 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     app.session.selection = vec![sloped[1].clone()];
     live_pick(&mut app, &mut form, false);
     // The width note stays; the angle warning shows apart from it, and goes with a 90° mill.
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_past_model", width = "2 mm").as_ref()));
     let off = crate::manufacture_operation_form::chamfer_angle_off(&app.session.doc, &form);
     assert_eq!(off.as_deref(), Some(tr!("ui.cam_op_chamfer_angle_off", angle = "45°", tool = "30°").as_ref()));
     form.tool = "cm90".into();

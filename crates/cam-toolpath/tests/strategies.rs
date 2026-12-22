@@ -4332,6 +4332,97 @@ fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
 }
 
 #[test]
+fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
+    // George (2026-12-22, like Fusion): on an edge already chamfered in the model, the width is
+    // cut past the modelled chamfer; width 0 cuts it as modelled. A 0.5 mm modelled chamfer with
+    // width 0.25 is the same cut as a 0.75 mm chamfer on the sharp edge, and a sharp edge beside
+    // it in the same operation keeps the plain 0.25.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let chamfer = |width: f64| Strategy::Chamfer2d {
+        edges: vec![],
+        width,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate.clone()], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
+    let whole = generate(&K, &setup(), &op(chamfer(0.75)), &t, &sharp).unwrap();
+    let past = generate(&K, &setup(), &op(chamfer(0.25)), &t, &modelled).unwrap();
+    assert_eq!(whole.moves, past.moves);
+    // Said on the modelled one, with the width past it and the whole chamfer; not on the sharp one.
+    let said = |tp: &Toolpath| {
+        tp.findings
+            .iter()
+            .filter_map(|f| {
+                if let FindingKind::Note { text, lengths } = &f.kind {
+                    (text == solidcraft_cam_toolpath::PAST_MODELLED_NOTE).then(|| lengths.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said(&past), vec![vec![0.25, 0.75]]);
+    assert!(said(&whole).is_empty());
+    // Width 0 on it cuts exactly the modelled 0.5.
+    let as_modelled = generate(&K, &setup(), &op(chamfer(0.0)), &t, &modelled).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(chamfer(0.5)), &t, &sharp).unwrap().moves, as_modelled.moves);
+    // A sharp hole beside the modelled outline: its own depth, the plain width's.
+    let hole = region(circle(v(0.0, 0.0), 5.0), vec![]);
+    let both = Geometry { regions: vec![plate], region_chamfers: vec![0.5], openings: vec![hole], top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(chamfer(0.25)), &t, &both).unwrap();
+    let depths: Vec<f64> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).collect();
+    let deep = depths.iter().copied().fold(f64::INFINITY, f64::min);
+    let shallow = depths.iter().copied().filter(|z| *z < -1e-9).fold(f64::NEG_INFINITY, f64::max);
+    // A 90° mill: depth = width + tip offset.
+    assert!((deep + 1.25).abs() < 1e-9 && (shallow + 0.75).abs() < 1e-9, "{deep} {shallow}");
+}
+
+#[test]
+fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
+    // Vera's condition on the chamfer levels: the fixture keep-out is read at every level's own
+    // cutting height. A block 10 high and a plate at 0 stand side by side, both against a low
+    // clamp past their +Y edges (top 0.5). The block's edge is cut whole, high above the clamp;
+    // the plate's edge by the clamp is left out and named.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let block = region(rect(0.0, 0.0, 40.0, 40.0), vec![]);
+    let plate = region(rect(60.0, 0.0, 100.0, 40.0), vec![]);
+    let geo = Geometry { regions: vec![block, plate], region_tops: vec![10.0, 0.0], top: Some(0.0), ..Default::default() };
+    let clamp = ("clamp", [-20.0, 44.0, -50.0], [120.0, 60.0, 0.5]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s =
+        Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None, profile: EdgeProfile::Chamfer, cusp: DEFAULT_CHAMFER_CUSP };
+    let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let high: Vec<&&Move> = cuts.iter().filter(|m| m.to[2] > 5.0 && m.to[2] < 10.0).collect();
+    let low: Vec<&&Move> = cuts.iter().filter(|m| m.to[2] < 0.0).collect();
+    assert!(!high.is_empty() && !low.is_empty());
+    // The block's +Y edge is cut although it stands over the clamp's keep-out at the plate's height.
+    assert!(high.iter().any(|m| m.to[1] > 40.0 && m.to[0] < 45.0), "the block's edge by the clamp left out");
+    for m in &low {
+        assert!(m.to[0] > 50.0, "the block cut at the plate's height at {:?}", m.to);
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= clear - 0.01, "a cut at {:?}", m.to);
+        assert!(m.to[1] < 40.0 + 5.0, "a cut along the clamped edge at {:?}", m.to);
+    }
+    let blocked: Vec<_> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).collect();
+    assert!(matches!(blocked.as_slice(), [f] if f.at[0] > 50.0), "{blocked:?}");
+    for m in &tp.moves {
+        if outside_box(m.to, clamp.1, clamp.2) < 1e-9 {
+            assert!(m.to[2] >= clamp.2[2] + clear - 1e-9, "over the clamp at {:?}", m.to);
+        }
+    }
+}
+
+#[test]
 fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
     // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the

@@ -1,0 +1,8 @@
+{
+  "en": {
+    "ui.cam_op_chamfer_past_model": "Chamfer picked from the model ({width} wide): Width is cut past it, 0 cuts it as modeled."
+  },
+  "en-GB": {
+    "ui.cam_op_chamfer_past_model": "Chamfer picked from the model ({width} wide): Width is cut past it, 0 cuts it as modelled."
+  }
+}

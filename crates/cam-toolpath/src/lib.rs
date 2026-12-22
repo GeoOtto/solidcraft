@@ -88,6 +88,12 @@ pub struct Geometry {
     /// where each is (on its top) and its face's angle from the tool axis (radians), which the
     /// strategy checks against its tool's.
     pub modelled_chamfers: Vec<([f64; 3], f64)>,
+    /// For a 2D chamfer, how wide the chamfer already modelled on each of `regions` and of
+    /// `openings` is (mm, across the top, from the wall), index for index; 0 or missing for a
+    /// sharp edge. The operation's width is cut past it (George, 2026-12-22, like Fusion: width 0
+    /// on a modelled chamfer cuts it as modelled).
+    pub region_chamfers: Vec<f64>,
+    pub opening_chamfers: Vec<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
     /// The features a probing operation measures.
@@ -567,17 +573,28 @@ fn made<K: Regions>(
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
             // clearance, so the move to the next comes over everything.
-            for (top, regions, openings) in &levels {
+            for (top, modelled, regions, openings) in &levels {
                 let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
+                // The width past a modelled chamfer, so the whole chamfer from the sharp corner it
+                // replaced is the model's plus the operation's.
+                let whole = *width + *modelled;
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
-                    chamfer::chamfer_around(kernel, regions, openings, tool, *width, *tip_offset, heights, keep.as_ref(), &feeds, stop)
+                    chamfer::chamfer_around(kernel, regions, openings, tool, whole, *tip_offset, heights, keep.as_ref(), &feeds, stop)
                 } else {
-                    chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, *width, *cusp, heights, keep.as_ref(), &feeds, stop)
+                    chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
                 };
                 match cut {
                     Ok((m, found)) => {
+                        // A cut past a modelled chamfer is said, so its depth past the model is
+                        // never a surprise and Simulate's check knows it was asked for (Verify
+                        // Vera): the width past it, and the whole chamfer from the sharp edge.
+                        if *modelled > 0.0 && !m.is_empty() {
+                            let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first().and_then(probe::seg_start));
+                            let at = at.map_or([0.0, 0.0, *top], |p| [p.x, p.y, *top]);
+                            findings.push(Finding { at, kind: FindingKind::note(PAST_MODELLED_NOTE, &[*width, whole]) });
+                        }
                         moves.extend(m);
                         findings.extend(found);
                     }
@@ -1118,35 +1135,37 @@ fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
 
-/// A 2D chamfer's picks grouped by height, highest first: `(Z, regions, openings)`, each loop
-/// at its `region_tops`/`opening_tops` entry or else at `top`. Heights closer than
-/// [`LEVEL_TOL`] are one level. Always at least one level (empty lists at `top` when nothing
-/// was picked), so the strategy reports as before.
-fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, Vec<Region2>, Vec<Region2>)> {
-    let mut levels: Vec<(f64, Vec<Region2>, Vec<Region2>)> = Vec::new();
-    let mut add = |z: f64, region: &Region2, opening: bool| {
+/// A 2D chamfer's picks grouped by height and modelled chamfer, highest first:
+/// `(Z, modelled width, regions, openings)`, each loop at its `region_tops`/`opening_tops` entry
+/// or else at `top`, with its `region_chamfers`/`opening_chamfers` entry or else 0. Heights (and
+/// modelled widths) closer than [`LEVEL_TOL`] are one level. Always at least one level (empty
+/// lists at `top` when nothing was picked), so the strategy reports as before.
+fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> {
+    let mut levels: Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    let mut add = |z: f64, modelled: f64, region: &Region2, opening: bool| {
         let z = if z.is_finite() { z } else { top };
-        let i = match levels.iter().position(|l| (l.0 - z).abs() <= LEVEL_TOL) {
+        let modelled = if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+        let i = match levels.iter().position(|l| (l.0 - z).abs() <= LEVEL_TOL && (l.1 - modelled).abs() <= LEVEL_TOL) {
             Some(i) => i,
             None => {
-                levels.push((z, Vec::new(), Vec::new()));
+                levels.push((z, modelled, Vec::new(), Vec::new()));
                 levels.len() - 1
             }
         };
         if let Some(l) = levels.get_mut(i) {
-            if opening { l.2.push(region.clone()) } else { l.1.push(region.clone()) }
+            if opening { l.3.push(region.clone()) } else { l.2.push(region.clone()) }
         }
     };
     for (i, r) in g.regions.iter().enumerate() {
-        add(g.region_tops.get(i).copied().unwrap_or(top), r, false);
+        add(g.region_tops.get(i).copied().unwrap_or(top), g.region_chamfers.get(i).copied().unwrap_or(0.0), r, false);
     }
     for (i, r) in g.openings.iter().enumerate() {
-        add(g.opening_tops.get(i).copied().unwrap_or(top), r, true);
+        add(g.opening_tops.get(i).copied().unwrap_or(top), g.opening_chamfers.get(i).copied().unwrap_or(0.0), r, true);
     }
     if levels.is_empty() {
-        levels.push((top, Vec::new(), Vec::new()));
+        levels.push((top, 0.0, Vec::new(), Vec::new()));
     }
-    levels.sort_by(|a, b| b.0.total_cmp(&a.0));
+    levels.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     levels
 }
 
@@ -1171,6 +1190,11 @@ fn included_degrees(angle: f64) -> String {
     let d = (angle.to_degrees() * 10.0).round() / 10.0;
     if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") }
 }
+
+/// The note on a 2D chamfer cut past a chamfer already modelled on the part: its lengths are
+/// the width past the model and the whole chamfer from the sharp edge it replaced. Simulate reads
+/// it to know the cut past the model was asked for.
+pub const PAST_MODELLED_NOTE: &str = "Cut {} past the modeled chamfer, as set ({} from the sharp edge)";
 
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;

@@ -208,9 +208,10 @@ pub enum Strategy {
     /// below the chamfer's lower edge. Depth is measured from the operation's top.
     ///
     /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
-    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
-    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
-    /// (#237, integrator 2026-12-07).
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane) and the modelled
+    /// chamfer's width across the top (`Geometry::region_chamfers`/`opening_chamfers`), and
+    /// `width` is cut PAST it: 0 cuts the chamfer as modelled (George, 2026-12-22, like Fusion;
+    /// until then `width` was the whole chamfer's, #237).
     Chamfer2d {
         edges: Vec<String>,
         /// The chamfer's leg (45°), or the edge radius when `profile` is [`EdgeProfile::Radius`].

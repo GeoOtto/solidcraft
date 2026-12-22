@@ -2602,12 +2602,14 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     }
 }
 
-/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
-/// which [`chamfer_angle_off`] checks against the chosen tool.
+/// A modelled chamfer picked: Width becomes what is cut past it, 0 to cut it as modelled
+/// (George, 2026-12-22, like Fusion), with a note giving the modelled chamfer's own width; and
+/// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
 fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
-    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
+    form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
     form.modelled_chamfer_angle = Some(size.angle);
-    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+    let modelled = length_input::shown(&app.session.doc, size.width);
+    form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
 }
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
