@@ -141,6 +141,7 @@ pub mod living_hinge;
 pub mod loft_handles;
 pub mod machinability;
 pub mod manufacture;
+pub mod manufacture_feeds;
 pub mod manufacture_fixtures;
 pub mod manufacture_import_compare;
 pub mod manufacture_inspect;

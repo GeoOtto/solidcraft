@@ -1,0 +1,240 @@
+//! The shop's table as an operation's starting values, on a made-up table file: what a new
+//! operation gets, what a tool or material change fills afresh, and that typed values stay.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+const MADE_UP: &str = r#"{"format":"solidcraft-shop-feeds","version":1,"rows":[
+ {"group":"Aluminum","band":"as supplied","tool":"end mill","cut":"adaptive","size_in":0.5,"sfm":1000,"chip":0.004,"chip_is":"ipt","woc_x_dia":0.2,"doc_x_dia":1.0},
+ {"group":"Aluminum","band":"as supplied","tool":"end mill","cut":"adaptive","size_in":0.25,"sfm":800,"chip":0.002,"chip_is":"ipt","woc_x_dia":0.1,"doc_x_dia":1.0},
+ {"group":"Steel","band":"as supplied","tool":"end mill","cut":"adaptive","size_in":0.5,"sfm":400,"chip":0.003,"chip_is":"ipt","woc_x_dia":0.1,"doc_x_dia":1.0}
+]}"#;
+
+fn folder(name: &str, file: Option<&str>) -> String {
+    let dir = std::env::temp_dir().join(format!("solidcraft-shop-feeds-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some(text) = file {
+        std::fs::write(dir.join("shop-feeds.json"), text).unwrap();
+    }
+    dir.to_string_lossy().into_owned()
+}
+
+fn end_mill(id: &str, number: u32, inches: f64, presets: Value) -> Value {
+    let d = inches * 25.4;
+    json!({
+        "id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "kind": "flat_end_mill", "description": "end mill", "vendor": null, "product_id": null,
+        "diameter": d, "corner_radius": 0.0, "tip_angle": null, "flute_length": 30.0,
+        "shoulder_length": 32.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": d,
+        "flutes": 4, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": presets
+    })
+}
+
+/// A setup in 6061 with a 1/2" and a 1/4" end mill, and a 3/8" one that carries a preset.
+fn session() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({"material_text": "Aluminum 6061-T6"}));
+    let preset = json!([{
+        "name": "Shop steel", "material": null, "spindle_rpm": 3000.0, "ramp_spindle_rpm": null,
+        "cutting_feed": 600.0, "entry_feed": 300.0, "exit_feed": 600.0, "ramp_feed": 300.0,
+        "plunge_feed": 200.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+    }]);
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [end_mill("half", 1, 0.5, json!([])), end_mill("quarter", 2, 0.25, json!([])), end_mill("preset", 3, 0.375, preset)]}),
+    );
+    s
+}
+
+fn adaptive(stepover: f64) -> Value {
+    json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [], "optimal_load": stepover, "passes": {
+        "top": 0.0, "bottom": -10.0, "stepdown": 5.0, "stepover": stepover, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}})
+}
+
+fn setup_id(s: &Session) -> String {
+    s.doc.manufacture.setups[0].id.clone()
+}
+
+fn create(s: &mut Session, extra: Value) -> String {
+    let mut p = json!({"setup": setup_id(s), "tool": "half", "kind": adaptive(1.0)});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+}
+
+/// The operation as it is saved.
+fn op(s: &mut Session, id: &str) -> Value {
+    let program = run(s, "cam.program", json!({}))["program"].clone();
+    program["setups"][0]["operations"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap().clone()
+}
+
+fn from(op: &Value, field: &str) -> Option<String> {
+    let f = op["feeds_filled"].as_array()?.iter().find(|f| f["field"] == field)?;
+    f["from"]["kind"].as_str().map(str::to_string)
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+/// 1000 sfm on 1/2" is 7639 rpm; 0.004" a tooth on 4 flutes is 122.2 in/min.
+#[test]
+fn a_new_operation_starts_from_the_shops_row_and_says_so() {
+    let mut s = session();
+    let dir = folder("new", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir, "fill": ["stepover", "stepdown"]}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["spindle_rpm"]), 7639.0);
+    assert!((num(&o["cutting_feed"]) - 7639.0 * 0.016 * 25.4).abs() < 1e-6);
+    assert!((num(&o["kind"]["passes"]["stepover"]) - 2.54).abs() < 1e-9, "{o}");
+    assert!((num(&o["kind"]["optimal_load"]) - 2.54).abs() < 1e-9, "the width an adaptive cut really takes");
+    assert!((num(&o["kind"]["passes"]["stepdown"]) - 12.7).abs() < 1e-9);
+    for f in ["spindle_rpm", "cutting_feed", "stepover", "stepdown"] {
+        assert_eq!(from(&o, f).as_deref(), Some("shop_row"), "{f}");
+    }
+    assert_eq!(from(&o, "plunge_feed").as_deref(), Some("built_in"));
+    assert_eq!(o["feeds_source"], "calculated");
+    // What was asked beforehand is what was filled.
+    let setup = setup_id(&s);
+    let told = run(&mut s, "cam.feeds.suggest", json!({"folder": dir, "setup": setup, "tool": "half", "strategy": "adaptive2d"}));
+    assert_eq!(told["material_group"], "Aluminum");
+    for v in told["values"].as_array().unwrap() {
+        let field = v["field"].as_str().unwrap();
+        let now = if field.starts_with("step") { &o["kind"]["passes"][field] } else { &o[field] };
+        assert!((num(now) - num(&v["value"])).abs() < 1e-9, "{field}");
+    }
+}
+
+/// A tool still being edited is asked about whole, and a value from a row says what the row is.
+#[test]
+fn a_tool_not_in_the_program_can_be_asked_about() {
+    let mut s = session();
+    let dir = folder("whole", Some(MADE_UP));
+    let setup = setup_id(&s);
+    let told = run(
+        &mut s,
+        "cam.feeds.suggest",
+        json!({"folder": dir, "setup": setup, "tool": end_mill("new", 9, 0.5, json!([])), "strategy": "adaptive2d"}),
+    );
+    let rpm = &told["values"][0];
+    assert_eq!(num(&rpm["value"]), 7639.0);
+    assert_eq!((&rpm["why"]["material"], num(&rpm["why"]["diameter"])), (&json!("Aluminum"), 12.7));
+    // The tool form has no strategy: an end mill is asked about for 2D milling.
+    let alone = run(&mut s, "cam.feeds.suggest", json!({"folder": dir, "setup": setup, "tool": "half"}));
+    assert_eq!(alone["cut"], "2D and other");
+    // What is filled in is always the file as it is now, however lately it was read.
+    std::fs::write(std::path::Path::new(&dir).join("shop-feeds.json"), MADE_UP.replace("\"sfm\":1000", "\"sfm\":500")).unwrap();
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), 3820.0);
+    assert!(s.execute("cam.feeds.suggest", &json!({"folder": dir, "setup": setup, "tool": {"id": 7}, "strategy": "face"})).is_err());
+}
+
+/// Without the folder nothing changes: a script made before the table gets what it always did.
+#[test]
+fn without_the_folder_nothing_is_filled() {
+    let mut s = session();
+    let id = create(&mut s, json!({"spindle_rpm": 1000.0}));
+    let o = op(&mut s, &id);
+    assert!(o.get("feeds_filled").is_none(), "{o}");
+    assert_eq!(num(&o["kind"]["passes"]["stepover"]), 1.0);
+}
+
+/// A new tool fills afresh what was filled, and leaves the typed speed alone; the feed follows it.
+#[test]
+fn a_new_tool_fills_afresh_only_what_nobody_typed() {
+    let mut s = session();
+    let dir = folder("tool", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir, "fill": ["stepover", "stepdown"]}));
+    run(&mut s, "cam.operation.update", json!({"operation": id, "spindle_rpm": 5000.0, "kind": adaptive(2.0)}));
+    let o = op(&mut s, &id);
+    assert_eq!(from(&o, "spindle_rpm"), None, "typed now");
+    assert_eq!(from(&o, "stepover"), None, "typed now");
+    assert!(from(&o, "cutting_feed").is_some());
+    run(&mut s, "cam.operation.update", json!({"operation": id, "tool": "quarter", "feeds_folder": dir}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["spindle_rpm"]), 5000.0);
+    assert!((num(&o["cutting_feed"]) - 5000.0 * 0.008 * 25.4).abs() < 1e-6);
+    assert_eq!(num(&o["kind"]["passes"]["stepover"]), 2.0);
+    // Asked for by name, the typed speed goes back to the table's: 800 sfm on 1/4" is 12223 rpm.
+    run(&mut s, "cam.operation.update", json!({"operation": id, "feeds_folder": dir, "fill": ["spindle_rpm", "cutting_feed"]}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["spindle_rpm"]), 12223.0);
+    assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("shop_row"));
+}
+
+/// A form that sends every value back unchanged types nothing.
+#[test]
+fn values_sent_back_unchanged_are_not_typed() {
+    let mut s = session();
+    let dir = folder("same", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    let o = op(&mut s, &id);
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": id, "name": "Rough", "spindle_rpm": o["spindle_rpm"], "cutting_feed": o["cutting_feed"], "plunge_feed": o["plunge_feed"]}),
+    );
+    assert_eq!(op(&mut s, &id)["feeds_filled"], o["feeds_filled"]);
+}
+
+#[test]
+fn a_new_material_fills_the_setups_operations_afresh_in_one_undo_step() {
+    let mut s = session();
+    let dir = folder("material", Some(MADE_UP));
+    let filled = create(&mut s, json!({"feeds_folder": dir}));
+    let typed = create(&mut s, json!({"spindle_rpm": 1234.0, "cutting_feed": 100.0, "plunge_feed": 50.0, "feeds_folder": dir}));
+    let setup = setup_id(&s);
+    let r = run(&mut s, "cam.setup.update", json!({"setup": setup, "material_text": "Steel 1018", "feeds_folder": dir}));
+    assert_eq!(r["feeds_filled"], json!([filled]));
+    // 400 sfm on 1/2" is 3056 rpm.
+    assert_eq!(num(&op(&mut s, &filled)["spindle_rpm"]), 3056.0);
+    assert_eq!(num(&op(&mut s, &typed)["spindle_rpm"]), 1234.0);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(num(&op(&mut s, &filled)["spindle_rpm"]), 7639.0);
+}
+
+/// No table, a damaged one or a material it lacks: the tool's preset if it has one, else built-in
+/// numbers. Never blank, never a refusal.
+#[test]
+fn with_no_row_the_tools_preset_comes_first_then_the_built_in_numbers() {
+    for file in [None, Some("not a table")] {
+        let mut s = session();
+        let dir = folder(if file.is_some() { "bad" } else { "none" }, file);
+        let own = create(&mut s, json!({"tool": "preset", "feeds_folder": dir}));
+        let o = op(&mut s, &own);
+        assert_eq!((num(&o["spindle_rpm"]), from(&o, "spindle_rpm").as_deref()), (3000.0, Some("tool_preset")));
+        assert_eq!(o["preset"], 0);
+        let bare = create(&mut s, json!({"feeds_folder": dir}));
+        let o = op(&mut s, &bare);
+        assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));
+        for f in ["spindle_rpm", "cutting_feed", "plunge_feed"] {
+            assert!(num(&o[f]) > 0.0, "{f}");
+        }
+        // The table turns up later: the preset's numbers were nobody's typing, so they give way.
+        std::fs::write(std::path::Path::new(&dir).join("shop-feeds.json"), MADE_UP).unwrap();
+        run(&mut s, "cam.operation.update", json!({"operation": own, "tool": "half", "feeds_folder": dir}));
+        let o = op(&mut s, &own);
+        assert_eq!((num(&o["spindle_rpm"]), &o["preset"]), (7639.0, &Value::Null));
+    }
+}
+
+#[test]
+fn what_was_filled_is_kept_when_the_design_is_saved() {
+    let mut s = session();
+    let dir = folder("saved", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    let saved = serde_json::to_string(&*s.doc).unwrap();
+    let mut again = Session::new(serde_json::from_str(&saved).unwrap());
+    assert_eq!(op(&mut again, &id), op(&mut s, &id));
+    assert!(!op(&mut again, &id)["feeds_filled"].as_array().unwrap().is_empty());
+}
