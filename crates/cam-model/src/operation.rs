@@ -232,7 +232,7 @@ pub enum Strategy {
         leads: Option<Leads>,
         /// `width` is the extra cut past a chamfer already modelled on a picked edge (George,
         /// 2026-12-22: "extra like Fusion"; 0 cuts it as modelled). `false` in a file saved before
-        /// that, or from a command that leaves it out: `width` is then the whole chamfer from the
+        /// that (a command that leaves it out means `true`): `width` is then the whole chamfer from the
         /// sharp edge, as it was, and a modelled pick is shown red
         /// ([`crate::toolpath::FindingKind::ChamferWidthUnconfirmed`]) until the operation is
         /// saved again. The form always writes `true`. Sharp edges cut `width` either way.
