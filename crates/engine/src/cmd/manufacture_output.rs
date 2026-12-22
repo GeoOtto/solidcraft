@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
 use model::{FindingKind, Setup, Toolpath};
@@ -50,7 +50,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<OP<n> part WO>.nc); machine?: machine id; program_number?: 1-99999 (default the op number) → folder, program, sheet, lines, warnings"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage) → folder, program, sheet, lines, warnings"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -786,7 +786,7 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
     Ok((folder, file))
 }
 
-fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
+pub(super) fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("{}: {e}", path.display()))
 }
 
@@ -818,7 +818,7 @@ fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let text = path.to_string_lossy();
     solidcraft_io::vfs::check_new(&text).map_err(|e| io_error(path, e))?;
     solidcraft_io::write_atomic(path, bytes, false).map_err(|e| io_error(path, e))
@@ -843,20 +843,47 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
-    let number = match r.program_number.or(op) {
-        Some(n) if (1..=MAX_PROGRAM_NUMBER).contains(&n) => n,
-        Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
-        None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
+    let mut warnings = Vec::new();
+    // The shop's program name and O number (proshop-project #14): `<part>_OP<op>-<stage><rev>`,
+    // O = op x 100 + stage, the stage and revision read from the setup's own name.
+    let part = naming::part_for_name(s.cam_job.sheet_folder.as_deref(), s.cam_job.part_number.as_deref());
+    let named = op.map(|op| naming::setup_program(part.as_deref().unwrap_or_default(), op, &setup.name));
+    let standard = named.as_ref().map(|(name, _)| filing::o_number(&name.op, name.stage));
+    let number = match (r.program_number, &standard) {
+        (Some(n), _) if (1..=MAX_PROGRAM_NUMBER).contains(&n) => n,
+        (Some(_), _) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
+        (None, Some(Ok(n))) if *n > 0 => *n,
+        // No number by the rule: the op's own when the control can hold it, and said.
+        (None, Some(_)) => {
+            let n = op.unwrap_or_default().clamp(1, MAX_PROGRAM_NUMBER);
+            warnings.push(match &standard {
+                Some(Err(why)) => format!("{why} (posted as O{n:05})"),
+                _ => format!("check the program number, posted as O{n:05}"),
+            });
+            n
+        }
+        (None, None) => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
     };
     (w.progress)(OutputStep::Toolpaths);
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
-    // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
-    let draft = build_sheet(s, &setup, &toolpaths, None);
-    let named = sheet::file_name(&draft);
-    let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
+    // The files' stem: the shop's program name when the part and op are known, else the sheet's
+    // own name (`OP50 ACME-1234 26-1177`).
+    let stem = match named {
+        Some((name, notes)) if !name.part.is_empty() => {
+            warnings.extend(notes);
+            filing::file_stem(&name.to_string())
+        }
+        _ => None,
+    };
+    let stem = stem.unwrap_or_else(|| {
+        let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None));
+        named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string()
+    });
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
-    let mut warnings = Vec::new();
+    // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
+    // inside it (George, 2026-12-22).
+    let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
     left_out.extend(refused);
@@ -928,10 +955,23 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // Checked before anything is written: a sheet that can't be made writes nothing.
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
-    let mut lines = 0;
+    ensure_folder(CMD, &sheet_folder, true)?;
+    // In the op's folder a different program of the same name goes to the archive first; a file
+    // named in `path` is written as asked.
+    if let (None, Some(op)) = (&r.path, op) {
+        let named: Vec<(String, &str)> = files
+            .iter()
+            .zip(&programs)
+            .filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str())))
+            .collect();
+        warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
+    } else {
+        for (path, program) in files.iter().zip(&programs) {
+            write_file(path, program.text.as_bytes())?;
+        }
+    }
+    let lines = programs.iter().map(|p| p.text.lines().count()).sum();
     for (path, program) in files.iter().zip(&programs) {
-        write_file(path, program.text.as_bytes())?;
-        lines += program.text.lines().count();
         if let Some(t) = program.hand_loaded_tool {
             warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
         }
@@ -940,7 +980,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // A picture never stops the post: one that can't be drawn or written is a warning.
     let mut pictures = super::manufacture_pictures::make_pictures(s, &setup, &file_stem, w.cancel);
     for (name, bytes) in std::mem::take(&mut pictures.files) {
-        match write_file(&folder.join(&name), &bytes) {
+        match write_file(&sheet_folder.join(&name), &bytes) {
             Ok(()) => pictures.files.push((name, Vec::new())),
             Err(e) => {
                 pictures.warnings.push(format!("The picture {name} was not written: {e}"));
@@ -955,7 +995,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     warnings.extend(pictures.warnings);
     // The machinist reading the sheet sees the same red lines first.
     built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
-    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let sheet_path = sheet_folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();

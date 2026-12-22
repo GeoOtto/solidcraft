@@ -18,6 +18,7 @@ pub mod features;
 pub mod filing;
 pub mod job;
 pub mod motion;
+pub mod naming;
 pub mod pictures;
 
 use std::collections::BTreeMap;
@@ -80,7 +81,8 @@ pub struct SetupSheet {
 pub struct Program {
     /// The program number (Haas `O` number), when the post gave one.
     pub number: Option<u32>,
-    /// The program file's name (no folder), written beside this sheet.
+    /// The program file's name (no folder). It is in the folder above the sheet's (the `OP<n>`
+    /// folder): the sheet and its pictures sit in [`naming::SHEET_SUBFOLDER`] beside the program.
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
