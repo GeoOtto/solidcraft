@@ -1734,6 +1734,38 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
     }
 }
 
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame:
+/// the chamfer `width` across the top face and `width / tan(half the tool's tip angle)` down the
+/// wall, round the loops its picked edges make, read as the strategy reads them (the same
+/// regions, openings and top). The part check measures the chamfer against the part less this,
+/// so the chamfer asked for is no gouge (the coordinator, 2026-12-22, MD995101S). `None` for any
+/// other operation; `Some(Err)` says why a chamfer's could not be read (the part is then checked
+/// as modelled, as before).
+pub(crate) fn asked_chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    let (strategy, plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let Strategy::Chamfer2d { width, .. } = strategy else { return None };
+    Some((|| {
+        let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
+        let half = half.ok_or("its tool has no tip angle")?;
+        let frame = Frame::of_operation(&setup.wcs, op)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy)?;
+        let top = match g.top {
+            Some(z) => z,
+            None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
+        };
+        solidcraft_cam_sim::EdgeChamfer::new(&g.regions, &g.openings, top, *width, *width / half.det_tan()).map_err(|e| e.to_string())
+    })())
+}
+
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
 pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
