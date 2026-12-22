@@ -315,9 +315,10 @@ fn setup_words(setup: &Setup) -> String {
 }
 
 /// An earlier setup's stored zero, read as a spot in design coordinates (George, 2026-12-21:
-/// "same origin as previous setup"). Never its picks, and it never follows that zero: when it
-/// moves, this pick stops agreeing and is reported. This setup, one that is gone, or one a reorder
-/// put later does not resolve (Verify Vera's ruling on #630).
+/// "same origin as previous setup"). Never its picks. When `cam.setup.update` moves that zero,
+/// `follow_zero` moves this setup's with it in the same step (George, 2026-12-21: "i would like it
+/// to follow"); moved any other way, this pick stops agreeing and is reported. This setup, one
+/// that is gone, or one a reorder put later does not resolve (Verify Vera's ruling on #630).
 fn on_setup(c: &ZeroContext, id: &str) -> Result<ZeroRule, String> {
     if id == c.this {
         return Err("a setup can not take its zero from itself: pick an earlier setup".into());
