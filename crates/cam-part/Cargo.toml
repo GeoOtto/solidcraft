@@ -15,10 +15,10 @@ solidcore = ["solidcraft-kernel/solidcore"]
 
 [dependencies]
 cad-geom = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-kernel = { workspace = true }
 solidcraft-math = { workspace = true }
 
 [dev-dependencies]
 solidcraft-cam-model = { workspace = true }
-solidcraft-cam-par = { workspace = true }

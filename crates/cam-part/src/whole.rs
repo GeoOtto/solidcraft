@@ -276,6 +276,19 @@ impl Seams {
         }
     }
 
+    /// How far along the unit `dir` from `p` the ray stays more than `r` from every edge (each
+    /// edge's box, grown by how far a face's boundary may be from its line): 0 when it starts
+    /// that near one.
+    pub(crate) fn ray_clear(&self, p: Vec3, dir: Vec3, r: f64) -> f64 {
+        self.edges
+            .iter()
+            .map(|e| {
+                let by = Vec3::new(e.allow + r, e.allow + r, e.allow + r);
+                crate::bound::ray_to_box(p, dir, e.lo - by, e.hi + by)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
     /// The most any edge's line may be from a boundary of a face on it.
     pub(crate) fn most(&self) -> f64 {
         self.edges.iter().map(|e| e.allow).fold(0.0, f64::max)
