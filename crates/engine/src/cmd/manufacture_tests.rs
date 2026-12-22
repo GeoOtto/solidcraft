@@ -1128,7 +1128,7 @@ fn the_form_reads_a_click_and_the_picks_before_saving() {
             .unwrap();
     let got = read(&s, &params, &[side, axes]).unwrap();
     assert_eq!(got.pins, vec![Ok("Z".to_string()), Ok("X Y".to_string())]);
-    assert!(got.zero.is_ok_and(|p| close(p, [-2.0, -2.0, 0.0])), "{:?}", got.zero);
+    assert!(got.zero.as_ref().is_ok_and(|p| close(*p, [-2.0, -2.0, 0.0])), "{:?}", got.zero);
     // Nothing was made.
     assert!(program(&mut s)["setups"].as_array().is_none_or(Vec::is_empty));
 }
