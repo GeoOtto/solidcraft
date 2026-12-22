@@ -17,6 +17,7 @@ use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
+use super::manufacture_stock_check::stock_solid;
 use super::manufacture_toolpath::toolpath_of;
 use crate::Session;
 
@@ -256,9 +257,8 @@ pub(crate) fn gather<'a>(
     }
     let mut solids = Vec::new();
     for &k in &chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(stock_solid(&st, &su.stock)?);
         }
     }
     Ok(Gathered { made, solids, notes })

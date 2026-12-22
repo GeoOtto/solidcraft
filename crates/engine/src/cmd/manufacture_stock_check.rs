@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_sim as cam_sim;
+use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{FindingKind, Setup, Stock, Toolpath};
 
@@ -61,6 +62,25 @@ pub(crate) fn holds(kind: &str) -> bool {
 /// `cam_sim::conservative_skin`).
 pub(crate) fn margin(cell: f64) -> f64 {
     2.0 * conservative_erosion(cell)
+}
+
+/// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
+pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
+    stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
+}
+
+/// The exact solid of a body stock, all of its bodies as one, under the name the simulation finds
+/// it by; `None` for any other stock. `Err` names a body that is gone or can't be measured.
+pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(String, solidcraft_cam_part::PartSolid)>, String> {
+    let Some(name) = stock.solid_name() else { return Ok(None) };
+    let bodies = stock.bodies();
+    let solids = bodies
+        .iter()
+        .map(|b| st.body(b).map(|m| m.body.clone()).ok_or_else(|| format!("the stock body {b:?} is not in the design")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let solid =
+        solidcraft_cam_part::PartSolid::new(solids).map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?;
+    Ok(Some((name, solid)))
 }
 
 /// The setups whose cutting `setup` (index `si`) starts from, in the order they run, ending with
@@ -121,15 +141,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for (id, _) in chain {
-        if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
-            let Some(b) = st.body(body) else {
-                return StockCheck::unchecked(format!("the stock body {body:?} is not in the design, so the stock is not checked"));
-            };
-            match solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]) {
-                Ok(p) => solids.push((body.clone(), p)),
-                Err(e) => return StockCheck::unchecked(format!("the stock body {body:?} could not be measured: {e}")),
-            }
-            shapes.push((body.clone(), b.body.clone()));
+        match m.setup(id).map(|x| stock_solid(&st, &x.stock)) {
+            Some(Ok(Some(solid))) => solids.push(solid),
+            Some(Err(e)) => return StockCheck::unchecked(format!("{e}, so the stock is not checked")),
+            _ => {}
+        }
+        if let Some(su) = m.setup(id) {
+            shapes.extend(stock_shapes(&st, &su.stock));
         }
     }
     let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();

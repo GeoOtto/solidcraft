@@ -51,7 +51,7 @@ impl DexelStock {
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
                 DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell)
             }
-            Stock::Body { body } => {
+            Stock::Body { body, .. } => {
                 Err(SimError::Stock(format!("stock from body {body} is not supported yet: build the dexel stock from the body's exact sections")))
             }
             Stock::FromSetup { setup, .. } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),

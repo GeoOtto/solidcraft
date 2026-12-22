@@ -444,7 +444,7 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let found = stock_of(&s, &setup, fine.clone());
     assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
     // A stock body that is not in the design: nothing is claimed checked.
-    setup.stock = Stock::Body { body: "Gone".into() };
+    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     put_setup(&mut s, &setup);
     let found = stock_of(&s, &setup, fine);
     assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
