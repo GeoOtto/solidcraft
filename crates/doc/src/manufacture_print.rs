@@ -196,10 +196,23 @@ pub enum ToleranceFrom {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrintAnnotation {
-    Dimension { plane: u64, constraint: String },
-    Frame { id: u64 },
-    Datum { id: u64 },
-    Note { id: u64 },
+    Dimension {
+        plane: u64,
+        constraint: String,
+    },
+    Frame {
+        id: u64,
+    },
+    Datum {
+        id: u64,
+    },
+    Note {
+        id: u64,
+    },
+    /// A kind a newer build saved: read as nothing standing on the model, so the row asks to be
+    /// accepted again (Vera: a design from a newer build still opens).
+    #[serde(other)]
+    Unknown,
 }
 
 /// Keeps what a design read from elsewhere may hold within bounds: past [`MAX_PRINTS`] prints or
@@ -334,6 +347,16 @@ mod tests {
         let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
         assert_eq!(older.check_op, None);
         assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
+    }
+
+    #[test]
+    fn a_note_annotation_reads_back_and_a_newer_kind_still_opens() {
+        let row = PrintRow { number: 3, accepted: true, annotation: Some(PrintAnnotation::Note { id: 9 }), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""annotation":{"kind":"note","id":9}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":3,"accepted":true,"annotation":{"kind":"glued","id":9}}"#).expect("read");
+        assert_eq!(newer.annotation, Some(PrintAnnotation::Unknown));
     }
 
     #[test]

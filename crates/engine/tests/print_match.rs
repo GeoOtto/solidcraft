@@ -852,6 +852,11 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     let bad_face = s.execute("print.note_face", &json!({"plane": plane, "row": 4, "face": {"body": body, "index": 9999}})).unwrap_err();
     assert!(bad_face.to_string().contains("no face"), "{bad_face}");
 
+    // Accept all never turns a row into a note (Vera): it waits, with why.
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}], "confirmed": true}));
+    assert!(all["left"][0]["why"].as_str().unwrap().contains("accept it by itself to keep it as an OK'd note"), "{all}");
+    assert_eq!(run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][3]["state"], "waiting");
+
     // The print's note: Accept always goes through, keeping it as its note reworded OK'd (George:
     // "it says accept by hand but wont let me"). Never PMI.
     let note = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
@@ -862,13 +867,42 @@ fn the_print_list_shows_every_balloon_and_leave_off_keeps_a_row_off() {
     let texts = run(&mut s, "note.list", json!({}));
     assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (OK'd)"), "{texts}");
     let listed = run(&mut s, "print.rows", json!({}));
-    assert_eq!(listed["prints"][0]["rows"][3]["state"], "accepted", "{listed}");
+    let f4 = &listed["prints"][0]["rows"][3];
+    assert_eq!((f4["state"].as_str(), f4["kept_as_note"].as_bool()), (Some("accepted"), Some(true)), "{listed}");
+    assert_eq!((f4["pointed"]["body"].as_str(), f4["pointed"]["index"].as_u64()), (Some(body.as_str()), Some(0)), "{listed}");
+    assert!(listed["prints"][0]["rows"][0]["kept_as_note"].is_null(), "a dimension row is not a note: {listed}");
     let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
     assert!(refused["left"][0]["why"].as_str().unwrap().contains("already accepted"), "{refused}");
     // A rerun keeps it as it is, OK'd.
     run(&mut s, "print.to_model", params_again);
     let texts = run(&mut s, "note.list", json!({}));
     assert!(texts["notes"].as_array().unwrap().iter().any(|n| n["text"] == "F4  BREAK ALL EDGES  (OK'd)"), "{texts}");
+}
+
+#[test]
+fn a_note_pointed_at_a_face_that_is_gone_goes_back_with_a_warning() {
+    let mut s = drilled_block();
+    run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 7, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"}));
+    let params = json!({
+        "callouts": [{"number": 1, "page": 1, "kind": "note", "lines": ["HARDEN THIS FACE"]}],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params.clone())["plane"].as_u64().unwrap();
+    let pointed = run(&mut s, "print.note_face", json!({"plane": plane, "row": 1, "face": {"body": "Other", "index": 0}}));
+    assert!(pointed["anchor"][0].as_f64().unwrap() >= 200.0 - 1e-6, "on Other: {pointed}");
+    let other = s.doc.features.last().unwrap().id;
+    run(&mut s, "timeline.delete", json!({"feature": other}));
+    let again = run(&mut s, "print.to_model", params);
+    let warning = again["warnings"][0].as_str().unwrap_or_default();
+    assert!(warning.starts_with("F1: the face its note was pointed at") && warning.contains("is gone"), "{again}");
+    let note = s.doc.manufacture.prints[0].rows[0].note.unwrap();
+    let listed = run(&mut s, "note.list", json!({}));
+    let at = listed["notes"].as_array().unwrap().iter().find(|n| n["id"] == note).unwrap()["anchor"][0].as_f64().unwrap();
+    assert!(at < 200.0, "back in the column beside the block: {listed}");
+    assert!(s.doc.manufacture.prints[0].rows[0].pointed.is_none());
 }
 
 #[test]
@@ -1288,8 +1322,18 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     assert!(ends(&a, "2-99999_Rev_A.pdf") && a["how"] == "revision", "{a}");
     let newest = find(&mut s, json!({"part": "2-99999", "customers_folder": customers}));
     assert!(ends(&newest, "2-99999_Rev_B.pdf") && newest["how"] == "newest" && newest["why"].is_null(), "{newest}");
+    // The job's revision has no print: a person picks, another revision is never read by itself.
     let gone = find(&mut s, json!({"part": "2-99999", "revision": "D", "customers_folder": customers}));
-    assert!(ends(&gone, "2-99999_Rev_B.pdf") && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+    assert!(gone["path"].is_null() && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+    assert_eq!(gone["choices"].as_array().unwrap().len(), 3, "{gone}");
+    // A part number or revision with a path in it is refused, naming the field.
+    for (field, bad) in [("part", "..\\..\\x"), ("part", "a/b"), ("revision", "C:"), ("part", "..")] {
+        let err = s.execute("print.find", &json!({field: bad, "customers_folder": customers})).unwrap_err().to_string();
+        assert!(err.contains(if field == "part" { "part number" } else { "revision" }), "{err}");
+    }
+    // No customers folder named: no scan, and nothing found by number alone.
+    let unscanned = find(&mut s, json!({"part": "2-99999"}));
+    assert!(unscanned["path"].is_null() && unscanned["choices"].as_array().unwrap().is_empty(), "{unscanned}");
 
     // From where the design is saved, with no job and no part number given.
     s.path = Some(part.join("CAM_Data").join("2-99999.sc").to_string_lossy().into_owned());
@@ -1300,9 +1344,14 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     // Two files of the newest revision: a person picks.
     std::fs::write(prints.join("2-99999_REV_B.pdf"), b"%PDF-1.4").unwrap();
     let two = find(&mut s, json!({}));
-    if two["path"].is_null() {
+    // Two files only where names differ by case (not on Windows' folders).
+    #[cfg(not(windows))]
+    {
+        assert!(two["path"].is_null(), "{two}");
         assert!(two["choices"].as_array().unwrap().len() >= 2, "{two}");
     }
+    #[cfg(windows)]
+    let _ = two;
 
     // Nothing to find: said plainly.
     s.path = None;

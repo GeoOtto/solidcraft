@@ -70,12 +70,18 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     // A row a person decided on (accepted, or left off) stays as they left it.
     let decided = |n: u32| old_rows.iter().any(|r| r.number == n && (r.accepted || r.left_off));
     // A note a person pointed at a face ("Point at face") goes back on that face.
+    // A face that is gone: the note goes where it would unpointed, and the person is told (Vera).
     let mut pointed: Vec<(u32, PrintFace, Vec3)> = Vec::new();
+    let mut warnings = Vec::new();
     for r in old_rows.iter().filter(|r| !(r.accepted || r.left_off)) {
-        if let Some(f) = &r.pointed
-            && let Some(at) = face_point(s, &f.body, f.index)?
-        {
-            pointed.push((r.number, f.clone(), at));
+        let Some(f) = &r.pointed else { continue };
+        match face_point(s, &f.body, f.index)? {
+            Some(at) => pointed.push((r.number, f.clone(), at)),
+            None => warnings.push(format!(
+                "F{}: the face its note was pointed at ({}) is gone, so the note went back to where it goes unpointed: point it again",
+                r.number,
+                f.name.clone().unwrap_or_else(|| format!("face {} of {}", f.index, f.body))
+            )),
         }
     }
     let pointed_at = |n: u32| pointed.iter().find(|(m, ..)| *m == n);
@@ -275,7 +281,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         Some(i) => prints[i] = record,
         None => prints.push(record),
     }
-    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print };
+    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print, warnings };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 

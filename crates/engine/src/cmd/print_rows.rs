@@ -143,6 +143,8 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         suggested_op: super::print_list::listed_op(&found),
         check_op,
         final_inspection: found.final_inspection,
+        kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
+        pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
 }
 

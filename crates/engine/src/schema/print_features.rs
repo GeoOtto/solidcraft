@@ -89,6 +89,10 @@ pub struct PrintToModel {
     /// The design already has this part and revision from a print with another SHA-256: this is
     /// a changed print, on a plane of its own (its name ends with the new SHA-256's first 8).
     pub changed_print: bool,
+    /// What a person should know: a note pointed at a face that is gone went back to where it
+    /// would go unpointed (naming the row and the face).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One row's note.
@@ -305,6 +309,12 @@ pub struct PrintRowListed {
     /// Checked at final inspection (picked).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub final_inspection: bool,
+    /// Accepted as an OK'd note, not a dimension: it has no model value and no in/out verdict.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_as_note: bool,
+    /// The face a person pointed its note at ("Point at face").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<PrintFaceListed>,
 }
 
 /// A scan row's crop.
@@ -440,7 +450,8 @@ pub struct PrintFindParams {
     /// The revision wanted (default: the job's).
     #[serde(default)]
     pub revision: Option<String>,
-    /// The folder holding the customers' part folders (default `K:\Current Projects`).
+    /// The folder holding the customers' part folders (the shop's, from Preferences); none: only
+    /// the job's and the design's folders are looked in.
     #[serde(default)]
     pub customers_folder: Option<String>,
 }

@@ -230,3 +230,47 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
     assert!(!shown.is_empty() && shown.iter().all(|p| p.as_ref().is_err_and(|e| *e == why)), "{shown:?}");
     close(&mut h.app);
 }
+
+/// "Point at face" waiting for a face gives up on Esc, on a second press, or when another design
+/// is open (Vera): a face picked after that moves nothing.
+#[test]
+fn point_at_face_is_given_up_by_esc_and_a_face_picked_after_does_nothing() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let plane = block_with_print(&mut h);
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let pointing = || CARD.with(|c| c.borrow().as_ref().and_then(|k| k.pointing));
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    h.app.session.selection.clear();
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    assert_eq!(pointing(), Some((plane, 2)));
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![esc]);
+    assert_eq!(pointing(), None);
+    let note = h.app.session.doc.manufacture.prints[0].rows.iter().find(|r| r.number == 2).and_then(|r| r.note).unwrap();
+    let anchor = |h: &crate::scenario::Harness| h.app.session.doc.notes.iter().find(|n| n.id == note).map(|n| n.anchor);
+    let before = anchor(&h);
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    h.app.session.selection = vec![Sel::Face { body: body.clone(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) }];
+    h.frames(2);
+    assert_eq!(anchor(&h), before, "a face picked after Esc moves nothing");
+    assert!(h.app.session.doc.manufacture.prints[0].rows.iter().all(|r| r.pointed.is_none()));
+
+    // Pressed again, it gives up too.
+    h.app.session.selection.clear();
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    ask(&mut h, Ask::PointCancel);
+    assert_eq!(pointing(), None);
+
+    // Pointed, the status line names the face.
+    h.app.session.selection = vec![Sel::Face { body: body.clone(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) }];
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    let status = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    assert_eq!(status, format!("F2's note is on face 0 of {body}."));
+    close(&mut h.app);
+}
