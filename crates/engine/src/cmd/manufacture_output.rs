@@ -459,10 +459,18 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
-                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} cuts {} {} deeper or wider than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportLeavesMore { by, at_least, .. } => {
-                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} leaves {} {} more than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
