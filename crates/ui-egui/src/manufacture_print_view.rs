@@ -12,6 +12,7 @@ use std::sync::mpsc::Receiver;
 use serde_json::Value;
 use solidcraft_theme::Tokens;
 
+use crate::manufacture_print_rows::tag_colour;
 use crate::{SolveApp, ui_kit};
 
 /// The longest side a page is drawn at, pixels: sharp enough to read a callout at twice the size
@@ -267,17 +268,6 @@ fn said(fail: Fail) -> String {
         Fail::TooBig => tr!("ui.print_rows.too_big", size = &(MAX_PRINT_BYTES >> 20).to_string()).to_string(),
         Fail::NoFingerprint => tr!("ui.print_rows.no_fingerprint").to_string(),
         Fail::OtherPdf => tr!("ui.print_rows.other_pdf").to_string(),
-    }
-}
-
-/// Where a row stands, as its tag's colour.
-pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
-    let t = Tokens::get();
-    match row["state"].as_str() {
-        Some("accepted") => t.agent_ok,
-        Some("left_off") => t.text_dim,
-        Some("waiting") if row["status"].as_str().is_some_and(|s| s != "unmatched") => t.warning,
-        _ => t.error,
     }
 }
 

@@ -375,3 +375,83 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// The panel docks right of the view like the Browser and History, so its edge drags (George,
+/// 2026-12-22: "it cant be resized"), and closing it closes the list.
+#[test]
+fn the_callouts_dock_in_a_panel_that_resizes() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let _ = block_with_print(&mut h);
+    let placed = |h: &crate::scenario::Harness| {
+        let frame = h.app.universal_panel_frame()?;
+        let section = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts")?;
+        Some((section.zone, crate::panel_runtime::egui_rect(section.outer)))
+    };
+    assert!(placed(&h).is_none());
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(30);
+    let (zone, before) = placed(&h).expect("the panel is docked");
+    assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
+    assert!(before.width() >= 380.0, "wide enough for a callout, its size and its buttons: {before:?}");
+    for width in [560.0, 300.0] {
+        let size = json!({"target": {"type": "instance", "id": "print-callouts"}, "size": {"width": width, "height": 400}, "thickness_only": true});
+        h.app.run_panel_command("panel.resize", &size).unwrap();
+        h.frames(30);
+        let (_, now) = placed(&h).expect("still docked");
+        assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
+    }
+    close(&mut h.app);
+    h.frames(30);
+    assert!(placed(&h).is_none() && !open(&h.app));
+}
+
+/// The list opens on the rows still to check, one line a row; the rows that need a look open
+/// before they can be accepted, and a tag clicked on the print opens its row whatever is showing.
+#[test]
+fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let plane = block_with_print(&mut h);
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(3);
+    let len = |mm: f64| format!("{mm:.4}");
+    let checks: Vec<_> = rows().iter().map(|r| list::check_of(r, false, &len)).collect();
+    assert_eq!(checks, [list::Check::Accept(None), list::Check::Look, list::Check::Accept(None)]);
+    let shown = |filter: list::Filter| rows().iter().filter(|r| filter.has(r)).filter_map(|r| r["number"].as_u64()).collect::<Vec<_>>();
+    assert_eq!(shown(list::Filter::ToCheck), [1, 2, 3]);
+
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, Ask::AcceptAll { plane });
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    h.frames(2);
+    assert_eq!((shown(list::Filter::ToCheck), shown(list::Filter::Accepted)), (vec![2], vec![1, 3]));
+
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
+    h.frames(2);
+    let (filter, opened) = CARD.with(|c| c.borrow().as_ref().map(|k| (k.filter, k.open)).unwrap());
+    assert_eq!((filter, opened), (list::Filter::All, Some((plane, 1))));
+    close(&mut h.app);
+}
+
+/// Several model sizes: each shown once, the ones outside the print's limits apart; one left
+/// inside is accepted by the check with its own place in the list.
+#[test]
+fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
+    let len = |mm: f64| format!("{mm:.3}");
+    let sizes = |all: &[f64]| all.iter().map(|mm| json!({"model_mm": mm, "faces": []})).collect::<Vec<_>>();
+    let row = |all: &[f64]| {
+        json!({"state": "waiting", "status": "several", "kind": "linear", "print_mm": 34.29, "upper_mm": 0.13, "lower_mm": -0.13,
+               "tolerance_from": "title_block", "sizes": sizes(all)})
+    };
+    let two = row(&[34.5, 34.295, 34.295, 34.2, 34.02]);
+    let (fits, outside) = list::sizes_of(&two, &len);
+    assert_eq!(fits, [(1, 34.295), (3, 34.2)]);
+    assert_eq!(outside, [(0, 34.5), (4, 34.02)]);
+    assert_eq!(list::check_of(&two, false, &len), list::Check::Look);
+    assert_eq!(list::check_of(&row(&[34.5, 34.295, 34.295]), false, &len), list::Check::Accept(Some(1)));
+    let mut bare = row(&[34.295]);
+    bare["tolerance_from"] = Value::Null;
+    assert_eq!(list::check_of(&bare, false, &len), list::Check::Look, "no tolerance: a person types one or accepts it as a note");
+    assert_eq!(list::check_of(&bare, true, &len), list::Check::Accept(Some(0)));
+}
