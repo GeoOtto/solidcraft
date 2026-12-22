@@ -2899,6 +2899,60 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
     }
 }
 
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame,
+/// read as the strategy reads it: each picked loop at its own height, from the sharp corner a
+/// modelled chamfer replaced, the operation's width past the model's. A pointed tool's chamfer
+/// is `whole` across the top and `whole / tan(half its tip angle)` down the wall; a stepped one
+/// (any other tool) is 45°, and an edge round is a round of radius `whole`. The part check
+/// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
+/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// chamfer's could not be read (the part is then checked as modelled, as before).
+pub(crate) fn asked_chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    use solidcraft_cam_sim::EdgeChamfer;
+    let (strategy, plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
+    Some((|| {
+        let frame = Frame::of_operation(&setup.wcs, op)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy, tool)?;
+        let top = match g.top {
+            Some(z) => z,
+            None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
+        };
+        let pointed = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
+        let one = |region: &Region2, opening: bool, z: f64, modelled: f64| -> std::result::Result<EdgeChamfer, String> {
+            let z = if z.is_finite() { z } else { top };
+            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let (regions, openings) = if opening { (&[][..], std::slice::from_ref(region)) } else { (std::slice::from_ref(region), &[][..]) };
+            match (profile.is_chamfer(), pointed) {
+                (true, Some(half)) => EdgeChamfer::new(regions, openings, z, whole, whole / half.tan()),
+                (true, None) => EdgeChamfer::new(regions, openings, z, whole, whole),
+                (false, _) => EdgeChamfer::rounded(regions, openings, z, whole),
+            }
+            .map_err(|e| e.to_string())
+        };
+        let mut all: Option<EdgeChamfer> = None;
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
+        for (r, opening, z, modelled) in picks {
+            let c = one(r, opening, z.copied().unwrap_or(top), modelled.copied().unwrap_or(0.0))?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        all.ok_or_else(|| "no edge was read".to_string())
+    })())
+}
+
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
 pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
