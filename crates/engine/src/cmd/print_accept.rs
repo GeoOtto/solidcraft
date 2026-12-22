@@ -350,10 +350,19 @@ fn mm(v: f64) -> String {
 
 /// Whether a picked size is inside the row's limits.
 fn within(c: &PrintCandidate, size: &solidcraft_doc::manufacture_print::PrintSize) -> bool {
-    match (size.nominal, size.upper, size.lower) {
-        (Some(n), Some(u), Some(l)) => c.size <= n + u + 1e-5 && c.size >= n + l - 1e-5,
-        _ => true,
+    limits_hold(c, size).unwrap_or(true)
+}
+
+/// Whether a size is inside the row's limits; a side the print doesn't give isn't checked, and
+/// `None` when it gives neither (Vera: a lone upper limit still says when a size is over it).
+pub(super) fn limits_hold(c: &PrintCandidate, size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<bool> {
+    let nominal = size.nominal?;
+    if size.upper.is_none() && size.lower.is_none() {
+        return None;
     }
+    let under = size.upper.is_none_or(|u| c.size <= nominal + u + 1e-5);
+    let over = size.lower.is_none_or(|l| c.size >= nominal + l - 1e-5);
+    Some(under && over)
 }
 
 fn dimension_ids(s: &Session, plane: u64) -> Vec<String> {
