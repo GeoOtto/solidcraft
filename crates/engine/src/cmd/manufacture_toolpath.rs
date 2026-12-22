@@ -1862,9 +1862,17 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     Some((h.finish(), setup.id.clone()))
 }
 
+/// Whether `strategy` is a 2D contour that steps in to its edge over several roughing passes,
+/// which are cut only where the stock before it stands (`cam-toolpath`'s
+/// `contour_passes_around`).
+fn trims_to_stock(strategy: &Strategy) -> bool {
+    matches!(strategy, Strategy::Contour2d { stepovers, .. } if *stepovers > 1)
+}
+
 /// For a rest-roughing operation (`oi` of setup `si`), or a 3D finishing one (Parallel, Steep
 /// and shallow, 3D Contour: their plunges feed from above the stock left, see
-/// [`super::manufacture_surface::feed_into_stock`]), the setups whose operations make the stock
+/// [`super::manufacture_surface::feed_into_stock`]) or a 2D contour of several roughing passes
+/// ([`trims_to_stock`]: they are cut only where stock is left), the setups whose operations make the stock
 /// it starts from, first to run first: its own, and before it each setup whose leftover stock
 /// that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
@@ -1872,7 +1880,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let (rest, finish) = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => (
             matches!(st, Strategy::Adaptive3d { rest: true, .. }),
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }),
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) || trims_to_stock(st),
         ),
         OperationKind::MultiAxis(_) => (false, false),
     };
@@ -1884,7 +1892,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
-    // Adaptive). A finishing one reads the setup's own stock.
+    // Adaptive). Any other reads the setup's own stock.
     if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
@@ -2630,14 +2638,17 @@ fn strategy_toolpath(
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
-    // the raw stock's top (said in a note); a stop still stops it.
+    // the raw stock's top, and a 2D contour with full laps (each said in a note); a stop still
+    // stops it.
+    let trims = trims_to_stock(strategy);
+    let goes_on = finishing || trims;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
             stop.report(0.0);
             let made = match stock_before(s, st, chain, si, oi, stop) {
                 Ok(made) => Some(made),
-                Err(why) if finishing && !stopped(stop) => {
+                Err(why) if goes_on && !stopped(stop) => {
                     unread = Some(why);
                     None
                 }
@@ -2665,7 +2676,7 @@ fn strategy_toolpath(
             .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
     }) {
         Some(Ok(left)) => Some(left),
-        Some(Err(why)) if finishing => {
+        Some(Err(why)) if goes_on => {
             unread = Some(why);
             None
         }
@@ -2725,6 +2736,7 @@ fn strategy_toolpath(
                 let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
+                let trim_stock = if trims { rest_stock } else { None };
                 let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -2744,17 +2756,26 @@ fn strategy_toolpath(
                             used.extend(bodies);
                             let stop = solidcraft_cam_toolpath::Stop::NEVER;
                             let mut t =
-                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, None, Some(&fixtures), stop)
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, Some(&fixtures), stop)
                                     .map_err(|e| e.to_string())?;
                             t.findings.extend(notes);
                             t
                         }
-                        None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                        None => {
+                            let stop = solidcraft_cam_toolpath::Stop::NEVER;
+                            solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, None, stop)
+                                .map_err(|e| e.to_string())?
+                        }
                     },
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
                 raw.findings.extend(not_kept);
+                if trims && let Some(why) = unread.take() {
+                    let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                    let text = format!("Roughing passes cut full laps: the stock left could not be read ({why})");
+                    raw.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                }
                 (raw, used)
             }
         };

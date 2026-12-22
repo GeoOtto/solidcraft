@@ -277,7 +277,9 @@ pub fn generate_until<K: Regions>(
 
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
 /// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
-/// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
+/// `rest` on clears only where it holds material ([`rest`]), and which a 2D contour with several
+/// stepovers trims its roughing passes to ([`contour::contour_passes_around`]). Every other
+/// strategy ignores it.
 /// A rest operation with no `remaining` is not cut as a whole pocket.
 ///
 /// Never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
@@ -607,6 +609,7 @@ fn made<K: Regions>(
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
+                remaining,
                 &feeds,
                 stop,
             )?;
