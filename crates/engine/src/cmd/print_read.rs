@@ -103,7 +103,7 @@ pub fn read_ahead(path: &str, scan_spans: Option<&str>) -> std::result::Result<(
 
 /// The print's bytes and, when given, its spans file's text with its name, both capped.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<u8>, Option<(String, String)>), String> {
+pub(super) fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<u8>, Option<(String, String)>), String> {
     use std::io::Read;
     // Read at most one byte past the cap, so a file that grows while it is read is still refused.
     let mut bytes = Vec::new();
@@ -126,7 +126,7 @@ fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

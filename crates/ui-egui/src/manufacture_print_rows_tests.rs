@@ -274,3 +274,100 @@ fn point_at_face_is_given_up_by_esc_and_a_face_picked_after_does_nothing() {
     assert_eq!(status, format!("F2's note is on face 0 of {body}."));
     close(&mut h.app);
 }
+
+/// A one-sheet 17 x 11 print with a text layer, each `(x pt, y pt, text)` in 10 pt Helvetica.
+#[cfg(not(target_arch = "wasm32"))]
+fn tiny_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
+    let text: String = lines.iter().map(|(x, y, t)| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET\n")).collect();
+    let widths = vec!["500"; 224].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1224 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [{widths}] >>"),
+        format!("<< /Length {} >>\nstream\n{text}endstream", text.len()),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", n + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    for x in [15.0, 45.0] {
+        h.app.run("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+    }
+    let folder = std::env::temp_dir().join(format!("print-view-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pdf = folder.join("2-99996_Rev_A.pdf");
+    std::fs::write(&pdf, tiny_print(&[(300.0, 500.0, "2X \\330.394 THRU"), (600.0, 300.0, "2.362")])).unwrap();
+    let path = pdf.to_string_lossy().into_owned();
+    let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    PDFS.with(|c| c.borrow_mut().insert((h.app.session.document_id.clone(), plane), path.clone()));
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    ask(&mut h, Ask::ViewPrint { plane });
+    let mut drawn = None;
+    for _ in 0..500 {
+        h.frames(1);
+        if let Some((rect, true)) = crate::manufacture_print_view::shown() {
+            drawn = Some(rect);
+            break;
+        }
+        assert_eq!(crate::manufacture_print_view::error(), None);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let image = drawn.expect("the page is drawn");
+
+    // The pointer on a row's tag lights that row in the list and its faces on the model.
+    let row = rows().into_iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))).expect("the hole row");
+    let number = row["number"].as_u64().unwrap();
+    let area: Vec<f32> = row["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let (tag, _) = crate::manufacture_print_view::tag_place(image, [area[0], area[1], area[2], area[3]]);
+    h.frame_with(vec![egui::Event::PointerMoved(tag)]);
+    h.frames(1);
+    assert_eq!(CARD.with(|c| c.borrow().as_ref().and_then(|k| k.linked)), Some((plane, number)));
+    assert!(!highlighted(&h.app).is_empty(), "its faces are lit");
+    let selection = h.app.session.selection.clone();
+    let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![press(true), press(false)]);
+    assert_eq!(h.app.session.selection, selection, "a tag clicked picks nothing on the model");
+
+    // Pressed again, the print goes; another PDF is never shown under these tags.
+    ask(&mut h, Ask::ViewPrint { plane });
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+    std::fs::write(&pdf, tiny_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    ask(&mut h, Ask::ViewPrint { plane });
+    let mut refused = None;
+    for _ in 0..500 {
+        h.frames(1);
+        refused = crate::manufacture_print_view::error();
+        if refused.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(refused, Some(tr!("ui.print_rows.other_pdf").to_string()));
+    close(&mut h.app);
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+    let _ = std::fs::remove_dir_all(&folder);
+}

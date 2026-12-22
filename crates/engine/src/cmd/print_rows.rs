@@ -138,6 +138,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         confirmed: noted && is_confirmed(row),
         scan: row.scan,
         page: row.page,
+        area: row.area,
         crop: row.crop.map(|c| PrintCropListed { picture: c.picture, rect_px: c.rect_px }),
         no_crop: row.no_crop.clone(),
         suggested_op: super::print_list::listed_op(&found),

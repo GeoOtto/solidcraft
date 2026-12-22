@@ -42,6 +42,7 @@ const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 const NOTE_FACE: &str = "print.note_face";
+const TAGGED: &str = "print.tagged_copy";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// A scan row's picture is drawn at most this tall, points.
@@ -72,6 +73,10 @@ struct Card {
     /// The prints Read print found but could not settle on, and why: a person picks one.
     choices: Vec<String>,
     choices_why: String,
+    /// The row lit from the print view last frame (its tag under the pointer), outlined here.
+    linked: Option<(u64, u64)>,
+    /// A row whose tag was clicked on the print: the list scrolls to it once.
+    scroll_to: Option<(u64, u64)>,
 }
 
 /// What the worker looking for the approved print answers: the print to read, else the prints to
@@ -84,6 +89,8 @@ thread_local! {
     static PDFS: RefCell<HashMap<(String, u64), String>> = RefCell::new(HashMap::new());
     /// A scanned print picked, waiting for its spans file to be picked.
     static SPANS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A print picked for a tagged copy, waiting for where the copy goes: its plane and PDF.
+    static TAGGED_FOR: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
     /// A print being read on a worker thread (so the window keeps drawing): its PDF, its spans
     /// file, and the worker's answer.
     #[cfg(not(target_arch = "wasm32"))]
@@ -268,6 +275,8 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         pointing: None,
         choices: Vec::new(),
         choices_why: String::new(),
+        linked: None,
+        scroll_to: None,
     };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
@@ -335,6 +344,8 @@ pub fn open(app: &SolveApp) -> bool {
 /// Closes the card.
 pub fn close(_app: &mut SolveApp) {
     CARD.with(|c| *c.borrow_mut() = None);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::manufacture_print_view::close_view();
 }
 
 fn refresh(app: &mut SolveApp, card: &mut Card) {
@@ -387,6 +398,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let keep = crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, &mut card));
     if keep {
         CARD.with(|c| *c.borrow_mut() = Some(card));
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::manufacture_print_view::close_view();
     }
 }
 
@@ -421,6 +435,18 @@ enum Ask {
     ZeroMove {
         plane: u64,
     },
+    /// "Tagged copy": the print's PDF (asked for when not known), then where the copy goes.
+    TaggedCopy {
+        plane: u64,
+    },
+    TaggedSave {
+        plane: u64,
+        pdf: String,
+    },
+    /// "Show print": the print beside the list, its PDF asked for when not known.
+    ViewPrint {
+        plane: u64,
+    },
 }
 
 /// The card; `false` once it is closed.
@@ -452,9 +478,15 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let title = tr!("cmd.print_rows").to_string();
     let (pivot, at) = crate::shell::floating_editor_anchor(app, ctx);
     let mut hovered: Vec<Sel> = Vec::new();
+    // The row under the pointer in the list: its tag is lit on the print.
+    let mut row_hovered: Option<(u64, u64)> = None;
+    let (linked, scroll_to) = (card.linked, card.scroll_to.take());
     let mut ask: Option<Ask> = None;
     if let Some(pdf) = SPANS_FOR.with(|c| c.borrow_mut().take()) {
         ask = Some(Ask::SpansFor(pdf));
+    }
+    if let Some((plane, pdf)) = TAGGED_FOR.with(|c| c.borrow_mut().take()) {
+        ask = Some(Ask::TaggedSave { plane, pdf });
     }
     let typed = &mut card.typed;
     let asking = &mut card.asking;
@@ -516,6 +548,21 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     {
                         ask = Some(Ask::AcceptAll { plane });
                     }
+                    // A copy of the print with each row's number beside its callout (George,
+                    // 2026-12-21: "show the pdf with the tags").
+                    if ui_kit::button(ui, tr!("ui.print_rows.tagged"), ui_kit::Button::Enabled(!busy))
+                        .on_hover_text(tr!("ui.print_rows.tagged_tip"))
+                        .clicked()
+                    {
+                        ask = Some(Ask::TaggedCopy { plane });
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if ui_kit::button(ui, tr!("ui.print_rows.view"), ui_kit::Button::Enabled(!busy))
+                        .on_hover_text(tr!("ui.print_rows.view_tip"))
+                        .clicked()
+                    {
+                        ask = Some(Ask::ViewPrint { plane });
+                    }
                     // Where the print's dimensions are measured from, when that is not the
                     // model's origin, and the press that moves the part there.
                     let zero = &print["zero"];
@@ -563,6 +610,22 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                         });
                         if response.response.hovered() || ui.rect_contains_pointer(response.response.rect) {
                             hovered = row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
+                            row_hovered = Some((plane, number));
+                        }
+                        // Lit from its tag on the print: outlined, its faces lit, and scrolled to
+                        // when the tag was clicked.
+                        if linked == Some((plane, number)) {
+                            let t = solidcraft_theme::Tokens::get();
+                            ui.painter().rect_stroke(
+                                response.response.rect.expand(2.0),
+                                3.0,
+                                egui::Stroke::new(2.0, t.accent),
+                                egui::StrokeKind::Outside,
+                            );
+                            hovered = row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
+                        }
+                        if scroll_to == Some((plane, number)) {
+                            response.response.scroll_to_me(Some(egui::Align::Center));
                         }
                         if row["scan"].as_bool() == Some(true) && row["state"] != "accepted" {
                             let picture = row_picture(ui.ctx(), pages, pictures, plane, sha, pdf.as_deref(), row);
@@ -591,6 +654,19 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 });
             }
         });
+    // The print beside the list, its tags linked both ways with the rows.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
+        let from_print = crate::manufacture_print_view::show(app, ctx, &prints, row_hovered);
+        if from_print.clicked.is_some() {
+            card.scroll_to = from_print.clicked;
+        }
+        if from_print.hovered != card.linked {
+            ctx.request_repaint();
+        }
+        card.linked = from_print.hovered.or(from_print.clicked);
+    }
     let was = !card.hovered.is_empty();
     card.hovered = hovered;
     if was || !card.hovered.is_empty() {
@@ -801,6 +877,55 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             });
             return;
         }
+        Ask::TaggedCopy { plane } => {
+            let document = app.session.document_id.clone();
+            match PDFS.with(|c| c.borrow().get(&(document.clone(), plane)).cloned()) {
+                Some(pdf) => save_tagged(app, plane, pdf),
+                // The PDF, then (next frame, once this dialog has closed) where the copy goes.
+                None => app.pick_file(tr!("ui.print_rows.tagged_pick"), &["pdf"], move |_app, path| {
+                    if let Some(path) = path {
+                        PDFS.with(|c| c.borrow_mut().insert((document, plane), path.clone()));
+                        TAGGED_FOR.with(|c| *c.borrow_mut() = Some((plane, path)));
+                    }
+                }),
+            }
+            return;
+        }
+        Ask::ViewPrint { plane } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if crate::manufacture_print_view::viewing(app) == Some(plane) {
+                    crate::manufacture_print_view::close_view();
+                    return;
+                }
+                let document = app.session.document_id.clone();
+                let print =
+                    card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().and_then(|p| p.iter().find(|p| p["plane"] == plane)).cloned());
+                let sha = print.as_ref().and_then(|p| p["sha256"].as_str()).unwrap_or_default().to_owned();
+                // The first page a row is on.
+                let page = print
+                    .as_ref()
+                    .and_then(|p| p["rows"].as_array().and_then(|r| r.iter().filter_map(|r| r["page"].as_u64()).min()))
+                    .and_then(|p| u32::try_from(p).ok())
+                    .unwrap_or(1);
+                match PDFS.with(|c| c.borrow().get(&(document.clone(), plane)).cloned()) {
+                    Some(pdf) => crate::manufacture_print_view::open_view(app, plane, pdf, sha, page),
+                    None => app.pick_file(tr!("ui.print_rows.view_pick"), &["pdf"], move |app, path| {
+                        if let Some(path) = path {
+                            PDFS.with(|c| c.borrow_mut().insert((document, plane), path.clone()));
+                            crate::manufacture_print_view::open_view(app, plane, path, sha, page);
+                        }
+                    }),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = plane;
+            return;
+        }
+        Ask::TaggedSave { plane, pdf } => {
+            save_tagged(app, plane, pdf);
+            return;
+        }
         Ask::PointCancel => {
             card.pointing = None;
             app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
@@ -866,6 +991,26 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     }
     card.read = u64::MAX;
     refresh(app, card);
+}
+
+/// Asks where the tagged copy of `pdf` goes (beside it, `<name>_Tagged.pdf`, never over a file)
+/// and writes it.
+fn save_tagged(app: &mut SolveApp, plane: u64, pdf: String) {
+    let path = std::path::Path::new(&pdf);
+    let stem = path.file_stem().map_or_else(|| "print".to_owned(), |s| s.to_string_lossy().into_owned());
+    let name = format!("{stem}_Tagged.pdf");
+    app.pick_save(&name, &["pdf"], move |app, out| {
+        let Some(out) = out else { return };
+        match app.run(TAGGED, json!({"plane": plane, "pdf": pdf, "out": out})) {
+            Ok(v) => {
+                let file = std::path::Path::new(&out).file_name().map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
+                let drawn = v["drawn"].as_u64().unwrap_or(0).to_string();
+                let skipped = v["skipped"].as_array().map_or(0, Vec::len);
+                app.set_status(tr!("ui.print_rows.tagged_done", file = &file, count = &drawn).to_string(), skipped > 0);
+            }
+            Err(e) => app.set_status(e, true),
+        }
+    });
 }
 
 /// The face picked on the model, if one is.

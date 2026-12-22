@@ -1580,3 +1580,49 @@ fn a_row_kept_as_a_note_has_no_model_value_in_the_feature_list() {
     assert!(f1.accepted_by_person && f1.model_value.is_none() && f1.in_tolerance.is_none(), "{f1:?}");
     assert!(f2.model_value.is_some_and(|v| (v - 2.362).abs() < 1e-3) && f2.in_tolerance == Some(true), "{f2:?}");
 }
+
+#[test]
+fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    let original = synthetic_print(&[(300.0, 500.0, "2X \\330.394 THRU"), (600.0, 300.0, "2.362")]);
+    std::fs::write(&print, &original).unwrap();
+    let plane = run(&mut s, "print.read", json!({"path": print.to_string_lossy()}))["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap().clone();
+    assert!(rows.iter().all(|r| r["page"] == 1 && r["area"].as_array().is_some_and(|a| a.len() == 4)), "each row says where it is: {listed}");
+
+    let out = folder.path().join("2-99997_Rev_C_Tagged.pdf");
+    let made = run(&mut s, "print.tagged_copy", json!({"plane": plane, "pdf": print.to_string_lossy(), "out": out.to_string_lossy()}));
+    assert_eq!(made["drawn"].as_u64(), Some(rows.len() as u64), "{made}");
+    assert!(made["skipped"].as_array().unwrap().is_empty(), "{made}");
+    assert_eq!(std::fs::read(&print).unwrap(), original, "the print itself is never written");
+    let text = solidcraft_io::print_read::read_print_text(&std::fs::read(&out).unwrap()).unwrap();
+    let spans = &text.pages[0].spans;
+    for row in &rows {
+        let number = row["number"].as_u64().unwrap().to_string();
+        let left = row["area"][0].as_f64().unwrap() * text.pages[0].width_mm;
+        let tag = spans.iter().find(|t| t.text == number).unwrap_or_else(|| panic!("tag {number}: {spans:?}"));
+        assert!(tag.at[0] < left, "tag {number} at {:?}, left of {left} mm", tag.at);
+    }
+
+    // Never over a file, never in Approved_Prints, never from another PDF.
+    let again = s.execute("print.tagged_copy", &json!({"plane": plane, "pdf": print.to_string_lossy(), "out": out.to_string_lossy()}));
+    assert!(again.is_err(), "an existing file is never replaced");
+    let approved = folder.path().join("Approved_Prints");
+    std::fs::create_dir(&approved).unwrap();
+    let err = s
+        .execute("print.tagged_copy", &json!({"plane": plane, "pdf": print.to_string_lossy(), "out": approved.join("x.pdf").to_string_lossy()}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Approved_Prints"), "{err}");
+    let other = folder.path().join("other.pdf");
+    std::fs::write(&other, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    let err = s
+        .execute("print.tagged_copy", &json!({"plane": plane, "pdf": other.to_string_lossy(), "out": folder.path().join("y.pdf").to_string_lossy()}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not the print the list was read from"), "{err}");
+    assert!(!folder.path().join("y.pdf").exists());
+}

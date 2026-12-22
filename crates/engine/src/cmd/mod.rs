@@ -107,6 +107,7 @@ mod print_list;
 mod print_match;
 mod print_read;
 mod print_rows;
+mod print_tagged;
 mod print_to_model;
 mod print_zero;
 mod tab_slot;
@@ -1009,6 +1010,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_read::COMMANDS.iter());
     v.extend(print_rows::COMMANDS.iter());
+    v.extend(print_tagged::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
     v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());

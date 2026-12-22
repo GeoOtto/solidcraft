@@ -294,6 +294,10 @@ pub struct PrintRowListed {
     /// Its page on the print, from 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
+    /// Its box on that page, shares of the sheet as viewed from the top left: `[left, top,
+    /// right, bottom]` (where its tag goes on the print).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
     /// A scan row's crop: the picture on its page and the pixels `[x0, y0, x1, y1]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop: Option<PrintCropListed>,
@@ -549,4 +553,28 @@ pub struct PrintOpListed {
     /// How it was found: `picked`, `cut` (the last setup whose operations cut the row's faces) or
     /// `holds` (the only setup holding the part).
     pub how: String,
+}
+
+/// `print.tagged_copy`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintTaggedCopyParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The print PDF the list was read from (it must be the same bytes).
+    pub pdf: String,
+    /// The new file to write; never an existing file, never in an `Approved_Prints` folder.
+    pub out: String,
+}
+
+/// What `print.tagged_copy` wrote.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintTaggedCopy {
+    /// The file written.
+    pub file: String,
+    /// How many tags were drawn.
+    pub drawn: usize,
+    /// Why a row has no tag, one line each.
+    pub skipped: Vec<String>,
 }
