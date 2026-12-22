@@ -1120,6 +1120,15 @@ fn the_form_reads_a_click_and_the_picks_before_saving() {
     let got = read(&s, &params, &[corner]).unwrap();
     assert_eq!(got.pins, vec![Ok("X Y Z".to_string())]);
     assert!(got.zero.is_ok_and(|p| close(p, [-2.0, -2.0, 21.0])));
+    // Picks for some axes read as the axes they set (Verify Vera on #656): X and Y from the
+    // stock's corner, Z from the stock's bottom.
+    let side: ZeroPick = serde_json::from_value(json!({"on": "side", "of": "stock", "axis": "z", "side": "min"})).unwrap();
+    let axes: ZeroPick =
+        serde_json::from_value(json!({"on": "axes", "axes": ["x", "y"], "pick": {"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}}))
+            .unwrap();
+    let got = read(&s, &params, &[side, axes]).unwrap();
+    assert_eq!(got.pins, vec![Ok("Z".to_string()), Ok("X Y".to_string())]);
+    assert!(got.zero.is_ok_and(|p| close(p, [-2.0, -2.0, 0.0])), "{:?}", got.zero);
     // Nothing was made.
     assert!(program(&mut s)["setups"].as_array().is_none_or(Vec::is_empty));
 }

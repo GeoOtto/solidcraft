@@ -683,7 +683,16 @@ fn pins(w: &Wcs, rule: &ZeroRule) -> String {
 pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<ZeroRead, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     with_context(s, &setup, |st, c| ZeroRead {
-        pins: picks.iter().map(|p| rule(st, c, p).map(|r| pins(c.wcs, &r))).collect(),
+        // Through `rules`, so a pick for some axes reads as the axes it sets (Verify Vera on #656).
+        pins: picks
+            .iter()
+            .map(|p| {
+                rules(st, c, p).map(|rs| {
+                    let set: Vec<String> = rs.iter().map(|r| pins(c.wcs, r)).collect();
+                    ["X", "Y", "Z"].into_iter().filter(|l| set.iter().any(|p| p.split(' ').any(|x| x == *l))).collect::<Vec<_>>().join(" ")
+                })
+            })
+            .collect(),
         zero: solve(st, c, picks),
     })
 }
