@@ -424,8 +424,11 @@ fn overlap_in(
     for j in ja..=jb {
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
-            if col.is_empty() {
-                continue;
+            // A column whose material all lies at or below the lowest the pieces reach meets
+            // nothing (an overlap counts past 1e-9): passed over before solving for it.
+            match col.last() {
+                Some(&(_, top)) if top > low => {}
+                _ => continue,
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
