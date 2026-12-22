@@ -1995,6 +1995,16 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let watch = solidcraft_doc::progress::current();
     let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
     let made = make_all(s, &st, &ops, flags, &|_, _| {});
+    // Stopped, it says so and names what it did not make: never a plain answer with some left out
+    // (Verify Vera on the P-4142 fix). What it made is kept all the same.
+    if !made.stopped.is_empty() {
+        let names: Vec<String> = made
+            .stopped
+            .iter()
+            .map(|op| s.doc.manufacture.find_operation(op).map_or_else(|| op.clone(), |(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()))
+            .collect();
+        return Err(bad(CMD, format!("stopped: not generated: {}", names.join(", "))));
+    }
     answer(s, &r, made)
 }
 

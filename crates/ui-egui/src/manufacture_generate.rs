@@ -349,7 +349,10 @@ mod tests {
         let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
         progress.cancel();
         let session = &mut h.app.session;
-        let _ = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        let answer = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        let Err(e) = answer else { panic!("a stopped generate is no success: {answer:?}") };
+        let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
+        assert!(e.to_string().contains(&format!("stopped: not generated: {name}")), "it names what it left: {e}");
         assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
     }
 
@@ -359,7 +362,8 @@ mod tests {
     fn generate_from_the_menu_is_made_on_the_worker() {
         let mut h = Harness::new();
         let (setup, op) = faced(&mut h);
-        crate::manufacture_window::open(&mut h.app);
+        // No MANUFACTURE window yet: Generate opens it and is still made on its worker.
+        h.app.manufacture = None;
         assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
         h.frame();
         assert!(h.app.manufacture.as_ref().is_some_and(|w| w.queued_generate.is_none()), "taken up");
