@@ -385,6 +385,24 @@ fn operations(program: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     program["setups"].as_array().into_iter().flatten().flat_map(|s| s["operations"].as_array().into_iter().flatten().map(move |o| (s, o)))
 }
 
+/// The setups before `this` in the program (every setup, for a new one), as `(id, words)`: "OP
+/// 50" by its op number, else its name, as the engine names them.
+pub(crate) fn earlier_setups(program: &Value, this: Option<&str>) -> Vec<(String, String)> {
+    program["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take_while(|s| this.is_none_or(|id| s["id"] != id))
+        .map(|s| {
+            let words = match s["op_number"].as_u64() {
+                Some(n) => tr!("ui.cam.setup_op", n = &n.to_string()).to_string(),
+                None => text(&s["name"]).to_string(),
+            };
+            (text(&s["id"]).to_string(), words)
+        })
+        .collect()
+}
+
 /// The design's body names, and the program's setups other than `except` as `(id, name)`, for
 /// the stock pickers.
 fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
@@ -401,7 +419,8 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
 
 fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
-    let place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
+    let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
+    place.earlier = earlier_setups(program, None);
     SetupForm {
         editing: None,
         name: String::new(),
@@ -474,7 +493,10 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         offset: offset_text(&s["wcs"]["offset"]),
         offset_place: offset_place_text(&app.session.doc, &s["offset_place"]),
         offset_place_was: offset_place_text(&app.session.doc, &s["offset_place"]),
-        place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
+        place: crate::manufacture_setup::Placement {
+            earlier: earlier_setups(program, Some(text(&s["id"]))),
+            ..crate::manufacture_setup::Placement::edit(bodies.clone(), s)
+        },
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
@@ -985,6 +1007,15 @@ fn program_view(
         if let Some(a) = row_menu(&row, setup_menu(&id)) {
             asked = Some(a);
         }
+        // A zero that followed an earlier setup's says so under the setup, until it is saved.
+        for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "zero_followed") {
+            let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
+            let words = tr!("ui.cam.zero_followed", from = f["from"].as_str().unwrap_or_default(), by = &by);
+            ui.horizontal(|ui| {
+                ui.add_space(indent * 2.0);
+                ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
+            });
+        }
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         // Above a setup's row is the end of the setup before it; below it, this setup's start.
         let above = match si.checked_sub(1) {
@@ -1307,10 +1338,11 @@ fn params_without_picks(doc: &solidcraft_engine::doc::Document, probe: &SetupFor
 
 /// Asks the engine again what the form's zero picks give, when they or the setup changed.
 fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
-    let crate::manufacture_setup::Origin::Picks(picks) = &f.place.origin else {
+    let Some(picks) = f.place.zero_picks() else {
         f.zero_read = None;
         return;
     };
+    let picks = &picks;
     let mut probe = f.clone();
     (probe.preview, probe.zero_read) = (None, None);
     if probe.machine.is_none() {
@@ -1352,7 +1384,7 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     }
     let mut made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
     if made.is_none()
-        && matches!(probe.place.origin, crate::manufacture_setup::Origin::Picks(_))
+        && probe.place.zero_picks().is_some()
         && let Some(bare) = params_without_picks(&app.session.doc, &probe)
     {
         made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &bare).ok();

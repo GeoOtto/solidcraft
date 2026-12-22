@@ -557,6 +557,48 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
     Ok((body.to_string(), geometry))
 }
 
+/// What a click for a zero spot gives, snapped as the shop expects (Verify Vera on #630): on an
+/// edge, a round edge gives its center and a straight edge the end nearer the click (a corner);
+/// on a face, the spot clicked, kept while it stays on that face. The body and the geometry, by
+/// names that survive edits.
+///
+/// # Errors
+/// In words, when the click is on nothing a spot can be kept by.
+pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64; 3]) -> Result<(String, ZeroGeometry), String> {
+    use super::manufacture_pick::Clicked;
+    let (Clicked::Face { body, .. } | Clicked::Edge { body, .. }) = clicked;
+    let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
+    let geometry = match clicked {
+        Clicked::Face { index, .. } => {
+            let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the spot by")?;
+            if !at.iter().all(|v| v.is_finite()) {
+                return Err("the click has no usable point".into());
+            }
+            ZeroGeometry::OnFace { name, at: Vec3::new(at[0], at[1], at[2]) }
+        }
+        Clicked::Edge { index, near, .. } => {
+            let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
+            if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+                ZeroGeometry::Point { name }
+            } else {
+                let exact = b.body.edge_exact(index).ok_or("the edge could not be read")?;
+                let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
+                let [t0, t1] = exact.interval;
+                let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };
+                let far = |e: Vec3| {
+                    let d = [e.x - near[0], e.y - near[1], e.z - near[2]];
+                    dot(d, d)
+                };
+                let end = if far(p) <= far(q) { p } else { q };
+                let names = solidcraft_doc::naming::vertex_names(b);
+                let corner = (0..names.len()).find(|&i| b.body.vertex_point(i).is_some_and(|v| (v - end).length() <= 1e-9));
+                ZeroGeometry::Point { name: corner.and_then(|i| names.get(i).cloned()).ok_or("that corner has no name to keep the spot by")? }
+            }
+        }
+    };
+    Ok((body.to_string(), geometry))
+}
+
 /// What a form's picks give, before anything is saved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZeroRead {
