@@ -1229,8 +1229,18 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     assert!(ends(&a, "2-99999_Rev_A.pdf") && a["how"] == "revision", "{a}");
     let newest = find(&mut s, json!({"part": "2-99999", "customers_folder": customers}));
     assert!(ends(&newest, "2-99999_Rev_B.pdf") && newest["how"] == "newest" && newest["why"].is_null(), "{newest}");
+    // The job's revision has no print: a person picks, another revision is never read by itself.
     let gone = find(&mut s, json!({"part": "2-99999", "revision": "D", "customers_folder": customers}));
-    assert!(ends(&gone, "2-99999_Rev_B.pdf") && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+    assert!(gone["path"].is_null() && gone["why"].as_str().unwrap().contains("revision D"), "{gone}");
+    assert_eq!(gone["choices"].as_array().unwrap().len(), 3, "{gone}");
+    // A part number or revision with a path in it is refused, naming the field.
+    for (field, bad) in [("part", "..\\..\\x"), ("part", "a/b"), ("revision", "C:"), ("part", "..")] {
+        let err = s.execute("print.find", &json!({field: bad, "customers_folder": customers})).unwrap_err().to_string();
+        assert!(err.contains(if field == "part" { "part number" } else { "revision" }), "{err}");
+    }
+    // No customers folder named: no scan, and nothing found by number alone.
+    let unscanned = find(&mut s, json!({"part": "2-99999"}));
+    assert!(unscanned["path"].is_null() && unscanned["choices"].as_array().unwrap().is_empty(), "{unscanned}");
 
     // From where the design is saved, with no job and no part number given.
     s.path = Some(part.join("CAM_Data").join("2-99999.sc").to_string_lossy().into_owned());
@@ -1241,9 +1251,14 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     // Two files of the newest revision: a person picks.
     std::fs::write(prints.join("2-99999_REV_B.pdf"), b"%PDF-1.4").unwrap();
     let two = find(&mut s, json!({}));
-    if two["path"].is_null() {
+    // Two files only where names differ by case (not on Windows' folders).
+    #[cfg(not(windows))]
+    {
+        assert!(two["path"].is_null(), "{two}");
         assert!(two["choices"].as_array().unwrap().len() >= 2, "{two}");
     }
+    #[cfg(windows)]
+    let _ = two;
 
     // Nothing to find: said plainly.
     s.path = None;

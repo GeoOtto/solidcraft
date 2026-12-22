@@ -41,7 +41,6 @@ const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
-const FIND: &str = "print.find";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// A scan row's picture is drawn at most this tall, points.
@@ -67,7 +66,14 @@ struct Card {
     pages: HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
     /// Each scan row's picture, by (plane, balloon).
     pictures: HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
+    /// The prints Read print found but could not settle on, and why: a person picks one.
+    choices: Vec<String>,
+    choices_why: String,
 }
+
+/// What the worker looking for the approved print answers: the print to read, else the prints to
+/// pick from, and why.
+type Found = Result<(Option<String>, Vec<String>, Option<String>), String>;
 
 thread_local! {
     static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
@@ -79,6 +85,104 @@ thread_local! {
     /// file, and the worker's answer.
     #[cfg(not(target_arch = "wasm32"))]
     static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+    /// The approved print being looked for on a worker thread (a share can be slow to list), for
+    /// the design it was asked on.
+    #[cfg(not(target_arch = "wasm32"))]
+    static FINDING: RefCell<Option<(String, std::sync::mpsc::Receiver<Found>)>> = const { RefCell::new(None) };
+}
+
+/// Looks for the part's approved print (Vera: on a worker on the desktop, so a slow share never
+/// stops the window), from the customers folder in Preferences; nothing set, no scan.
+fn start_find(app: &mut SolveApp) -> Option<Found> {
+    let folder = Some(app.preferences.cam_customers_folder.trim().to_owned()).filter(|f| !f.is_empty());
+    let input = solidcraft_engine::cmd::print_find_input(&app.session, folder);
+    let look = move || solidcraft_engine::cmd::print_find_ahead(&input).map(|f| (f.path, f.choices, f.why));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if FINDING.with(|f| f.borrow().is_some()) {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sent, keep) = (look.clone(), look);
+        let started = std::thread::Builder::new().name("print-find".into()).spawn(move || {
+            let _ = tx.send(sent());
+        });
+        if started.is_ok() {
+            app.set_localized_status(tr!("ui.print_rows.finding").to_string(), false);
+            FINDING.with(|f| *f.borrow_mut() = Some((app.session.document_id.clone(), rx)));
+            return None;
+        }
+        Some(keep())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(look())
+    }
+}
+
+/// The worker's answer once it is in (asked again shortly until then), on the design it was asked
+/// on; an answer for another design is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_find(app: &SolveApp, ctx: &egui::Context) -> Option<Found> {
+    use std::sync::mpsc::TryRecvError;
+    let done = FINDING.with(|f| {
+        let mut f = f.borrow_mut();
+        let answer = match f.as_ref().map(|(_, rx)| rx.try_recv()) {
+            None => return None,
+            Some(Err(TryRecvError::Empty)) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                return None;
+            }
+            Some(Ok(answer)) => answer,
+            Some(Err(TryRecvError::Disconnected)) => Err("the approved print could not be looked for".to_owned()),
+        };
+        f.take().map(|(document, _)| (document, answer))
+    });
+    done.filter(|(document, _)| *document == app.session.document_id).map(|(_, answer)| answer)
+}
+
+/// Whether the approved print is being looked for.
+fn finding() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        FINDING.with(|f| f.borrow().is_some())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Acts on what the looking found: reads the one print, else lists the prints to pick from on the
+/// card (Vera: never the newest in place of a missing revision), else opens the file picker.
+fn found(app: &mut SolveApp, card: &mut Card, answer: Found) {
+    card.choices.clear();
+    card.choices_why.clear();
+    match answer {
+        Ok((Some(path), _, why)) => {
+            if let Some(why) = why {
+                app.set_status(why, false);
+            }
+            start_read(app, path, None);
+            return;
+        }
+        Ok((None, choices, why)) if !choices.is_empty() => {
+            card.choices = choices;
+            card.choices_why = why.unwrap_or_default();
+            app.set_localized_status(tr!("ui.print_rows.read_pick", why = &card.choices_why).to_string(), true);
+            return;
+        }
+        Ok((None, _, why)) => {
+            let why = why.unwrap_or_default();
+            app.set_localized_status(tr!("ui.print_rows.read_pick", why = &why).to_string(), true);
+        }
+        Err(e) => app.set_status(e, true),
+    }
+    app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
+        if let Some(path) = path {
+            start_read(app, path, None);
+        }
+    });
 }
 
 /// Starts reading a print: on a worker thread on the desktop, then (once it is read) put on the
@@ -158,6 +262,8 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         hovered: Vec::new(),
         pages: HashMap::new(),
         pictures: HashMap::new(),
+        choices: Vec::new(),
+        choices_why: String::new(),
     };
     refresh(app, &mut card);
     CARD.with(|c| *c.borrow_mut() = Some(card));
@@ -205,11 +311,11 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     });
     if let Some((planes, hidden)) = toggle {
-        for plane in planes {
-            if let Err(e) = app.run("annotation.plane.edit", json!({"plane": plane, "set": {"hidden": hidden}})) {
-                app.set_status(e, true);
-                break;
-            }
+        // The print's planes together: one undo step, all or none (Vera).
+        let steps: Vec<(&str, Value)> =
+            planes.iter().map(|plane| ("annotation.plane.edit", json!({"plane": plane, "set": {"hidden": hidden}}))).collect();
+        if let Err(e) = app.run_as_one(&steps) {
+            app.set_status(e, true);
         }
     }
     if card && !open(app) {
@@ -280,23 +386,42 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// What a click in the card asks for, run after the card is drawn.
 enum Ask {
-    Accept { plane: u64, row: Value },
-    AcceptAll { plane: u64 },
-    LeaveOff { plane: u64, number: u64 },
+    Accept {
+        plane: u64,
+        row: Value,
+    },
+    AcceptAll {
+        plane: u64,
+    },
+    LeaveOff {
+        plane: u64,
+        number: u64,
+    },
     ReadPrint,
+    /// One of the prints Read print found, picked.
+    ReadChoice(String),
     ReadOther,
     ReadScan,
     SpansFor(String),
-    ShowPrint { plane: u64 },
-    ZeroMove { plane: u64 },
+    ShowPrint {
+        plane: u64,
+    },
+    ZeroMove {
+        plane: u64,
+    },
 }
 
 /// The card; `false` once it is closed.
 fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    finish_read(app, ctx);
+    {
+        finish_read(app, ctx);
+        if let Some(answer) = finish_find(app, ctx) {
+            found(app, card, answer);
+        }
+    }
     refresh(app, card);
-    let busy = reading();
+    let busy = reading() || finding();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let title = tr!("cmd.print_rows").to_string();
@@ -310,6 +435,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let asking = &mut card.asking;
     let pages = &mut card.pages;
     let pictures = &mut card.pictures;
+    let (choices, choices_why) = (&card.choices, card.choices_why.as_str());
     let document = app.session.document_id.clone();
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_rows"), "measure", &title)
         .placed(pivot, at)
@@ -329,6 +455,17 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 .clicked()
             {
                 ask = Some(Ask::ReadScan);
+            }
+            if !choices.is_empty() {
+                ui_kit::text(ui, &tr!("ui.print_rows.choices", why = choices_why), ui_kit::Text::Note("print_rows_choices"));
+                for (n, path) in choices.iter().enumerate() {
+                    let file = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |f| f.to_string_lossy().into_owned());
+                    ui.push_id(("print_rows_choice", n), |ui| {
+                        if ui_kit::button(ui, &file, ui_kit::Button::Enabled(!busy)).on_hover_text(path).clicked() {
+                            ask = Some(Ask::ReadChoice(path.clone()));
+                        }
+                    });
+                }
             }
             let reply = match &card.reply {
                 Ok(v) => v,
@@ -555,25 +692,15 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::ReadPrint => {
             // The part's approved print where ProShop keeps it; a person picks only when none
             // was found or two could be it (George, 2026-12-21).
-            match app.run(FIND, json!({})) {
-                Ok(found) if found["path"].is_string() => {
-                    if let Some(why) = found["why"].as_str() {
-                        app.set_status(why.to_owned(), false);
-                    }
-                    start_read(app, found["path"].as_str().unwrap_or_default().to_owned(), None);
-                    return;
-                }
-                Ok(found) => {
-                    let why = found["why"].as_str().unwrap_or_default().to_owned();
-                    app.set_localized_status(tr!("ui.print_rows.read_pick", why = &why).to_string(), true);
-                }
-                Err(e) => app.set_status(e, true),
+            if let Some(answer) = start_find(app) {
+                found(app, card, answer);
             }
-            app.pick_file(tr!("ui.print_rows.read"), &["pdf"], |app, path| {
-                if let Some(path) = path {
-                    start_read(app, path, None);
-                }
-            });
+            return;
+        }
+        Ask::ReadChoice(path) => {
+            card.choices.clear();
+            card.choices_why.clear();
+            start_read(app, path, None);
             return;
         }
         Ask::ReadOther => {

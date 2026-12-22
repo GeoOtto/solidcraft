@@ -397,7 +397,8 @@ pub struct PrintFindParams {
     /// The revision wanted (default: the job's).
     #[serde(default)]
     pub revision: Option<String>,
-    /// The folder holding the customers' part folders (default `K:\Current Projects`).
+    /// The folder holding the customers' part folders (the shop's, from Preferences); none: only
+    /// the job's and the design's folders are looked in.
     #[serde(default)]
     pub customers_folder: Option<String>,
 }
