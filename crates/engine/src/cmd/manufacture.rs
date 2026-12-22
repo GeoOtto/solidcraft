@@ -723,6 +723,7 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many setups"));
     }
     let (mut setup, was) = made_setup(CMD, s, r)?;
+    super::manufacture_soft_jaws::remember(&mut setup, s);
     if let Some(m) = setup.machine.clone() {
         super::manufacture_machines::ensure(CMD, s, &m)?;
     }
