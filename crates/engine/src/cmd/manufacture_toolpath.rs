@@ -2637,7 +2637,7 @@ fn strategy_toolpath(
     let made_3d = {
         let fixtures = match strategy {
             Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
-                fixtures_of(s, st, setup, op)
+                fixtures_of(s, st, setup, op, stop)
             }
             _ => None,
         };
@@ -2672,6 +2672,8 @@ fn strategy_toolpath(
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
+                // The 2.5D strategies ask the same flag through their own crate's handle.
+                let quit = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
                 let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -2686,17 +2688,16 @@ fn strategy_toolpath(
                     },
                     // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                     // operation's avoid distances; a fixture it ignores is a note instead.
-                    _ => match fixtures_of(s, st, setup, op) {
+                    _ => match fixtures_of(s, st, setup, op, stop) {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
-                            let stop = solidcraft_cam_toolpath::Stop::NEVER;
                             let mut t =
-                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, None, Some(&fixtures), stop)
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, None, Some(&fixtures), quit)
                                     .map_err(|e| e.to_string())?;
                             t.findings.extend(notes);
                             t
                         }
-                        None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                        None => solidcraft_cam_toolpath::generate_until(&Solidcore, cut_setup, op, tool, &geometry, quit).map_err(|e| e.to_string())?,
                     },
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
@@ -2783,12 +2784,14 @@ fn feed_finishing(
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
 /// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
 /// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
-/// claimed clear (the fixture findings say only what was checked).
+/// claimed clear (the fixture findings say only what was checked). Stopped part way, the fixtures
+/// are only partly read: the caller throws the toolpath away.
 fn fixtures_of(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
+    stop: Stop<'_>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
@@ -2798,7 +2801,7 @@ fn fixtures_of(
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
