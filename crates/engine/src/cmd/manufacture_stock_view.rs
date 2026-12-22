@@ -9,7 +9,6 @@
 //! thread of its own, from a copy of the session that shares its toolpaths.
 
 use cad_geom::det::DetMath;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -261,24 +260,28 @@ fn normal(m: &ClosedMesh, t: &[u32; 3]) -> Option<[f64; 3]> {
 /// The mesh to draw, with a line wherever the faces on either side of an edge turn by more than
 /// [`CREASE`] (or an edge that is not between exactly two faces).
 pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<String>) -> ShownStock {
-    let mut by_edge: HashMap<(u32, u32), Vec<Option<[f64; 3]>>> = HashMap::new();
+    // Every triangle side with its triangle's normal, sorted so each edge's sides sit together
+    // (sorting is several times quicker than a map of lists on a mesh this size).
+    let mut sides: Vec<((u32, u32), Option<[f64; 3]>)> = Vec::with_capacity(m.triangles.len() * 3);
     for t in &m.triangles {
         let n = normal(m, t);
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
-            by_edge.entry((a.min(b), a.max(b))).or_default().push(n);
+            sides.push(((a.min(b), a.max(b)), n));
         }
     }
+    sides.sort_unstable_by_key(|(e, _)| *e);
     let cos = CREASE.det_cos();
     let at = |k: u32| m.positions.get(k as usize).copied().unwrap_or_default();
-    let mut edges: Vec<[[f64; 3]; 2]> = by_edge
-        .into_iter()
-        .filter(|(_, ns)| match ns.as_slice() {
-            [Some(a), Some(b)] => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < cos,
-            [None, _] | [_, None] => false,
+    let mut edges: Vec<[[f64; 3]; 2]> = sides
+        .chunk_by(|x, y| x.0 == y.0)
+        .filter(|g| match g {
+            [(_, Some(a)), (_, Some(b))] => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < cos,
+            [(_, None), _] | [_, (_, None)] => false,
             _ => true,
         })
-        .map(|((a, b), _)| [at(a), at(b)])
+        .filter_map(|g| g.first())
+        .map(|((a, b), _)| [at(*a), at(*b)])
         .collect();
     // The same lines in the same order every time, so a redraw never flickers.
     edges.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
