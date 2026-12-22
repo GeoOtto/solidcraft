@@ -435,7 +435,8 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     refresh(app, card);
     // "Point at face" waiting for a face: the first face clicked on the model takes the note.
     // Esc gives up "Point at face" (Vera): a face picked after it does nothing.
-    if card.pointing.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Esc is taken here, so it gives up only the pointing and the card stays open.
+    if card.pointing.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         card.pointing = None;
         app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
     }

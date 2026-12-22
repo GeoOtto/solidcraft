@@ -251,6 +251,7 @@ fn point_at_face_is_given_up_by_esc_and_a_face_picked_after_does_nothing() {
     assert_eq!(pointing(), Some((plane, 2)));
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     h.frame_with(vec![esc]);
+    assert!(open(&h.app), "Esc gives up pointing, not the card");
     assert_eq!(pointing(), None);
     let note = h.app.session.doc.manufacture.prints[0].rows.iter().find(|r| r.number == 2).and_then(|r| r.note).unwrap();
     let anchor = |h: &crate::scenario::Harness| h.app.session.doc.notes.iter().find(|n| n.id == note).map(|n| n.anchor);
