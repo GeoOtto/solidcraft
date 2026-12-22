@@ -356,6 +356,39 @@ mod tests {
         assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
     }
 
+    /// A batch that starts with Generate (alone or after other readings) has it made on a copy
+    /// beside the window, as the batch's readings are; the window's run of the batch then takes
+    /// that answer.
+    #[test]
+    fn a_batch_starting_with_generate_makes_it_beside_the_window() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        h.app.home.open = false;
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        h.app.preferences.agent_off_thread = true;
+        let batch = json!({"commands": [
+            {"command": "cam.operation.generate", "params": {"operation": op}},
+            {"command": "cam.program", "params": {}}
+        ]});
+        let (req, reply) = crate::control::ControlRequest::new("engine.batch", batch);
+        assert!(req.ticket.take());
+        let ctx = h.ctx.clone();
+        assert!(h.app.offload_control_into(&ctx, req, crate::control_job::JobTarget::App).is_none(), "the batch waits for its copy");
+        let mut answer = None;
+        for _ in 0..6000 {
+            h.app.poll_control_jobs(&ctx);
+            if let Ok(v) = reply.try_recv() {
+                answer = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let answer = answer.expect("answered");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(answer.to_string().contains(op.as_str()), "{answer}");
+        assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], true, "the window has it");
+    }
+
     /// Generate picked from the right-click menu is made on the window's worker, never on the
     /// window's thread.
     #[test]
