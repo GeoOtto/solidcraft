@@ -4,7 +4,9 @@
 use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, MoveKind, Tool, ToolKind};
 use solidcraft_cam_par::with_threads;
 use solidcraft_cam_surface::facets::Facets;
-use solidcraft_cam_surface::flow::{HELD_NOTE, MAX_LINES_PER_FACE, UNDERCUT_NOTE, Flow, FlowAlong, FlowFace, cutter_of, flow, lines_on, outward_faces};
+use solidcraft_cam_surface::flow::{
+    Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, UNDERCUT_NOTE, cutter_of, flow, lines_on, outward_faces,
+};
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop};
 use solidcraft_kernel_api::record::brep::Surface;
 use solidcraft_kernel_api::record::{Loop2, Plane, Seg2, Vec2, Vec3};
@@ -87,7 +89,8 @@ fn picked(body: &solidcraft_kernel::Body, which: impl Fn(&Surface) -> bool) -> (
     let rec = body.record();
     let part = Part3d::read(&[rec], &Frame::IDENTITY).unwrap();
     let out = outward_faces(&[rec]);
-    let faces: Vec<FlowFace> = rec.faces.iter().enumerate().filter(|(_, f)| which(&f.surface)).map(|(i, _)| FlowFace { face: i, outward: out[i] }).collect();
+    let faces: Vec<FlowFace> =
+        rec.faces.iter().enumerate().filter(|(_, f)| which(&f.surface)).map(|(i, _)| FlowFace { face: i, outward: out[i] }).collect();
     assert!(!faces.is_empty(), "no face picked");
     (part, faces)
 }
@@ -133,7 +136,9 @@ fn on_a_flat_face_the_passes_are_straight_and_no_farther_apart_than_the_stepover
     let top: Vec<FlowFace> = faces
         .iter()
         .copied()
-        .filter(|f| part.patches.iter().filter(|p| p.face == f.face).all(|p| (p.bounds.min[2] - 10.0).abs() < 1e-9 && (p.bounds.max[2] - 10.0).abs() < 1e-9))
+        .filter(|f| {
+            part.patches.iter().filter(|p| p.face == f.face).all(|p| (p.bounds.min[2] - 10.0).abs() < 1e-9 && (p.bounds.max[2] - 10.0).abs() < 1e-9)
+        })
         .collect();
     assert_eq!(top.len(), 1);
     for along in [FlowAlong::U, FlowAlong::V, FlowAlong::Longer] {
@@ -330,7 +335,10 @@ fn a_hole_trimmed_at_an_angle_is_left_out_of_the_passes() {
     let part = Part3d::read(&[rec], &Frame::IDENTITY).unwrap();
     let out = outward_faces(&[rec]);
     let top = (0..rec.faces.len())
-        .find(|&i| part.patches.iter().filter(|p| p.face == i).all(|p| p.bounds.min[2].abs() < 1e-9 && p.bounds.max[2].abs() < 1e-9) && part.patches.iter().any(|p| p.face == i))
+        .find(|&i| {
+            part.patches.iter().filter(|p| p.face == i).all(|p| p.bounds.min[2].abs() < 1e-9 && p.bounds.max[2].abs() < 1e-9)
+                && part.patches.iter().any(|p| p.face == i)
+        })
         .expect("the top face");
     let face = FlowFace { face: top, outward: out[top] };
     let facets = facets_of(&body);
@@ -373,6 +381,10 @@ fn where_the_rest_of_the_part_holds_the_tool_up_a_note_says_so() {
     let cutter = cutter_of(&stack, 0).unwrap();
     let got = flow(&facets, &part, &faces, &stack, &cutter, &settings(1.0, FlowAlong::U), Stop::NEVER).unwrap();
     assert_eq!(got.findings.iter().filter(|f| format!("{:?}", f.kind).contains(HELD_NOTE)).count(), 1, "{:?}", got.findings);
+    // It stops where the boss takes over: it never climbs it.
+    let cutting =
+        got.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[0].kind == MoveKind::Linear).map(|w| w[1].to[2]).fold(0.0, f64::max);
+    assert!(cutting < 2.0 * TOL, "no pass climbs the boss: {cutting}");
 }
 
 #[test]
