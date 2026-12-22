@@ -134,6 +134,8 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         page: row.page,
         crop: row.crop.map(|c| PrintCropListed { picture: c.picture, rect_px: c.rect_px }),
         no_crop: row.no_crop.clone(),
+        kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
+        pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
 }
 

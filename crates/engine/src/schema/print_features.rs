@@ -89,6 +89,10 @@ pub struct PrintToModel {
     /// The design already has this part and revision from a print with another SHA-256: this is
     /// a changed print, on a plane of its own (its name ends with the new SHA-256's first 8).
     pub changed_print: bool,
+    /// What a person should know: a note pointed at a face that is gone went back to where it
+    /// would go unpointed (naming the row and the face).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One row's note.
@@ -296,6 +300,12 @@ pub struct PrintRowListed {
     /// Why a scan row has no crop (it can't be accepted then).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_crop: Option<String>,
+    /// Accepted as an OK'd note, not a dimension: it has no model value and no in/out verdict.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_as_note: bool,
+    /// The face a person pointed its note at ("Point at face").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<PrintFaceListed>,
 }
 
 /// A scan row's crop.

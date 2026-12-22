@@ -379,6 +379,8 @@ fn faces(size: &Value) -> Vec<Sel> {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut card) = CARD.with(|c| c.borrow_mut().take()) else { return };
     if card.document != app.session.document_id {
+        // Another design is open: a "Point at face" waiting here is dropped (Vera).
+        card.pointing = None;
         CARD.with(|c| *c.borrow_mut() = Some(card));
         return;
     }
@@ -414,6 +416,8 @@ enum Ask {
         plane: u64,
         number: u64,
     },
+    /// "Point at face" given up (its button pressed again).
+    PointCancel,
     ZeroMove {
         plane: u64,
     },
@@ -430,6 +434,11 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     }
     refresh(app, card);
     // "Point at face" waiting for a face: the first face clicked on the model takes the note.
+    // Esc gives up "Point at face" (Vera): a face picked after it does nothing.
+    if card.pointing.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        card.pointing = None;
+        app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
+    }
     if let Some((plane, number)) = card.pointing
         && let Some(face) = selected_face(app)
     {
@@ -535,11 +544,14 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                             });
                             ui.horizontal_wrapped(|ui| row_actions(ui, row, plane, number, &len, &unit, typed, asking, &mut ask));
                             // A row's note can be pointed at the face it means ("HARDEN THIS
-                            // FACE"), waiting or not.
-                            if row["state"] == "waiting" {
+                            // FACE"), waiting or OK'd as a note; pressed again it gives up.
+                            if row["state"] == "waiting" || row["kept_as_note"].as_bool() == Some(true) {
                                 ui.horizontal(|ui| {
                                     if pointing == Some((plane, number)) {
                                         ui_kit::text(ui, tr!("ui.print_rows.point_click"), ui_kit::Text::Inline);
+                                        if ui_kit::button(ui, tr!("ui.cancel"), ui_kit::Button::Small).clicked() {
+                                            ask = Some(Ask::PointCancel);
+                                        }
                                     } else if ui_kit::button(ui, tr!("ui.print_rows.point"), ui_kit::Button::Small)
                                         .on_hover_text(tr!("ui.print_rows.point_tip"))
                                         .clicked()
@@ -775,6 +787,11 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             });
             return;
         }
+        Ask::PointCancel => {
+            card.pointing = None;
+            app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
+            return;
+        }
         Ask::PointAt { plane, number } => {
             // A face already picked is the one; else the next one clicked.
             match selected_face(app) {
@@ -847,8 +864,11 @@ fn selected_face(app: &SolveApp) -> Option<(String, usize)> {
 
 /// Moves row `number`'s note onto `face` and says so in the status line.
 fn point_at(app: &mut SolveApp, card: &mut Card, plane: u64, number: u64, (body, index): (String, usize)) {
-    match app.run(NOTE_FACE, json!({"plane": plane, "row": number, "face": {"body": body, "index": index}})) {
-        Ok(_) => app.set_localized_status(tr!("ui.print_rows.pointed", number = &number.to_string()).to_string(), false),
+    match app.run(NOTE_FACE, json!({"plane": plane, "row": number, "face": {"body": &body, "index": index}})) {
+        Ok(_) => {
+            let text = tr!("ui.print_rows.pointed", number = &number.to_string(), face = &index.to_string(), body = &body);
+            app.set_localized_status(text.to_string(), false);
+        }
         Err(e) => app.set_status(e, true),
     }
     card.read = u64::MAX;
