@@ -384,6 +384,8 @@ fn a_template_vise_whose_place_cant_be_worked_out_is_left_unplaced_and_said_in_r
     let frame = Frame { origin: [254.0, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     assert_eq!(super::stand_beside("vise-2", "vise", Ok(frame), &mut findings), Some(frame));
     assert!(findings[0].contains("stands on the table beside \"vise\""), "{findings:?}");
+}
+
 /// George (2026-12-07): the VF-2SS has three vises, one work offset each, and each vise's zero is
 /// "the fixed jaw face the vise surface and the center". A template keeps the vise, its offset
 /// and that zero by the vise's named places, so a new job on that vise starts zeroed.
