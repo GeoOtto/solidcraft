@@ -77,7 +77,7 @@ fn hole_face(s: &Session) -> String {
 }
 
 /// The edge along the plate's front bottom (y = 0, z = 0).
-fn front_bottom_edge(s: &Session) -> String {
+pub(crate) fn front_bottom_edge(s: &Session) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);

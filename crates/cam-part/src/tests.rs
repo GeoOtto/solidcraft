@@ -659,14 +659,10 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     }
 }
 
-/// `part` as the body stock of a setup at the design's origin, on `cells` of `cell` mm.
-fn as_stock(
-    part: &(dyn Obstacle + Sync),
-    cell: Option<f64>,
-    cancel: &dyn Fn() -> bool,
-) -> solidcraft_cam_sim::process::ProcessStock {
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
     use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
-    let setup: solidcraft_cam_model::Setup = solidcraft_cam_model::Setup {
+    let setup = solidcraft_cam_model::Setup {
         id: "op50".into(),
         stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
         ..Default::default()
