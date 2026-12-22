@@ -56,6 +56,19 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 Pieces 1 to 3 are the first thing George can use.
 
 7. **Place on the machine**, below. After pieces 1 to 3 are in a Preview.
+8. **Soft jaws cut to the part**, below. After pieces 1 to 3.
+
+## Soft jaws
+
+George, 2026-12-22 22:30 UTC: "we should also have soft jaws in that we can use and boolean from the setup". Asked how much clearance around the part, he said "no clearance".
+
+- **Blanks are jaw versions** (`JawSet` with its own model) and are picked like any other jaws. The library already has three: the V562M's stepped soft jaws, and the 5OL1540CM's B-3 and large B-4. The two for the 5OL1540CM have no seat yet; each needs its floor and grip height before stock can stand in them.
+- **Cut to the part**, a button on a vise holding stock in blank soft jaws. It takes the part (or the in-process stock, for a first side) where it sits in that setup, and cuts it out of each jaw with the kernel's exact boolean. Fields: grip depth (starts at the blank's grip height) and clearance (starts at **0**, an exact cut). The jaws are cut at the opening they are machined at, and that opening is kept with them.
+- **The recipe is kept, not only the result**: `FixtureUse.cut_jaws: Option<CutJaws { set, depth, clearance, opening, model, made_from }>`. `made_from` is a fingerprint of the part's shape, its place in the jaws and the blank. When one of them changes, the jaws are cut again with the setup; until then a yellow finding says they are out of date. A cut that fails leaves the last good jaws and says why.
+- **The blank stays blank.** The cut jaws are the use's own model. Saving the built fixture writes that model beside the library's others and keeps it with that fixture only.
+- **Programming the jaws**: the cut jaws can be brought in as bodies of a Design component, so an ordinary setup machines them. The same thing answers sharp inside corners an end mill can't reach: they show up there, and the pocket's own radii are the programmer's to add.
+- **Contact is not a collision.** At clearance 0 the pocket and the part share faces. The part-in-fixture check, the fixture solids check and the tool checks must read shared faces with no common volume as clear, with a test on a real part: planar walls, a cylinder and a freeform face. A tool that cuts to the part's face over the jaw's top still gouges the jaw and is still said.
+- The part must lift out: a pocket with an undercut along the way the part goes in is a yellow finding.
 
 ## Where a fixture sits on the machine
 
