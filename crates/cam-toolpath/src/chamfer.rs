@@ -378,7 +378,7 @@ pub fn chamfer_stepped<K: Regions>(
     let mut ends: Vec<Vec2> = Vec::new();
     // How far a loop may start from the last one's end and still be followed down: a little more
     // than the step itself (the steps are centres `step` apart at most).
-    let reach = steps.windows(2).map(|w| (w[1].offset - w[0].offset).hypot(w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
+    let reach = steps.windows(2).map(|w| cad_geom::det::hypot(w[1].offset - w[0].offset, w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
     for s in &steps {
         stop.check()?;
         narrow.clear();
