@@ -233,6 +233,7 @@ pub mod manufacture_print_rows;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+mod manufacture_shop_feeds;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
