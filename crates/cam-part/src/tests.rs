@@ -659,17 +659,33 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     }
 }
 
-/// `part` as the body stock of a setup at the design's origin, on `cells` of `cell` mm.
-fn as_stock(
-    part: &(dyn Obstacle + Sync),
-    cell: Option<f64>,
-    cancel: &dyn Fn() -> bool,
-) -> solidcraft_cam_sim::process::ProcessStock {
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
     use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
-    let setup: solidcraft_cam_model::Setup = solidcraft_cam_model::Setup {
+    let setup = solidcraft_cam_model::Setup {
+        fixture_avoid: None,
         id: "op50".into(),
+        name: "op50".into(),
+        op_number: None,
+        machine: None,
+        wcs: solidcraft_cam_model::Wcs {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            offset: solidcraft_cam_model::WorkOffset::G54,
+        },
         stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
-        ..Default::default()
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: Vec::new(),
+        findings: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
     };
     let options = ProcessOptions { cell, ..ProcessOptions::default() };
     run(&[SetupRun { setup: &setup, operations: Vec::new() }], &[("blank", part)], &options, cancel).unwrap()
