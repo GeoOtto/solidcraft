@@ -1240,7 +1240,8 @@ mod tests {
         assert_eq!(axes_picks(&same).unwrap(), vec![json!({"on": "setup", "setup": "s1"})]);
         assert_eq!(axes_rows(&axes_picks(&same).unwrap()), Some(same.clone()));
         f.origin = Origin::Axes(same);
-        assert_eq!(origin_words(&f, None).unwrap(), "X: Same spot as OP 10's zero · Y: Same spot as OP 10's zero · Z: Same spot as OP 10's zero");
+        let same_words = tr!("ui.cam.axis_same_as", setup = "OP 10").to_string();
+        assert_eq!(origin_words(&f, None).unwrap(), tr!("ui.cam.origin_axes_words", x = &same_words, y = &same_words, z = &same_words).to_string());
         // A spot row not clicked yet is said at Save, and other pick lists stay as picks.
         let waiting = [AxisFrom::Spot(None), AxisFrom::Side { part: true, side: 1 }, AxisFrom::Side { part: true, side: 2 }];
         f.origin = Origin::Axes(waiting);
