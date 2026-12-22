@@ -179,18 +179,47 @@ pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) 
     let mut max = [f64::NEG_INFINITY; 3];
     for name in bodies {
         let body = st.body(name).ok_or_else(|| bad(cmd, format!("no body named {name:?}")))?;
-        let b = body.body.exact_bounds().map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
-        for corner in 0..8 {
-            let p = [
-                if corner & 1 == 0 { b.min.x } else { b.max.x },
-                if corner & 2 == 0 { b.min.y } else { b.max.y },
-                if corner & 4 == 0 { b.min.z } else { b.max.z },
-            ];
-            let q = to_wcs(wcs, p);
-            for i in 0..3 {
-                min[i] = min[i].min(q[i]);
-                max[i] = max[i].max(q[i]);
-            }
+        let (lo, hi) = body_box_in_wcs(&body.body, wcs).map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
+        for i in 0..3 {
+            min[i] = min[i].min(lo[i]);
+            max[i] = max[i].max(hi[i]);
+        }
+    }
+    Ok((min, max))
+}
+
+/// A body's box in the WCS axes: the body's own least and greatest reach along each WCS axis,
+/// measured on its exact faces, so a part turned in the setup gets its real box and not the turned
+/// corners of its design-axis box (Verify Vera, plan "Zero set axis by axis"). A body the kernel
+/// can not measure along a direction (a mesh body) falls back to those turned corners, which hold it.
+pub(crate) fn body_box_in_wcs(body: &solidcraft_kernel::Body, wcs: &Wcs) -> std::result::Result<([f64; 3], [f64; 3]), String> {
+    let y = cross(wcs.z_axis, wcs.x_axis);
+    let at = solidcraft_math::Vec3::new(wcs.origin[0], wcs.origin[1], wcs.origin[2]);
+    let mut lo = [0.0; 3];
+    let mut hi = [0.0; 3];
+    let mut exact = true;
+    for (i, a) in [wcs.x_axis, y, wcs.z_axis].into_iter().enumerate() {
+        match solidcraft_kernel::levels_along_direction(body, at, solidcraft_math::Vec3::new(a[0], a[1], a[2])) {
+            Ok([l, h]) if l.is_finite() && h.is_finite() && l <= h => (lo[i], hi[i]) = (l, h),
+            _ => exact = false,
+        }
+    }
+    if exact {
+        return Ok((lo, hi));
+    }
+    let b = body.exact_bounds().map_err(|e| e.to_string())?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for corner in 0..8 {
+        let p = [
+            if corner & 1 == 0 { b.min.x } else { b.max.x },
+            if corner & 2 == 0 { b.min.y } else { b.max.y },
+            if corner & 4 == 0 { b.min.z } else { b.max.z },
+        ];
+        let q = to_wcs(wcs, p);
+        for i in 0..3 {
+            min[i] = min[i].min(q[i]);
+            max[i] = max[i].max(q[i]);
         }
     }
     Ok((min, max))
@@ -405,7 +434,11 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
     }
     let picks: Vec<model::ZeroPick> = picks
         .iter()
-        .map(|v| serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        .map(|v| {
+            serde_json::from_value::<model::ZeroPick>(v.clone())
+                .map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}")))
+                .and_then(|p| p.check().map(|()| p).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        })
         .collect::<Result<_>>()?;
     let st = s.world_state()?;
     let stock_box = match &setup.stock {
