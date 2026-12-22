@@ -2006,6 +2006,33 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
 }
 
 #[test]
+fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    // A 60 x 40 x 10 block with a pad 0.0005 mm high on top: a slab 10..10.0005. Its end sections
+    // used to sit 0.0005 / 1000 inside it, within `ON_PLANE` of the top face, and the kernel
+    // refused them as a section that does not close (the MD995101S plate's probes and inside
+    // contours, 2026-12-22). Now they sit a quarter of the slab in, and the pad is read.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 0.0005, "corner": [20, 15, 10], "operation": "join", "targets": ["Part"]}));
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+    assert_eq!(heights.len(), 2, "{heights:?}");
+    let pad = &p[1];
+    assert!((pad.bottom - 10.0).abs() < 1e-9 && (pad.top - 10.0005).abs() < 1e-9, "{heights:?}");
+    // The pad's section, not the block's: nothing of the thin slab reaches X 5.
+    let off = Region2 { outer: Loop2::polygon(&[Vec2::new(4.0, 1.0), Vec2::new(5.0, 1.0), Vec2::new(5.0, 2.0), Vec2::new(4.0, 2.0)]), holes: vec![] };
+    let on = Region2 {
+        outer: Loop2::polygon(&[Vec2::new(25.0, 18.0), Vec2::new(26.0, 18.0), Vec2::new(26.0, 19.0), Vec2::new(25.0, 19.0)]),
+        holes: vec![],
+    };
+    assert!(pad.regions.iter().any(|r| Solidcore.regions_overlap(&on, r, 1e-9) == Some(true)));
+    assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
+}
+
+#[test]
 fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;
     // A 60 x 40 x 10 block with a ball of radius 6 joined at (30, 20, 14): the dome stands from the
