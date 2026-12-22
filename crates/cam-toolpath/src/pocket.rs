@@ -325,7 +325,7 @@ pub(crate) fn stay_down<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
 ) -> Result<bool, ToolpathError> {
-    stay_down_within(kernel, path, swept, ends, to, z, passes, feeds, 0.0, false)
+    stay_down_within(kernel, path, swept, ends, to, z, passes, feeds, 0.0, false, None)
 }
 
 /// [`stay_down`], routing up to `at_least` (mm) even where a lift would be quicker (and with
@@ -344,6 +344,7 @@ pub(crate) fn stay_down_within<K: Regions>(
     feeds: &Feeds,
     at_least: f64,
     legs_only: bool,
+    split: Option<SweptSplit<'_>>,
 ) -> Result<bool, ToolpathError> {
     let Some(at) = path.pos() else { return Ok(false) };
     if (at[2] - z).abs() > TOL {
@@ -351,12 +352,84 @@ pub(crate) fn stay_down_within<K: Regions>(
     }
     let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge).max(at_least);
     let Some(points) = link::route_legs(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget, legs_only)? else { return Ok(false) };
-    path.tagged(solidcraft_cam_model::MoveRole::Link, |path| {
-        for q in points {
-            path.line(v3(q, z), feeds.cutting);
-        }
-    });
+    let Some(split) = split else {
+        path.tagged(solidcraft_cam_model::MoveRole::Link, |path| {
+            for q in points {
+                path.line(v3(q, z), feeds.cutting);
+            }
+        });
+        return Ok(true);
+    };
+    for q in points {
+        link_to(kernel, path, split, q, z)?;
+    }
     Ok(true)
+}
+
+/// Where a link may run fast: `swept`, the tool-centre region the tool has already swept at
+/// this depth (so the tool's whole disc is over cut floor there), `fast` the link feed and `cut`
+/// the cutting feed for the rest.
+#[derive(Clone, Copy)]
+pub(crate) struct SweptSplit<'a> {
+    pub swept: &'a [Region2],
+    pub fast: f64,
+    pub cut: f64,
+}
+
+/// A straight link from where `path` is to `to` at `z`: at `split.fast` while the tool's centre
+/// stays inside `split.swept`, and at the cutting feed from where it leaves (a link stepping into
+/// the next pass takes its bite at the cutting feed, never at the link's: Verify Vera,
+/// 2026-12-22).
+pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit<'_>, to: Vec2, z: f64) -> Result<(), ToolpathError> {
+    let Some(at) = path.pos() else {
+        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(to, z), split.cut));
+        return Ok(());
+    };
+    let a = Vec2::new(at[0], at[1]);
+    let t = swept_until(kernel, split.swept, a, to)?;
+    path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
+        if t >= 1.0 {
+            p.line(v3(to, z), split.fast);
+            return;
+        }
+        let m = a.lerp(to, t);
+        if t > 0.0 && m.dist(a) > TOL {
+            p.line(v3(m, z), split.fast);
+        }
+        p.line(v3(to, z), split.cut);
+    });
+    Ok(())
+}
+
+/// How far along the straight move `a`-`b` (0 to 1) the tool's centre stays inside `swept`
+/// from `a`: 1 when all of it is, 0 when `a` is not.
+pub(crate) fn swept_until<K: Regions>(kernel: &K, swept: &[Region2], a: Vec2, b: Vec2) -> Result<f64, ToolpathError> {
+    let inside = |q: Vec2| -> Result<bool, ToolpathError> {
+        for region in swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if !inside(a)? {
+        return Ok(0.0);
+    }
+    if inside(b)? && link_inside(kernel, swept, a, b)? {
+        return Ok(1.0);
+    }
+    // The last point still inside, to a part in 4096 of the move.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..12 {
+        let m = (lo + hi) / 2.0;
+        let q = a.lerp(b, m);
+        if inside(q)? && link_inside(kernel, swept, a, q)? {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    Ok(lo)
 }
 
 /// Whether the straight move `a`-`b` stays inside the tool-centre region `allowed` (so the tool
