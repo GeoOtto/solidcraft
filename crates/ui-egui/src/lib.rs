@@ -225,6 +225,7 @@ mod manufacture_playback_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+mod manufacture_shop_feeds;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;

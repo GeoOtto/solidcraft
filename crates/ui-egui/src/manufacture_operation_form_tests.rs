@@ -1805,3 +1805,102 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert_eq!(form.lead_radius, "5 mm");
 }
+
+/// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box
+/// stays and can go back, the app's own value never replaces the tool's preset, a contour keeps
+/// its one full-depth pass, and a saved operation is never moved.
+#[test]
+fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let value = |v: f64, from: &str| json!({"value": v, "from": from, "why": {"parts": 38}});
+    let answer = json!({"values": {
+        "spindle_rpm": value(7640.0, "shop_table"),
+        "cutting_feed": value(1500.0, "nearest_size"),
+        "plunge_feed": value(123.0, "built_in"),
+        "stepdown": value(4.0, "shop_table"),
+        "stepover": value(3.0, "shop_table"),
+    }});
+    let mut held: Held = None;
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    assert!(!tool.presets.is_empty(), "the test's end mill has its own feeds");
+    assert!(read_once(&mut app, &mut held, &setup, Some("pocket2d"), &tool));
+    assert!(!read_once(&mut app, &mut held, &setup, Some("pocket2d"), &tool), "asked once, not every frame");
+    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&answer));
+    let doc = &app.session.doc;
+
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    let plunge = form.plunge_feed.clone();
+    form.cutting_feed = "900".into();
+    form.shop_feeds.clone_from(&held);
+    form.take_shop(doc);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str(), form.stepover.as_str()), ("7640", "4 mm", "3 mm"));
+    assert_eq!(form.cutting_feed, "900", "a typed feed stays");
+    assert_eq!(form.plunge_feed, plunge, "the tool's own plunge beats a built-in one");
+    form.use_shop(doc, ShopField::CuttingFeed);
+    assert_eq!(form.cutting_feed, "1500");
+
+    let mut adaptive = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    adaptive.switch_strategy(doc, Some(&tool), StrategyChoice::Adaptive);
+    adaptive.shop_feeds.clone_from(&held);
+    adaptive.take_shop(doc);
+    assert_eq!(adaptive.optimal_load, "3 mm", "an adaptive's stepover is its optimal load");
+
+    let mut contour = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    let one_pass = contour.stepdown.clone();
+    contour.shop_feeds.clone_from(&held);
+    contour.take_shop(doc);
+    assert_eq!(contour.stepdown, one_pass);
+    assert_eq!(contour.spindle_rpm, "7640");
+
+    let (id, params) = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).command(doc).unwrap();
+    let made = run(&mut app, id, params);
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut saved = OperationForm::edit(doc, &p, made["operation"].as_str().unwrap()).unwrap();
+    let before = (saved.spindle_rpm.clone(), saved.stepdown.clone());
+    saved.shop_feeds = held;
+    saved.take_shop(doc);
+    assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
+}
+
+/// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
+/// value back; a box holding the shop's value has the mark instead, which does nothing.
+#[test]
+fn the_button_beside_a_typed_speed_puts_the_shops_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held: Held = None;
+    read_once(&mut app, &mut held, &setup, Some("face"), &tool);
+    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&json!({"values": {"spindle_rpm": {"value": 7640.0, "from": "shop_table", "why": {}}}})));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.shop_feeds = held;
+    form.spindle_rpm = "900".into();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.frames(3);
+    let mark = format!("dialog:mark:{}", tr!("ui.cam_op_spindle"));
+    let press = |h: &mut crate::scenario::Harness| {
+        let pos = solidcraft_ui_registry::rect_of(&mark).expect("the mark is drawn").center();
+        for pressed in [None, Some(true), Some(false)] {
+            h.app.synthetic.push(match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            });
+            h.frames(1);
+        }
+        h.frames(1);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.spindle_rpm.clone(),
+            _ => panic!("the form is open"),
+        }
+    };
+    assert_eq!(press(&mut h), "7640");
+    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+}

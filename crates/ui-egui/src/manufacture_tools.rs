@@ -179,6 +179,8 @@ pub struct ToolForm {
     pub feeds: FeedTexts,
     pub feeds_seen: Seen,
     pub plunge_feed: String,
+    /// What the shop's speeds and feeds table gives for the tool as typed.
+    pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
 }
 
 /// A number without trailing zeros (`0.5`, `12`).
@@ -250,6 +252,7 @@ impl ToolForm {
             },
             feeds_seen: Seen::default(),
             plunge_feed: opt(&preset["plunge_feed"], &|f| per_min(doc, f)),
+            shop_feeds: None,
         }
     }
 
@@ -851,6 +854,19 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
     }
 }
 
+/// Ask the shop's speeds and feeds table for the tool as typed, in the material of the first setup
+/// that names one. Boxes that don't make a tool yet, or a job with no material, ask nothing.
+fn read_shop_feeds(app: &mut crate::SolveApp, program: &Value, f: &mut ToolForm) {
+    let doc = &app.session.doc;
+    let setup = doc.manufacture.setups.iter().find(|s| s.material.is_some()).map(|s| s.id.clone());
+    let tool = f.command(doc, program).ok().and_then(|(_, p)| serde_json::from_value(p["tools"][0].clone()).ok());
+    let (Some(setup), Some(tool)) = (setup, tool) else {
+        f.shop_feeds = None;
+        return;
+    };
+    crate::manufacture_shop_feeds::read_once(app, &mut f.shop_feeds, &setup, None, &tool);
+}
+
 /// Draw the tool form. False when it closes (Cancel, or Save sent its command).
 pub fn show(
     app: &mut crate::SolveApp,
@@ -923,7 +939,11 @@ pub fn show(
     let tool = crate::manufacture_feeds::FeedTool { diameter, flutes, tap_pitch };
     crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, tool, per_rev);
     ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
+    read_shop_feeds(app, program, f);
     let doc = &app.session.doc;
+    if let Some((_, Some(feeds))) = &f.shop_feeds {
+        crate::manufacture_shop_feeds::tool_rows(ui, doc, feeds, flutes, per_rev);
+    }
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)
 }
 
