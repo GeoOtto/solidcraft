@@ -3956,6 +3956,26 @@ fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
 }
 
 #[test]
+fn a_jaw_within_the_rows_turn_past_the_run_out_is_kept_clear() {
+    // Verify Vera on the face turns (2026-12-22): the half circle joining two rows bulges half
+    // a stepover past the run-out, so a jaw there, clear of the run-out but within the turn,
+    // must change the facing (rings round it, said in a note); a jaw past the turn changes
+    // nothing. 10 mm tool, stepover 8: the run-out ends at x 107, the turn at 111; the tool's
+    // centre keeps 5 + 2.54 from a fixture.
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0) };
+    let run = |x: f64| {
+        let fx = Boxes(vec![("vise jaw", [x, -10.0, -20.0], [x + 10.0, 60.0, 10.0])], vec![]);
+        generate_with(&K, &setup(), &op(s.clone()), &tool(), &Geometry::default(), None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let ringed = |tp: &Toolpath| tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("Faced in rings round the fixtures"));
+    let within = run(116.0);
+    assert!(ringed(&within), "{:?}", within.findings);
+    let past = run(121.0);
+    assert!(!ringed(&past), "{:?}", past.findings);
+    assert!(past.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. })), "rows joined by turns");
+}
+
+#[test]
 fn a_floor_just_above_a_parallel_is_kept_off_it() {
     // A 60 x 40 pocket 10 deep over a parallel (y 5..15) whose top is 0.5 mm under the floor:
     // within the clearance, so the floor over it is not cut and the parallel is named. With its
