@@ -206,7 +206,7 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 }
 
 #[test]
-fn a_probe_setup_is_stage_0_and_a_named_ending_is_kept() {
+fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
     let gcode = scratch("ending").join("7501-201.a").join("G-Code");
@@ -216,13 +216,102 @@ fn a_probe_setup_is_stage_0_and_a_named_ending_is_kept() {
     let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
-    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().name = "OP50 probe".into();
-    let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-0A.nc");
-    assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
-    assert!(std::fs::read_to_string(&program).unwrap().contains("O05000"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// The scratch `G-Code` folder of part 102936, set as the job's.
+fn job_folder(s: &mut Session, name: &str) -> PathBuf {
+    let gcode = scratch(name).join("102936").join("G-Code");
+    std::fs::create_dir_all(&gcode).unwrap();
+    run(s, "cam.job.set", json!({"op": 50, "sheet_folder": gcode.to_string_lossy()}));
+    gcode
+}
+
+/// A second setup like the first, called `name`.
+fn second_setup(s: &mut Session, setup: &str, name: &str) -> String {
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let mut second = m.setups.iter().find(|x| x.id == setup).unwrap().clone();
+    second.id = "second".into();
+    second.name = name.into();
+    for (i, op) in second.operations.iter_mut().enumerate() {
+        op.id = format!("second-{i}");
+    }
+    m.setups.push(second);
+    "second".into()
+}
+
+#[test]
+fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "Setup 2");
+    let gcode = job_folder(&mut s, "same-op");
+    let red = |r: &Value, other: &str| {
+        r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).any(|a| a.contains(other) && a.contains("102936_OP50-1A") && a.contains("OP50-2"))
+    };
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(red(&r, "Setup 2"), "{r}");
+    assert!(std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O05001"));
+    let r = run(&mut s, "cam.post", json!({"setup": second}));
+    assert!(red(&r, "Setup 1"), "{r}");
+    assert!(std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O05002"), "the next free number");
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("O05001 is already another setup's")), "{r}");
+    // Named apart, nothing is said.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    for (x, name) in m.setups.iter_mut().zip(["OP50-1", "OP50-2"]) {
+        x.name = name.into();
+    }
+    let r = run(&mut s, "cam.post", json!({"setup": second}));
+    assert!(!r["alerts"].to_string().contains("same program name"), "{r}");
+    assert!(r["program"].as_str().unwrap().ends_with("102936_OP50-2A.nc"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+#[test]
+fn a_hand_loaded_tools_program_never_takes_another_setups_number() {
+    let (mut s, setup, op) = session_with_setup("OP50-1");
+    with_machine(&mut s, &setup);
+    second_setup(&mut s, &setup, "OP50-2");
+    // A second operation in the first setup, with a tool loaded by hand.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let mut big = m.tools.iter().find(|t| t.id == "em10").unwrap().clone();
+    big.id = "big".into();
+    big.number = 40;
+    big.manual_tool_change = true;
+    m.tools.push(big);
+    let first = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    let mut by_hand = first.operations.iter().find(|o| o.id == op).unwrap().clone();
+    by_hand.id = "by-hand".into();
+    by_hand.tool = "big".into();
+    first.operations.push(by_hand);
+    let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let names = crate::cmd::manufacture_program_names::program_names(&s, &su, None).unwrap();
+    assert_eq!(names.numbers, vec![5001, 5003], "OP50-2 keeps O05002");
+    assert!(names.others.contains(&5002) && names.alerts.is_empty(), "{names:?}");
+    let mut hand = hand_path("by-hand");
+    hand.tool = "big".into();
+    let programs = post_program(&s.doc.manufacture, &su, &names.numbers, &names.others, "OP50", &[hand_path(&op), hand]).unwrap();
+    assert_eq!(programs.iter().map(|p| p.number).collect::<Vec<_>>(), vec![5001, 5003]);
+    assert!(programs[1].text.contains("O05003"), "{}", programs[1].text);
+    // A number typed for this post that is another setup's is said in red; the 9000s are refused.
+    let typed = crate::cmd::manufacture_program_names::program_names(&s, &su, Some(5002)).unwrap();
+    assert!(typed.alerts.iter().any(|a| a.contains("O05002")), "{typed:?}");
+    assert!(crate::cmd::manufacture_program_names::program_names(&s, &su, Some(9810)).is_err());
+}
+
+#[test]
+fn the_job_goes_with_its_design_not_with_the_next_one() {
+    let mut s = Session::default();
+    let job = json!({"part": "A", "sheet_folder": "/k/Customer/A/G-Code"});
+    run(&mut s, "cam.job.set", job);
+    // The design the window was opened for comes into the empty window: it has the job.
+    let mut a = Session::default();
+    run(&mut a, "solid.box", json!({"length": 40, "width": 30, "height": 20}));
+    s.replace_design(a);
+    assert_eq!(s.cam_job.part_number.as_deref(), Some("A"));
+    // Closed, and another opened by hand: no job.
+    s.replace_design(Session::default());
+    assert!(s.cam_job.is_empty(), "{:?}", s.cam_job);
 }
 
 #[test]
@@ -491,10 +580,10 @@ fn posting_writes_a_haas_program_for_the_setups_machine() {
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     let paths = vec![hand_path(&op)];
     // No machine on the setup: refused, saying how to fix it.
-    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err();
+    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap_err();
     assert!(e.contains("no machine"), "{e}");
     setup.machine = Some("vf2ss".into());
-    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20 ACME-1234", &paths).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20 ACME-1234", &paths).unwrap();
     assert_eq!(programs.len(), 1);
     let text = &programs[0].text;
     assert!(text.contains("O00020"), "{text}");
@@ -506,7 +595,7 @@ fn posting_writes_a_haas_program_for_the_setups_machine() {
     other.post = "nope".into();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(other);
     setup.machine = Some("x".into());
-    assert!(post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap_err().contains("nope"));
+    assert!(post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap_err().contains("nope"));
 }
 
 #[test]
@@ -563,7 +652,7 @@ fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
     setup.machine = Some("haas-umc-750".into());
     setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
     let paths = vec![side_path(&op)];
-    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &paths).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap();
     let text = &programs[0].text;
     // The table turns B a quarter turn (its sign is the machine's B direction), then G254 runs the
     // plane's program in machine-aligned axes, and G255 cancels it before the rotaries go home.
@@ -581,7 +670,7 @@ fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("vf2ss".into());
-    let e = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[side_path(&op)]).unwrap_err();
+    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[side_path(&op)]).unwrap_err();
     assert_eq!(e, "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine");
 }
 
@@ -1173,7 +1262,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("vf2ss".into());
-    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)]).unwrap();
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.is_empty(), "{found:?}");
     for axis in ['X', 'Y', 'Z'] {

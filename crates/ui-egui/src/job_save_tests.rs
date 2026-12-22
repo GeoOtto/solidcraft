@@ -52,3 +52,22 @@ fn a_design_opened_by_hand_saves_as_before() {
     assert!(!save_into_part_folder(&mut h.app));
     assert_eq!(save_as_offer(&h.app, "Bracket.sc"), "Bracket.sc");
 }
+
+#[test]
+fn a_part_opened_after_the_proshop_one_was_closed_asks_where_to_save() {
+    let (mut h, cam_data) = opened_from_proshop();
+    h.app.session.replace_design(solidcraft_engine::Session::default());
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5})).unwrap();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = asked.clone();
+    h.app.services.pick_save = Some(Box::new(move |name, _| {
+        assert!(!name.contains("102936"), "the closed part's folder is not offered: {name}");
+        seen.set(true);
+        Box::pin(std::future::ready(None))
+    }));
+    crate::toolbar::save(&mut h.app);
+    h.frames(3);
+    h.settle();
+    assert!(asked.get(), "Save asks");
+    assert!(!cam_data.exists(), "nothing is written in the closed part's folder");
+}
