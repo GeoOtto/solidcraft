@@ -297,7 +297,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             }
             o => o,
         };
-        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset });
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset, idle: false, group: None });
     }
     // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
     // G56): the first holds the stock, the next stand on the table beside the one before, as Add

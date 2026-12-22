@@ -2968,6 +2968,8 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         config: config.clone(),
         at: x.map(|x| Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: UP }),
         offset: Some(WorkOffset::Standard { number }),
+        idle: false,
+        group: None,
     };
     let mut s = setup(54);
     s.workholding = vec![vise("kurt", 54, Some(-250.0)), vise("kurt-2", 55, None), vise("kurt-3", 56, Some(250.0))];

@@ -266,7 +266,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     let on = match &u.on {
         Some(fixture) => {
             let station = u.station.trim().parse::<u32>().ok().filter(|s| *s >= 1).ok_or_else(|| tr!("ui.cam.fix_bad_station").to_string())?;
-            Some(Mount { fixture: fixture.clone(), station, turn: TURNS.get(u.on_turn).copied().unwrap_or_default() })
+            Some(Mount { fixture: fixture.clone(), station, turn: TURNS.get(u.on_turn).copied().unwrap_or_default(), at: None })
         }
         None => None,
     };
@@ -425,7 +425,7 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
             (false, _) => u.at,
         };
         let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset };
+        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: false, group: None };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))

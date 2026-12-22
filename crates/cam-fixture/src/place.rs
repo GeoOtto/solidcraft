@@ -138,7 +138,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     let mut holder: Option<&str> = None;
     for (i, u) in workholding.iter().enumerate() {
         let Some(seat) = seat_of(u)? else { continue };
-        if u.at.is_some() {
+        if u.at.is_some() || u.idle {
             continue;
         }
         let b = stock_bounds(stock, stock_box)?;
@@ -172,23 +172,13 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
 
     // 1b. Fixtures with a seat and a place of their own stand idle there: on the table at `at`,
     //     gripping nothing, their jaws at the opening given (else as the model is drawn). What
-    //     they stand on follows from them in 2, as for one that holds the stock.
+    //     they stand on follows from them in 2, as for one that holds the stock. An idle one
+    //     with no place of its own is placed in 2 or 4 by what it stands on.
     for (i, u) in workholding.iter().enumerate() {
         let (Some(_), Some(at)) = (seat_of(u)?, u.at.as_ref()) else { continue };
         let m = rigid(first_mount(&u.def), "mount")?;
         let fixture = m.inverse().then(&rigid(at, "place")?);
         placed[i] = Some(fixture);
-        if let Some(sl) = u.def.slide {
-            check_slide(u, &sl)?;
-            let used = match u.config.opening {
-                Opening::ToStock => sl.model_opening,
-                Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
-            };
-            let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
-            moving[i] = Some(mv);
-            fixed_jaw[i] = fx;
-            info[i] = (Some(used), None);
-        }
     }
 
     // 2. What they stand on, and what that stands on, until nothing more is placed.
@@ -204,11 +194,8 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             }
             let parent = &workholding[p].def;
             let parent_id = workholding[p].use_id();
-            let Some(station) = (mount.station as usize).checked_sub(1).and_then(|k| parent.stations.get(k)) else {
-                return bad(format!("`{parent_id}` has no station {} (it has {})", mount.station, parent.stations.len()));
-            };
+            let station = station_of(mount, parent, parent_id)?;
             let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
-            let station = turn_about_z(mount.turn).then(&rigid(station, "station")?);
             let want = station.inverse().then(&child_mount.then(&child));
             match placed[p] {
                 None => {
@@ -227,16 +214,59 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         }
     }
 
-    // 3. Anything still unplaced stands where its `at` says.
+    // 3. Anything still unplaced with a place of its own stands there.
     for (i, u) in workholding.iter().enumerate() {
-        if placed[i].is_some() {
-            continue;
+        if let (None, Some(at)) = (placed[i], u.at.as_ref()) {
+            let m = rigid(first_mount(&u.def), "mount")?;
+            placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
         }
-        let Some(at) = u.at.as_ref() else {
-            return bad(format!("`{}` has no seat, nothing stands on it, and no place on the table is given", u.use_id()));
-        };
-        let m = rigid(first_mount(&u.def), "mount")?;
-        placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
+    }
+
+    // 4. The rest stand on something placed: the second vise on a riser, a clamp on its top,
+    //    and what stands on those, until nothing more is placed.
+    loop {
+        let mut progress = false;
+        for i in 0..workholding.len() {
+            let (None, Some(mount)) = (placed[i], workholding[i].config.on.as_ref()) else { continue };
+            let id = workholding[i].use_id();
+            let Some(p) = workholding.iter().position(|o| o.use_id() == mount.fixture) else {
+                return bad(format!("fixture `{id}` stands on `{}`, which is not in the workholding", mount.fixture));
+            };
+            if p == i {
+                return bad(format!("fixture `{id}` stands on itself"));
+            }
+            let Some(parent) = placed[p] else { continue };
+            let station = station_of(mount, &workholding[p].def, workholding[p].use_id())?;
+            let child_mount = rigid(first_mount(&workholding[i].def), "mount")?;
+            placed[i] = Some(child_mount.inverse().then(&station.then(&parent)));
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+    for (i, u) in workholding.iter().enumerate() {
+        if placed[i].is_none() {
+            let what = if u.idle { "holds no stock" } else { "has no seat" };
+            return bad(format!("`{}` {what}, nothing placed stands on it or under it, and no place on the table is given", u.use_id()));
+        }
+    }
+
+    // The jaws of every fixture with a seat that holds no stock: at the opening given, else as
+    // the model is drawn.
+    for (i, u) in workholding.iter().enumerate() {
+        let (Some(_), true, Some(fixture)) = (seat_of(u)?, u.at.is_some() || u.idle, placed[i]) else { continue };
+        if let Some(sl) = u.def.slide {
+            check_slide(u, &sl)?;
+            let used = match u.config.opening {
+                Opening::ToStock => sl.model_opening,
+                Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
+            };
+            let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
+            moving[i] = Some(mv);
+            fixed_jaw[i] = fx;
+            info[i] = (Some(used), None);
+        }
     }
 
     // Placed fixtures that stand on an unplaced one were all handled in 2; now the bodies.
@@ -279,6 +309,21 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         });
     }
     Ok(Placement { fixtures, bodies, parallels, findings })
+}
+
+/// Where `mount` puts a fixture's own mount, in its parent's model frame: the parent's station,
+/// or the free place given, turned about its Z.
+fn station_of(mount: &solidcraft_cam_model::Mount, parent: &FixtureDef, parent_id: &str) -> Result<Rigid3, PlaceError> {
+    let frame = match &mount.at {
+        Some(at) => rigid(at, "place on the fixture")?,
+        None => {
+            let Some(station) = (mount.station as usize).checked_sub(1).and_then(|k| parent.stations.get(k)) else {
+                return bad(format!("`{parent_id}` has no station {} (it has {})", mount.station, parent.stations.len()));
+            };
+            rigid(station, "station")?
+        }
+    };
+    Ok(turn_about_z(mount.turn).then(&frame))
 }
 
 struct ByStock {
@@ -752,13 +797,21 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
     if new.def.seat.is_none() {
         return Err(bad(format!("fixture {holder:?} has no seat to hold the stock")));
     }
-    let Some(was_at) = new.at else { return Ok(workholding.to_vec()) };
+    if new.at.is_none() && !new.idle {
+        return Ok(workholding.to_vec());
+    }
     let before = place(workholding, stock, stand_in)?;
+    let was_at = mount_place(workholding, &before, holder).ok_or_else(|| bad(format!("fixture {holder:?} is not placed")))?;
     let old = solidcraft_cam_model::holding_use(workholding).map(|u| u.use_id().to_string());
+    // Two vises on one riser: the riser stays under both, so the old holder just stands idle on it.
+    let together = old.as_deref().is_some_and(|o| root(workholding, o) == root(workholding, holder));
     let mut out = workholding.to_vec();
     for u in &mut out {
         if u.use_id() == holder {
             u.at = None;
+            u.idle = false;
+        } else if together && old.as_deref() == Some(u.use_id()) {
+            u.idle = true;
         } else if old.as_deref() == Some(u.use_id()) {
             u.at = Some(mount_place(workholding, &before, u.use_id()).ok_or_else(|| bad(format!("fixture {:?} is not placed", u.use_id())))?);
         }
@@ -772,6 +825,19 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
         }
     }
     Ok(out)
+}
+
+/// What fixture `id` stands on at the bottom of its stack (itself, when it stands on nothing).
+fn root<'a>(workholding: &'a [FixtureUse], id: &'a str) -> &'a str {
+    let mut at = id;
+    // At most one step a fixture, so a loop ends.
+    for _ in 0..workholding.len() {
+        match workholding.iter().find(|u| u.use_id() == at).and_then(|u| u.config.on.as_ref()) {
+            Some(m) => at = &m.fixture,
+            None => break,
+        }
+    }
+    at
 }
 
 /// A rigid motion as a frame: the image of the origin and the X and Z axes.
