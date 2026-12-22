@@ -1196,6 +1196,16 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
     let said = made["generated"][0]["findings"].to_string();
     assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°") && said.contains("Simulate"), "{said}");
+    // The same on the hole's countersink (a cone round the tool axis), whose half angle the engine
+    // reads from the cone itself (Verify Vera on #654): no note with the 90° mill (above, picked
+    // with the plate), a note with the 60°.
+    let sink = chamfer(&mut s, "T3", json!([rim]));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": sink}));
+    let said = made["generated"][0]["findings"].to_string();
+    assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°"), "{said}");
+    let alone = chamfer(&mut s, "T2", json!([rim]));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": alone}));
+    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
