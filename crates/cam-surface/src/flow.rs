@@ -251,6 +251,8 @@ impl<'a> FaceView<'a> {
 /// The spacing on a face that leaves a ridge `h` tall between two passes of a round end of
 /// radius `r` on a face curving `k` (1/mm, positive convex) across them.
 fn cusp_spacing(h: f64, r: f64, k: f64) -> f64 {
+    // A ridge can be no taller than the round end.
+    let h = h.min(r);
     let flat = 2.0 * (h * (2.0 * r - h)).max(0.0).sqrt();
     let bend = 1.0 + r * k;
     // A hollow tighter than the round end: the tool can't sit in it anyway; spaced as flat.

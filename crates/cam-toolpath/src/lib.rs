@@ -1022,6 +1022,7 @@ fn made<K: Regions>(
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
+        | Strategy::Flow3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
         | Strategy::Contour3d { .. }

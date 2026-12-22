@@ -238,6 +238,8 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
             Geometry::Edges => edges.clone(),
+            // Flow follows picked faces: it needs some.
+            Geometry::Surfaces if choice == StrategyChoice::Flow => floors.clone(),
             Geometry::Surface | Geometry::Surfaces => Vec::new(),
             Geometry::Floors => floors.clone(),
             Geometry::Holes => holes.clone(),
@@ -273,12 +275,44 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "engrave",
             "adaptive3d",
             "parallel3d",
+            "flow3d",
             "steep_shallow3d",
             "contour3d"
         ]
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
+}
+
+/// Flow (George, 2026-12-22: "We just need a flow toolpath"): the picked faces, which way the
+/// passes run and a typed scallop height save and read back; with no face it says what to pick.
+#[test]
+fn a_flow_saves_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Flow);
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_flow_faces"));
+    let floors = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    form.geometry = floors.clone();
+    form.bottom = "15 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["along"].as_str(), kind["direction"].as_str()), (Some("flow3d"), Some("longer"), Some("both")));
+    assert!(kind["cusp"].is_null(), "spaced by the stepover until a height is typed");
+    assert!(kind["passes"]["ramp_angle"].is_null(), "no ramp by default");
+    form.flow_along = 2;
+    form.cusp = "0.005 mm".into();
+    form.cusp_typed = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["cusp"], 0.005);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.flow_along, back.cusp.as_str(), back.cusp_typed), (StrategyChoice::Flow, 2, "0.005 mm", true));
+    assert_eq!(back.geometry, floors);
 }
 
 /// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)

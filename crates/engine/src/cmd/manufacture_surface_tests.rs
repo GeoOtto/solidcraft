@@ -215,6 +215,47 @@ fn contour3d_on_picked_faces_contours_only_them() {
     assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
 }
 
+/// Flow (George, 2026-12-22) on the boss's top: straight passes on that face alone, the tip on
+/// it; with no face picked it says to pick some.
+#[test]
+fn flow_follows_the_picked_face_and_nothing_else() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let top: Vec<String> = {
+        let st = s.world_state().unwrap();
+        faces
+            .into_iter()
+            .filter(|f| {
+                let (b, i) = locate(&st, &["Part".to_string()], f, RefKind::Face).unwrap();
+                matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { normal, .. }) if normal.z.abs() > 0.99)
+            })
+            .collect()
+    };
+    assert_eq!(top.len(), 1);
+    let passes = json!({"top": 21.0, "bottom": 11.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = |faces: &[String], along: &str| {
+        json!({"kind": "three_axis", "strategy": "flow3d", "faces": faces, "tolerance": 0.01, "along": along, "direction": "both", "passes": passes.clone()})
+    };
+    for along in ["u", "v"] {
+        let op = add_op(&mut s, &setup, kind(&top, along));
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let cuts: Vec<[f64; 3]> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
+        assert!(cuts.len() >= 11, "{along}: {} cutting moves", cuts.len());
+        let low = cuts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        assert!((20.0 - 1e-9..20.0 + 0.011).contains(&low), "{along}: the tip runs on the picked top, not {low}");
+        for p in &cuts {
+            assert!(off_boss(*p) <= 5.0 + 0.02, "{along}: {p:?} left the picked face");
+        }
+    }
+    let op = add_op(&mut s, &setup, kind(&[], "u"));
+    let said = match made(&s, &op) {
+        Err(why) => why,
+        Ok(t) => format!("{:?}", t.map(|(t, _)| t.findings)),
+    };
+    assert!(said.contains("pick the faces for Flow to follow"), "{said}");
+}
+
 /// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
 /// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
 /// and no finding): heights that miss the picked faces, or the whole part, are named red.

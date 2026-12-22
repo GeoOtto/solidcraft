@@ -1153,8 +1153,8 @@ pub const SECTIONS: &[Section] = &[
     Section {
         tab: "MANUFACTURE",
         panel: "3D",
-        promoted: 3,
-        ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow"],
+        promoted: 4,
+        ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow", "cam.operation.flow"],
     },
     Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 1, ids: &["cam.operation.probe"] },
     // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.

@@ -394,6 +394,26 @@ pub enum Strategy {
         #[serde(default)]
         cap_openings: Option<f64>,
     },
+    /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
+    /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
+    /// dropped onto the whole part so nothing else is cut into. The faces are the boundary.
+    Flow3d {
+        faces: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        along: FlowLines,
+        /// The scallop height to leave (mm). Set, a round-ended tool's passes are spaced by it
+        /// and the face's own curve, in place of `passes.stepover`; a flat end mill keeps the
+        /// stepover and the toolpath says so. `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
         faces: Vec<String>,
@@ -655,6 +675,18 @@ pub enum ThreadDirection {
     #[default]
     Climb,
     Conventional,
+}
+
+/// Which of a picked face's own lines Flow follows (George, 2026-12-22: "We just need a flow
+/// toolpath"): the ones that run longer across the face, or the one or the other way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowLines {
+    /// The lines that are longer (measured on the face), so the tool turns round least.
+    #[default]
+    Longer,
+    U,
+    V,
 }
 
 /// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads

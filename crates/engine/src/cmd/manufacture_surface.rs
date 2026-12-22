@@ -18,6 +18,7 @@
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
+use solidcraft_cam_surface::flow::{self, Flow, FlowAlong, FlowFace};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::steep::{self, SteepShallow};
@@ -28,7 +29,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
     Toolpath,
 };
 use solidcraft_kernel::Solidcore;
@@ -178,10 +179,15 @@ fn make_3d(
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Flow3d { faces, passes, tolerance, surfaces, .. } => (faces, passes, *tolerance, &Boundary3d::Part, surfaces),
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         _ => return Ok(None),
     };
+    let is_flow = matches!(strategy, Strategy::Flow3d { .. });
+    if is_flow && faces.is_empty() {
+        return Err("pick the faces for Flow to follow".into());
+    }
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
     // The same, with lengths written in the reader's units (`{}` in the text).
@@ -208,7 +214,7 @@ fn make_3d(
     let grouped: Vec<&String> = surfaces.iter().flat_map(|g| g.faces.iter()).collect();
     let own: Vec<String> = faces.iter().filter(|f| !grouped.contains(f)).cloned().collect();
     let picked_group = if own.is_empty() {
-        if !faces.is_empty() {
+        if !faces.is_empty() && !is_flow {
             asked.push("The faces picked to machine are all in surface groups: the whole part was machined".to_string());
         }
         None
@@ -253,7 +259,7 @@ fn make_3d(
             &narrowed
         }
         None => {
-            if picked.is_some() {
+            if picked.is_some() && !is_flow {
                 asked.push("The faces picked to machine could not be read: the whole part was machined".to_string());
             }
             passes
@@ -300,6 +306,8 @@ fn make_3d(
         _ => boundary,
     };
     let region = match boundary {
+        // Flow's passes run on the picked faces and nowhere else: no outline is needed.
+        _ if is_flow => Vec::new(),
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
@@ -453,6 +461,39 @@ fn make_3d(
                 smoothing: Some(smoothing),
             };
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::Flow3d { along, cusp, direction, .. } => {
+            let follow = flow_faces(st, setup, &used, faces, &exact)?;
+            let first = follow.first().ok_or("none of the faces picked for Flow could be read")?;
+            let group = exact.patches.iter().find(|p| p.face == first.face).map_or(0, |p| p.group);
+            let cutter = flow::cutter_of(&stack, group).ok_or("the tool has no cutting edges to follow the faces with")?;
+            // Smoothed at half the tolerance as Parallel is.
+            let smoothing = 0.5 * tolerance;
+            let s = Flow {
+                along: match along {
+                    FlowLines::Longer => FlowAlong::Longer,
+                    FlowLines::U => FlowAlong::U,
+                    FlowLines::V => FlowAlong::V,
+                },
+                stepover: passes.stepover,
+                cusp: *cusp,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = flow::flow(part, &exact, &follow, &stack, &cutter, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Flow could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !(cutter.corner > 0.0) {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
             (got.moves, got.findings)
         }
         Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
@@ -656,6 +697,31 @@ fn read_part(
         (Mixed { facets, rest }, bare.len(), named.join("; "), capped)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the
+/// bodies `used` in order, each one's faces in order), with the side the material is not on.
+/// A face `part` could not read is left out.
+fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
+    let mut starts = Vec::with_capacity(used.len());
+    let mut records = Vec::with_capacity(used.len());
+    let mut count = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        starts.push((name.as_str(), count));
+        count += b.body.record().faces.len();
+        records.push(b.body.record());
+    }
+    let outward = flow::outward_faces(&records);
+    let mut out: Vec<FlowFace> = Vec::with_capacity(faces.len());
+    for reference in faces {
+        let (b, own) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+        let Some(face) = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own) else { continue };
+        if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
+            out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `picked` holds any face to outline.

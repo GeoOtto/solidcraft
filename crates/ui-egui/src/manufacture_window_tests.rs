@@ -370,6 +370,7 @@ fn each_operation_type_button_opens_its_own_form() {
         ("cam.operation.drill", StrategyChoice::Drill),
         ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
         ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
+        ("cam.operation.flow", StrategyChoice::Flow),
     ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);
@@ -855,6 +856,7 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "trace",
         "adaptive3d",
         "parallel3d",
+        "flow3d",
         "scallop3d",
         "pencil3d",
         "contour3d",

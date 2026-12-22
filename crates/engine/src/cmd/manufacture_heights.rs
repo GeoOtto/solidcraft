@@ -42,6 +42,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Trace { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -74,6 +75,7 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Trace { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }

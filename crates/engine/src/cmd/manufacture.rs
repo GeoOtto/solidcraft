@@ -1073,6 +1073,7 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
+        S::Flow3d { .. } => "Flow",
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",
@@ -1122,6 +1123,7 @@ pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
     ("cam.operation.parallel", "parallel3d", "Parallel"),
     ("cam.operation.steep_shallow", "steep_shallow3d", "Steep and Shallow"),
+    ("cam.operation.flow", "flow3d", "Flow"),
     // A stop, dwell, note, typed lines or tool break check: no tool (plan "Manual NC finish").
     ("cam.operation.manual_nc", "manual_nc", "Manual NC"),
 ];
@@ -1183,6 +1185,7 @@ typed_operations! {
     "cam.operation.adaptive3d", "3D Adaptive", "cam_adaptive_3d", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", "cam_parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", "cam_steep_shallow", operation_steep_shallow;
+    "cam.operation.flow", "Flow", "cam_flow", operation_flow;
     "cam.operation.manual_nc", "Manual NC", "cam_manual_nc", operation_manual_nc;
 }
 

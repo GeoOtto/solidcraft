@@ -56,6 +56,7 @@ cam_drill	false
 cam_engrave	false
 cam_face	false
 cam_fixture	false
+cam_flow	false
 cam_generate	false
 cam_locked	false
 cam_parallel	false
