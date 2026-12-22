@@ -760,20 +760,15 @@ mod tests {
     fn a_tilted_place_held_through_g53_z0_keeps_the_offset_it_was_set_in() {
         // Every tilt ends with G255 and G53 Z0.: X and Y stay where the tilted moves left them.
         let dwo = |o| NcMode::Dwo { offset: o };
-        let f = run(
-            &machine(true),
-            vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3)],
-        );
+        let f = run(&machine(true), vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3)]);
         assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
         assert!(f.windows.iter().all(|w| w.offset == G54 && w.fits()), "{:?}", f.windows);
         // The next offset's rotary block does not take the held X and Y as its own.
         let mut turn = mv(4, work(G55), 0.0, 0.0, 0.0, Some((0.0, 0.0)));
         turn.kind = NcMotionKind::Rapid;
         turn.target = NcAxes { b: Some(0.0), c: Some(0.0), ..NcAxes::default() };
-        let g = run(
-            &machine(true),
-            vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3), turn],
-        );
+        let g =
+            run(&machine(true), vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3), turn]);
         assert!(g.not_checked.is_empty(), "{:?}", g.not_checked);
         assert!(g.windows.iter().all(|w| w.offset == G54), "{:?}", g.windows);
     }
