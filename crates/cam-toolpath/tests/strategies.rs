@@ -4628,7 +4628,15 @@ fn descents_rapid_to_the_feed_height_then_feed() {
     assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
     let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
     assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
-    assert!(matches!(run(Some(-1.0)), Err(ToolpathError::Parameter { .. })));
+    // Refused by name, through as an empty toolpath with a red finding under George's go-through
+    // rule (#324), never an error.
+    let refused = run(Some(-1.0)).unwrap();
+    assert!(
+        refused.moves.is_empty()
+            && matches!(refused.findings.first().map(|f| &f.kind), Some(FindingKind::NotMade { why, .. }) if why.contains("feed height")),
+        "{:?}",
+        refused.findings
+    );
 }
 
 #[test]
