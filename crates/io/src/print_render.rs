@@ -44,7 +44,7 @@ struct Running;
 
 impl Running {
     fn start() -> Option<Running> {
-        RUNNING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RUNNING).then_some(n + 1)).ok().map(|_| Running)
+        RUNNING.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RUNNING).then_some(n + 1)).ok().map(|_| Running)
     }
 }
 
