@@ -119,6 +119,10 @@ pub struct Geometry {
     /// edge (no wall rises from the floor there). The contour carries each one straight out past
     /// the stock, so the passes run the walls' whole length and off the ends.
     pub open_sides: Vec<Seg2>,
+    /// The setup's part bodies the picks are not on, as prisms: every 2.5D strategy keeps its
+    /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
+    /// left cutting out for ([`FindingKind::PartBlocked`]).
+    pub other_parts: Vec<probe::Obstacle>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -486,6 +490,24 @@ fn made<K: Regions>(
             | Strategy::Bore { .. }
             | Strategy::Trace { .. }
     );
+    // Beside the fixtures, the setup's other part bodies. Clearing from outside a box of stock
+    // already keeps off every part body (`geometry.obstacles`).
+    let workholding = fixtures;
+    let clears_round_the_part =
+        matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. }) && face::stock_outline(&setup.stock, work_plane.as_ref()).is_ok();
+    let other_parts: &[probe::Obstacle] = if keeps_out && !clears_round_the_part { &geometry.other_parts } else { &[] };
+    let stock = match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. } => passes.radial_stock_to_leave,
+        _ => 0.0,
+    };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, stock };
+    let fixtures: Option<&dyn fixtures::Fixtures> = if other_parts.is_empty() { workholding } else { Some(&surroundings) };
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if !geometry.regions.is_empty() {
@@ -502,23 +524,14 @@ fn made<K: Regions>(
                 (Some(area), Some(fx)) => {
                     let (moves, found) = face_around(kernel, area, cutter, passes, &feeds, fx, tool, stop)?;
                     findings = found;
+                    if workholding.is_none() {
+                        findings.extend(face_steps_unchecked(&moves));
+                    }
                     moves
                 }
                 (Some(area), None) => {
                     let moves = face::face(area, cutter, passes, &feeds)?;
-                    // Each level after the first steps down past the area's end, beside the
-                    // stock: with no vise or fixture modelled that is not checked, so one red
-                    // warning at the first step down (Verify Vera on #542).
-                    let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1);
-                    if let Some(m) = step.and_then(|i| moves.get(i)) {
-                        findings.push(Finding {
-                            at: m.to,
-                            kind: FindingKind::FixtureUnchecked {
-                                fixture: fixtures::NO_WORKHOLDING.to_string(),
-                                reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
-                            },
-                        });
-                    }
+                    findings.extend(face_steps_unchecked(&moves));
                     moves
                 }
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
@@ -567,7 +580,7 @@ fn made<K: Regions>(
                 if entry.is_none() {
                     entry = o.entry;
                 }
-                if o.entry.is_some() && fixtures.is_none() {
+                if o.entry.is_some() && workholding.is_none() {
                     let at = o.entry.unwrap_or_default();
                     opened_notes.push(Finding {
                         at: [at.x, at.y, passes.bottom],
@@ -1038,7 +1051,7 @@ fn made<K: Regions>(
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
-        } else if !fixtures::Column::of(tool).holder && !moves.is_empty() {
+        } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
             let text = "The tool has no holder: only its flutes and shank were kept out of the fixtures";
             fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
         }
@@ -1050,8 +1063,33 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).collect(),
+        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, other_parts)).collect(),
         control_profile: None,
+    })
+}
+
+/// `f` as it is said: cutting left out for one of `parts` (the setup's other part bodies) names
+/// the body as a part, in red, not as a fixture.
+fn in_the_way_of(f: Finding, parts: &[probe::Obstacle]) -> Finding {
+    match f.kind {
+        FindingKind::FixtureBlocked { fixture, length } if parts.iter().any(|o| o.name == fixture) => {
+            Finding { at: f.at, kind: FindingKind::PartBlocked { body: fixture, length } }
+        }
+        kind => Finding { at: f.at, kind },
+    }
+}
+
+/// Each facing level after the first steps down past the area's end, beside the stock: with no
+/// vise or fixture modelled that is not checked, so one red warning at the first step down
+/// (Verify Vera on #542).
+fn face_steps_unchecked(moves: &[Move]) -> Option<Finding> {
+    let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1)?;
+    Some(Finding {
+        at: moves.get(step)?.to,
+        kind: FindingKind::FixtureUnchecked {
+            fixture: fixtures::NO_WORKHOLDING.to_string(),
+            reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
+        },
     })
 }
 
@@ -1208,7 +1246,10 @@ fn face_around<K: Regions>(
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
-        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture stands where the rows would run", &[]),
+        kind: FindingKind::note(
+            "Faced in rings round what stands in the way instead of rows: a fixture or another part body is where the rows would run",
+            &[],
+        ),
     });
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).

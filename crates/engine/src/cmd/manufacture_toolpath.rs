@@ -911,6 +911,54 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     Ok(out)
 }
 
+/// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as
+/// prisms in `frame`, for a 2.5D strategy to keep its tool out of (George's comparison part 3,
+/// 2026-12-22: a contour round a plate ran through the corner bodies beside it). A body that
+/// can't be read is a red finding, never a refusal. The stock's own body and a fixture's are not
+/// parts. A face with nothing picked cuts no body of its own: in a setup of several it keeps out
+/// of each one standing above its bottom. None for a strategy that cuts nothing itself or is made
+/// elsewhere, or with nothing picked.
+fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, picked: &[String]) -> (Vec<Obstacle>, Vec<Finding>) {
+    let (mut parts, mut findings) = (Vec::new(), Vec::new());
+    let reads = match strategy {
+        Strategy::Face { .. } => setup.part_bodies.len() > 1,
+        Strategy::Contour2d { .. }
+        | Strategy::Slot { .. }
+        | Strategy::Chamfer2d { .. }
+        | Strategy::Pocket2d { .. }
+        | Strategy::Adaptive2d { .. }
+        | Strategy::Drill { .. }
+        | Strategy::ThreadMill { .. }
+        | Strategy::Bore { .. }
+        | Strategy::Trace { .. } => !picked.is_empty(),
+        _ => false,
+    };
+    if !reads {
+        return (parts, findings);
+    }
+    let mut seen: Vec<&String> = Vec::new();
+    for name in &setup.part_bodies {
+        let stock = matches!(&setup.stock, Stock::Body { body } if body == name);
+        if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
+        match read {
+            Ok(p) => parts.extend(p),
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name}, another part body in this setup, could not be read ({e}), so the tool was not kept out of it"),
+                },
+            }),
+        }
+    }
+    (parts, findings)
+}
+
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
 /// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
 /// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
@@ -1268,8 +1316,10 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     if on.is_empty() {
         return Err(format!("`{reference}`: the wall's top and bottom edges could not be read"));
     }
-    let plane = frame.plane_at((lo + hi) / 2.0)?;
-    let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+    // Read at the wall's middle; where another face of the part lies at that very height (a step
+    // half way down the slot) the kernel refuses it, so at a quarter and three quarters then.
+    let at = |share: f64| lo + (hi - lo) * share;
+    let section = section_clear(frame, b, &[at(0.5), at(0.25), at(0.75)]).map_err(|e| format!("`{reference}`: {e}"))?;
     for region in &section {
         if on
             .iter()
@@ -2672,6 +2722,9 @@ fn strategy_toolpath(
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
+                let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+                used.extend(others.iter().map(|o| o.name.clone()));
+                geometry.other_parts = others;
                 let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -2701,6 +2754,7 @@ fn strategy_toolpath(
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
+                raw.findings.extend(not_kept);
                 (raw, used)
             }
         };
