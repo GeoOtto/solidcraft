@@ -1655,8 +1655,19 @@ fn piece_plan_rounding<K: Regions>(
                 Err(e) => return Err(e),
             }
         }
-        // A front that clears nothing past the last after rounder fronts (they can reach the
-        // whole piece with a sliver of chain left) ends the fronts.
+        // A rounder front that clears nothing past the last (they can reach the whole piece
+        // with a sliver of chain left, or stall short of it: a 3.7 x 2 in face at a .015 in load
+        // left a third of the plate uncut, 2026-12-22) goes on in today's fronts, the round no
+        // longer grown; that ends the fronts only where nothing is left.
+        if let Some(((next, _), _, _)) = &built
+            && rounder > air_round
+            && next.iter().map(area_of).sum::<f64>() <= prev.iter().map(area_of).sum::<f64>() + 1e-6
+        {
+            rounder = air_round;
+            met = true;
+            base = None;
+            continue;
+        }
         let built = built.map(|((next, chains), w, plain)| {
             let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
             if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
@@ -3034,6 +3045,31 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
     Ok(Some((steps, areas)))
 }
 
+/// The feed of a link over floor already cut, as a multiple of the cutting feed (George
+/// 2026-12-22: Fusion's links ran at the cutting feed there, ours cost as long as the cut).
+pub const LINK_FEED_TIMES: f64 = 3.0;
+
+/// The fastest link feed (mm/min): 200 in/min.
+pub const LINK_FEED_MOST: f64 = 5080.0;
+
+/// The rapid rate a lift is timed at against a link (mm/min): 1000 in/min, at or under every
+/// machine in the shop.
+pub const LIFT_RAPID: f64 = 25_400.0;
+
+/// The feed of a link over cut floor for a cutting feed `cutting`: [`LINK_FEED_TIMES`] as fast,
+/// at most [`LINK_FEED_MOST`], never slower than the cut.
+pub fn link_feed(cutting: f64) -> f64 {
+    (cutting * LINK_FEED_TIMES).min(LINK_FEED_MOST).max(cutting)
+}
+
+/// The longest link worth staying down for instead of a lift `drop` above the floor and back,
+/// the link at `feeds.cutting`: a lift rapids up and across `d` at [`LIFT_RAPID`] and feeds back
+/// down at the plunge feed. At least [`STAY_DOWN_DIAMETERS`] tool diameters (radius `r`).
+fn stay_down_reach(d: f64, drop: f64, feeds: &Feeds, r: f64) -> f64 {
+    let lift = if drop > 0.0 && feeds.plunge > 0.0 { drop / feeds.plunge + (drop + d) / LIFT_RAPID } else { 0.0 };
+    (feeds.cutting * lift).max(r * 2.0 * STAY_DOWN_DIAMETERS)
+}
+
 fn cut_plan_spread<K: Regions>(
     kernel: &K,
     plan: &Plan,
@@ -3061,6 +3097,12 @@ fn cut_plan_spread<K: Regions>(
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let mut path = Path::new(*feeds);
+    // Links over floor already cut run faster than the cut (George 2026-12-22, beside Fusion).
+    let link_feeds = Feeds { cutting: link_feed(feeds.cutting), ..*feeds };
+    let reach = |from: Option<[f64; 3]>, to: Vec2, z: f64| {
+        let d = from.map_or(0.0, |p| Vec2::new(p[0], p[1]).dist(to));
+        stay_down_reach(d, passes.retract_height - z, &link_feeds, cutter.radius)
+    };
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
@@ -3080,22 +3122,12 @@ fn cut_plan_spread<K: Regions>(
                     Some(q) if (q[2] - z_above).abs() <= TOL => link_inside(kernel, std::slice::from_ref(&piece.region), Vec2::new(q[0], q[1]), hs)?,
                     _ => false,
                 };
+            let far = reach(path.pos(), hs, z_above);
             if piece.seed.is_some() {
             } else if linked {
-                path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), feeds.cutting));
+                path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), link_feeds.cutting));
             } else if !(piece.unreached.is_none()
-                && stay_down_within(
-                    kernel,
-                    &mut path,
-                    std::slice::from_ref(&piece.region),
-                    None,
-                    hs,
-                    z_above,
-                    passes,
-                    feeds,
-                    cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                    false,
-                )?)
+                && stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, &link_feeds, far, false)?)
             {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
@@ -3157,28 +3189,22 @@ fn cut_plan_spread<K: Regions>(
                     let prev_end = last_end;
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(way) = &hug {
-                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at(way, z));
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
+                            for seg in way {
+                                p.seg(seg, z, z, link_feeds.cutting);
+                            }
+                        });
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if let Some(h) = here
                         && down
                         && link_inside(kernel, cleared, h, q)?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), link_feeds.cutting));
                         lead_in(&mut path);
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if down
-                        && stay_down_within(
-                            kernel,
-                            &mut path,
-                            before,
-                            Some(arcs_in),
-                            q,
-                            z,
-                            passes,
-                            feeds,
-                            cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                            front.links.is_some(),
-                        )?
+                        && let far = reach(path.pos(), q, z)
+                        && stay_down_within(kernel, &mut path, before, Some(arcs_in), q, z, passes, &link_feeds, far, front.links.is_some())?
                     {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
@@ -3218,21 +3244,11 @@ fn cut_plan_spread<K: Regions>(
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
                     Some(h) if link_inside(kernel, std::slice::from_ref(&piece.region), h, q)? => {
-                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting))
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), link_feeds.cutting))
                     }
                     _ => {
-                        if !stay_down_within(
-                            kernel,
-                            &mut path,
-                            std::slice::from_ref(&piece.region),
-                            None,
-                            q,
-                            z,
-                            passes,
-                            feeds,
-                            cutter.radius * 2.0 * STAY_DOWN_DIAMETERS,
-                            false,
-                        )? {
+                        let far = reach(path.pos(), q, z);
+                        if !stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, &link_feeds, far, false)? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         }
                     }

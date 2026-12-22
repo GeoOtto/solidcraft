@@ -1377,6 +1377,51 @@ fn a_narrow_slot_is_cut_in_circles_walking_up_it() {
 /// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
 /// blend plan: a square pocket's corners).
 #[test]
+fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
+    // 2026-12-22 (MD995101S beside Fusion): a 3.7 x 2.0 in face open all round, a 3/8 end mill
+    // at a .015 in load, from outside the stock. The rounder fronts stalled two thirds of the
+    // way in and the middle was left uncut (named unreached); they now go on in plain fronts.
+    let inch = 25.4;
+    let r = 0.1875 * inch;
+    let ae = 0.015 * inch;
+    let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
+    let feeds = Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, feed_plane: None };
+    let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-gap, -gap, w + gap, h + gap), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(rect(0.0, 0.0, w, h), vec![])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -0.75,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    let cuts = cut_points_at(&moves, -0.75, 0.25);
+    let mut left = Vec::new();
+    for i in 0..=(w as usize) {
+        for j in 0..=(h as usize) {
+            let q = v(i as f64, j as f64);
+            if !cuts.iter().any(|c| c.dist(q) <= r + 0.05) {
+                left.push(q);
+            }
+        }
+    }
+    assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
+}
+
+#[test]
 fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     let r = 3.0;
     let ae = 1.2;
@@ -2874,6 +2919,11 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let (mut over, mut slow_time, mut full_time) = (0, 0.0, 0.0);
         for (from, m) in &cuts {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
+            // Links over cut floor run at the link feed (George 2026-12-22), never slowed.
+            if m.role == solidcraft_cam_model::MoveRole::Link {
+                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9, "{}", m.feed);
+                continue;
+            }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
             full_time += len / f.cutting;
             slow_time += len / m.feed;
