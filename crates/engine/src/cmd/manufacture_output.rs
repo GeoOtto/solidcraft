@@ -727,7 +727,7 @@ fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)],
 }
 
 fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
-    simulate_with(s, p, &Watch::NONE)
+    watched(|w| simulate_with(s, p, w))
 }
 
 /// `cam.simulate`, asking `cancel` between pieces of work.
@@ -847,7 +847,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn post(s: &mut Session, p: &Value) -> Result<Value> {
-    post_with(s, p, &Watch::NONE)
+    watched(|w| post_with(s, p, w))
 }
 
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
@@ -1102,9 +1102,12 @@ struct Watch<'a> {
     progress: &'a dyn Fn(OutputStep),
 }
 
-impl Watch<'static> {
-    /// Never stopped, told nothing: the command run in place.
-    const NONE: Self = Watch { cancel: &|| false, progress: &|_| {} };
+/// Runs `f` asking the watch over this thread, if any, to stop it: a control request answered off
+/// the window's thread is then cancelled between pieces of work, as `cam.operation.generate` is
+/// (comparison part 9, 2026-12-22: a `cam.post` held the window for over ten minutes).
+fn watched<R>(f: impl FnOnce(&Watch<'_>) -> R) -> R {
+    let progress = solidcraft_doc::progress::current();
+    f(&Watch { cancel: &|| progress.as_ref().is_some_and(|p| p.is_cancelled()), progress: &|_| {} })
 }
 
 #[cfg(test)]

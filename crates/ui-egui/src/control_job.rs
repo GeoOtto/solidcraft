@@ -154,6 +154,9 @@ const ANSWERED_ON_A_COPY: &[&str] = &[
     // Opens, updates and saves the designs above a design, each in a session of its own, never
     // this one (a dry run, the default, saves none).
     "assembly.propagate",
+    // Writes the program and its setup sheet, never the design. Its part and stock checks held
+    // the window for over ten minutes on a part with two 3D roughings, with no way to stop it.
+    "cam.post",
     "file.export",
     "file.export_3mf",
     "file.export_mjcf",
@@ -213,6 +216,8 @@ const READ_ON_A_COPY: &[&str] = &[
     // shares the session's design and revision), as the window's own Generate does on its
     // worker. One tilted rest roughing took 37 minutes, with the window frozen (P-4142).
     "cam.operation.generate",
+    // The same checks as `cam.post`, writing nothing.
+    "cam.simulate",
 ];
 
 /// Exports and readings computing at once on copies; more wait held until one ends.
@@ -3326,6 +3331,34 @@ mod tests {
         for read in ["model.edges", "model.faces", "model.select", "inspect.machinability", "inspect.center_of_mass", "assembly.mass_properties"] {
             assert_eq!(placed(&copy_session_for_read(&s, read)), placed(&s), "{read}");
         }
+    }
+
+    /// Comparison part 9 (2026-12-22): a `cam.post` sent by a client held the window for over ten
+    /// minutes. It and `cam.simulate` are answered beside the window, and the program is written.
+    #[test]
+    fn a_clients_post_and_simulate_run_beside_the_window() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        h.app.preferences.agent_off_thread = true;
+        crate::manufacture_toolpath_view::tests::generated(&mut h);
+        h.app.session.settle_feature_checks(true);
+        let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+        let dir = std::env::temp_dir().join(format!("solidcraft-client-post-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.nc");
+        let path = file.to_string_lossy();
+        for (command, params) in
+            [("cam.simulate", json!({"setup": setup})), ("cam.post", json!({"setup": setup, "path": path, "program_number": 50}))]
+        {
+            let (req, reply) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+            assert!(req.ticket.take());
+            assert!(h.app.offload_control_into(&h.ctx, req, JobTarget::App).is_none(), "{command} left the window thread");
+            let got = frames_until(&mut h, &reply);
+            assert_eq!(got["ok"], true, "{command}: {got}");
+        }
+        assert!(dir.join("a.sheet.json").is_file(), "the post wrote its files");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A dry run's batch that drives a joint and then sweeps a clearance, timed: sent with
