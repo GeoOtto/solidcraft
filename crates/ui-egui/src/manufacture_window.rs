@@ -147,10 +147,13 @@ pub fn open(app: &mut SolveApp) {
     });
 }
 
-/// Asks the MANUFACTURE window to make `params`' Generate on its worker (with its progress and
-/// Stop), after any being made. `false` when there is no window for this design: the caller runs
-/// it itself.
+/// Asks the MANUFACTURE window (opened when there is none for this design) to make `params`'
+/// Generate on its worker (with its progress and Stop), after any being made. `false` only when no
+/// window could be had: the caller then runs it itself.
 pub(crate) fn queue_generate(app: &mut SolveApp, params: &Value) -> bool {
+    // With no window for this design yet (another design's, or none), it is opened first: the
+    // generate is still made on its worker.
+    open(app);
     let document = app.session.document_id.clone();
     match app.manufacture.as_mut().filter(|w| w.document == document) {
         Some(w) => {
