@@ -360,7 +360,8 @@ fn list(
     let sizes_faces = |row: &Value| row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
-        for row in rows.iter().filter(|r| card.filter.has(r)) {
+        let filter = card.filter;
+        for row in rows.iter().filter(|r| filter.has(r)) {
             let Some(number) = row["number"].as_u64() else { continue };
             let key = (plane, number);
             let is_open = card.open == Some(key);
