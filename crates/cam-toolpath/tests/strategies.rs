@@ -2127,7 +2127,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         rest: false,
     };
     let mut body = setup();
-    body.stock = Stock::Body { body: "Stock".into() };
+    body.stock = Stock::Body { body: "Stock".into(), also: Vec::new() };
     let a = generate(&K, &body, &op(outside), &tool(), &geo).unwrap();
     let b = generate(&K, &body, &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);

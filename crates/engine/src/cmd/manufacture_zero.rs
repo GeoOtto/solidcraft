@@ -287,7 +287,17 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
         // zero on it would be a guess.
         Stock::FromSetup { .. } => Err("the stock from an earlier setup has no exact faces to put zero on: pick the part or the fixture".into()),
         Stock::Box { min, max, .. } => on_box(c.wcs, *min, *max, geometry),
-        Stock::Body { body } => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        Stock::Body { body, also } if also.is_empty() => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        // The pick names a face or edge but not which of the stock's bodies has it: it holds only
+        // when just one of them does.
+        stock @ Stock::Body { .. } => {
+            let mut found = stock.bodies().into_iter().filter_map(|b| st.body(&b).and_then(|b| on_body(b, geometry).ok()));
+            match (found.next(), found.next()) {
+                (Some(rule), None) => Ok(rule),
+                (Some(_), Some(_)) => Err("more than one of the stock's bodies has this place: pick it as a place of the part or the design".into()),
+                (None, _) => Err("none of the stock's bodies has this place any more".into()),
+            }
+        }
         Stock::Cylinder { center, z_min, z_max, radius: outer } | Stock::Tube { center, z_min, z_max, outer_radius: outer, .. } => {
             let end = |high: bool| from_wcs(c.wcs, [center[0], center[1], if high { *z_max } else { *z_min }]);
             let z = wcs_vector(c.wcs, [0.0, 0.0, 1.0]);
@@ -458,6 +468,21 @@ pub fn axis_name(a: SetupAxis) -> &'static str {
 pub const CARRIED_STOCK_BOX: &str =
     "This stock is carried from the setup before, so its exact size isn't known. Pick a face of the part, or of the stock as modelled, instead.";
 
+/// The exact reach of all of `names` along each setup axis.
+fn bodies_box(st: &ModelState, names: &[String], wcs: &Wcs) -> Result<([f64; 3], [f64; 3]), String> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for name in names {
+        let b = st.body(name).ok_or_else(|| format!("no body named {name:?}"))?;
+        let (lo, hi) = body_box_in_wcs(&b.body, wcs).map_err(|e| format!("body {name:?} could not be measured: {e}"))?;
+        for i in 0..3 {
+            min[i] = min[i].min(lo[i]);
+            max[i] = max[i].max(hi[i]);
+        }
+    }
+    Ok((min, max))
+}
+
 /// The box a [`ZeroPick::Side`] reads, in the WCS axes: the stock's own box, or the part bodies'
 /// exact reach along each setup axis.
 fn side_box(st: &ModelState, c: &ZeroContext, of: BoxOf) -> Result<([f64; 3], [f64; 3]), String> {
@@ -468,26 +493,13 @@ fn side_box(st: &ModelState, c: &ZeroContext, of: BoxOf) -> Result<([f64; 3], [f
             Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
                 Ok(([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max]))
             }
-            Stock::Body { body } => {
-                let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
-                body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("the stock body could not be measured: {e}"))
-            }
+            stock @ Stock::Body { .. } => bodies_box(st, &stock.bodies(), c.wcs),
         },
         BoxOf::Part => {
             if c.part_bodies.is_empty() {
                 return Err("the setup has no part bodies to take a side from".into());
             }
-            let mut min = [f64::INFINITY; 3];
-            let mut max = [f64::NEG_INFINITY; 3];
-            for name in c.part_bodies {
-                let b = st.body(name).ok_or_else(|| format!("no body named {name:?}"))?;
-                let (lo, hi) = body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("body {name:?} could not be measured: {e}"))?;
-                for i in 0..3 {
-                    min[i] = min[i].min(lo[i]);
-                    max[i] = max[i].max(hi[i]);
-                }
-            }
-            Ok((min, max))
+            bodies_box(st, c.part_bodies, c.wcs)
         }
     }
 }
