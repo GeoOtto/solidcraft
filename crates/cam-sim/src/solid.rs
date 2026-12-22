@@ -413,13 +413,37 @@ impl DexelStock {
             }
         }
         // An edge of more than two triangles: the solid touches itself there.
-        let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
+        // (Each corner's sides gathered by their other corner, counted first, then placed.)
+        let mut start = vec![0usize; mesh.positions.len() + 1];
+        let sides = |t: &[u32; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].map(|(a, b)| (a.min(b), a.max(b)));
         for t in &mesh.triangles {
-            for e in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                *uses.entry((e.0.min(e.1), e.0.max(e.1))).or_default() += 1;
+            for (a, _) in sides(t) {
+                if let Some(c) = start.get_mut(a as usize + 1) {
+                    *c += 1;
+                }
             }
         }
-        mesh.self_touching = uses.values().any(|&n| n > 2);
+        for k in 1..start.len() {
+            start[k] += start[k - 1];
+        }
+        let mut others = vec![0u32; start.last().copied().unwrap_or(0)];
+        let mut next = start.clone();
+        for t in &mesh.triangles {
+            for (a, b) in sides(t) {
+                if let Some(at) = next.get_mut(a as usize)
+                    && let Some(o) = others.get_mut(*at)
+                {
+                    *o = b;
+                    *at += 1;
+                }
+            }
+        }
+        mesh.self_touching = start.windows(2).any(|w| {
+            others.get_mut(w[0]..w[1]).is_some_and(|g| {
+                g.sort_unstable();
+                g.windows(3).any(|x| x[0] == x[2])
+            })
+        });
         Ok(mesh)
     }
 }
