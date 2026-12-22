@@ -184,7 +184,17 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
         // zero on it would be a guess.
         Stock::FromSetup { .. } => Err("the stock from an earlier setup has no exact faces to put zero on: pick the part or the fixture".into()),
         Stock::Box { min, max, .. } => on_box(c.wcs, *min, *max, geometry),
-        Stock::Body { body } => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        Stock::Body { body, also } if also.is_empty() => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        // The pick names a face or edge but not which of the stock's bodies has it: it holds only
+        // when just one of them does.
+        stock @ Stock::Body { .. } => {
+            let mut found = stock.bodies().into_iter().filter_map(|b| st.body(&b).and_then(|b| on_body(b, geometry).ok()));
+            match (found.next(), found.next()) {
+                (Some(rule), None) => Ok(rule),
+                (Some(_), Some(_)) => Err("more than one of the stock's bodies has this place: pick it as a place of the part or the design".into()),
+                (None, _) => Err("none of the stock's bodies has this place any more".into()),
+            }
+        }
         Stock::Cylinder { center, z_min, z_max, .. } | Stock::Tube { center, z_min, z_max, .. } => {
             let end = |high: bool| from_wcs(c.wcs, [center[0], center[1], if high { *z_max } else { *z_min }]);
             let z = wcs_vector(c.wcs, [0.0, 0.0, 1.0]);

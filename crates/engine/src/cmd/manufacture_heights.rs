@@ -190,7 +190,7 @@ fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64
 /// The stock's lowest and highest points along the operation's tool axis.
 fn stock_span(st: &ModelState, setup: &Setup, op: &Operation, frame: &Frame) -> Option<(f64, f64)> {
     match &setup.stock {
-        Stock::Body { body } => span_of(st, std::slice::from_ref(body), frame),
+        stock @ Stock::Body { .. } => span_of(st, &stock.bodies(), frame),
         Stock::FromSetup { .. } => None,
         stock => {
             let plane = match &op.kind {

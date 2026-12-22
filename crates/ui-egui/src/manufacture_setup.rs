@@ -54,6 +54,9 @@ pub enum PickFor {
     /// A body clicked anywhere is added to the part to machine, or taken out when it is in
     /// (George, 2026-12-07: picked for him, but his to change). Stays armed for the next body.
     Part,
+    /// A body or component clicked in the view or the Browser joins the stock, or is taken out
+    /// when it is in (George, 2026-12-22). Stays armed for the next one.
+    Stock,
 }
 
 /// The form's model, orientation and origin choices.
@@ -139,6 +142,15 @@ impl Placement {
 }
 
 impl Placement {
+    /// [`Placement::toggle_part`] for a component's bodies: all of them join, or all are taken
+    /// out when every one is in.
+    pub fn toggle_parts(&mut self, bodies: &[String]) {
+        let all_in = bodies.iter().all(|b| self.part.contains(b));
+        for b in bodies.iter().filter(|b| self.part.contains(b) == all_in) {
+            self.toggle_part(b);
+        }
+    }
+
     /// Ticks `body` as part of the part to machine, or unticks it when it is; the list keeps the
     /// design's body order.
     pub fn toggle_part(&mut self, body: &str) {
@@ -191,12 +203,8 @@ impl Placement {
     pub fn take_click(&mut self, st: &solidcraft_engine::doc::ModelState, item: &Sel) -> Result<(), String> {
         use solidcraft_engine::cmd::manufacture_pick::{Clicked, direction, x_for, x_square_to};
         let Some(want) = self.pick else { return Ok(()) };
-        if want == PickFor::Part {
-            let body = match item {
-                Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. } | Sel::Body { name: body } => body,
-                _ => return Err(tr!("ui.cam.pick_part_body").to_string()),
-            };
-            self.toggle_part(body);
+        // Bodies are taken by the form, which can read a component's.
+        if matches!(want, PickFor::Part | PickFor::Stock) {
             return Ok(());
         }
         let clicked = match item {
@@ -220,7 +228,7 @@ impl Placement {
                 self.set_x(x);
                 self.pick = Some(PickFor::Origin);
             }
-            PickFor::Part => {}
+            PickFor::Part | PickFor::Stock => {}
             PickFor::Origin => {
                 let (body, name) = match item {
                     Sel::Face { body, index, .. } => {
@@ -329,12 +337,13 @@ pub fn show_orientation(ui: &mut egui::Ui, f: &mut Placement) {
 }
 
 /// "Click in view" (armed: the next click sets this) and, for an axis, "Flip".
-fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
+pub(crate) fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
     let (note, tip) = match what {
         PickFor::ToolAxis => (tr!("ui.cam.pick_tool_axis"), tr!("ui.cam.pick_tool_axis_tip")),
         PickFor::X => (tr!("ui.cam.pick_x"), tr!("ui.cam.pick_x_tip")),
         PickFor::Origin => (tr!("ui.cam.pick_origin"), tr!("ui.cam.pick_origin_tip")),
         PickFor::Part => (tr!("ui.cam.pick_part"), tr!("ui.cam.pick_part_tip")),
+        PickFor::Stock => (tr!("ui.cam.pick_stock"), tr!("ui.cam.pick_stock_tip")),
     };
     let armed = f.pick == Some(what);
     ui.horizontal(|ui| {
@@ -345,7 +354,7 @@ fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
         let flip = match what {
             PickFor::ToolAxis => f.z_dir().is_some(),
             PickFor::X => f.x_dir().is_some(),
-            PickFor::Origin | PickFor::Part => false,
+            PickFor::Origin | PickFor::Part | PickFor::Stock => false,
         };
         if flip && ui_kit::button(ui, tr!("ui.cam.flip"), ui_kit::Button::Small).on_hover_text(tr!("ui.cam.flip_tip")).clicked() {
             if what == PickFor::ToolAxis { f.flip_z() } else { f.flip_x() }

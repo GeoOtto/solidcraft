@@ -444,7 +444,7 @@ fn setup_additions_read_in_mm_and_name_only_the_jobs_bodies() {
     }
     assert!(job.notes.iter().any(|n| matches!(n, Note::StockRule { setup, rule } if setup == "OPs1" && rule.contains("0.1 in"))));
     assert!(matches!(&s[1].stock, Some(solidcraft_cam_model::Stock::FromSetup { setup, .. }) if setup == "s1"));
-    assert!(matches!(&s[2].stock, Some(solidcraft_cam_model::Stock::Body { body }) if body == "Stock"));
+    assert!(matches!(&s[2].stock, Some(solidcraft_cam_model::Stock::Body { body, .. }) if body == "Stock"));
     match &s[3].stock {
         Some(solidcraft_cam_model::Stock::Cylinder { radius, z_min, .. }) => assert!((radius - 25.4).abs() < 1e-9 && (z_min + 50.8).abs() < 1e-9),
         other => panic!("{other:?}"),
