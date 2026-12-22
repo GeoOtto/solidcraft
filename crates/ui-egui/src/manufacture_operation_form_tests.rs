@@ -869,6 +869,16 @@ fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_cha
     assert_eq!(back.chamfer_width, "2 mm");
     let (_, again) = back.command(&app.session.doc).unwrap();
     assert_eq!(again["kind"]["past_model"], json!(false), "saved unchanged: still cut as before");
+    // The same length typed again, in other units: no change.
+    back.chamfer_width = "0.07874015748 in".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false), "the same 2 mm in inches is no change");
+    back.chamfer_width = "0.07874 in".into();
+    let (_, shown) = back.command(&app.session.doc).unwrap();
+    assert_eq!(shown["kind"]["past_model"], json!(false), "as an inch form shows 2 mm: no change");
+    back.chamfer_width = "2.0 mm".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false));
     back.chamfer_width = "0.5 mm".into();
     let (_, changed) = back.command(&app.session.doc).unwrap();
     assert_eq!(changed["kind"]["past_model"], json!(true), "a new Width: extra past the model");
