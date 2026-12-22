@@ -446,6 +446,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         workholding: &setup.workholding,
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
+        design: &super::manufacture_zero::design_rules(s, picks),
     };
     super::manufacture_zero::solve(&st, &context, picks)
 }
