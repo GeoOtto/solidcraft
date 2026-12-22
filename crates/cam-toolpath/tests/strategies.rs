@@ -4504,3 +4504,37 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
     let shallow = entries.iter().find(|e| (e[2] + 7.0).abs() < 1e-9).expect("the first level's entry");
     assert!(off(*shallow) >= 5.0, "{shallow:?}");
 }
+
+#[test]
+fn an_adaptive_load_past_the_tools_radius_is_cut_at_the_radius_and_said() {
+    // P-4142's benchmark (2026-12-22): a 2D adaptive whose optimal load is more than its tool's
+    // radius refused "the radial width of cut is not usable"; now it is cut at the radius and
+    // said, as 3D adaptive does (George's go-through rule).
+    let t = tool();
+    let r = t.diameter / 2.0;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let adaptive = |load: f64| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: passes(0.0, -3.0, 3.0, 0.0),
+        optimal_load: load,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let over = generate(&K, &setup(), &op(adaptive(3.0 * r)), &t, &geo).unwrap();
+    let at = generate(&K, &setup(), &op(adaptive(r)), &t, &geo).unwrap();
+    assert_eq!(over.moves, at.moves);
+    let said: Vec<&Vec<f64>> = over
+        .findings
+        .iter()
+        .filter_map(|f| {
+            if let FindingKind::Note { text, lengths } = &f.kind {
+                (text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE).then_some(lengths)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(said, vec![&vec![3.0 * r, r]]);
+    assert!(at.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE)));
+}
