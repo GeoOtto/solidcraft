@@ -62,6 +62,26 @@ pub struct SetupPlacementParams {
     pub check_models: bool,
 }
 
+/// One library fixture that still lacks something (`cam.fixtures.check`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureGaps {
+    pub id: String,
+    pub name: String,
+    /// What it lacks, one plain line each.
+    pub gaps: Vec<String>,
+}
+
+/// What `cam.fixtures.check` found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureLibraryCheck {
+    /// Only the fixtures that lack something, in library order.
+    pub fixtures: Vec<FixtureGaps>,
+    /// How many lack nothing.
+    pub complete: usize,
+    /// Entries this build can't read.
+    pub problems: Vec<Value>,
+}
+
 /// The bodies in a fixture model file, so a fixture's parts can be named.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]

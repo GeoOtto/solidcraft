@@ -432,3 +432,53 @@ fn the_jaws_picked_for_the_stock_are_named_in_the_placement_and_the_setup_warnin
     let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
 }
+
+#[test]
+fn the_library_check_lists_each_fixture_still_lacking_something() {
+    use solidcraft_doc::manufacture::model::{DatumKind, FixtureDatum, FixtureLibrary, JawSet};
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), "ISO-10303-21;").unwrap();
+    let at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let datum = |name: &str| FixtureDatum { id: name.to_lowercase().replace(' ', "-"), name: name.into(), kind: DatumKind::Plane, frame: at, moves_with_jaw: false, on_fixed_jaw: false };
+    let mut done = vise();
+    done.id = "done".into();
+    done.proshop = Some("https://proshop.example/fx/1".into());
+    done.datums = vec![datum("Fixed jaw face"), datum("Bed"), datum("Middle of the jaws")];
+    done.jaw_sets = vec![JawSet {
+        name: "gripper".into(),
+        fixed_bodies: vec![],
+        moving_bodies: vec![],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: vec![],
+        grip_inset: None,
+    }];
+    let mut bare = vise();
+    bare.id = "bare".into();
+    bare.model.path = "gone.step".into();
+    let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![done, bare], default_fixture: None };
+    std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+    let before = std::fs::read(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE)).unwrap();
+
+    let mut s = Session::default();
+    let found = run(&mut s, "cam.fixtures.check", json!({"folder": path(&dir)}));
+    assert_eq!(found["complete"], 1);
+    assert_eq!(found["fixtures"].as_array().map(Vec::len), Some(1), "{found}");
+    assert_eq!(found["fixtures"][0]["id"], "bare");
+    assert_eq!(
+        found["fixtures"][0]["gaps"],
+        json!([
+            "no ProShop record is linked",
+            "no zero points (fixed jaw face, bed, middle of the jaws)",
+            "no jaw versions (gripper, dovetail or soft jaws)",
+            "its model file \"gone.step\" is not in the library folder"
+        ])
+    );
+    // It only reads.
+    assert_eq!(std::fs::read(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE)).unwrap(), before);
+    // No library there: said, never an empty answer.
+    let empty = folder();
+    assert!(s.execute("cam.fixtures.check", &json!({"folder": path(&empty)})).unwrap_err().to_string().contains("no library.json"));
+}
