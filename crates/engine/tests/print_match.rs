@@ -1574,7 +1574,23 @@ fn a_row_kept_as_a_note_has_no_model_value_in_the_feature_list() {
     let dir = std::env::temp_dir().join(format!("print-note-list-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let saved = run(&mut s, "print.features.save", json!({"plane": plane, "folder": dir.to_string_lossy(), "overwrite": true}));
-    let list = solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap()).unwrap();
+    let listed = |saved: &Value| {
+        let text = std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap();
+        solidcraft_cam_sheet::features::from_json(&text).unwrap()
+    };
+    let list = listed(&saved);
+    // One limit alone still says when the size (60.000 mm on a 59.995 mm callout) is past it.
+    let mut alone = |upper: Option<f64>, lower: Option<f64>| {
+        let prints = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints;
+        let size = prints[0].rows.iter_mut().find(|r| r.number == 2).unwrap().size.as_mut().unwrap();
+        (size.upper, size.lower) = (upper, lower);
+        let saved = run(&mut s, "print.features.save", json!({"plane": plane, "folder": dir.to_string_lossy(), "overwrite": true}));
+        listed(&saved).features[1].in_tolerance
+    };
+    assert_eq!(alone(Some(0.001), None), Some(false), "over the upper limit");
+    assert_eq!(alone(Some(0.1), None), Some(true));
+    assert_eq!(alone(None, Some(0.01)), Some(false), "under the lower limit");
+    assert_eq!(alone(None, None), None, "no limits, no verdict");
     std::fs::remove_dir_all(&dir).ok();
     let (f1, f2) = (&list.features[0], &list.features[1]);
     assert!(f1.accepted_by_person && f1.model_value.is_none() && f1.in_tolerance.is_none(), "{f1:?}");

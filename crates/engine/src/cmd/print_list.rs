@@ -20,7 +20,7 @@ use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{RefKind, locate};
-use super::print_accept::standing;
+use super::print_accept::{limits_hold, standing};
 use super::print_match::MM_PER_INCH;
 use crate::params::bad;
 use crate::schema::print_features::{PrintCheckOpParams, PrintCheckOpSet, PrintFeaturesSaveParams, PrintFeaturesSaved, PrintOpListed};
@@ -296,10 +296,7 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
         {
             let angle = f.kind == FeatureKind::Angle || c.what == "angle";
             f.model_value = Some(if angle { c.size } else { c.size / scale });
-            f.in_tolerance = match (size.nominal, size.upper, size.lower) {
-                (Some(nom), Some(u), Some(l)) => Some(c.size <= nom + u + 1e-5 && c.size >= nom + l - 1e-5),
-                _ => None,
-            };
+            f.in_tolerance = limits_hold(c, size);
         }
         let found = op_for(s, row);
         if row.check_op == Some(CheckOp::Unknown) {
