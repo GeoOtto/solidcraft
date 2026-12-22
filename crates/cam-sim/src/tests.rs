@@ -2065,8 +2065,8 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     assert!(near(ops[1].start, 7.5, 1e-9) && near(ops[1].end, 15.06, 1e-9), "{:?}", (ops[1].start, ops[1].end));
     assert!(near(p.duration(), 15.06, 1e-9));
     // Column for column the stock the process leaves, at the end and at the operation's end.
-    // `process::run` is the many-core run (strips of the grid across cores); the playback cuts
-    // on one core, span by span, so this is also one-core against many-core. That the stock
+    // `process::run` cuts each operation's spans in batches across cores; the playback cuts from
+    // its kept copies in batches of its own, so this is also batch against batch. That the stock
     // never grows over time is checked in `a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come`.
     let none = || false;
     assert_eq!(p.stock_at(p.duration(), &none).unwrap().dexels, done.after_setup("op1").unwrap().dexels);
@@ -2077,6 +2077,24 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     let stop = || true;
     for t in [0.0, 7.5, p.duration()] {
         assert!(p.stock_at(t, &stop).is_none(), "{t}");
+    }
+}
+
+#[test]
+fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
+    // A budget of one byte keeps only the start, so every stock is cut from it; a large one keeps
+    // many copies. Each moment's stock is the same, and so is its mesh, triangle for triangle.
+    let (few, _) = two_slots(1);
+    let (many, _) = two_slots(64 << 20);
+    assert!(few.keyframes() < many.keyframes(), "{} {}", few.keyframes(), many.keyframes());
+    let none = || false;
+    for k in 0..=12 {
+        let t = few.duration() * f64::from(k) / 12.0;
+        let (a, b) = (few.stock_at(t, &none).unwrap(), many.stock_at(t, &none).unwrap());
+        assert_eq!(a.dexels, b.dexels, "at {t}");
+        let (ma, mb) = (a.solid_mesh(100_000).unwrap(), b.solid_mesh(100_000).unwrap());
+        assert_eq!(ma, mb, "at {t}");
+        assert_eq!(ma, a.solid_mesh(100_000).unwrap(), "at {t}");
     }
 }
 

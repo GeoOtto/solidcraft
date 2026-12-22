@@ -25,9 +25,7 @@ use crate::{MAX_POSES, Obstacle, SimError};
 /// longer (a feed that is next to nothing) is played at the rapid rate instead and noted.
 const LONGEST_SPAN: f64 = 86_400.0;
 
-/// How often the caller is asked whether to stop, in spans.
-const CANCEL_EVERY: usize = 64;
-/// How many spans the build cuts on every core at once between asking to stop.
+/// How many spans are cut on every core at once between asking to stop.
 const CUT_BATCH: usize = 2048;
 
 /// How a [`Playback`] is built.
@@ -404,11 +402,21 @@ impl Playback {
         let from = self.keys.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;
         let (done, key) = self.keys.get(from)?;
         let mut stock = key.clone();
-        for k in *done..whole {
-            if k % CANCEL_EVERY == 0 && cancel() {
+        // The whole spans since the copy, each operation's on every core at once: the stock
+        // `cut_spans` leaves is the one cutting them one by one leaves, as in `build`.
+        let never = || false;
+        let mut k = *done;
+        while k < whole {
+            if cancel() {
                 return None;
             }
-            self.cut(&mut stock, k, 1.0);
+            let Some(op) = self.op_of(k).and_then(|i| self.ops.get(i)) else {
+                k += 1;
+                continue;
+            };
+            let to = whole.min(op.last).min(k + CUT_BATCH).max(k + 1);
+            stock.cut_spans(&op.cutter, self.spans.get(k..to).unwrap_or(&[]), &never);
+            k = to;
         }
         if let Some((k, f)) = part.filter(|(_, f)| *f > 0.0) {
             self.cut(&mut stock, k, f);
