@@ -24,7 +24,9 @@ use solidcraft_doc::manufacture::model::{FindingKind, Setup, Stock, Toolpath};
 use cam_sim::Obstacle;
 use cam_sim::process::conservative_erosion;
 
-use super::manufacture_output::{display_units, length_words};
+use solidcraft_cam_sheet::SheetUnits;
+
+use super::manufacture_output::length_words;
 use crate::Session;
 use crate::schema::manufacture_output::SimulationIssue;
 
@@ -101,7 +103,7 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
 
 /// The stock check of the last setup in `chain` (each setup's id and toolpaths, earlier setups
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
-pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool) -> StockCheck {
+pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool, units: SheetUnits) -> StockCheck {
     let m = &s.doc.manufacture;
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("stock check");
     let Some((last, own)) = chain.last() else {
@@ -201,7 +203,6 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
         };
         let edge = margin(done.map_or(0.0, |d| d.end.dexels.cell()));
-        let units = display_units(s);
         // The tool reaching only the thin layer the stock check keeps along cuts already made
         // (the eroded tool cleared everything, and every column it met is in a cut's skin):
         // that layer is the check's own extra material, so it is said in one plain note per
@@ -274,7 +275,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
 /// in move order, in one plain note: how many, the first move, the deepest. `None` for none.
 /// The depth is how much of the kept layer the tool runs through (up a wall it cut, the wall's
 /// height), not how far into real material.
-pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, units: solidcraft_cam_sheet::DisplayUnits) -> Option<String> {
+pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
     let (first, _) = moves.first()?;
     let n = moves.len();
     let deepest = moves.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(0.0, f64::max);
@@ -294,12 +296,8 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, uni
 /// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
 /// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
 /// Shallow rapids as a real depth).
-pub(crate) fn fold_may_touch(
-    name: &str,
-    lines: Vec<(SimulationIssue, bool)>,
-    edge: f64,
-    units: solidcraft_cam_sheet::DisplayUnits,
-) -> Option<SimulationIssue> {
+pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+    let units = units.into();
     let uncut = lines.iter().any(|(_, u)| *u);
     // Said of the kind the line names only: a length along the move for stock no cut has
     // reached, a depth for the margin.
