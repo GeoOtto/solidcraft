@@ -818,7 +818,25 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
-    serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`kind`: {e}")))
+    serde_json::from_value(command_kind(v)).map_err(|e| bad(cmd, format!("`kind`: {e}")))
+}
+
+/// An operation kind given in a command, with what a command means by a field it leaves out
+/// where that differs from an old file's: a 2D chamfer's `past_model` is true (Verify Vera on
+/// #661), so a scripted or MCP chamfer on a modelled edge cuts its Width past the model as the
+/// form's does. Only a file saved before 2026-12-22 reads it false.
+fn command_kind(v: &Value) -> Value {
+    let mut v = v.clone();
+    let strategy = match v.get("strategy") {
+        Some(Value::Object(_)) => v.get_mut("strategy"),
+        _ => Some(&mut v),
+    };
+    if let Some(Value::Object(o)) = strategy
+        && o.get("strategy").and_then(Value::as_str) == Some("chamfer2d")
+    {
+        o.entry("past_model").or_insert(Value::Bool(true));
+    }
+    v
 }
 
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
