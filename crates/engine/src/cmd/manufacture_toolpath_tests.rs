@@ -2391,9 +2391,13 @@ fn a_tool_break_check_checks_the_tool_before_it_and_follows_a_move() {
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     let check = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "break_check", "tolerance": 0.254});
     let entry = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": check}))["operation"].as_str().unwrap().to_string();
-    let checked = |s: &mut Session| match moves_of(s, &entry).first().map(|m| m.kind.clone()) {
-        Some(MoveKind::Manual { action: solidcraft_doc::manufacture::model::ManualAction::BreakCheck { tool, .. } }) => tool,
-        k => panic!("{k:?}"),
+    // `cam.toolpath` hands out only a current toolpath, so the entry is generated first.
+    let checked = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"operation": entry}));
+        match moves_of(s, &entry).first().map(|m| m.kind.clone()) {
+            Some(MoveKind::Manual { action: solidcraft_doc::manufacture::model::ManualAction::BreakCheck { tool, .. } }) => tool,
+            k => panic!("{k:?}"),
+        }
     };
     assert_eq!(checked(&mut s).as_deref(), Some("T1"));
     assert!(findings_of(&mut s, &entry).is_empty());
