@@ -164,7 +164,24 @@ impl Obstacle for Framed<'_> {
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
+///
+/// Engraving and scribing cut into the part's face on purpose, down to their depth, and the
+/// letters or lines are seldom modelled: their flutes are taken in by that depth all round, so
+/// the cut they were asked for is not a gouge and anything deeper still is (George, 2026-12-22,
+/// WO 26-1131 OP98: a 1/16 ball engraving 0.0044 in deep was listed as cutting into the part).
 pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
+    let marks = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Engrave(e) => Some(e.depth),
+            Strategy::Scribe { depth, .. } => Some(*depth),
+            _ => None,
+        },
+        OperationKind::MultiAxis(_) => None,
+    };
+    if let Some(depth) = marks {
+        let d = if depth.is_finite() { depth.max(0.0) } else { 0.0 };
+        return (-d, -d);
+    }
     fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
             Strategy::Face { passes }

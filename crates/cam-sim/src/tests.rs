@@ -3949,6 +3949,46 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     assert_eq!(said.min_clearance, plain.min_clearance);
 }
 
+#[test]
+fn an_engraving_into_the_part_at_its_depth_is_no_gouge_and_its_strokes_lift_out_clear() {
+    // George's WO 26-1131 OP98 (2026-12-22): a 1/16 ball engraving 0.0044 in into the part's top
+    // read "the tool cuts into the part" and "the flutes hits the part" (each stroke rapids
+    // straight up out of the line it cut, inside the one engraving move). The engine takes the
+    // flutes in by the engraving's depth; the stroke's lift is a retract out of its own cut.
+    let depth = 0.127;
+    let engraving = |bottom: f64| {
+        let strokes = vec![
+            rapid([10.0, 10.0, 22.5]),
+            mv(MoveKind::Linear, [10.0, 10.0, bottom], 100.0),
+            mv(MoveKind::Linear, [16.0, 10.0, bottom], 400.0),
+            rapid([16.0, 10.0, 22.5]),
+        ];
+        let text = mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "-".into() },
+                height: 3.0,
+                angle: 0.0,
+                depth: 20.0 - bottom,
+                retract: 22.5,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [10.0, 10.0, 20.0],
+            400.0,
+        );
+        path(vec![rapid([10.0, 10.0, 30.0]), rapid([10.0, 10.0, 22.5]), text])
+    };
+    let ball = tool(ToolKind::BallEndMill, 1.5875, 0.79375, 3.0, 30.0, 3.175);
+    let block = || SaysMisses(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) });
+    let marking = PartCheckOptions { radial_stock_to_leave: -depth, axial_stock_to_leave: -depth, ..PartCheckOptions::default() };
+    let r = check_part(&engraving(20.0 - depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Deeper than it was asked to mark: a gouge.
+    let r = check_part(&engraving(20.0 - 3.0 * depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
+}
+
 /// The minimum of a convex function on `lo..=hi` by golden-section search.
 fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
     const G: f64 = 0.618_033_988_749_894_8;

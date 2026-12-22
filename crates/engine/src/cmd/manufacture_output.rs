@@ -665,6 +665,28 @@ pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(Str
     Ok((made, left_out))
 }
 
+/// What Post says in red when it was asked to leave the part and stock checks out and no check
+/// had run on its toolpaths.
+pub const NOT_CHECKED_AT_POST: &str =
+    "the part and the stock were not checked: posted without waiting for the check (Simulate checks them)";
+
+/// The most lines a caller's `found` may hand Post, and the longest line kept: the lines go on
+/// the setup sheet.
+const MAX_FOUND_LINES: usize = 200;
+const MAX_FOUND_CHARS: usize = 1000;
+
+/// `lines` with each line kept once, in order: a line a check found and the post says again (an
+/// operation left out) is said once.
+fn once_each(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for l in lines {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
 /// any more (George, 2026-12-08); they are said first, in red, so they are read.
@@ -874,12 +896,20 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation);
-    // The stock check too: a rapid through material, or the shank or holder in it, is said in red
-    // like a gouge (Verify Vera, 2026-12-06).
-    let stock = stock_issues(s, &setup, &shared, w);
-    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
-    unchecked.extend(stock.unchecked);
+    let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
+        // Not checked here: what a check already found on these toolpaths, or that none did.
+        let found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        let found = found.into_iter().take(MAX_FOUND_LINES).map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
+        (Vec::new(), Vec::new(), found, Vec::new(), Vec::new())
+    } else {
+        let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+        // The stock check too: a rapid through material, or the shank or holder in it, is said in
+        // red like a gouge (Verify Vera, 2026-12-06).
+        let stock = stock_issues(s, &setup, &shared, w);
+        let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+        unchecked.extend(stock.unchecked);
+        (hits, notes, unchecked, stock_hits, stock.notes)
+    };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
     unchecked.extend(setup_lines(&setup, display_units(s)));
@@ -890,15 +920,15 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
-    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+    let alerts = once_each(alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes));
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop.
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
-        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+        let alerts = once_each(alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes));
         let out = PostResult {
             setup: setup.id,
             folder: folder.to_string_lossy().into_owned(),
