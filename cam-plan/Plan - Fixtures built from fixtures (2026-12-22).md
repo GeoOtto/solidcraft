@@ -22,7 +22,7 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 2. **Joint points.** `FixtureDef.stations` are the fixture's joint points, on every kind of fixture, vises too. The number stays inside the files; no screen, finding or sheet shows it. A new one made in position is added to the end of the use's own `def.stations` and, unless George unticks it, to the library fixture, so it is there next time.
 3. `Mount.at: Option<Frame>`: a place in the parent's frame, used in place of the station: a piece dragged off its joint point, or one standing loose on the table. `station` is ignored when it is given.
 4. `FixtureUse.group: Option<FixtureGroup { id, assembly, name, proshop }>`: which built fixture the use came from. `id` is the pick's own id within the setup, so one built fixture can stand in a setup twice. Only the form, the sheet and Save read it; no geometry does.
-5. `FixtureAssembly { id, name, proshop, pieces: Vec<AssemblyPiece> }`, `AssemblyPiece { id, of: Fixture(id) | Assembly(id), config, joint }`. The first piece is the bottom one; every other has `config.on`, naming a piece by its id. A piece standing loose on the table is saved with a `Mount.at` on the first. `joint` is the joint point's frame when it was saved: when the library's has moved since, the library's is used and a yellow finding says so.
+5. `BuiltFixture { id, name, proshop, pieces: Vec<Piece> }`, `Piece { id, of: Fixture(id) | Built(id), config, joint }`, in `cam-fixture` (`built.rs`), not `cam-model`: only the library reads it. The first piece is the bottom one; every other has `config.on`, naming a piece by its id. A piece standing loose on the table is saved with a `Mount.at` on the first. `joint` is the joint point's frame when it was saved: when the library's has moved since, the library's is used and a yellow finding says so.
 
 ### Placement, `cam-fixture`
 
@@ -33,22 +33,22 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 
 ### Files
 
-- One file per built fixture, `assemblies/<id>.json` in the fixture library folder, written new-then-rename with the usual dated backup. Not inside `library.json`: a build from before this would drop the list on its next library save, and two PCs saving different fixtures would meet in one file.
+- One file per built fixture, `built/<id>.json` in the fixture library folder, written new-then-rename with the usual dated backup. Not inside `library.json`: a build from before this would drop the list on its next library save, and two PCs saving different fixtures would meet in one file.
 - Pieces are named by library id, so a corrected vise reaches every built fixture. A setup keeps its own copies, as today.
-- Nesting is flattened on pick, with use ids `<group>/<piece>/<piece>`. A loop or a missing piece is refused by name on SAVE. On PICK a missing piece is left out with a red finding and the rest comes in. Depth is limited to 8 and pieces to 200, since the file is hostile input.
+- Nesting is flattened on pick, with use ids `<group>/<piece>/<piece>`. A loop or a missing piece is refused by name on SAVE. On PICK a missing piece is left out with a red finding and the rest comes in. Depth is limited to 8 and pieces to 50, the most a setup holds, since the file is hostile input.
 - The design format gets one new file in `crates/doc/src/format/pending/`.
 
 ### Commands, `engine`
 
-- `cam.fixtures.assemblies {folder}`: list, with problems named.
-- `cam.fixtures.assembly.save {setup, uses, name, id?, proshop?, as: new|replace, was?}`: from uses in a setup. Uses that came from one group and were not changed are saved as that built fixture (fixtures made of fixtures); changed ones as single pieces, said in the reply.
-- `cam.fixtures.assembly.expand {folder, id, group}`: the uses for the setup form. The form then writes them with `cam.setup.update`, as one undo step.
+- `cam.fixtures.built {folder}`: list, with problems named.
+- `cam.fixtures.built.save {setup, uses, name, id?, proshop?, as: new|replace, was?}`: from uses in a setup. Uses that came from one group and were not changed are saved as that built fixture (fixtures made of fixtures); changed ones as single pieces, said in the reply.
+- `cam.fixtures.built.expand {folder, id, group}`: the uses for the setup form. The form then writes them with `cam.setup.update`, as one undo step.
 
 ## Pieces of work
 
 1. **Contract and placement**: items 1 to 5, the upward step, tests. Two vises on one riser with different jaws; the holder changed from one to the other leaves the riser where it is on the table (`hold_stock_in`).
 2. **Files and commands.**
-3. **Form**: the Build a fixture view in the setup's Fixture section. Joint points are drawn on every piece; one is clicked, then the piece for it is picked and snaps on. **New joint point** makes one from a face, edge or hole of any piece (`cam.fixtures.pick` already reads these for the library editor), then dragged or typed. The list shows only what stands on what, with no empty rows and no numbers. The jaw picture cards already exist (#386).
+3. **Form**: the Build a fixture view in the setup's Fixture section. Joint points are drawn on every piece; one is clicked, then the piece for it is picked and snaps on. **New joint point** makes one from a face, edge or hole of any piece (`cam.fixtures.pick` already reads these for the library editor), then dragged or typed. **Add a piece** sits at the top, always showing, with icons: Vise, Riser, Clamp, New plate, Saved fixture, From this design (`save_from_design`), From a file (STEP). It works both ways: piece then joint point, or joint point then piece (George, 2026-12-22 22:26 UTC: "where is to add a new fixture piece"). The list shows only what stands on what, with no empty rows and no numbers. The jaw picture cards already exist (#386).
 4. **Clamps**: a new joint point on any piece. The library has one clamp model so far, the 8 in center slot clamp.
 5. **New plate**: length, width, thickness and the shop's pull stud pattern, made as a Design component, then `save_from_design`. The template is not among the exported files. The nearest, FX 16, has 4 holes on a 3.780 in square: 0.630 in counterbore 0.250 deep, 0.336 in hole to 0.750. The template itself is measured before any size is built in.
 6. **ProShop number**: Lou. `addFixture` exists and takes no number; the route from Millmold is his call.
