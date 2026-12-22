@@ -73,8 +73,12 @@ fn limits(row: &Value) -> Option<(f64, f64)> {
     Some((nominal + row["lower_mm"].as_f64()?, nominal + row["upper_mm"].as_f64()?))
 }
 
+/// Inside the print's limits; a side the print doesn't give isn't checked.
 fn inside(row: &Value, mm: f64) -> bool {
-    limits(row).is_none_or(|(low, high)| mm >= low - LIMIT_SLACK_MM && mm <= high + LIMIT_SLACK_MM)
+    let Some(nominal) = row["print_mm"].as_f64() else { return true };
+    let under = row["upper_mm"].as_f64().is_none_or(|u| mm <= nominal + u + LIMIT_SLACK_MM);
+    let over = row["lower_mm"].as_f64().is_none_or(|l| mm >= nominal + l - LIMIT_SLACK_MM);
+    under && over
 }
 
 /// A row's model sizes, each as shown once however many places have it: the ones inside the
