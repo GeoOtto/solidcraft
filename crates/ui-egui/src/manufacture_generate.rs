@@ -351,9 +351,19 @@ mod tests {
         let session = &mut h.app.session;
         let answer = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
         let Err(e) = answer else { panic!("a stopped generate is no success: {answer:?}") };
-        let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
-        assert!(e.to_string().contains(&format!("stopped: not generated: {name}")), "it names what it left: {e}");
+        assert!(e.to_string().contains("cancelled"), "{e}");
         assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
+
+        // Stopped part way, the reply says it was stopped and names what it left, by name; the
+        // toolpaths made before the stop are kept (Verify Vera).
+        let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
+        let note = solidcraft_engine::cmd::manufacture_toolpath::stopped_note(&h.app.session, std::slice::from_ref(&op));
+        assert!(note.ends_with(&format!("not generated: {name}")), "{note}");
+        let (req, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        let worker = json!({"ok": false, "error": format!("cam.operation.generate: stopped: {note}")});
+        assert_eq!(crate::control_job::generate_stop_note(&req, Some(&worker)).as_deref(), Some(note.as_str()));
+        let (other, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "inspect.measure", "params": {}}));
+        assert_eq!(crate::control_job::generate_stop_note(&other, Some(&worker)), None, "only a Generate's");
     }
 
     /// Generate picked from the right-click menu is made on the window's worker, never on the
