@@ -1245,6 +1245,15 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     // (George, 2026-12-21: always, as the shop's programs do).
     let last = text.split("T2 M06").nth(1).unwrap_or_default();
     assert!(last.lines().any(|l| l.trim() == "T24"), "{last}");
+    // It reads back clean through the Haas reader: the staged T24 changes no tool (no M06), so
+    // the drill's moves stay the drill's, and nothing is unread (only the probe cycles are not
+    // followed, as always).
+    let r = crate::haas::read_back(&text, &vf2(), &["Probe web", "Face", "Drill"]);
+    assert!(!r.findings.iter().any(|f| matches!(f, solidcraft_cam_model::NcFinding::Unread { .. })), "{:?}", r.findings);
+    let drilled: Vec<Option<u32>> = r.motions.iter().filter(|m| m.section.as_deref() == Some("DRILL")).map(|m| m.tool).collect();
+    // (The first is the tool change itself, still under the old tool.)
+    assert!(drilled.len() > 2 && drilled.iter().skip(1).all(|t| *t == Some(2)), "{drilled:?}");
+    assert_eq!(r.motions.last().and_then(|m| m.tool), Some(2), "the staged probe is not loaded");
     // A program that doesn't start with a probe stages nothing after its last tool.
     let (plain, _) = run_warned(&vf2(), &setup(56), &t, &[lead, drill], PostOptions::default(), None).unwrap_or_default();
     let last = plain.split("T2 M06").nth(1).unwrap_or_default();
