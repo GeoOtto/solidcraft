@@ -405,15 +405,14 @@ pub(crate) fn phase(ctx: &egui::Context) -> String {
     )
 }
 
-/// Whether the gouge and collision check Simulate starts may run now: once the playback is read
-/// and cut through behind it (or failed, or closed). Run together, the check took every core and
-/// the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+/// Whether the gouge and collision check Simulate starts may run now: once the playback is
+/// open (or failed, or closed). Run together with the old whole-setup read, the check took every
+/// core and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+/// The playback now opens without cutting and cuts its stock copies behind the first picture, so
+/// the check (on half the cores) need not wait for that cut: on the inch plate, both are done in
+/// 3.5 s side by side against 4.5-6.2 s one after the other, with frames as quick meanwhile.
 pub(crate) fn check_may_start(ctx: &egui::Context) -> bool {
-    state(ctx).lock().is_ok_and(|st| {
-        !st.on
-            || st.failed.is_some()
-            || (st.waiting.is_none() && st.building.is_none() && st.preparing.is_none() && (st.player.is_none() || st.prepare_started))
-    })
+    state(ctx).lock().is_ok_and(|st| !st.on || st.failed.is_some() || (st.waiting.is_none() && st.building.is_none()))
 }
 
 /// Places the setup's machine at the playback's time (cheap: once a frame). A pose the machine
