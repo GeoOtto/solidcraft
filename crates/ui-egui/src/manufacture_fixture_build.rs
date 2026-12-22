@@ -55,6 +55,9 @@ pub struct Build {
     pub said: Option<Result<String, String>>,
 }
 
+/// What saved fixtures are known by in a setup (`fx`, `fx-2`): short, so their pieces' names fit.
+const GROUP: &str = "fx";
+
 /// What Add a piece offers, by its label.
 const KINDS: [&str; 4] = ["ui.cam.fix_kind_vise", "ui.cam.fix_kind_riser", "ui.cam.fix_kind_other", "ui.cam.fix_kind_saved"];
 
@@ -308,7 +311,7 @@ pub(crate) fn add_pieces(doc: &Document, f: &mut WorkholdingFields, uses: Vec<Fi
 /// Brings saved fixture `k` of the list into the setup.
 fn pick_saved(app: &mut SolveApp, f: &mut WorkholdingFields, k: usize) {
     let Some(saved) = f.build.saved.get(k) else { return };
-    let group = FixtureUse::next_id(&saved.id, &groups(f).iter().map(String::as_str).collect::<Vec<_>>());
+    let group = FixtureUse::next_id(GROUP, &groups(f).iter().map(String::as_str).collect::<Vec<_>>());
     let p = json!({ "folder": f.folder, "id": saved.id, "group": group });
     f.build.notes.clear();
     match app.session.execute("cam.fixtures.built.expand", &p) {

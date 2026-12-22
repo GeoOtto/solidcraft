@@ -217,3 +217,39 @@ fn a_damaged_or_endless_recipe_is_refused_by_name() {
     }
     assert!(read(b"[1, 2").is_err());
 }
+
+#[test]
+fn pieces_the_library_lacks_count_too_so_a_nested_recipe_ends() {
+    let piece = |id: &str, of: PieceOf, on: Option<Mount>| Piece { id: id.into(), of, config: config(None, on), joint: None };
+    // Each holds the next five times, and the last holds a fixture the library does not have.
+    let nested: Vec<BuiltFixture> = (0..8)
+        .map(|k| {
+            let of = || if k == 7 { PieceOf::Fixture("gone".into()) } else { PieceOf::Built(format!("k{}", k + 1)) };
+            let pieces = (0..5).map(|n| piece(&format!("p{n}"), of(), (n > 0).then(|| Mount { at: Some(at([0.0; 3])), ..on("p0", 1).unwrap() }))).collect();
+            BuiltFixture { format: FORMAT.into(), version: VERSION, id: format!("k{k}"), name: "K".into(), proshop: None, pieces }
+        })
+        .collect();
+    assert!(expand("k0", &nested, &library(), "fx").unwrap_err().contains("more than"));
+}
+
+#[test]
+fn long_shop_names_still_give_uses_a_setup_can_name() {
+    let long = "two-kurt-dx6-vises-side-by-side-on-the-4816-riser";
+    let mut lib = library();
+    let mut w = setup();
+    for f in lib.fixtures.iter_mut().chain(w.iter_mut().map(|u| &mut u.def)) {
+        f.id = format!("{}-with-a-long-name-from-the-shop-library", f.id);
+    }
+    let b = from_uses((long, "Two vises", None), &ALL, &w, &placed(&w), &[], &lib).unwrap();
+    let inside = expand(long, std::slice::from_ref(&b), &lib, "fx-2").unwrap();
+    assert!(inside.notes.is_empty() && inside.uses.len() == 4);
+    assert!(inside.uses.iter().all(|u| u.id.len() <= 64), "{:?}", inside.uses.iter().map(|u| &u.id).collect::<Vec<_>>());
+    // One recipe that would go over is refused in words, never handed to a setup that refuses it.
+    let deep = |id: &str, of: PieceOf| BuiltFixture {
+        id: id.into(),
+        pieces: vec![Piece { id: "p".repeat(40), of, config: config(None, None), joint: None }],
+        ..b.clone()
+    };
+    let set = [deep("a", PieceOf::Built("b".into())), deep("b", PieceOf::Built(long.into())), b.clone()];
+    assert!(expand("a", &set, &lib, "fx").unwrap_err().contains("too deep"));
+}

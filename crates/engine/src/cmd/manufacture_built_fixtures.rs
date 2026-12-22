@@ -32,6 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&LIST)
         .output(output_schema_for::<BuiltFixtureList>)
         .noundo()
+        .read_only()
         .doc_only()
         .params("folder → fixtures: the ones built from other fixtures, hashes, problems"),
     CommandSpec::new("cam.fixtures.built.save", "Save Built Fixture", crate::checked!("cam.fixtures.built.save", save))
@@ -46,6 +47,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&EXPAND)
         .output(output_schema_for::<BuiltFixturePieces>)
         .noundo()
+        .read_only()
         .doc_only()
         .params("folder; id; group: its name in the setup → uses, notes"),
 ];

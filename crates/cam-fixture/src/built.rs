@@ -23,6 +23,10 @@ pub const VERSION: u32 = 1;
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// The most single fixtures one built fixture may come to, nested ones counted.
 pub const MAX_PIECES: usize = 50;
+/// The longest use id a setup takes, in bytes.
+const MAX_USE_ID: usize = 64;
+/// The longest name [`from_uses`] gives a piece: short enough that one inside another still fits.
+const MAX_PIECE_NAME: usize = 24;
 /// How deep built fixtures may stand inside one another.
 pub const MAX_DEPTH: usize = 8;
 /// A joint point has moved when its origin is further than this from where it was, mm.
@@ -165,6 +169,8 @@ struct Expander<'a> {
     open: Vec<&'a str>,
     /// Pieces left out, by path: what stands on them goes too.
     left_out: BTreeSet<String>,
+    /// Pieces read so far, in or left out: a recipe nested in itself many ways ends here.
+    read: usize,
     out: Expanded,
 }
 
@@ -180,6 +186,14 @@ impl<'a> Expander<'a> {
         self.open.push(&b.id);
         for p in &b.pieces {
             let path = format!("{prefix}{}", p.id);
+            self.read += 1;
+            // A built piece counts beside the pieces in it, so allow for the levels.
+            if self.read > MAX_PIECES * 2 {
+                return Err(format!("it comes to more than {MAX_PIECES} fixtures"));
+            }
+            if path.len() > MAX_USE_ID {
+                return Err(format!("its pieces stand inside one another too deep: `{path}` is a longer name than a setup can keep"));
+            }
             // Names in the recipe are its own: from the outside they start with where it is.
             let on = match &p.config.on {
                 Some(m) => Some(Mount { fixture: format!("{prefix}{}", m.fixture), ..m.clone() }),
@@ -263,7 +277,7 @@ pub fn expand(id: &str, built: &[BuiltFixture], library: &FixtureLibrary, group:
     let b = built.iter().find(|b| b.id == id).ok_or_else(|| format!("the library has no built fixture `{id}`"))?;
     let group = FixtureGroup { id: group.into(), assembly: b.id.clone(), name: b.name.clone(), proshop: b.proshop.clone() };
     let prefix = format!("{}/", group.id);
-    let mut e = Expander { built, library, group, open: Vec::new(), left_out: BTreeSet::new(), out: Expanded::default() };
+    let mut e = Expander { built, library, group, open: Vec::new(), left_out: BTreeSet::new(), read: 0, out: Expanded::default() };
     e.add(b, &prefix, None)?;
     if e.out.uses.is_empty() {
         return Err(format!("none of `{id}` could be brought in: {}", e.out.notes.join("; ")));
@@ -376,7 +390,7 @@ pub fn from_uses(
             None => (PieceOf::Fixture(u.def.id.clone()), u.def.id.as_str()),
         };
         let taken: Vec<&str> = pieces.iter().map(|p| p.id.as_str()).collect();
-        let id = FixtureUse::next_id(&plain_id(wanted), &taken);
+        let id = FixtureUse::next_id(&short(&plain_id(wanted), MAX_PIECE_NAME), &taken);
         match group {
             Some(g) => {
                 let inside = format!("{}/", g.id);
@@ -393,6 +407,12 @@ pub fn from_uses(
     let b = BuiltFixture { format: FORMAT.into(), version: VERSION, id: id.into(), name: name.into(), proshop: proshop.map(Into::into), pieces };
     check(&b)?;
     Ok(b)
+}
+
+/// The first `most` bytes of the plain id `id`, not ending in a dash.
+fn short(id: &str, most: usize) -> String {
+    let cut = id.get(..most).unwrap_or(id).trim_end_matches('-');
+    if cut.is_empty() { "fixture".into() } else { cut.into() }
 }
 
 /// `text` as an id: lower case, every run of anything else one dash.
