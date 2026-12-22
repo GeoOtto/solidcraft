@@ -1656,14 +1656,16 @@ fn piece_plan_rounding<K: Regions>(
             }
         }
         // A rounder front that clears nothing past the last (they can reach the whole piece
-        // with a sliver of chain left, or stall short of it: a 3.7 x 2 in face at a .015 in load
-        // left a third of the plate uncut, 2026-12-22) goes on in today's fronts, the round no
-        // longer grown; that ends the fronts only where nothing is left.
+        // with a sliver of chain left, or stall short of it where what is left is narrower than
+        // the round: a 3.7 x 2 in face at a .015 in load left a third of the plate uncut,
+        // 2026-12-22) tries again with half the round, the round no longer grown, so the loops
+        // stay round to the middle as Fusion's do (George 2026-12-22: "our corners are sharp");
+        // at today's round the fronts end only where nothing is left.
         if let Some(((next, _), _, _)) = &built
             && rounder > air_round
             && next.iter().map(area_of).sum::<f64>() <= prev.iter().map(area_of).sum::<f64>() + 1e-6
         {
-            rounder = air_round;
+            rounder = (rounder * STALL_ROUND).max(air_round);
             met = true;
             base = None;
             continue;
@@ -2055,6 +2057,10 @@ pub const STAY_DOWN_DIAMETERS: f64 = 20.0;
 /// the stock's sharp corners from the outside, and sharp corners slow the control; corners are
 /// rounded by tool size, a quarter of the diameter, as the blend's were).
 pub const AIR_ROUND: f64 = 0.5;
+
+/// What a rounder front's round is cut to when the front stalls (what is left is narrower than
+/// the round): half.
+const STALL_ROUND: f64 = 0.5;
 
 /// The largest engagement of `samples`; infinite when the kernel could not measure them (the
 /// rounder front is then not taken).
