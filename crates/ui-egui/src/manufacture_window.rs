@@ -1819,6 +1819,25 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
     f.zero_read = Some((bare, picks.clone(), read));
 }
 
+/// A stock type picked with sizes blank starts them at the size of the stock around the part
+/// (George, 2026-12-17: nothing starts blank). Only on picking the type, so a size cleared to
+/// type again stays clear.
+fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
+    let Some(around) = f.stock.stock_type().around().filter(|_| f.stock.has_blank_size()) else {
+        return;
+    };
+    let mut probe = f.clone();
+    probe.stock.kind = crate::manufacture_stock::index_of(around);
+    probe.preview = None;
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
+    let Ok(params) = setup_params(&app.session.doc, &probe) else { return };
+    let Ok(stock) = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params) else { return };
+    let Ok(stock) = serde_json::to_value(stock) else { return };
+    crate::manufacture_stock::fill_blanks(&app.session.doc, &mut f.stock, &stock);
+}
+
 /// Works the drawn setup out again when the form's parameters changed.
 /// The drawn stock's height along the setup's Z, mm; `None` with no stock drawn.
 fn stock_height(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option<f64> {
@@ -1953,7 +1972,11 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     };
     let stock_was = stock_body(&f.stock);
     let summary = stock_summary(&f.stock);
+    let kind_was = f.stock.kind;
     setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_stock"), &summary, |ui| crate::manufacture_stock::show(app, ui, &mut f.stock));
+    if f.stock.kind != kind_was {
+        fill_stock_blanks(app, f);
+    }
     // Switching the stock to a body starts on the first body that isn't the part.
     if stock_was.is_none()
         && stock_body(&f.stock).is_some_and(|b| f.place.part.contains(&b))

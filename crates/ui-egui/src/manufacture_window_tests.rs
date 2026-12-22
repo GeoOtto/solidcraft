@@ -972,3 +972,44 @@ fn every_tool_type_has_its_own_shape_icon() {
     assert_eq!(tool_icon(&json!({"kind": "garbled"})), "cam_tool");
     assert_eq!(tool_icon(&json!({})), "cam_tool");
 }
+
+/// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
+/// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
+/// at half its outside and a dovetail's tenon at two thirds of the blank across it.
+#[test]
+fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 50.8, "width": 25.4, "height": 12.7})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.side = "0.1".into();
+    f.stock.kind = index_of(StockType::FixedBox);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
+    // A typed size stays; only the blank ones are filled.
+    f.stock.size = ["3".into(), String::new(), String::new()];
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
+    // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    f.stock.tenon_width.clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.tenon_width, inch(0.8));
+    // A tube: its outside around the part, its bore half of that.
+    f.stock.kind = index_of(StockType::FixedTube);
+    fill_stock_blanks(&h.app, &mut f);
+    assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
+    let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
+    assert!(!f.stock.has_blank_size());
+}

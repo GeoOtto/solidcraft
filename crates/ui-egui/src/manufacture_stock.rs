@@ -10,6 +10,7 @@
 //! (`cam.saw_cut.plane`) turns it into the model's plane in design coordinates and reads a stored
 //! one back, so this file does no geometry.
 
+use cad_geom::det::DetMath as _;
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -55,6 +56,16 @@ impl StockType {
 
     fn dovetail(self) -> bool {
         matches!(self, StockType::RelativeDovetail | StockType::FixedDovetail)
+    }
+
+    /// The stock around the part whose size a fixed-size stock of this type starts at: a box for
+    /// a box or dovetail blank, a cylinder for a round bar or tube.
+    pub(crate) fn around(self) -> Option<StockType> {
+        match self {
+            StockType::FixedBox | StockType::FixedDovetail | StockType::RelativeDovetail => Some(StockType::RelativeBox),
+            StockType::FixedCylinder | StockType::FixedTube | StockType::RelativeTube => Some(StockType::RelativeCylinder),
+            _ => None,
+        }
     }
 
     fn boxed(self) -> bool {
@@ -157,12 +168,23 @@ impl StockFields {
         self
     }
 
+    /// Whether the picked type has a size left blank that [`fill_blanks`] fills.
+    pub fn has_blank_size(&self) -> bool {
+        let t = self.stock_type();
+        let blank = |v: &String| v.trim().is_empty();
+        let fixed = !t.relative() && t.around().is_some();
+        (fixed && t.boxed() && self.size.iter().any(blank))
+            || (fixed && !t.boxed() && (blank(&self.diameter) || blank(&self.length)))
+            || (matches!(t, StockType::FixedTube | StockType::RelativeTube) && blank(&self.inner_diameter))
+            || (t.dovetail() && blank(&self.tenon_width))
+    }
+
     pub fn stock_type(&self) -> StockType {
         STOCK_TYPES.get(self.kind).map_or(StockType::RelativeBox, |(t, _)| *t)
     }
 }
 
-fn index_of(t: StockType) -> usize {
+pub(crate) fn index_of(t: StockType) -> usize {
     STOCK_TYPES.iter().position(|(x, _)| *x == t).unwrap_or(0)
 }
 
@@ -492,6 +514,55 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
     match picked.refs.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(tr!("ui.cam.saw_cut_need_face").to_string()),
+    }
+}
+
+/// Of a dovetail blank's width across its tenon, the share the tenon takes at its root (George,
+/// 2026-12-09: two thirds, editable).
+const TENON_SHARE: f64 = 2.0 / 3.0;
+
+/// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
+/// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
+/// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
+/// blank's edges by its flanks (George, 2026-12-17: nothing starts blank). A typed size stays.
+pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
+    let t = f.stock_type();
+    let num = |k: &str| around[k].as_f64().filter(|v| v.is_finite());
+    let fill = |v: &mut String, mm: Option<f64>| {
+        if v.trim().is_empty()
+            && let Some(mm) = mm.filter(|mm| *mm > 0.0)
+        {
+            *v = length_input::shown(doc, mm);
+        }
+    };
+    let extents: Option<[f64; 3]> = (around["kind"] == "box").then(|| {
+        let side = |i: usize| around["min"][i].as_f64().zip(around["max"][i].as_f64()).map_or(0.0, |(lo, hi)| hi - lo);
+        [side(0), side(1), side(2)]
+    });
+    let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
+    if !t.relative() {
+        if let Some(e) = extents.filter(|_| t.boxed()) {
+            for (v, mm) in f.size.iter_mut().zip(e) {
+                fill(v, Some(mm));
+            }
+        }
+        if let Some((diameter, length)) = round.filter(|_| !t.boxed()) {
+            fill(&mut f.diameter, diameter);
+            fill(&mut f.length, length);
+        }
+    }
+    let typed = |v: &str| length_input::eval(doc, v, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    if matches!(t, StockType::FixedTube | StockType::RelativeTube) {
+        let outside = if t.relative() { round.and_then(|(d, _)| d) } else { typed(&f.diameter) };
+        fill(&mut f.inner_diameter, outside.map(|d| d / 2.0));
+    }
+    if t.dovetail() {
+        let across_at = usize::from(f.tenon_along == 0);
+        let across = if t.relative() { extents.map(|e| e[across_at]) } else { f.size.get(across_at).and_then(|v| typed(v)) };
+        let height = typed(&f.tenon_height).unwrap_or(TENON_HEIGHT_MM);
+        let angle = length_input::eval(doc, &f.tenon_angle, Kind::Angle).ok().filter(|a| a.is_finite()).unwrap_or(TENON_ANGLE_DEG.to_radians());
+        let width = across.map(|a| (a * TENON_SHARE).min(a - 2.0 * height * angle.det_tan()));
+        fill(&mut f.tenon_width, width);
     }
 }
 
