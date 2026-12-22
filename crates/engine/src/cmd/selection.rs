@@ -340,9 +340,9 @@ pub(super) fn sketch_center(s: &Session, sketch: u64, id: &str) -> Option<Vec3> 
     let ss = sketch_of(s, &st, Some(sketch), |sk| sk.curve_index(id).is_some())?;
     let curve = ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i))?;
     match curve.kind {
-        solidcraft_sketch::CurveKind::Circle { c, .. } | solidcraft_sketch::CurveKind::Ellipse { c, .. } | solidcraft_sketch::CurveKind::Arc { c, .. } => {
-            Some(ss.plane.to_world(ss.sketch.point(c)?))
-        }
+        solidcraft_sketch::CurveKind::Circle { c, .. }
+        | solidcraft_sketch::CurveKind::Ellipse { c, .. }
+        | solidcraft_sketch::CurveKind::Arc { c, .. } => Some(ss.plane.to_world(ss.sketch.point(c)?)),
         _ => None,
     }
 }

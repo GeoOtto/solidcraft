@@ -11,7 +11,7 @@ use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
-use solidcraft_math::Vec3;
+use solidcraft_math::{Vec3, Vec3Geom};
 
 /// Said for a kind of geometry a newer version wrote.
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";

@@ -1307,12 +1307,8 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// A sketch point or curve under the pointer, naming its sketch.
 fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
     match hit {
-        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
-        }
-        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
-        }
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
         _ => None,
     }
 }

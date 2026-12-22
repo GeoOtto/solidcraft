@@ -1121,9 +1121,8 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
         .unwrap();
     let (_, wall) = spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0]).unwrap();
     assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
-    let rim = (0..b.body.edge_count())
-        .find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center[2] - 25.4).abs() < 1e-9))
-        .unwrap();
+    let rim =
+        (0..b.body.edge_count()).find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center[2] - 25.4).abs() < 1e-9)).unwrap();
     let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4]).unwrap();
     assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
     let named = |f: u64, n: &str| ZeroPick::Construction { feature: f, name: n.into() };
@@ -1159,7 +1158,11 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     // Saved on the construction point, the zero holds against it; a point that is gone leaves it
     // unresolved, by name.
     let picks = json!([peg]);
-    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}),
+    );
     let setup = s.doc.manufacture.setups[0].clone();
     assert!(close(setup.wcs.origin, [0.0, 0.0, 50.8]));
     assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
