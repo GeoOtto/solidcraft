@@ -1188,6 +1188,10 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
             hole.iter().all(|sg| matches!(sg, Seg2::Arc { center, radius, .. } if (center.x - 45.0).abs() < 1e-9 && (center.y - 20.0).abs() < 1e-9 && (radius - 3.0).abs() < 1e-9)),
             "{hole:?}"
         );
+        // The modelled chamfers' widths across the top, which the operation's width is cut past
+        // (George, 2026-12-22, like Fusion): 1 round the plate, 0.5 round the hole.
+        assert!(g.region_chamfers.len() == 1 && (g.region_chamfers[0] - 1.0).abs() < 1e-9, "{:?}", g.region_chamfers);
+        assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");

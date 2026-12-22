@@ -301,6 +301,9 @@ pub(crate) struct EdgeLoops {
     /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
     /// (the flat face's, or the top of the modelled chamfer the edge is under).
     pub(crate) loops: Vec<(Region2, bool, f64)>,
+    /// How wide the modelled chamfer each of `loops` stands under is across the top (mm, from
+    /// the wall), index for index; 0 for an edge of a flat face.
+    pub(crate) modelled: Vec<f64>,
     /// The bodies they came from.
     pub(crate) used: Vec<String>,
     /// The height of the first edge, or of the top of the first modelled chamfer.
@@ -338,7 +341,7 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
 }
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
-    let mut found = EdgeLoops { loops: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
+    let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
@@ -363,11 +366,11 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
         // hair below it should the section through the edge itself not be read.
-        let (face, regions, loop_top): (Option<usize>, Vec<Region2>, f64) = match level {
+        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = match level {
             Some(face) => {
                 let plane = frame.plane_at(z)?;
                 let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
-                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z)
+                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
             }
             None => {
                 let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
@@ -391,7 +394,10 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 found.top.get_or_insert(top);
                 let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
                 found.chamfers.push(([first[0], first[1], top], angle));
-                (None, regions, top)
+                // Across the top: its height over the edge times the tangent of its angle from
+                // the tool axis (a 45° chamfer is as wide as it is tall).
+                let across = (top - z).max(0.0) * angle.det_tan();
+                (None, regions, top, if across.is_finite() { across } else { 0.0 })
             }
         };
         found.top.get_or_insert(z);
@@ -420,6 +426,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 }
                 picked.push(key);
                 found.loops.push((alone, li > 0, loop_top));
+                found.modelled.push(modelled);
             }
         }
         if !hit {
@@ -771,16 +778,21 @@ fn geometry(
                 // it); a contour follows every loop as an area, its side chosen by the operation.
                 // Each loop keeps its own height: a chamfer cuts every pick at the height of the
                 // face its edges are on (a modelled chamfer's top), so picks at several heights
-                // are each cut at theirs (George, 2026-12-07).
+                // are each cut at theirs (George, 2026-12-07). Each loop also carries the width of
+                // the chamfer modelled on it, which the operation's width is cut past (George,
+                // 2026-12-22, like Fusion).
                 let chamfer = matches!(strategy, Strategy::Chamfer2d { .. });
-                for (region, hole, z) in found.loops {
+                let modelled = found.modelled.iter().copied().chain(std::iter::repeat(0.0));
+                for ((region, hole, z), width) in found.loops.into_iter().zip(modelled) {
                     if chamfer && hole {
                         g.openings.push(region);
                         g.opening_tops.push(z);
+                        g.opening_chamfers.push(width);
                     } else {
                         g.regions.push(region);
                         if chamfer {
                             g.region_tops.push(z);
+                            g.region_chamfers.push(width);
                         }
                     }
                 }
