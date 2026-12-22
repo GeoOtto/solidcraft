@@ -1421,6 +1421,95 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
+/// straight) runs only where the tool has already cut, so feeding it faster never takes a bite.
+/// A boss near one end of the stock: the fronts reach it and round it while the far end is still
+/// uncut. At every link, the tool's whole disc on the stock is within the tool of where it has
+/// already been at that depth.
+#[test]
+fn adaptive_links_run_only_over_floor_already_cut() {
+    let r = 3.0;
+    let ae = 1.2;
+    let z = -2.0;
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None };
+    let stock = rect(0.0, 0.0, 100.0, 60.0);
+    let boss = rect(15.0, 20.0, 30.0, 40.0);
+    let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
+    let tc = offset_regions(&K, &floor, -r).unwrap();
+    let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
+    let air = offset_regions(&K, &air, -0.001).unwrap();
+    let material = vec![region(stock, vec![boss])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        z,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    // Where the tool has been at this depth, in cells one tool radius wide.
+    let cell = |q: Vec2| ((q.x / r).floor() as i64, (q.y / r).floor() as i64);
+    let mut been: std::collections::HashMap<(i64, i64), Vec<Vec2>> = std::collections::HashMap::new();
+    let near = |been: &std::collections::HashMap<(i64, i64), Vec<Vec2>>, q: Vec2| {
+        let (i, j) = cell(q);
+        (i - 1..=i + 1).any(|a| (j - 1..=j + 1).any(|b| been.get(&(a, b)).is_some_and(|ps| ps.iter().any(|c| c.dist(q) <= r + 0.05))))
+    };
+    let on_stock = |q: Vec2| material.iter().any(|m| K.region_place(m, q).unwrap() == RegionPlace::Inside);
+    let (mut links, mut round, mut over) = (0, 0, Vec::new());
+    for (i, m) in moves.iter().enumerate() {
+        let pts = cut_points_at(&moves[i.saturating_sub(1)..=i], z, 0.5);
+        let pts = if i == 0 { Vec::new() } else { pts };
+        // A link stepping into the next pass takes its bite at the cutting feed: only the
+        // stretches at the link feed must be over cut floor.
+        if m.role == solidcraft_cam_model::MoveRole::Link && m.feed > feeds.cutting && !pts.is_empty() {
+            links += 1;
+            round += usize::from(matches!(m.kind, MoveKind::Arc { .. }));
+            for p in &pts {
+                for a in -6..=6 {
+                    for b in -6..=6 {
+                        let q = *p + v(a as f64, b as f64) * ((r - 0.05) / 6.0);
+                        if q.dist(*p) <= r - 0.05 && on_stock(q) && !near(&been, q) {
+                            over.push((i, q));
+                        }
+                    }
+                }
+            }
+        }
+        for p in pts {
+            been.entry(cell(p)).or_default().push(p);
+        }
+    }
+    assert!(links > 10, "{links} links");
+    assert!(round > 0, "no link rounds the boss");
+    assert!(over.is_empty(), "{} links points over uncut stock, first {:?}", over.len(), over.first());
+}
+
+/// Verify Vera (2026-12-22): a rounder front that keeps stalling halves its round, and once half
+/// is under one stepover goes straight to the round it falls back to; with none (no seed: 0) it
+/// gets there in a few tries, not hundreds.
+#[test]
+fn a_stalled_rounder_front_drops_to_its_fallback_round_in_a_few_tries() {
+    for (start, fallback, ae) in [(10.0, 0.0, 0.381), (10.0, 2.5, 1.2), (0.5, 0.0, 0.381)] {
+        let mut round = start;
+        let mut tries = 0;
+        while round > fallback {
+            round = adaptive::stalled_round(round, fallback, ae);
+            tries += 1;
+            assert!(round >= fallback && tries <= 8, "{start} {fallback} {ae}: {round} after {tries}");
+        }
+        assert_eq!(round, fallback);
+    }
+}
+
 #[test]
 fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     let r = 3.0;
@@ -2921,7 +3010,7 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
             // Links over cut floor run at the link feed (George 2026-12-22), never slowed.
             if m.role == solidcraft_cam_model::MoveRole::Link {
-                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9, "{}", m.feed);
+                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9 || (m.feed - f.cutting).abs() < 1e-9, "{}", m.feed);
                 continue;
             }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
