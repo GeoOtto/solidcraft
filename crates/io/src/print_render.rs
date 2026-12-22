@@ -13,6 +13,7 @@
 //! picture is at most [`MAX_SIDE_PX`] on its longest side, and a page that takes longer than
 //! [`DRAW_SECONDS`] is given up (its thread finishes on its own, its answer dropped).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -31,6 +32,27 @@ pub const MAX_PRINT_BYTES: usize = 256 << 20;
 pub const MAX_PAGES: u32 = 200;
 /// The longest a page's drawing may take, seconds.
 pub const DRAW_SECONDS: u64 = 20;
+/// Most drawings running at once. A page given up on time keeps its thread until it finishes,
+/// which a hostile print may never do, so a print opened again and again cannot pile up threads.
+pub const MAX_RUNNING: usize = 2;
+
+/// Drawing threads still alive, given up on or not.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// One drawing thread counted while it lives.
+struct Running;
+
+impl Running {
+    fn start() -> Option<Running> {
+        RUNNING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RUNNING).then_some(n + 1)).ok().map(|_| Running)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// A page drawn: straight (not premultiplied) RGBA rows, top row first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,9 +77,13 @@ fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Resu
         return Err(not_drawn("there is no such page"));
     }
     let side = side_px.clamp(16, MAX_SIDE_PX);
+    let Some(running) = Running::start() else {
+        return Err(not_drawn("a drawing of a print is still running; try again in a moment"));
+    };
     let owned = bytes.to_vec();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::Builder::new().name("print-render".to_owned()).stack_size(READ_STACK_BYTES).spawn(move || {
+        let _running = running;
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_unguarded(owned, page, side)));
         let _ = tx.send(drawn.unwrap_or_else(|_| Err("the print broke the drawing".to_owned())));
     });
