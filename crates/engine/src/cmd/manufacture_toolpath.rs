@@ -1878,7 +1878,7 @@ pub(crate) fn asked_chamfer(
         OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return None,
     };
-    let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
+    let Strategy::Chamfer2d { width, profile, past_model, .. } = strategy else { return None };
     Some((|| {
         // Down the wall per unit across: a pointed tool's chamfer runs at its own angle, one cut in
         // steps at 45°.
@@ -1898,14 +1898,15 @@ pub(crate) fn asked_chamfer(
             Some(z) => z,
             None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
         };
-        // Past a chamfer modelled on the edge, the whole chamfer from the sharp edge it replaced
-        // is the model's width and the operation's (Theo's region_chamfers, George 2026-12-22).
+        // The whole chamfer from the sharp edge a modelled one replaced, by the strategy's own
+        // rule (an operation saved before Width meant past the model is its Width alone).
         let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
         let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
         let mut all: Option<EdgeChamfer> = None;
         for (r, opening, z, modelled) in picks {
             let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
-            let whole = solidcraft_cam_toolpath::chamfer::whole_width(*width, modelled.copied().unwrap_or(0.0));
+            let modelled = modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0);
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, modelled, *past_model);
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
             let c = if profile.is_chamfer() {
                 EdgeChamfer::new(regions, openings, z, whole, whole * down)

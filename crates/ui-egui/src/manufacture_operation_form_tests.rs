@@ -806,6 +806,40 @@ fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
     run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
 }
 
+/// A 2D chamfer saved before Width meant the extra past a modelled chamfer (2026-12-22) keeps
+/// its old meaning when saved again with its Width unchanged (cut as before, shown red), and takes
+/// the new one once Width is changed.
+#[test]
+fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_changed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    form.chamfer_width = "2 mm".into();
+    let (id, mut params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["past_model"], json!(true), "a new operation means extra past the model");
+    // As an older file has it: no `past_model`.
+    params["kind"].as_object_mut().unwrap().remove("past_model");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.chamfer_width, "2 mm");
+    let (_, again) = back.command(&app.session.doc).unwrap();
+    assert_eq!(again["kind"]["past_model"], json!(false), "saved unchanged: still cut as before");
+    // The same length typed again, in other units: no change.
+    back.chamfer_width = "0.07874015748 in".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false), "the same 2 mm in inches is no change");
+    back.chamfer_width = "0.07874 in".into();
+    let (_, shown) = back.command(&app.session.doc).unwrap();
+    assert_eq!(shown["kind"]["past_model"], json!(false), "as an inch form shows 2 mm: no change");
+    back.chamfer_width = "2.0 mm".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false));
+    back.chamfer_width = "0.5 mm".into();
+    let (_, changed) = back.command(&app.session.doc).unwrap();
+    assert_eq!(changed["kind"]["past_model"], json!(true), "a new Width: extra past the model");
+}
+
 /// A chamfer already modelled on the part (George, 2026-12-07): a click on its face, or on its
 /// wall-side edge, picks the edges along its wall side (the sharp edge it replaced, all round),
 /// and takes its width; a chamfer mill at another angle is named.

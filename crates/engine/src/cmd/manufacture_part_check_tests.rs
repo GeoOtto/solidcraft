@@ -332,7 +332,8 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
         &mut s,
         "cam.operation.create",
         json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": width, "tip_offset": 0.5}}),
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": width, "tip_offset": 0.5,
+                        "past_model": true}}),
     )["operation"]
         .as_str()
         .unwrap()
@@ -357,4 +358,28 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     }
     let check = check_with(&s, &setup, &[(op.clone(), Arc::new(lower))], &never, &fine).unwrap();
     assert!(gouges(&check) > 0, "{check:?}");
+    // An operation saved before Width meant past the model (past_model false): its Width is the
+    // whole chamfer from the sharp edge, 1.254 here, and that is all the check allows, so 0.002 in
+    // past it is a gouge (Verify Vera on #662: an old op's real over-cut is never exempted at
+    // the model's width and Width together).
+    let old = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 1.0 + width, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == old).expect("the old chamfer's toolpath");
+    let old_gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == old && h.kind == EventKind::Gouge).count();
+    let check = check_with(&s, &setup, &[(old.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(old_gouges(&check), 0, "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.002 * 25.4;
+    }
+    let check = check_with(&s, &setup, &[(old.clone(), Arc::new(lower))], &never, &fine).unwrap();
+    assert!(old_gouges(&check) > 0, "{check:?}");
 }
