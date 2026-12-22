@@ -1385,7 +1385,7 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
         ],
     );
     let options = PostOptions { optional_stop: true, ..PostOptions::default() };
-    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead, drill], options, None).unwrap_or_default();
+    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead.clone(), drill.clone()], options, None).unwrap_or_default();
     assert_block(
         &text,
         &[
@@ -1399,6 +1399,23 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
     assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
     assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
+    // The program starts with the probe, so its last tool stages the probe for the next run
+    // (George, 2026-12-21: always, as the shop's programs do).
+    let last = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(last.lines().any(|l| l.trim() == "T24"), "{last}");
+    // It reads back clean through the Haas reader: the staged T24 changes no tool (no M06), so
+    // the drill's moves stay the drill's, and nothing is unread (only the probe cycles are not
+    // followed, as always).
+    let r = crate::haas::read_back(&text, &vf2(), &["Probe web", "Face", "Drill"]);
+    assert!(!r.findings.iter().any(|f| matches!(f, solidcraft_cam_model::NcFinding::Unread { .. })), "{:?}", r.findings);
+    let drilled: Vec<Option<u32>> = r.motions.iter().filter(|m| m.section.as_deref() == Some("DRILL")).map(|m| m.tool).collect();
+    // (The first is the tool change itself, still under the old tool.)
+    assert!(drilled.len() > 2 && drilled.iter().skip(1).all(|t| *t == Some(2)), "{drilled:?}");
+    assert_eq!(r.motions.last().and_then(|m| m.tool), Some(2), "the staged probe is not loaded");
+    // A program that doesn't start with a probe stages nothing after its last tool.
+    let (plain, _) = run_warned(&vf2(), &setup(56), &t, &[lead, drill], PostOptions::default(), None).unwrap_or_default();
+    let last = plain.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(!last.lines().any(|l| l.trim().starts_with('T')), "{last}");
 }
 
 #[test]
@@ -1676,6 +1693,47 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
     s.operations = vec![operation("Contour", Compensation::Computer)];
     let text = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None).unwrap_or_default();
     assert!(text.contains("G01 X1. F10.") && !text.contains("G41") && !text.contains("G42"), "{text}");
+}
+
+#[test]
+fn a_split_job_stages_the_probe_only_at_the_end_of_its_last_program() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // Probe, then T1 on the changer, a hand-loaded T9, then T2: three programs. Only the last
+    // program's last tool stages the probe the first program starts with (Verify Vera, #614).
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let probe = probe_path(
+        "Probe top",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.4)),
+            probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            rapid(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let paths = [probe, face("Rough", "em"), face("Face", "big"), face("Spot", "drill")];
+    let (m0, s0) = (vf2(), setup(54));
+    let programs = post_programs(&PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("post failed: {e}"));
+    assert_eq!(programs.len(), 3);
+    let after = |text: &str, change: &str| text.split(change).nth(1).unwrap_or_default().lines().any(|l| l.trim() == "T24");
+    // Program 1 ends on T1 without staging the probe; the hand-loaded program stages nothing.
+    assert!(!after(&programs[0].text, "T1 M06"), "{}", programs[0].text);
+    assert!(!programs[1].text.lines().any(|l| l.trim() == "T24"), "{}", programs[1].text);
+    // The last program's last tool stages it.
+    assert!(after(&programs[2].text, "T2 M06"), "{}", programs[2].text);
 }
 
 #[test]

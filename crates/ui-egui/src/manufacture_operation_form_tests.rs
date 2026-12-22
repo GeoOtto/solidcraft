@@ -858,11 +858,14 @@ fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_cha
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(!form.geometry.is_empty(), "{:?}", form.note);
     form.chamfer_width = "2 mm".into();
     let (id, mut params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["past_model"], json!(true), "a new operation means extra past the model");
-    // As an older file has it: no `past_model`.
-    params["kind"].as_object_mut().unwrap().remove("past_model");
+    // As an older file reads: `past_model` false (a command that leaves it out means true).
+    params["kind"]["past_model"] = json!(false);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
