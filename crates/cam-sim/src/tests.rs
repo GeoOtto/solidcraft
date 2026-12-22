@@ -2385,6 +2385,44 @@ fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
 }
 
 #[test]
+fn a_planned_playback_plays_at_once_and_its_copies_come_behind_with_the_same_stock() {
+    let (built, _) = two_slots(64 << 20);
+    let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let tool = flat(10.0);
+    let (a, b) = (slot("a", 10.0, 15.0), slot("b", 30.0, 12.0));
+    let runs = [SetupRun { setup: &plate, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
+    let process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let options = PlaybackOptions { process, rapid_rate: 6000.0, keyframe_bytes: 64 << 20, ..PlaybackOptions::default() };
+    let planned = Playback::plan(&runs, &[], &options, &|| false).unwrap().unwrap();
+    // Before any copy: only the uncut stock is kept, and every moment is cut from it.
+    assert!(!planned.prepared() && planned.keyframes() == 1 && planned.kept_bytes() == 0);
+    assert_eq!(planned.duration(), built.duration());
+    let none = || false;
+    let times: Vec<f64> = (0..=10).map(|k| built.duration() * f64::from(k) / 10.0).collect();
+    for &t in &times {
+        assert_eq!(planned.stock_at(t, &none).unwrap().dexels, built.stock_at(t, &none).unwrap().dexels, "at {t}");
+    }
+    // A stop part way keeps what is made; asked again it carries on to the same copies.
+    let asked = std::cell::Cell::new(0usize);
+    let stop_soon = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    assert!(planned.prepare(&stop_soon).is_none());
+    assert!(!planned.prepared());
+    let end = planned.prepare(&none).unwrap();
+    assert!(planned.prepared());
+    assert_eq!(end.dexels, built.stock_at(built.duration(), &none).unwrap().dexels);
+    assert_eq!((planned.keyframes(), planned.kept_bytes()), (built.keyframes(), built.kept_bytes()));
+    for &t in &times {
+        assert_eq!(planned.stock_at(t, &none).unwrap().dexels, built.stock_at(t, &none).unwrap().dexels, "at {t}");
+    }
+    // Once done, it only gives the end again.
+    assert_eq!(planned.prepare(&none).unwrap().dexels, end.dexels);
+    assert_eq!(planned.keyframes(), built.keyframes());
+}
+
+#[test]
 fn a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come() {
     let (p, end) = two_slots(64 << 20);
     let none = || false;

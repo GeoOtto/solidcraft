@@ -296,29 +296,53 @@ fn normal(m: &ClosedMesh, t: &[u32; 3]) -> Option<[f64; 3]> {
 /// The mesh to draw, with a line wherever the faces on either side of an edge turn by more than
 /// [`CREASE`] (or an edge that is not between exactly two faces).
 pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<String>) -> ShownStock {
-    // Every triangle side with its triangle's normal, sorted so each edge's sides sit together
-    // (sorting is several times quicker than a map of lists on a mesh this size).
-    let mut sides: Vec<((u32, u32), Option<[f64; 3]>)> = Vec::with_capacity(m.triangles.len() * 3);
+    // Every triangle side with its triangle's normal, gathered by its lower corner (counted
+    // first, then placed: no sort of the whole list, nor a map of lists, on a mesh this size),
+    // then each corner's few sides put together by their other corner.
+    let corners = m.triangles.iter().flatten().map(|&k| k as usize + 1).max().unwrap_or(0);
+    let mut start = vec![0usize; corners + 1];
+    for t in &m.triangles {
+        for k in 0..3 {
+            let a = t[k].min(t[(k + 1) % 3]) as usize;
+            if let Some(c) = start.get_mut(a + 1) {
+                *c += 1;
+            }
+        }
+    }
+    for k in 1..start.len() {
+        start[k] += start[k - 1];
+    }
+    let mut sides: Vec<(u32, Option<[f64; 3]>)> = vec![(0, None); start.last().copied().unwrap_or(0)];
+    let mut next = start.clone();
     for t in &m.triangles {
         let n = normal(m, t);
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
-            sides.push(((a.min(b), a.max(b)), n));
+            if let Some(at) = next.get_mut(a.min(b) as usize)
+                && let Some(side) = sides.get_mut(*at)
+            {
+                *side = (a.max(b), n);
+                *at += 1;
+            }
         }
     }
-    sides.sort_unstable_by_key(|(e, _)| *e);
     let cos = CREASE.cos();
     let at = |k: u32| m.positions.get(k as usize).copied().unwrap_or_default();
-    let mut edges: Vec<[[f64; 3]; 2]> = sides
-        .chunk_by(|x, y| x.0 == y.0)
-        .filter(|g| match g {
-            [(_, Some(a)), (_, Some(b))] => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < cos,
-            [(_, None), _] | [_, (_, None)] => false,
-            _ => true,
-        })
-        .filter_map(|g| g.first())
-        .map(|((a, b), _)| [at(*a), at(*b)])
-        .collect();
+    let mut edges: Vec<[[f64; 3]; 2]> = Vec::new();
+    for (a, w) in start.windows(2).enumerate() {
+        let Some(group) = sides.get_mut(w[0]..w[1]) else { continue };
+        group.sort_unstable_by_key(|(b, _)| *b);
+        for g in group.chunk_by(|x, y| x.0 == y.0) {
+            let crease = match g {
+                [(_, Some(p)), (_, Some(q))] => p[0] * q[0] + p[1] * q[1] + p[2] * q[2] < cos,
+                [(_, None), _] | [_, (_, None)] => false,
+                _ => true,
+            };
+            if crease && let Some((b, _)) = g.first() {
+                edges.push([at(a as u32), at(*b)]);
+            }
+        }
+    }
     // The same lines in the same order every time, so a redraw never flickers.
     edges.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
     ShownStock {
