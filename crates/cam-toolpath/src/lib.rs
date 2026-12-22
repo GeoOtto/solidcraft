@@ -679,7 +679,7 @@ fn made<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, profile, cusp, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, profile, cusp, past_model, .. } => {
             let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
             // Retract and clearance over the stock and over the highest picked edge.
@@ -700,8 +700,18 @@ fn made<K: Regions>(
             for (top, modelled, regions, openings) in &levels {
                 let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
                 // The width past a modelled chamfer, so the whole chamfer from the sharp corner it
-                // replaced is the model's plus the operation's.
-                let whole = *width + *modelled;
+                // replaced is the model's plus the operation's. An operation saved before Width
+                // meant that is cut as it was, never twice as wide, and shown red until saved.
+                let whole = solidcraft_cam_model::chamfer_whole_width(*width, *modelled, *past_model);
+                if !*past_model && *modelled > 0.0 {
+                    let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first()).map(|g| solidcraft_math::Seg2Geom::start(g));
+                    if let Some(p) = at {
+                        findings.push(Finding {
+                            at: [p.x, p.y, *top],
+                            kind: FindingKind::ChamferWidthUnconfirmed { width: *width, modelled: *modelled },
+                        });
+                    }
+                }
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {

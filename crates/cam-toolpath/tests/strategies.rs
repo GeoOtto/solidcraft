@@ -2032,7 +2032,15 @@ fn a_bad_cusp_is_refused_and_a_pointed_tool_cannot_round_an_edge() {
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], top: Some(0.0), ..Default::default() };
-    let s = Strategy::Chamfer2d { edges: vec![], width: 1.0, tip_offset: 0.5, leads: None, profile: EdgeProfile::Radius, cusp: DEFAULT_CHAMFER_CUSP };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
     assert!(not_made(generate(&K, &setup(), &op(s), &t, &geo)).contains("pointed tool"));
 }
 
@@ -2121,7 +2129,15 @@ fn a_ball_chamfer_steps_down_round_the_loop_without_lifting_between_steps() {
     t.diameter = 6.35;
     t.corner_radius = 3.175;
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], top: Some(0.0), ..Default::default() };
-    let s = Strategy::Chamfer2d { edges: vec![], width: 1.016, tip_offset: 0.5, leads: None, profile: EdgeProfile::Chamfer, cusp: 0.0254 };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.016,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: 0.0254,
+    };
     let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
     let (steps, _) = chamfer::edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 3.175, 3.175).unwrap();
     // The deepest tip: the last step, at the wall leg.
@@ -3947,6 +3963,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
     let op = op(Strategy::Chamfer2d {
+        past_model: true,
         edges: vec![],
         width: 0.254,
         tip_offset: 1.016,
@@ -4230,8 +4247,15 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s =
-        Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None, profile: EdgeProfile::Chamfer, cusp: DEFAULT_CHAMFER_CUSP };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();
@@ -4584,7 +4608,15 @@ fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
     let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
     let boss = region(circle(v(0.0, 0.0), 5.0), vec![]);
     let hole = region(circle(v(12.0, 12.0), 3.0), vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.5, leads: None, profile: EdgeProfile::Chamfer, cusp: DEFAULT_CHAMFER_CUSP };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
     let one = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
     let flat = generate(&K, &setup(), &op(s.clone()), &t, &one).unwrap();
     let depth =
@@ -4627,6 +4659,7 @@ fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
     t.diameter = 6.35;
     let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
     let chamfer = |width: f64| Strategy::Chamfer2d {
+        past_model: true,
         edges: vec![],
         width,
         tip_offset: 0.5,
@@ -4654,6 +4687,45 @@ fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
 }
 
 #[test]
+fn a_chamfer_saved_before_width_meant_past_the_model_is_cut_as_before_and_shown_red() {
+    // An operation saved before George's 2026-12-22 card ("extra like Fusion") carries the
+    // modelled chamfer's own width in `width`, which the old form filled in. Read as extra it
+    // would cut the chamfer twice as wide: it is cut as it was, `width` from the sharp edge, and
+    // a red finding asks for the operation to be checked and saved. A sharp edge says nothing.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let chamfer = |width: f64, past_model: bool| Strategy::Chamfer2d {
+        past_model,
+        edges: vec![],
+        width,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
+    let old = generate(&K, &setup(), &op(chamfer(0.5, false)), &t, &modelled).unwrap();
+    let plain = generate(&K, &setup(), &op(chamfer(0.5, true)), &t, &sharp).unwrap();
+    assert_eq!(old.moves, plain.moves, "cut as before: 0.5 from the sharp edge, not 1.0");
+    let red: Vec<_> = old.findings.iter().filter(|f| matches!(f.kind, FindingKind::ChamferWidthUnconfirmed { .. })).collect();
+    assert_eq!(red.len(), 1, "{:?}", old.findings);
+    assert!(matches!(red[0].kind, FindingKind::ChamferWidthUnconfirmed { width, modelled } if width == 0.5 && modelled == 0.5));
+    assert!(red[0].kind.holds_post(), "shown red");
+    assert!(red[0].at.iter().all(|c| c.is_finite()));
+    // The same old operation on a sharp edge: nothing to confirm.
+    let old_sharp = generate(&K, &setup(), &op(chamfer(0.5, false)), &t, &sharp).unwrap();
+    assert_eq!(old_sharp.moves, plain.moves);
+    assert!(!old_sharp.findings.iter().any(|f| matches!(f.kind, FindingKind::ChamferWidthUnconfirmed { .. })));
+    // The shared rule the part check reads too.
+    assert_eq!(solidcraft_cam_model::chamfer_whole_width(0.25, 0.5, true), 0.75);
+    assert_eq!(solidcraft_cam_model::chamfer_whole_width(0.5, 0.5, false), 0.5);
+}
+
+#[test]
 fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
     // Vera's condition on the chamfer levels: the fixture keep-out is read at every level's own
     // cutting height. A block 10 high and a plate at 0 stand side by side, both against a low
@@ -4667,7 +4739,15 @@ fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
     let geo = Geometry { regions: vec![block, plate], region_tops: vec![10.0, 0.0], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [120.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None, profile: EdgeProfile::Chamfer, cusp: DEFAULT_CHAMFER_CUSP };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
@@ -4711,6 +4791,7 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
         &K,
         &setup(),
         &op(Strategy::Chamfer2d {
+            past_model: true,
             edges: vec![],
             width: 0.5,
             tip_offset: 0.0,
