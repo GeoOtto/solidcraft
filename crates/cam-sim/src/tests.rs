@@ -1861,7 +1861,12 @@ fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
         )
     };
     let stroke = |x: f64| {
-        vec![rapid([x, 20.0, 22.0]), mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0), mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0), rapid([x, 26.0, 22.0])]
+        vec![
+            rapid([x, 20.0, 22.0]),
+            mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0),
+            mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0),
+            rapid([x, 26.0, 22.0]),
+        ]
     };
     let run = |strokes: Vec<Move>| {
         let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
@@ -1905,7 +1910,11 @@ fn a_shank_no_wider_than_the_cut_brushing_its_own_skin_is_counted_not_red() {
     };
     let r = step_down(10.0, false);
     assert!(shank_hits(&r).is_empty(), "{:?}", r.events);
-    assert!(r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })), "{:?}", r.skin_brushes);
+    assert!(
+        r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })),
+        "{:?}",
+        r.skin_brushes
+    );
     assert!(r.skin_brushes.iter().all(|b| b.within_erosion && b.depth <= 1.2 + 1e-9));
     // A shank 0.1 wider than the cut reaches past what its own flutes took: red.
     let r = step_down(10.1, false);
@@ -3672,7 +3681,11 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
         crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin).unwrap()
     };
     let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
-        r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })).map(|e| (e.move_index, e.within_erosion, e.in_cut_skin)).collect()
+        r.events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }))
+            .map(|e| (e.move_index, e.within_erosion, e.in_cut_skin))
+            .collect()
     };
     // A rapid 0.1 mm into the top no cut has touched: within the erosion, not a cut's skin.
     let uncut = vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 19.9])];
@@ -3755,4 +3768,94 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
     let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
     assert_eq!(said.min_clearance, plain.min_clearance);
+}
+
+/// The minimum of a convex function on `lo..=hi` by golden-section search.
+fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const G: f64 = 0.618_033_988_749_894_8;
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - G * (b - a);
+    let mut d = a + G * (b - a);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..60 {
+        if (b - a).abs() < 1e-12 {
+            break;
+        }
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - G * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + G * (b - a);
+            fd = f(d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The bottom of a vertical tool's sweep along a sloped line (cut_vertical) is the lowest of a
+/// few candidate points, never above the golden-section search it replaced or any of 4,000
+/// samples along the line, for every tool shape that widens (Sam's 3D speed measure
+/// 2026-12-21). Every candidate is a real height of the sweep, so it is never below either.
+#[test]
+fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(7);
+    let mut candidates = Vec::new();
+    for t in &tools {
+        let Ok(c) = Cutter::from_tool(t) else { continue };
+        if !c.flutes_widen() {
+            continue;
+        }
+        let radius = c.max_radius(|k| k == ToolPart::Flutes);
+        let flute = c.flute_length();
+        let profile = c.bottom_profile();
+        // The profile answers the cutter's own bottom, to the last bit, at every distance.
+        for k in 0..=20_000 {
+            let d = radius * 1.01 * k as f64 / 20_000.0;
+            assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+        }
+        for st in &profile {
+            for d in [st.from, st.to, st.to + 1e-13, st.to - 1e-13] {
+                assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+            }
+        }
+        for _ in 0..400 {
+            // A line `p` from the axis, the column's reach ±√(R² - p²) along it, a slope.
+            let p = rng.range(0.0, radius * 0.999);
+            let reach = (radius * radius - p * p).sqrt();
+            let (u0, u1) = (rng.range(-reach, reach), rng.range(-reach, reach));
+            let (u0, u1) = (u0.min(u1), u0.max(u1));
+            let s = [0.0, rng.range(-0.2, 0.2), rng.range(-3.0, 3.0), rng.range(-40.0, 40.0)][(rng.next() * 4.0) as usize % 4];
+            let f = |u: f64| s * u + c.flute_bottom(p.hypot(u).min(radius)).unwrap_or(flute);
+            candidates.clear();
+            crate::cutter::sweep_low_candidates(&profile, p, s, &mut candidates);
+            // A few points, however many pieces the corner is made of.
+            assert!(candidates.len() <= 3, "{:?}: {} candidates", t.kind, candidates.len());
+            let mut low = f(u0).min(f(u1));
+            for &u in &candidates {
+                if u > u0 && u < u1 {
+                    low = low.min(f(u));
+                }
+            }
+            let golden = f(golden_min_reference(f, u0, u1));
+            let sampled = (0..=4000).map(|k| f(u0 + (u1 - u0) * k as f64 / 4000.0)).fold(f64::INFINITY, f64::min);
+            assert!(
+                low <= golden + 1e-9 && low <= sampled + 1e-9,
+                "{:?}: p {p} s {s} u {u0}..{u1}: {low} vs golden {golden}, sampled {sampled}",
+                t.kind
+            );
+        }
+    }
 }
