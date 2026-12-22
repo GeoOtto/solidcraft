@@ -145,6 +145,71 @@ pub(crate) struct Carry {
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
 pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
+    let mut programs = split_programs(job, post_one)?;
+    // Over the whole job: the cut before the probe and the finish after it may be in different
+    // programs. Each lands on the program its probe is in, the first when that isn't told apart.
+    for w in tool_correction_warnings(job) {
+        let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
+        let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
+        if let Some(p) = programs.get_mut(at) {
+            p.warnings.push(w);
+        }
+    }
+    Ok(programs)
+}
+
+/// What to know before a probe corrects a tool: the first run, and every way the correction
+/// would be wrong or do nothing. A size measured off a cut the control didn't offset by the
+/// tool's D holds the whole tool error, wear already in D included, so adding it corrects twice;
+/// a finish that doesn't use D never sees it.
+fn tool_correction_warnings(job: &PostJob<'_>) -> Vec<crate::PostWarning> {
+    let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
+        job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
+    let corrects = |tp: &Toolpath| {
+        tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => Some(tool.clone()),
+            _ => None,
+        })
+    };
+    let uses_d = |s: &crate::PostSetup<'_>, tp: &Toolpath| {
+        s.setup.operations.iter().find(|o| o.id == tp.operation).is_some_and(|o| o.compensation != Compensation::Computer)
+    };
+    let mut out = Vec::new();
+    for (i, (_, tp)) in all.iter().enumerate() {
+        let Some(id) = corrects(tp) else { continue };
+        let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
+        let t = format!("T{}", tool.number);
+        let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
+        warn(format!(
+            "corrects {t}'s diameter offset D{} at the machine: single-block the first run and check that D{} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine",
+            tool.diameter_offset, tool.diameter_offset
+        ));
+        let before = all.iter().take(i).rposition(|(_, b)| b.tool == id);
+        match before.and_then(|b| all.get(b)) {
+            None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
+            Some((s, b)) if !uses_d(s, b) => warn(format!(
+                "corrects {t} from a size cut by `{}`, which doesn't use cutter comp at the control: wear already in D{} would be corrected twice. Set that operation's compensation to Wear",
+                crate::op_name(&job.setups, &b.operation),
+                tool.diameter_offset
+            )),
+            Some(_) => {}
+        }
+        if all.iter().take(i).skip(before.map_or(0, |b| b + 1)).any(|(_, b)| corrects(b).as_deref() == Some(id.as_str())) {
+            warn(format!("corrects {t} a second time with no cut by {t} between: the same error would be added twice"));
+        }
+        match all.iter().skip(i + 1).find(|(_, a)| a.tool == id) {
+            None => warn(format!("corrects {t}, but {t} cuts nothing after this probe: only the next part gets the correction")),
+            Some((s, a)) if !uses_d(s, a) => warn(format!(
+                "corrects {t}, but `{}` after it doesn't use cutter comp at the control, so the correction does nothing there. Set that operation's compensation to Wear",
+                crate::op_name(&job.setups, &a.operation)
+            )),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
         let hand = runs.first().and_then(|r| r.hand_loaded);
@@ -1765,6 +1830,7 @@ impl<'a> Haas<'a> {
                     }
                     self.w.block(&words);
                     self.after_macro();
+                    self.size_stop(cycle, update);
                     match cycle {
                         ProbeCycle::Angle { axis, nominal_deg, angle, .. } => {
                             // The manual's O9843 refuses a zero X or Y (alarm 91, "X0/Y0 INPUT NOT
@@ -1947,12 +2013,13 @@ impl<'a> Haas<'a> {
         Ok(w)
     }
 
-    /// The words that say what a cycle's result updates: `S` for the setup's work offset, or
-    /// `T<diameter offset>. V<null band>` for a tool's offset (manual p. 3-3: T "is the tool
+    /// The words that say what a cycle's result updates: `S` for the setup's work offset, `H<size
+    /// tolerance>` for a size check that updates nothing (p. 3-2; no S beside it, which is alarm
+    /// 91, p. 10-3), or `T<diameter offset>. V<null band> U<limit>` for a tool's offset (manual p. 3-3: T "is the tool
     /// offset number to be updated", V "the tolerance zone where no tool offset adjustment
-    /// occurs"; written with a decimal point as in the manual's P9814 line, p. 7-10). A tool
-    /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
-    /// diameter offset the control has.
+    /// occurs", U the size error past which nothing is updated; written with a decimal point as in
+    /// the manual's P9814 line, p. 7-10). A tool offset is for one measured size only, of a tool
+    /// in the job that is not the probe, with a diameter offset the control has.
     fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
         // O9843 sets no offset of its own (manual p. 9-38: no S or T input); what is done with the
         // angle is written after it.
@@ -1960,13 +2027,21 @@ impl<'a> Haas<'a> {
             return match update {
                 ProbeUpdate::WorkOffset => Ok(Vec::new()),
                 ProbeUpdate::ToolOffset { .. } => Err("an angle probe does not update a tool offset".into()),
+                ProbeUpdate::CheckSize { .. } => Err("an angle probe does not measure a size".into()),
             };
         }
+        let sized = matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } | ProbeCycle::Web { .. } | ProbeCycle::Pocket { .. });
         match update {
             ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
-            ProbeUpdate::ToolOffset { tool, null_band } => {
-                if !matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. }) {
-                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+            ProbeUpdate::CheckSize { tolerance } => {
+                if !sized {
+                    return Err("a size is checked on a bore, a boss, a web or a pocket".into());
+                }
+                Ok(vec![format!("H{}", self.bound("size tolerance", *tolerance)?)])
+            }
+            ProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                if !sized {
+                    return Err("a probe corrects a tool only from a bore, a boss, a web or a pocket".into());
                 }
                 let Some(t) = self.job.tools.iter().find(|t| &t.id == tool) else {
                     return Err(format!("the tool whose offset the probe updates ({tool}) is not in the job"));
@@ -1980,9 +2055,44 @@ impl<'a> Haas<'a> {
                 if !(null_band.is_finite() && *null_band >= 0.0) {
                     return Err(format!("the probe's null band must be a length not below 0, not {null_band}"));
                 }
-                Ok(vec![format!("T{}.", t.diameter_offset), format!("V{}", self.len(*null_band))])
+                if *limit <= *null_band {
+                    return Err(format!("the most the probe may correct a tool by must be above its null band {null_band}, not {limit}"));
+                }
+                Ok(vec![
+                    format!("T{}.", t.diameter_offset),
+                    format!("V{}", self.len(*null_band)),
+                    format!("U{}", self.bound("limit on a tool correction", *limit)?),
+                ])
             }
         }
+    }
+
+    /// A size error's bound in the program's units. Refused when it isn't a length above 0 once
+    /// rounded: a bound of 0 would stop the machine on every part.
+    fn bound(&self, name: &str, mm: f64) -> Result<String, String> {
+        let word = self.len(mm);
+        if mm.is_finite() && mm > 0.0 && word != self.len(0.0) { Ok(word) } else { Err(format!("the probe's {name} must be a length above 0, not {mm}")) }
+    }
+
+    /// The program's own stop after a cycle that checks a size or corrects a tool: the size the
+    /// cycle measured (#188, manual p. 4-2) against the size it was given, so nothing hangs on
+    /// how or with which sign the macro states its error. The macro's H and U stops can be set to
+    /// only raise a flag (O9724's #170, Appendix C), and its stop past U goes on at Cycle Start
+    /// with the tool uncorrected (chapter 10). So past the limit this is an alarm that needs a
+    /// reset: the finish pass can't run on a bad measurement. A size out of tolerance is a
+    /// message stop: the operator looks at the part and decides.
+    fn size_stop(&mut self, cycle: &ProbeCycle, update: &ProbeUpdate) {
+        let nominal = match *cycle {
+            ProbeCycle::Bore { diameter } | ProbeCycle::Boss { diameter, .. } => diameter,
+            ProbeCycle::Web { width, .. } | ProbeCycle::Pocket { width, .. } => width,
+            _ => return,
+        };
+        let (bound, stop) = match update {
+            ProbeUpdate::WorkOffset => return,
+            ProbeUpdate::CheckSize { tolerance } => (*tolerance, "#3006=1(SIZE OUT OF TOLERANCE)"),
+            ProbeUpdate::ToolOffset { limit, .. } => (*limit, "#3000=4(TOOL CORRECTION OVER LIMIT)"),
+        };
+        self.w.block(&[format!("IF[ABS[#188-{}]GT{}]{stop}", self.len(nominal), self.len(bound))]);
     }
 
     // ----- moves -------------------------------------------------------------------------------

@@ -45,7 +45,7 @@
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::probe::TOUCH_TOL;
-use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, Stock, Tool, Vec3};
+use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Stock, Tool, Vec3};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::Vec2Geom;
 
@@ -399,6 +399,19 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
     Ok(steps)
 }
 
+/// The picked feature with `left` mm of stock still on it: a face or wall further out along its
+/// normal, a bore smaller and a boss bigger by twice that. A bore the stock closes keeps a
+/// diameter of 0, which the cycle leaves out as too narrow.
+fn with_stock(mut target: ProbeTarget, left: f64) -> ProbeTarget {
+    match &mut target.feature {
+        ProbeFeature::Top { z, .. } => *z += left,
+        ProbeFeature::Side { outward, at, .. } => *at += *outward * left,
+        ProbeFeature::Cylinder { diameter, internal: true, .. } => *diameter = (*diameter - 2.0 * left).max(0.0),
+        ProbeFeature::Cylinder { diameter, internal: false, .. } => *diameter += 2.0 * left,
+    }
+    target
+}
+
 /// The highest point of a feature, mm.
 pub fn top_of(f: &ProbeFeature) -> f64 {
     match f {
@@ -616,6 +629,16 @@ pub fn probe<K: Regions>(
         return Err(ToolpathError::NoGeometry);
     }
     let (r, q, rc, feed) = (stylus_radius, settings.overtravel, settings.clearance, settings.feed);
+    if !(settings.stock_left.is_finite() && settings.stock_left >= 0.0) {
+        return Err(bad("stock left on the probed faces", settings.stock_left));
+    }
+    let left: Vec<ProbeTarget>;
+    let targets = if settings.stock_left > 0.0 && !settings.from_stock {
+        left = targets.iter().map(|t| with_stock(t.clone(), settings.stock_left)).collect();
+        left.as_slice()
+    } else {
+        targets
+    };
     let steps = plan(kernel, settings, targets, r)?;
     let safe = steps.iter().fold(clearance_z, |z, s| match s {
         Step::Cycle(p) => z.max(p.start[2]),
@@ -648,11 +671,18 @@ pub fn probe<K: Regions>(
             left_out(ProbeLeftOut::Collision);
             continue;
         }
+        // One cycle corrects the tool: a second hole measured in the same operation reads the
+        // same error again, so correcting from it too would move the offset twice. The rest are
+        // checked to the same limit.
+        let update = match &settings.update {
+            ProbeUpdate::ToolOffset { limit, .. } if !moves.is_empty() => ProbeUpdate::CheckSize { tolerance: *limit },
+            update => update.clone(),
+        };
         moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
         moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
         moves.push(Move {
             role: solidcraft_cam_model::MoveRole::Auto,
-            kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() },
+            kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update },
             to: p.start,
             axis: up,
             feed,

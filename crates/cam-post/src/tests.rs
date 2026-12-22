@@ -1215,7 +1215,7 @@ fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
 }
 
 #[test]
-fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
+fn a_bore_check_that_updates_a_tool_writes_t_v_and_u_in_place_of_s_and_stops_past_the_limit() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
     // A 3/4 in bore cut by the 1/2 in end mill (T1, diameter offset 1) is measured and T1's offset
     // corrected: T1. (manual p. 3-3, written as on p. 7-10) and the null band V, here half a
@@ -1228,13 +1228,13 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
             guarded(p(2.0, 1.0, 1.0)),
         ]
     };
-    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band };
+    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band, limit: 0.127 };
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0127))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005", "G65 P9810 X2. Y1. Z1. F40."]);
+    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005 U0.005", "IF[ABS[#188-0.75]GT0.005]#3000=4(TOOL CORRECTION OVER LIMIT)", "G65 P9810 X2. Y1. Z1. F40."]);
     assert!(!text.contains("P9814 D0.75 Q0.4 S"), "{text}");
     // The manual's default null band, 0: every error corrects the tool.
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.005"]);
     // Refused before a line is written: a tool that is not in the job, the probe's own offset, a
     // null band below 0, and a tool offset from anything but a bore or a boss.
     for (update, word) in [(tool("nope", 0.0), "not in the job"), (tool("probe", 0.0), "its own offset"), (tool("em", -0.1), "null band")] {
@@ -1250,7 +1250,83 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
         probe_updating(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }, tool("em", 0.0)),
     ];
     let r = post_probe(54, probe_path("Check top", surface), PostOptions::default());
-    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
+    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("only from a bore")), "{r:?}");
+}
+
+#[test]
+fn a_size_check_writes_h_and_no_offset_and_stops_the_operator_past_it() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
+    // A 2 in web across X, 0.001 in either way: H0.001 (manual p. 3-2), no S and no T, then the
+    // program's own message stop on the size measured (#188, p. 4-2).
+    let at = p(1.0, 1.0, 0.2);
+    let check = |tolerance: f64| {
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(at),
+            probe_updating(at, ProbeCycle::Web { axis: ProbeAxis::X, width: 2.0 * IN, z: -0.25 * IN }, ProbeUpdate::CheckSize { tolerance }),
+            guarded(p(1.0, 1.0, 1.0)),
+        ]
+    };
+    let text = post_probe(54, probe_path("Check web", check(0.0254)), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G65 P9812 X2. Z-0.25 Q0.4 R0.2 H0.001", "IF[ABS[#188-2.]GT0.001]#3006=1(SIZE OUT OF TOLERANCE)", "G65 P9810 X1. Y1. Z1. F40."]);
+    // A tolerance that rounds to nothing would stop every part.
+    for bad in [0.0, 1.0e-7, f64::NAN] {
+        let r = post_probe(54, probe_path("Check web", check(bad)), PostOptions::default());
+        assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("size tolerance")), "{bad}: {r:?}");
+    }
+}
+
+#[test]
+fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
+    use solidcraft_cam_model::{Compensation, Operation, ProbeCycle, ProbeUpdate, Strategy};
+    // Semi-finish, probe, finish, all with T1. The warnings come from the operations' comp.
+    let texts = |ops: &[(&str, &str, Compensation)]| -> Vec<String> {
+        let mut s = setup(54);
+        let mut paths = Vec::new();
+        for (id, tool, comp) in ops {
+            let mut op: Operation = serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "tool": tool, "preset": null, "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0,
+                "coolant": "off", "suppressed": false,
+                "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": ["part::hole"]}
+            }))
+            .unwrap();
+            assert!(matches!(op.kind, solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Probe(_))));
+            op.compensation = *comp;
+            s.operations.push(op);
+            paths.push(if *tool == "probe" {
+                let at = p(2.0, 1.0, -0.25);
+                let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.127 };
+                probe_path(id, vec![rapid(p(2.0, 1.0, 1.0)), guarded(at), probe_updating(at, ProbeCycle::Bore { diameter: 0.75 * IN }, update)])
+            } else {
+                path(id, tool, 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0 * IN)])
+            });
+        }
+        let (machine, tools) = (vf2(), probe_tools());
+        let job = PostJob {
+            program_number: 1,
+            comment: "T".into(),
+            program_names: Vec::new(),
+            machine: &machine,
+            tools: &tools,
+            setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+            kinematics: None,
+            options: PostOptions::default(),
+        };
+        crate::haas::post_programs(&job).unwrap().iter().flat_map(|p| p.warnings.iter()).filter(|w| w.text.starts_with("corrects T1")).map(|w| w.text.clone()).collect()
+    };
+    let (computer, wear) = (Compensation::Computer, Compensation::Wear);
+    // Both cuts in wear comp: only the first-run note.
+    let t = texts(&[("SFN", "em", wear), ("CHECK", "probe", computer), ("FN", "em", wear)]);
+    assert!(t.len() == 1 && t[0].contains("single-block"), "{t:?}");
+    // Neither: the semi-finish and the finish are each named.
+    let t = texts(&[("SFN", "em", computer), ("CHECK", "probe", computer), ("FN", "em", computer)]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("`FN`") && t[2].contains("does nothing"), "{t:?}");
+    // Nothing cut before or after.
+    let t = texts(&[("CHECK", "probe", computer)]);
+    assert!(t.len() == 3 && t[1].contains("cuts nothing before") && t[2].contains("cuts nothing after"), "{t:?}");
+    // Two corrections in a row off one cut.
+    let t = texts(&[("SFN", "em", wear), ("CHECK", "probe", computer), ("AGAIN", "probe", computer), ("FN", "em", wear)]);
+    assert!(t.iter().filter(|w| w.contains("a second time")).count() == 1, "{t:?}");
 }
 
 #[test]
