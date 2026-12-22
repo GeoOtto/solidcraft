@@ -479,3 +479,13 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
+
+/// The Preferences switch for dimensions in both units reaches the setup sheet through Post, on
+/// from the start and off when it is turned off.
+#[test]
+fn post_is_told_the_both_units_switch() {
+    let mut h = crate::scenario::Harness::new();
+    assert_eq!(output_params(&h.app, "s"), json!({"setup": "s", "check_every_operation": false, "dual_units": true}));
+    h.app.preferences.dimension_dual_units = false;
+    assert_eq!(output_params(&h.app, "s")["dual_units"], json!(false));
+}

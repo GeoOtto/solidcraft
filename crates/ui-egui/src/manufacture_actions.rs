@@ -590,7 +590,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app);
     let (toolpaths, _) = toolpaths_of(app, setup);
     let every = app.preferences.cam_check_every_operation;
-    let params = json!({ "setup": setup, "check_every_operation": every });
+    let params = output_params(app, setup);
     app.manufacture_actions.check.running = None;
     match spawn(app, setup, "cam.simulate", &params) {
         Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every }),
@@ -713,10 +713,20 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// What Simulate and Post are both told: the setup, and what Preferences says of the check and of
+/// dimensions in both units (the switch the model's own dimensions use).
+fn output_params(app: &SolveApp, setup: &str) -> Value {
+    json!({
+        "setup": setup,
+        "check_every_operation": app.preferences.cam_check_every_operation,
+        "dual_units": app.preferences.dimension_dual_units
+    })
+}
+
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
+    let mut params = output_params(app, setup);
     if let Some(path) = &path {
         params["path"] = json!(path);
     }
