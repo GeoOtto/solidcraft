@@ -772,8 +772,8 @@ impl StockView<'_> {
     /// that point. Too high is the safe side: a retract over it clears the stock.
     ///
     /// # Errors
-    /// [`SimError::Option`] when the view's Z is not along the stock's (up or down, as in its own
-    /// setup or flipped): a tilted view reads [`StockView::section_at`] instead.
+    /// [`SimError::Option`] when the view's Z lies flat in the stock's XY: a tilted view is read
+    /// along its own Z, generously (see `top_near_tilted`).
     pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
         self.top_near(x, y, 0.0)
     }
@@ -796,7 +796,7 @@ impl StockView<'_> {
         } else if (zs + Vec3::Z).len() < 1e-9 {
             false
         } else {
-            return Err(SimError::Option { name: "view", why: "its Z is not along the stock's: read sections in a tilted view".into() });
+            return self.top_near_tilted(x, y, r, zs);
         };
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
@@ -829,6 +829,100 @@ impl StockView<'_> {
                 let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };
                 if let Some(v) = v {
                     best = Some(best.map_or(v, |b: f64| b.max(v)));
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// [`StockView::top_near`] in a tilted view (`zs`, the view's Z in the stock, neither up nor
+    /// down it): the highest point, along the view's Z, of the material (each column its square
+    /// and its heights) within `r` of the line through `(x, y)` along the view's Z. Read
+    /// generously: a column counts over the heights where its centre line is within `r` and its
+    /// square's half diagonal of the line, and then at its square's highest corner. Rows and
+    /// columns are first narrowed by distance across (`near / cos tilt`: a point within `near` of
+    /// the line is never further across than that).
+    fn top_near_tilted(&self, x: f64, y: f64, r: f64, zs: Vec3) -> Result<Option<f64>, SimError> {
+        // Close to level the line runs along the columns' ends: no column's heights bound it.
+        if zs.z.abs() < 1e-6 {
+            return Err(SimError::Option { name: "view", why: "its Z lies flat in the stock's: read sections in this view".into() });
+        }
+        let s = self.stock;
+        let (nx, ny) = s.dims();
+        if nx == 0 || ny == 0 {
+            return Ok(None);
+        }
+        let cell = s.cell();
+        // Each column read as its own square, exactly its heights: the line is checked against
+        // the square itself, so no sampling growth is needed.
+        let (gs, gz) = (0.5 * cell * (1.0 + 1e-9), 0.0);
+        let p = self.to_stock.point(Vec3::new(x, y, 0.0));
+        // Across the stock's XY per unit of the stock's Z along the line, and how far across a
+        // column may be and still hold a point within `r` of it.
+        let (dx, dy) = (zs.x / zs.z, zs.y / zs.z);
+        // A point of a column's square is within this of its centre line.
+        let near = r + gs * std::f64::consts::SQRT_2;
+        let reach = near / zs.z.abs();
+        let along = |z: f64| (p.x + (z - p.z) * dx, p.y + (z - p.z) * dy);
+        // From the stock's top down to where the line has left the grid.
+        let (c0, d0) = s.center(0, 0);
+        let (c1, d1) = s.center(nx - 1, ny - 1);
+        let z_hi = s.top() + gz;
+        let mut z_lo = f64::NEG_INFINITY;
+        for (d, o, lo, hi) in [(dx, p.x, c0, c1), (dy, p.y, d0, d1)] {
+            if d != 0.0 {
+                let edge = if d > 0.0 { lo - reach } else { hi + reach };
+                z_lo = z_lo.max(p.z + (edge - o) / d);
+            } else if o < lo - reach || o > hi + reach {
+                return Ok(None);
+            }
+        }
+        if !(z_lo <= z_hi) {
+            return Ok(None);
+        }
+        // The heights where the line is within `reach` of `v` along one axis.
+        let band = |d: f64, o: f64, v: f64| -> Option<(f64, f64)> {
+            if d == 0.0 {
+                return ((o - v).abs() <= reach).then_some((z_lo, z_hi));
+            }
+            let (a, b) = (p.z + (v - reach - o) / d, p.z + (v + reach - o) / d);
+            let (a, b) = (a.min(b).max(z_lo), a.max(b).min(z_hi));
+            (a <= b).then_some((a, b))
+        };
+        let index = |v: f64, o: f64, n: usize| ((v - o) / cell).clamp(0.0, (n - 1) as f64);
+        let corner = gs * (zs.x.abs() + zs.y.abs());
+        let mut best: Option<f64> = None;
+        let (j0, j1) = {
+            let (ya, yb) = (along(z_lo).1, along(z_hi).1);
+            (index(ya.min(yb) - reach, d0, ny).floor() as usize, index(ya.max(yb) + reach, d0, ny).ceil() as usize)
+        };
+        for j in j0..=j1 {
+            let cy = d0 + j as f64 * cell;
+            let Some((za, zb)) = band(dy, p.y, cy) else { continue };
+            let (xa, xb) = (along(za).0, along(zb).0);
+            let (i0, i1) = (index(xa.min(xb) - reach, c0, nx).floor() as usize, index(xa.max(xb) + reach, c0, nx).ceil() as usize);
+            for i in i0..=i1 {
+                let (cx, cy) = s.center(i, j);
+                // Where the column's centre line is within `near` of the line: with q(z) the
+                // centre at height z less `p`, |q|² − (q·zs)² ≤ near², a quadratic in z.
+                let (wx, wy, wz) = (cx - p.x, cy - p.y, -p.z);
+                let wd = wx * zs.x + wy * zs.y + wz * zs.z;
+                let (qa, qb, qc) = (1.0 - zs.z * zs.z, wz - wd * zs.z, wx * wx + wy * wy + wz * wz - wd * wd - near * near);
+                let disc = qb * qb - qa * qc;
+                if disc < 0.0 {
+                    continue;
+                }
+                let root = disc.sqrt();
+                let (za, zb) = ((-qb - root) / qa, (-qb + root) / qa);
+                let flat = (cx - p.x) * zs.x + (cy - p.y) * zs.y + corner;
+                for &(a, b) in s.column(i, j) {
+                    let (lo, hi) = ((a - gz).max(za), (b + gz).min(zb));
+                    if lo > hi {
+                        continue;
+                    }
+                    let z = if zs.z > 0.0 { hi } else { lo };
+                    let v = flat + (z - p.z) * zs.z;
+                    best = Some(best.map_or(v, |t: f64| t.max(v)));
                 }
             }
         }

@@ -41,21 +41,34 @@ fn meet(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     (d1 == 0.0 && on(a, b, c)) || (d2 == 0.0 && on(a, b, d)) || (d3 == 0.0 && on(c, d, a)) || (d4 == 0.0 && on(c, d, b))
 }
 
+/// Where two segments that meet do so: their crossing, else (along one line) the first end of
+/// one lying on the other.
+fn crossing(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> [f64; 2] {
+    let (r, s) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+    let den = r[0] * s[1] - r[1] * s[0];
+    if den != 0.0 {
+        let t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+        return [a[0] + t * r[0], a[1] + t * r[1]];
+    }
+    let on = |p: [f64; 2], q: [f64; 2], x: [f64; 2]| x[0] >= p[0].min(q[0]) && x[0] <= p[0].max(q[0]) && x[1] >= p[1].min(q[1]) && x[1] <= p[1].max(q[1]);
+    [c, d, a, b].into_iter().find(|&x| on(a, b, x) && on(c, d, x)).unwrap_or(a)
+}
+
 /// Refuses a region whose loops are not simple, disjoint, of some area, and oriented as nested
 /// (outer loops counter-clockwise, a loop inside an odd number of others clockwise).
 pub fn check_region(loops: &[Vec<[f64; 2]>]) -> Result<(), SurfaceError> {
-    let bad = |name| Err(SurfaceError::Parameter { name, value: f64::NAN });
+    let bad = |why, p: [f64; 2]| Err(SurfaceError::Region { why, x: p[0], y: p[1] });
     let lines: usize = loops.iter().map(Vec::len).sum();
     if loops.is_empty() || lines > MAX_REGION_LINES {
         return Err(SurfaceError::Parameter { name: "region (no loops, or too many lines)", value: lines as f64 });
     }
     for lp in loops {
         if lp.len() < 3 || lp.iter().any(|p| !(p[0].is_finite() && p[1].is_finite())) {
-            return bad("region loop (fewer than 3 points, or a point not finite)");
+            return bad("a loop has fewer than 3 points, or a point that is not a number", lp.iter().copied().find(|p| p[0].is_finite() && p[1].is_finite()).unwrap_or([0.0; 2]));
         }
         let scale = lp.iter().fold(1.0f64, |m, p| m.max(p[0].abs()).max(p[1].abs()));
         if area2(lp).abs() <= 1e-12 * scale * scale {
-            return bad("region loop (no area)");
+            return bad("a loop has no area", lp[0]);
         }
     }
     // Every pair of lines meets only where neighbours share an end.
@@ -63,7 +76,7 @@ pub fn check_region(loops: &[Vec<[f64; 2]>]) -> Result<(), SurfaceError> {
         loops.iter().enumerate().flat_map(|(l, lp)| (0..lp.len()).map(move |k| (l, k, lp[k], lp[(k + 1) % lp.len()]))).collect();
     for (i, &(li, ki, a, b)) in segs.iter().enumerate() {
         if a == b {
-            return bad("region loop (a line of no length)");
+            return bad("a loop has a line of no length", a);
         }
         for &(lj, kj, c, d) in &segs[i + 1..] {
             if li == lj {
@@ -74,13 +87,13 @@ pub fn check_region(loops: &[Vec<[f64; 2]>]) -> Result<(), SurfaceError> {
                     if cross(shared, other_a, other_b) == 0.0
                         && (other_a[0] - shared[0]) * (other_b[0] - shared[0]) + (other_a[1] - shared[1]) * (other_b[1] - shared[1]) > 0.0
                     {
-                        return bad("region loop (doubles back on itself)");
+                        return bad("a loop doubles back on itself", shared);
                     }
                     continue;
                 }
             }
             if meet(a, b, c, d) {
-                return bad("region loops (cross or touch)");
+                return bad("its loops cross or touch", crossing(a, b, c, d));
             }
         }
     }
@@ -89,7 +102,7 @@ pub fn check_region(loops: &[Vec<[f64; 2]>]) -> Result<(), SurfaceError> {
         let depth = loops.iter().enumerate().filter(|&(j, other)| j != i && inside(other, lp[0])).count();
         let ccw = area2(lp) > 0.0;
         if ccw != depth.is_multiple_of(2) {
-            return bad("region loop (runs the wrong way: outer loops counter-clockwise, holes clockwise)");
+            return bad("a loop runs the wrong way (outer loops counter-clockwise, holes clockwise)", lp[0]);
         }
     }
     Ok(())

@@ -178,11 +178,18 @@ pub(crate) fn generate_3d_with(
         Strategy::Adaptive3d { optimal_load, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
+            // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
+            // (George, 2026-12-08: Generate never refuses).
+            let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
+                FindingKind::note("Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes", &[*optimal_load, cutter.radius])
+            });
+            let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
             let s = Rough3d {
                 top: passes.top,
                 bottom: passes.bottom,
                 stepdown: passes.stepdown,
-                ae: *optimal_load,
+                ae,
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
@@ -194,7 +201,11 @@ pub(crate) fn generate_3d_with(
             };
             let got = rough3d::rough_among(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
                 .map_err(|e| e.to_string())?;
-            (got.moves, got.findings)
+            let mut found = got.findings;
+            if let Some(kind) = load_note {
+                found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
+            }
+            (got.moves, found)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
             // Smoothed by default at half the tolerance (George, 2026-12-06), the passes made at
