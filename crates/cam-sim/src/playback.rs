@@ -200,7 +200,7 @@ impl Playback {
     /// As [`Playback::build`].
     pub fn plan(
         setups: &[SetupRun<'_>],
-        bodies: &[(&str, &dyn Obstacle)],
+        bodies: &[(&str, &(dyn Obstacle + Sync))],
         options: &PlaybackOptions,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Playback>, SimError> {

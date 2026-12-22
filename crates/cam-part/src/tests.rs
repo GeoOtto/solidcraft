@@ -301,7 +301,7 @@ fn a_body_walked_by_clear_stretches_is_the_same_as_one_walked_by_exact_steps() {
         let frame = solidcraft_math::Rigid3::frame(Vec3::new(-2.0, -2.0, -6.0), Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
         let g = Grown(&part, grow);
         let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
-        let s = DexelStock::from_solid(&g, &frame, min, max, 1.3).unwrap();
+        let s = DexelStock::from_solid(&g, &frame, min, max, 1.3, &|| false).unwrap().unwrap();
         let eps = s.cell() / 100.0;
         let (nx, ny) = s.dims();
         let mut seen = 0;
@@ -1275,17 +1275,33 @@ fn a_seam_is_measured_against_its_one_face() {
     assert!(sure && (0.004 - 1e-9..0.004 + crate::whole::EDGE_CHORD).contains(&o), "{o} {sure}");
 }
 
-/// `part` as the body stock of a setup at the design's origin, on `cells` of `cell` mm.
-fn as_stock(
-    part: &(dyn Obstacle + Sync),
-    cell: Option<f64>,
-    cancel: &dyn Fn() -> bool,
-) -> solidcraft_cam_sim::process::ProcessStock {
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
     use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
-    let setup: solidcraft_cam_model::Setup = solidcraft_cam_model::Setup {
+    let setup = solidcraft_cam_model::Setup {
+        fixture_avoid: None,
         id: "op50".into(),
+        name: "op50".into(),
+        op_number: None,
+        machine: None,
+        wcs: solidcraft_cam_model::Wcs {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            offset: solidcraft_cam_model::WorkOffset::G54,
+        },
         stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
-        ..Default::default()
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: Vec::new(),
+        findings: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
     };
     let options = ProcessOptions { cell, ..ProcessOptions::default() };
     run(&[SetupRun { setup: &setup, operations: Vec::new() }], &[("blank", part)], &options, cancel).unwrap()
