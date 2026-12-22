@@ -363,7 +363,8 @@ struct Haas<'a> {
     pos: Option<Vec3>,
     /// The tool axis in WCS, in a simultaneous toolpath.
     axis: Option<Vec3>,
-    /// The spindle speed of the current toolpath, for tapping feeds.
+    /// The spindle speed of the current toolpath as its S word posts it (whole rpm), for tapping
+    /// feeds.
     rpm: f64,
     /// Z is at machine home (`G53 Z0.`) and nothing has moved it since.
     retracted: bool,
@@ -1053,7 +1054,7 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
-        self.rpm = rpm;
+        self.rpm = rpm.round();
         self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
@@ -1963,9 +1964,12 @@ impl<'a> Haas<'a> {
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::Tap { .. } => {
+                        // From the S word as posted, a whole number: the tap must feed one pitch a
+                        // turn at the speed the control runs. With no pitch on the tool, the
+                        // move's own feed a turn is kept.
                         let feed = match tool.thread_pitch {
                             Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
-                            _ => m.feed,
+                            _ => m.feed / tp.spindle_rpm * self.rpm,
                         };
                         ("G84", String::new(), feed)
                     }
