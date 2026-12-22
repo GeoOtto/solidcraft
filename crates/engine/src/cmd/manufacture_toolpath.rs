@@ -1246,7 +1246,7 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 }
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
-fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
+pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
@@ -1262,6 +1262,10 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // A zero taken from an earlier setup's: that setup's zero as it stands (Verify Vera on #630).
+    for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
+        serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
+    }
     // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
     // operation and its tool, more than it reads, never less.
     if reads_earlier(setup, oi) {

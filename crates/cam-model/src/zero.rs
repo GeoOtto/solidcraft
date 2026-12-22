@@ -66,6 +66,14 @@ pub enum ZeroPick {
     /// One setup axis from a side of an exact box, in the setup's axes: the stock's (refused on
     /// stock carried from an earlier setup, like every stock pick) or the part bodies'.
     Side { of: BoxOf, axis: SetupAxis, side: BoxSide },
+    /// The zero point of an earlier setup in the program, by its id (George, 2026-12-21: "being
+    /// able to select same origin as previous setup"): read as a spot in design coordinates, one
+    /// plane per axis of this setup it sets. It reads that setup's stored `Wcs.origin`, never its
+    /// picks. When a command moves that zero, this setup follows in the same step (George: "i
+    /// would like it to follow") and carries a `SetupFinding::ZeroFollowed` note; a zero that
+    /// moves any other way is reported, never followed. A setup that is gone, this one, or one
+    /// that is not earlier leaves it unresolved.
+    Setup { setup: String },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.
     #[serde(other)]
@@ -131,6 +139,9 @@ impl ZeroPick {
     /// # Errors
     /// What is wrong, in words.
     pub fn check(&self) -> Result<(), String> {
+        if let Self::Setup { setup } = self {
+            return if setup.is_empty() || setup.len() > 200 { Err("a pick of another setup's zero names that setup".into()) } else { Ok(()) };
+        }
         let Self::Axes { axes, pick } = self else { return Ok(()) };
         if axes.is_empty() || axes.len() > 3 {
             return Err("a pick for some axes names one to three of X, Y and Z".into());
@@ -147,7 +158,7 @@ impl ZeroPick {
         if matches!(**pick, Self::Side { .. }) {
             return Err("a side of a box already names its own axis: it is not held in a pick for some axes".into());
         }
-        Ok(())
+        pick.check()
     }
 }
 

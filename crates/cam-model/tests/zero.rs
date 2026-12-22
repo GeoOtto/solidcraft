@@ -281,3 +281,28 @@ fn a_pick_kind_from_a_newer_version_reads_as_unknown_and_a_point_may_set_z_alone
     let rules = on_axes(ZeroRule::Point([4.0, 5.0, 6.0]), &[Z]).unwrap();
     assert_eq!(rules, vec![plane([4.0, 5.0, 6.0], Z)]);
 }
+
+#[test]
+fn an_earlier_setups_zero_is_written_and_read_by_its_id() {
+    // George, 2026-12-21: "being able to select same origin as previous setup".
+    let picks = vec![
+        ZeroPick::Axes { axes: vec![SetupAxis::X, SetupAxis::Y], pick: Box::new(ZeroPick::Setup { setup: "setup-1".into() }) },
+        ZeroPick::Side { of: BoxOf::Stock, axis: SetupAxis::Z, side: BoxSide::Min },
+    ];
+    let text = serde_json::to_string(&picks).unwrap();
+    assert!(text.contains(r#"{"on":"setup","setup":"setup-1"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+    assert!(picks.iter().all(|p| p.check().is_ok()));
+    assert!(ZeroPick::Setup { setup: String::new() }.check().is_err());
+    // The pick inside an axes pick is checked too (Verify Vera on #633).
+    let inner = ZeroPick::Axes { axes: vec![SetupAxis::X], pick: Box::new(ZeroPick::Setup { setup: String::new() }) };
+    assert!(inner.check().is_err());
+}
+
+#[test]
+fn a_zero_followed_note_is_written_and_read_by_name() {
+    let f = solidcraft_cam_model::SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 };
+    let text = serde_json::to_string(&f).unwrap();
+    assert_eq!(text, r#"{"kind":"zero_followed","from":"OP 50","by":0.254}"#);
+    assert_eq!(serde_json::from_str::<solidcraft_cam_model::SetupFinding>(&text).unwrap(), f);
+}
