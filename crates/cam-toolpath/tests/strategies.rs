@@ -1492,12 +1492,32 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     )
     .unwrap();
     assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })), "{found:?}");
-    assert!(turn(&open) < 0.0, "from outside the passes run clockwise round the uncut middle");
     // Blended only near the part since George's card (2026-12-16): with no part on the plate
-    // there is nothing near to blend toward, so it comes in in fronts, and says nothing of it
-    // (blended whole it took half as long again).
+    // there is nothing near to blend toward, and since George 2026-12-22 (MD995101S beside
+    // Fusion) the open plate is cut in long straight passes along its long side, each from the
+    // air to the air, stepping in from one side, climbing (material on the right: running -x
+    // with the stock towards +y). Nothing is said of it.
     assert!(!format!("{found:?}").contains("not blended passes"), "{found:?}");
     assert_eq!(uncut(&open, &tc), 0);
+    let mut at = [f64::NAN; 3];
+    // Each pass's y with the least and most x it cut.
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    for m in &open {
+        if m.role == solidcraft_cam_model::MoveRole::Cut && (at[2] + 2.0).abs() < 1e-9 && (m.to[2] + 2.0).abs() < 1e-9 {
+            assert!(m.kind == MoveKind::Linear && (m.to[1] - at[1]).abs() < 1e-9 && m.to[0] < at[0], "{at:?} -> {:?}", m.to);
+            match rows.last_mut() {
+                Some(row) if (row.0 - m.to[1]).abs() < 1e-9 => row.1 = row.1.min(m.to[0]),
+                _ => rows.push((m.to[1], m.to[0], at[0])),
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = m.to;
+        }
+    }
+    assert!(rows.iter().all(|&(_, lo, hi)| lo < -r && hi > 100.0 + r), "each pass from the air to the air: {rows:?}");
+    assert!(rows.windows(2).all(|w| w[1].0 > w[0].0 && w[1].0 - w[0].0 <= ae + 1e-9), "{rows:?}");
+    assert_eq!(rows.len(), ((60.0 + 2.0 * (r + 0.01)) / ae).ceil() as usize, "{rows:?}");
+    let _ = turn;
     // A closed pocket, 70 x 36 in the plate: the helix in the middle, passes out to the wall.
     let pocket = vec![region(rect(15.0, 12.0, 85.0, 48.0), vec![])];
     let plan = adaptive::plan_with(&K, &pocket, cutter, 0.0, ae, None, adaptive::FrontStyle::Blend, Stop::NEVER).unwrap();
@@ -2874,6 +2894,11 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         let (mut over, mut slow_time, mut full_time) = (0, 0.0, 0.0);
         for (from, m) in &cuts {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
+            // Links over cut floor run at the link feed (George 2026-12-22), never slowed.
+            if m.role == solidcraft_cam_model::MoveRole::Link {
+                assert!((m.feed - adaptive::link_feed(f.cutting)).abs() < 1e-9, "{}", m.feed);
+                continue;
+            }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
             full_time += len / f.cutting;
             slow_time += len / m.feed;
