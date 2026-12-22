@@ -1742,7 +1742,7 @@ fn edge_ridges(profile: EdgeProfile, w: f64, rc: f64, radius: f64, steps: &[cham
                 EdgeProfile::Chamfer => ((-w * (1.0 - t), -w * t), (FRAC_1_SQRT_2, FRAC_1_SQRT_2)),
                 EdgeProfile::Radius => {
                     let a = FRAC_PI_2 * (1.0 - t);
-                    ((-w + w * a.cos(), -w + w * a.sin()), (a.cos(), a.sin()))
+                    ((-w + w * a.det_cos(), -w + w * a.det_sin()), (a.det_cos(), a.det_sin()))
                 }
             };
             steps
@@ -1890,21 +1890,21 @@ fn a_ball_chamfer_round_an_inside_corner_never_cuts_into_the_part() {
                 let z = a[2] + (m.to[2] - a[2]) * s;
                 match m.kind {
                     MoveKind::Arc { center, normal, ccw } => {
-                        let a0 = (a[1] - center[1]).atan2(a[0] - center[0]);
-                        let a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                        let a0 = (a[1] - center[1]).det_atan2(a[0] - center[0]);
+                        let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                         let turn = if ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
                         let mut sweep = (turn * (a1 - a0)).rem_euclid(TAU);
                         if sweep < 1e-9 {
                             sweep = TAU;
                         }
-                        let r = (a[0] - center[0]).hypot(a[1] - center[1]);
+                        let r = (a[0] - center[0]).det_hypot(a[1] - center[1]);
                         let an = a0 + turn * sweep * s;
-                        [center[0] + r * an.cos(), center[1] + r * an.sin(), z]
+                        [center[0] + r * an.det_cos(), center[1] + r * an.det_sin(), z]
                     }
                     _ => [a[0] + (m.to[0] - a[0]) * s, a[1] + (m.to[1] - a[1]) * s, z],
                 }
             };
-            let len = ((m.to[0] - a[0]).hypot(m.to[1] - a[1])).max((m.to[2] - a[2]).abs())
+            let len = ((m.to[0] - a[0]).det_hypot(m.to[1] - a[1])).max((m.to[2] - a[2]).abs())
                 + if matches!(m.kind, MoveKind::Arc { .. }) { 10.0 } else { 0.0 };
             let k = (len / 0.25).ceil().max(1.0) as usize;
             for i in 0..=k {
@@ -1913,7 +1913,7 @@ fn a_ball_chamfer_round_an_inside_corner_never_cuts_into_the_part() {
                 for p in 0..12 {
                     for q in 0..24 {
                         let (pol, az) = (FRAC_PI_2 + FRAC_PI_2 * p as f64 / 11.0, TAU * q as f64 / 24.0);
-                        let (x, y, z) = (c[0] + 3.0 * pol.sin() * az.cos(), c[1] + 3.0 * pol.sin() * az.sin(), c[2] + 3.0 * pol.cos());
+                        let (x, y, z) = (c[0] + 3.0 * pol.det_sin() * az.det_cos(), c[1] + 3.0 * pol.det_sin() * az.det_sin(), c[2] + 3.0 * pol.det_cos());
                         assert!(!in_l_plate(&l, x, y, z, 1.0, 2e-3), "the ball at {tip:?} cuts the part at ({x}, {y}, {z})");
                     }
                 }
