@@ -574,6 +574,10 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
                 }
+                FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::PartBlocked { body, length } => {
+                    format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.iter().any(|(w, l)| *w == whose && *l == line) {
