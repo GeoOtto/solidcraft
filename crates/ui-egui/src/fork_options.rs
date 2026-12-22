@@ -142,8 +142,13 @@ pub(crate) fn show_in_units(session: &mut solidcraft_engine::Session, units: &st
         return;
     }
     let saved = !session.is_dirty();
+    let import = session.unchanged_import();
     if session.execute("document.units", &serde_json::json!({ "units": units })).is_ok() {
         session.undo.pop();
+        if import {
+            // Still the file as it was read: closing it asks nothing.
+            session.opened_from_import();
+        }
         if saved {
             session.mark_saved();
         }
@@ -228,13 +233,14 @@ mod tests {
                 let how = format!("{kind:?} of a file in {written_in}");
                 let ctx = crate::fonts::test_context();
                 let mut app = crate::SolveApp::new(solidcraft_engine_app::session(), Default::default());
-                crate::file_load::begin_request(&mut app, Request::new(&path, kind)).unwrap();
+                crate::file_load::begin_request(&mut app, Request::new(&path, kind.clone())).unwrap();
                 let start = std::time::Instant::now();
                 while app.file_load.busy() && start.elapsed().as_secs() < 60 {
                     crate::file_load::tick(&mut app, &ctx);
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 check(&app, &how);
+                assert_eq!(app.session.unchanged_import(), kind == Kind::Open, "{how}: only looked at, it closes without asking");
             }
 
             // The commands a script or the Assistant runs.
