@@ -982,7 +982,7 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("document.units", json!({"units": "in"})).unwrap();
-    h.app.run("solid.box", json!({"length": 50.8, "width": 25.4, "height": 12.7})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5})).unwrap();
     h.app.ui.tab = TAB.into();
     h.app.start("cam.setup.create");
     h.frames(2);
