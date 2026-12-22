@@ -58,6 +58,24 @@ pub(crate) fn box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
     (x * x + y * y + z * z).sqrt()
 }
 
+/// How far along the unit `dir` from `p` the ray first reaches the box `lo..hi` (0 inside it,
+/// infinite when it never does).
+pub(crate) fn ray_to_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    let (mut t0, mut t1) = (0.0_f64, f64::INFINITY);
+    for (o, d, a, b) in [(p.x, dir.x, lo.x, hi.x), (p.y, dir.y, lo.y, hi.y), (p.z, dir.z, lo.z, hi.z)] {
+        if d.abs() < 1e-300 {
+            if o < a || o > b {
+                return f64::INFINITY;
+            }
+        } else {
+            let (u, w) = ((a - o) / d, (b - o) / d);
+            t0 = t0.max(u.min(w));
+            t1 = t1.min(u.max(w));
+        }
+    }
+    if t0 <= t1 && t0.is_finite() { t0 } else { f64::INFINITY }
+}
+
 /// The most control points one surface may expand to (beyond it the face is bounded by its box).
 const MAX_NET: usize = 200_000;
 
@@ -100,6 +118,56 @@ impl SurfaceBound {
             }
             SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget),
             SurfaceBound::BoxOnly => 0.0,
+        }
+    }
+
+    /// How far from `p` along the unit `dir` a face on this surface (within `tol` of it) keeps
+    /// its distance more than `m` from `level`, and whether only while the ray also stays more
+    /// than `level + m` from the face's edges.
+    /// - Further than `level + m + tol` from a plane: until the ray comes that near it (never,
+    ///   moving away or beside it).
+    /// - Nearer than `level - m - tol` to a plane: the face's every interior point is nearer
+    ///   than `level - m`, so only its edges can be that far, until the ray leaves the slab.
+    /// - A cylinder whose axis runs along `dir`: its distances (to its near and far sides) do
+    ///   not change along the ray, so likewise from its edges alone, or never.
+    /// - Anything else by the sphere of [`SurfaceBound::lower`]; 0 where nothing is known.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn clear_along(
+        &self,
+        p: Vec3,
+        dir: Vec3,
+        level: f64,
+        m: f64,
+        tol: f64,
+        lo: Vec3,
+        hi: Vec3,
+        spline: f64,
+        budget: usize,
+    ) -> (f64, bool) {
+        let band = m + tol;
+        match self {
+            SurfaceBound::Plane { origin, normal } => {
+                let s = normal.dot(p - *origin);
+                let v = normal.dot(dir);
+                let a = s.abs();
+                if a > level + band {
+                    (if s * v < 0.0 { (a - level - band) / v.abs() } else { f64::INFINITY }, false)
+                } else if a < level - band {
+                    // Leaves the slab |s| < level - band on the side it moves to.
+                    let out = if v == 0.0 { f64::INFINITY } else { (level - band - s * v.signum()) / v.abs() };
+                    (out.max(0.0), true)
+                } else {
+                    (0.0, false)
+                }
+            }
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } if *slope == 0.0 && axis.cross(dir).len() < 1e-12 => {
+                let w = p - *origin;
+                let h = w.dot(*axis);
+                let rho = (w.len2() - h * h).max(0.0).sqrt();
+                let sides = [(rho - r0).abs(), rho + r0.abs()];
+                if sides.iter().all(|d| (d - level).abs() > band) { (f64::INFINITY, sides.iter().any(|d| *d < level)) } else { (0.0, false) }
+            }
+            _ => ((self.lower(p, lo, hi, spline, budget) - level - band).max(0.0), false),
         }
     }
 

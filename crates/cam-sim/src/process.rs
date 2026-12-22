@@ -444,6 +444,25 @@ impl Obstacle for Grown<'_> {
         Ok(self.0.signed_distance_over(p, want + self.1)? - self.1)
     }
 
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, crate::ObstacleError> {
+        Ok(self.0.signed_distances(points)?.into_iter().map(|d| d - self.1).collect())
+    }
+
+    fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, crate::ObstacleError> {
+        // At least `b` from the surface, so the signed distance is ≤ −b or ≥ b: less the growth,
+        // at least b − growth either way.
+        Ok(self.0.distance_bounds(points)?.into_iter().map(|b| (b - self.1).max(0.0)).collect())
+    }
+
+    fn clear_along(&self, points: &[Vec3], dir: Vec3, level: f64, margin: f64) -> Result<Vec<f64>, crate::ObstacleError> {
+        if level == 0.0 {
+            // The grown surface is where the solid's own is the growth away.
+            self.0.clear_along(points, dir, self.1, margin)
+        } else {
+            Ok(self.distance_bounds(points)?.into_iter().map(|b| (b - level - margin).max(0.0)).collect())
+        }
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         let (lo, hi) = self.0.bounds();
         let g = Vec3::new(self.1, self.1, self.1);

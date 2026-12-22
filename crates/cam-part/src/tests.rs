@@ -203,6 +203,252 @@ fn points_asked_together_measure_as_each_alone() {
     assert!(part.signed_distances(&[Vec3::new(f64::NAN, 0.0, 0.0)]).is_err());
 }
 
+/// The cheap bound on the distance to the surface (no classification) is never above the true
+/// distance, inside or outside, and is close to it beside a flat wall (where a column of the
+/// stock walks up past it).
+#[test]
+fn the_distance_bound_is_never_above_the_distance() {
+    let bar = cylinder(Vec3::new(100.0, 0.0, 0.0), Vec3::Z, 10.0, 30.0).unwrap();
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(50.0, 30.0, 20.0)).unwrap(), bar]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..400 {
+        let t = f64::from(i) / 400.0;
+        points.push(Vec3::new(-10.0 + 130.0 * t, 40.0 * (t * 11.0).det_sin(), 10.0 + 20.0 * (t * 7.0).det_cos()));
+    }
+    points.extend([Vec3::new(25.0, 0.0, 10.0), Vec3::new(-0.3, 15.0, 10.0), Vec3::new(500.0, 0.0, 0.0), Vec3::new(f64::NAN, 0.0, 0.0)]);
+    let bounds = part.distance_bounds(&points).unwrap();
+    for (p, b) in points.iter().zip(&bounds) {
+        if !p.is_finite() {
+            assert_eq!(*b, 0.0);
+            continue;
+        }
+        let d = part.signed_distance(*p).unwrap().abs();
+        assert!(*b >= 0.0 && *b <= d + 1e-9, "{p:?}: bound {b} over the distance {d}");
+    }
+    // Beside the block's wall, 0.3 out, at mid height: the wall's plane gives it.
+    assert!((bounds[401] - 0.3).abs() < 1e-9, "{}", bounds[401]);
+}
+
+/// Along the length `clear_along` gives, the distance from the surface never comes within the
+/// margin of the level asked: beside the plate's walls (inside and outside the band of the
+/// level), along and across the boss's round side, and near the edges where the slab rule hands
+/// over to the edges' boxes. Sampled densely and measured exactly.
+#[test]
+fn a_ray_keeps_clear_of_the_level_as_far_as_it_is_told() {
+    let part = plate_with_a_boss();
+    let mut rays = 0;
+    for (level, margin) in [(0.0, 0.001), (0.09, 0.001), (0.3, 0.0005)] {
+        for tilt in [0.0_f64, 22.0, 90.0] {
+            let a = tilt.to_radians();
+            let dir = Vec3::new(0.0, -a.det_sin(), a.det_cos());
+            let mut points = Vec::new();
+            for k in 0..60 {
+                let t = f64::from(k) / 60.0;
+                // Beside the walls x = 0 and x = 114, at distances inside and outside the level,
+                // and around the boss (radius 20 about (57, 56)).
+                let off = -0.5 + t;
+                points.push(Vec3::new(off * 0.8, 10.0 + 90.0 * t, -2.0 + 25.0 * t));
+                points.push(Vec3::new(114.0 + off * 0.8, 100.0 - 80.0 * t, 5.0 + 10.0 * t));
+                let ang = t * 12.0;
+                let rho = 20.0 + off * 0.8;
+                points.push(Vec3::new(57.0 + rho * ang.det_cos(), 56.0 + rho * ang.det_sin(), 14.0 + 10.0 * t));
+            }
+            let lengths = part.clear_along(&points, dir, level, margin).unwrap();
+            for (p, l) in points.iter().zip(lengths) {
+                assert!(l >= 0.0, "{p:?}: {l}");
+                rays += 1;
+                if l == 0.0 {
+                    continue;
+                }
+                let reach = l.min(60.0);
+                let n = (reach / 0.01).ceil().max(1.0) as usize;
+                for s in 0..=n {
+                    let q = *p + dir * (reach * s as f64 / n as f64);
+                    let d = part.signed_distance(q).unwrap().abs();
+                    assert!(
+                        (d - level).abs() > margin - 1e-9,
+                        "{p:?} along {dir:?} for {l}: at {q:?} the distance {d} is within {margin} of {level}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(rays, 3 * 3 * 180);
+}
+
+/// Every ray `clear_along` lets run keeps off the level by the margin, checked every 0.01 mm
+/// against the exact distance, for each level, margin and tilt. Returns how many rays ran.
+fn rays_keep_clear(part: &PartSolid, points: &[Vec3], reach_cap: f64) -> usize {
+    let mut ran = 0;
+    for (level, margin) in [(0.0, 0.001), (0.09, 0.001), (0.3, 0.0005)] {
+        for tilt in [0.0_f64, 22.0, 90.0, 158.0] {
+            let a = tilt.to_radians();
+            let dir = Vec3::new(0.0, -a.det_sin(), a.det_cos());
+            let lengths = part.clear_along(points, dir, level, margin).unwrap();
+            for (p, l) in points.iter().zip(lengths) {
+                assert!(l >= 0.0, "{p:?}: {l}");
+                if l == 0.0 {
+                    continue;
+                }
+                ran += 1;
+                let reach = l.min(reach_cap);
+                let n = (reach / 0.01).ceil().max(1.0) as usize;
+                for s in 0..=n {
+                    let q = *p + dir * (reach * s as f64 / n as f64);
+                    let d = part.signed_distance(q).unwrap().abs();
+                    assert!(
+                        (d - level).abs() > margin - 1e-9,
+                        "{p:?} along {dir:?} for {l}: at {q:?} the distance {d} is within {margin} of {level}"
+                    );
+                }
+            }
+        }
+    }
+    ran
+}
+
+/// A plate with a round notch cut out of one corner: a quarter of a cylinder (radius 20 about
+/// the corner (114, 113)) and two arc edges that bow off their chords by almost 6 mm.
+fn plate_with_a_round_notch() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let notch = cylinder(Vec3::new(114.0, 113.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+    let cut = solidcraft_kernel::boolean(&plate, &notch, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    PartSolid::new(vec![cut]).unwrap()
+}
+
+/// A curved seam stands off its chord: a ray between the chord and the arc, or just over the
+/// arc, still stops before the true edge comes within the level. Upward and tilted rays start
+/// on and beside the arc's chord, between chord and arc, and just past the arc.
+#[test]
+fn a_ray_beside_a_curved_seam_stops_before_the_true_edge() {
+    let part = plate_with_a_round_notch();
+    let c = Vec2::new(114.0, 113.0);
+    let mut points = Vec::new();
+    for k in [1, 5, 10, 16, 20, 24, 30, 35, 39] {
+        let a = std::f64::consts::PI + std::f64::consts::FRAC_PI_2 * f64::from(k) / 40.0;
+        let (cos, sin) = (a.det_cos(), a.det_sin());
+        // 20 is the arc, about 14.1 the chord at the middle; the chord is 20 cos(pi/4) off c.
+        for rho in [13.0, 14.2, 17.0, 19.7, 19.995, 20.004, 20.3, 21.0] {
+            let xy = c + Vec2::new(cos, sin) * rho;
+            for z in [17.95, 18.06, 18.2, -0.3] {
+                points.push(Vec3::new(xy.x, xy.y, z));
+            }
+        }
+    }
+    // Far past the arc, the stretches end on other faces: 12 mm covers every way past the seam.
+    let ran = rays_keep_clear(&part, &points, 12.0);
+    assert!(ran > 300, "{ran}");
+}
+
+/// A partial cylinder's nearest point on the whole cylinder can lie off the patch: inside the
+/// notch, near the axis and beyond it, the full cylinder is near but the quarter face is not.
+/// Rays from there still keep off every level as far as they are told.
+#[test]
+fn a_ray_whose_foot_on_a_partial_cylinder_is_off_the_patch_keeps_clear() {
+    let part = plate_with_a_round_notch();
+    let mut points = Vec::new();
+    for i in 0..6 {
+        for j in 0..6 {
+            // From 6 mm inside the notch's axis to 9 mm beyond it, both ways.
+            let (x, y) = (108.0 + 3.0 * f64::from(i), 107.0 + 3.0 * f64::from(j));
+            for z in [-0.5, 9.0, 18.1] {
+                points.push(Vec3::new(x, y, z));
+            }
+        }
+    }
+    let ran = rays_keep_clear(&part, &points, 25.0);
+    assert!(ran > 200, "{ran}");
+}
+
+/// A body stock walked into columns, grown and tilted, is what a plain walk that asks the exact
+/// distance at every step finds: the same runs of material, to within the walk's step.
+#[test]
+fn a_body_walked_by_clear_stretches_is_the_same_as_one_walked_by_exact_steps() {
+    use solidcraft_cam_sim::{DexelStock, ObstacleError};
+    struct Grown<'a>(&'a PartSolid, f64);
+    impl Obstacle for Grown<'_> {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0.signed_distance(p)? - self.1)
+        }
+        fn clear_along(&self, ps: &[Vec3], dir: Vec3, _level: f64, margin: f64) -> Result<Vec<f64>, ObstacleError> {
+            self.0.clear_along(ps, dir, self.1, margin)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            let (a, b) = self.0.bounds();
+            let g = Vec3::new(self.1, self.1, self.1);
+            (a - g, b + g)
+        }
+    }
+    let part = plate_with_a_boss();
+    // Turned over (the second side up), exactly and a hair off it, as well as tilted.
+    let flip = std::f64::consts::PI;
+    let (low, high) = (Vec3::new(-2.0, -2.0, -6.0), Vec3::new(-2.0, 116.0, 31.0));
+    for (tilt, grow, origin) in [
+        (0.0_f64, 0.0, low),
+        (0.0, 0.2, low),
+        (22.0_f64.to_radians(), 0.2, low),
+        (37.0_f64.to_radians(), 0.05, low),
+        (flip, 0.2, high),
+        (flip - 1e-12, 0.2, high),
+        (flip + 3e-13, 0.0, high),
+    ] {
+        let a = tilt;
+        let frame = solidcraft_math::Rigid3::frame(origin, Vec3::X, Vec3::new(0.0, a.det_cos(), a.det_sin())).unwrap();
+        let g = Grown(&part, grow);
+        let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
+        let s = DexelStock::from_solid(&g, &frame, min, max, 1.3).unwrap();
+        let eps = s.cell() / 100.0;
+        let (nx, ny) = s.dims();
+        let mut seen = 0;
+        for j in (0..ny).step_by(3) {
+            for i in (0..nx).step_by(3) {
+                let (x, y) = s.center(i, j);
+                let at = |z: f64| frame.point(Vec3::new(x, y, z));
+                // Exact steps all the way up.
+                let mut want = Vec::new();
+                let mut z = min[2];
+                let mut d = g.signed_distance(at(z)).unwrap();
+                let mut start = (d < 0.0).then_some(z);
+                while z < max[2] {
+                    z = (z + d.abs().max(eps)).min(max[2]);
+                    d = g.signed_distance(at(z)).unwrap();
+                    match (start, d < 0.0) {
+                        (None, true) => start = Some(z),
+                        (Some(a), false) => {
+                            want.push((a, z));
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(a) = start {
+                    want.push((a, max[2]));
+                }
+                // Where the plate and the boss meet the exact walk lands on their shared face
+                // (distance 0, not inside) and splits the run for one step: one run.
+                let mut joined: Vec<(f64, f64)> = Vec::new();
+                for r in want {
+                    match joined.last_mut() {
+                        Some(last) if r.0 - last.1 <= 2.0 * eps => last.1 = r.1,
+                        _ => joined.push(r),
+                    }
+                }
+                let want = joined;
+                let got = s.column(i, j);
+                assert_eq!(got.len(), want.len(), "tilt {tilt} grow {grow} at ({x}, {y}): {got:?} against {want:?}");
+                for (g, w) in got.iter().zip(&want) {
+                    assert!(
+                        (g.0 - w.0).abs() <= 2.0 * eps && (g.1 - w.1).abs() <= 2.0 * eps,
+                        "tilt {tilt} grow {grow} at ({x}, {y}): {got:?} against {want:?}"
+                    );
+                }
+                seen += usize::from(!want.is_empty());
+            }
+        }
+        assert!(seen > 200, "{seen}");
+    }
+}
+
 /// A pass with the tool's tip at height `z` over the block (top at 20), along X at `y`.
 fn pass_at(y: f64, z: f64) -> Toolpath {
     let mut t = wall_pass(y);
