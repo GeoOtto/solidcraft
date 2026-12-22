@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod features;
+pub mod filing;
 pub mod job;
 pub mod motion;
 pub mod pictures;
