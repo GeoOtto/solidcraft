@@ -71,6 +71,10 @@ pub struct ShopDefaults {
     /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
     /// quarter, as the forms always did).
     pub lead_radius_of_diameter: f64,
+    /// A new 2D adaptive's link feed over cut floor: this many times its cutting feed ...
+    pub link_feed_times: f64,
+    /// ... and no faster than this (mm/min). Built-in 3 times, at most 200 in/min.
+    pub link_feed_most: f64,
 }
 
 impl Default for ShopDefaults {
@@ -99,6 +103,8 @@ impl Default for ShopDefaults {
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
+            link_feed_times: solidcraft_cam_model::LinkFeed::default().times,
+            link_feed_most: solidcraft_cam_model::LinkFeed::default().most,
         }
     }
 }
@@ -159,6 +165,8 @@ impl ShopDefaults {
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
+        check("link_feed_times", self.link_feed_times, 1.0, false, 10.0);
+        check("link_feed_most", self.link_feed_most, 0.0, true, MAX_FEED);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -216,7 +224,9 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        link_feed_times,
+        link_feed_most
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -268,7 +278,9 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        link_feed_times,
+        link_feed_most
     );
 }
 

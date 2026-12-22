@@ -1,0 +1,14 @@
+{
+  "en": {
+    "prefs.manufacture.link_feed_most": "Adaptive link feed, fastest",
+    "prefs.manufacture.link_feed_most_help": "The fastest a new 2D adaptive's links over floor it has already cut may feed.",
+    "prefs.manufacture.link_feed_times": "Adaptive link feed, times the cutting feed",
+    "prefs.manufacture.link_feed_times_help": "How many times its cutting feed a new 2D adaptive's links over floor it has already cut feed at (1 keeps them at the cutting feed).",
+    "ui.cam_op_link_feed_most": "Link feed, fastest",
+    "ui.cam_op_link_feed_most_low": "must be above 0",
+    "ui.cam_op_link_feed_most_unit": "Link feed, fastest ({unit}/min)",
+    "ui.cam_op_link_feed_times": "Link feed, times the cutting feed",
+    "ui.cam_op_link_feed_times_low": "must be 1 or more",
+    "ui.cam_op_tip_link_feed": "Moves between cuts that run over floor already cut feed this many times the cutting feed, up to the fastest. Where a move steps into the next cut it slows to the cutting feed. 1 keeps every link at the cutting feed."
+  }
+}
