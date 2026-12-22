@@ -304,7 +304,7 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
 
 /// A chamfer cut past chamfers modelled on the part (George, 2026-12-22, like Fusion) is checked
 /// against the whole chamfer from the sharp edge each replaced: no gouge, the toolpath's note
-/// says how far past the model it cuts, and the same cut deeper is a gouge (Verify
+/// says how far past the model it cuts, and the same cut 0.002 in deeper is a gouge (Verify
 /// Vera: the picked edges exempt up to the width, with a note; deeper stays red).
 #[test]
 fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
@@ -346,12 +346,15 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
     assert_eq!(gouges(&check), 0, "{check:?}");
     assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
-    // 1 mm deeper (clear of the coarse search's tolerance): past what was asked, round every
-    // edge.
+    // 0.002 in deeper: past what was asked, round every edge, read with the exact check's
+    // tolerance (0.01 mm; the cone is 0.0508 / √2 ≈ 0.036 mm into the chamfer) (Verify Vera).
+    let fine = PartCheckOptions { tolerance: 0.01, resolution: 0.02, pose_step: 2.0, ..PartCheckOptions::default() };
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(gouges(&check), 0, "{check:?}");
     let mut lower = (**t).clone();
     for m in &mut lower.moves {
-        m.to[2] -= 1.0;
+        m.to[2] -= 0.002 * 25.4;
     }
-    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    let check = check_with(&s, &setup, &[(op.clone(), Arc::new(lower))], &never, &fine).unwrap();
     assert!(gouges(&check) > 0, "{check:?}");
 }

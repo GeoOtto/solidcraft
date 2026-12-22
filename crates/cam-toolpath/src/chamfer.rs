@@ -108,6 +108,15 @@ pub fn chamfer_with_openings<K: Regions>(
     chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
 }
 
+/// The whole chamfer a 2D chamfer of `width` cuts on an edge with `modelled` already chamfered
+/// (mm across the top, 0 on a sharp edge), measured from the sharp edge the modelled chamfer
+/// replaced: the model's width and the operation's (George, 2026-12-22, like Fusion). The one
+/// rule both the strategy and Simulate's part check read (Verify Vera: should they differ, the
+/// false gouges come back).
+pub fn whole_width(width: f64, modelled: f64) -> f64 {
+    width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 }
+}
+
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
 /// following): with `keep` (whose bands reach up to `heights.retract`, raised over the fixtures
 /// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
@@ -378,7 +387,7 @@ pub fn chamfer_stepped<K: Regions>(
     let mut ends: Vec<Vec2> = Vec::new();
     // How far a loop may start from the last one's end and still be followed down: a little more
     // than the step itself (the steps are centres `step` apart at most).
-    let reach = steps.windows(2).map(|w| (w[1].offset - w[0].offset).hypot(w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
+    let reach = steps.windows(2).map(|w| cad_geom::det::hypot(w[1].offset - w[0].offset, w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
     for s in &steps {
         stop.check()?;
         narrow.clear();

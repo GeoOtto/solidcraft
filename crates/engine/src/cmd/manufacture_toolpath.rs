@@ -1905,7 +1905,7 @@ pub(crate) fn asked_chamfer(
         let mut all: Option<EdgeChamfer> = None;
         for (r, opening, z, modelled) in picks {
             let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
-            let whole = *width + modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0).max(0.0);
+            let whole = solidcraft_cam_toolpath::chamfer::whole_width(*width, modelled.copied().unwrap_or(0.0));
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
             let c = if profile.is_chamfer() {
                 EdgeChamfer::new(regions, openings, z, whole, whole * down)

@@ -577,7 +577,7 @@ fn made<K: Regions>(
                 let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
                 // The width past a modelled chamfer, so the whole chamfer from the sharp corner it
                 // replaced is the model's plus the operation's.
-                let whole = *width + *modelled;
+                let whole = chamfer::whole_width(*width, *modelled);
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
