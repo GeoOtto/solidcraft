@@ -341,7 +341,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     ui.horizontal_wrapped(|ui| {
         for (k, label) in labels.iter().enumerate() {
             let open = f.build.kind == k + 1;
-            if ui_kit::choice_chip(ui, &format!("cam_fix_kind_{k}"), label, open).clicked() {
+            if ui_kit::icon_label_button(ui, label, if open { "check" } else { "add" }, true, false).clicked() {
                 f.build.kind = if open { 0 } else { k + 1 };
             }
         }

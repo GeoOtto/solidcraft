@@ -318,6 +318,17 @@ fn a_body_stock_needs_its_box() {
 }
 
 #[test]
+fn a_plate_picked_first_is_under_the_stock_until_a_vise_is_on_it() {
+    // Its first joint point (0, 0, 25 up on the plate) meets the middle of the stock's bottom.
+    let p = place(&[uses(plate(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let (min, max) = solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap();
+    let joint = joints(&[uses(plate(), config(QuarterTurn::R0, None))], &p)[0].frame.origin;
+    let want = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]];
+    assert!((0..3).all(|k| (joint[k] - want[k]).abs() < 1e-9), "{joint:?}, not {want:?}");
+    assert!(p.fixtures[0].grip.is_none(), "it holds nothing");
+}
+
+#[test]
 fn a_plate_with_nothing_on_it_stands_where_its_place_says() {
     let mut u = uses(plate(), config(QuarterTurn::R0, None));
     u.at = Some(f([5.0, 6.0, -200.0], Y, Z));
@@ -337,7 +348,10 @@ fn wrong_references_are_refused_by_name() {
     let mut c = config(QuarterTurn::R0, None);
     c.on = Some(Mount { fixture: "vise".into(), station: 1, turn: QuarterTurn::R0, at: None });
     assert!(refused(vec![uses(vise(), c)]).contains("itself"));
-    assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None))]).contains("no place on the table"));
+    // One that says it holds nothing has no place without one.
+    let mut idle = uses(plate(), config(QuarterTurn::R0, None));
+    idle.idle = true;
+    assert!(refused(vec![idle]).contains("no place on the table"));
     assert!(refused(vec![uses(vise(), config(QuarterTurn::R0, None)), uses(vise(), config(QuarterTurn::R0, None))]).contains("twice"));
     // Two vises on one plate that would put it in two places.
     let mut a = uses(vise(), config(QuarterTurn::R0, None));

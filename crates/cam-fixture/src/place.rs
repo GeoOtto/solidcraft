@@ -3,7 +3,8 @@
 //! The stock and the WCS are fixed (`cam-plan/INTERFACES.md`, workholding): a fixture with a seat
 //! is put under and beside the stock, and what it stands on follows from it, station by station,
 //! down to the table. A fixture that nothing places (a plate with nothing on it) stands where its
-//! `at` says. So does a fixture with a seat that is given an `at`: it stands idle on the table
+//! `at` says; with none, while no fixture holds the stock yet, the stock sits on it (the riser
+//! picked first, before the vise that goes on it). So does a fixture with a seat that is given an `at`: it stands idle on the table
 //! there and holds nothing (the second and third vise beside the one the job sits in), yet it is
 //! placed, drawn and checked like any other. Everything comes out in the setup's WCS.
 //!
@@ -219,6 +220,22 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         if let (None, Some(at)) = (placed[i], u.at.as_ref()) {
             let m = rigid(first_mount(&u.def), "mount")?;
             placed[i] = Some(m.inverse().then(&rigid(at, "place")?));
+        }
+    }
+
+    // 3b. A plate or riser with nothing on it and no place, while nothing holds the stock: the
+    //     stock sits on its first joint point (its own origin when it has none), its bottom's
+    //     middle there. The riser picked first shows, and moves under the vise put on it next.
+    if holder.is_none() {
+        for (i, u) in workholding.iter().enumerate() {
+            let bare = !workholding.iter().any(|o| o.config.on.as_ref().is_some_and(|m| m.fixture == u.use_id()));
+            if placed[i].is_some() || !bare || u.idle || u.config.on.is_some() || seat_of(u)?.is_some() {
+                continue;
+            }
+            let (min, max) = stock_bounds(stock, stock_box)?;
+            let under = Frame { origin: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]], ..Frame::IDENTITY };
+            let joint = rigid(u.def.stations.first().unwrap_or(&Frame::IDENTITY), "joint point")?;
+            placed[i] = Some(joint.inverse().then(&rigid(&under, "place")?));
         }
     }
 
