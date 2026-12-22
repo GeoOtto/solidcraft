@@ -301,3 +301,57 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");
 }
+
+/// A chamfer cut past chamfers modelled on the part (George, 2026-12-22, like Fusion) is checked
+/// against the whole chamfer from the sharp edge each replaced: no gouge, the toolpath's note
+/// says how far past the model it cuts, and the same cut deeper is a gouge (Verify
+/// Vera: the picked edges exempt up to the width, with a note; deeper stays red).
+#[test]
+fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
+    use crate::cmd::manufacture_toolpath::tests::{end_mill, part_edge};
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // The modelled chamfers' bottom edges: the plate's four at Z19, the hole's at Z19.5.
+    let edges: Vec<String> = [
+        part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.y - 40.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| p.x.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.x - 60.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6),
+    ]
+    .into();
+    // 0.254 mm (0.010 in) past the model, as on George's MD995101S.
+    let width = 0.254;
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": width, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let said = made["generated"][0]["findings"].to_string();
+    assert!(said.contains("past the modeled chamfer, as set"), "{said}");
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    // 1 mm deeper (clear of the coarse search's tolerance): past what was asked, round every
+    // edge.
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 1.0;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
+}

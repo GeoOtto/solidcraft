@@ -1880,16 +1880,17 @@ pub(crate) fn asked_chamfer(
     };
     let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
     Some((|| {
-        // A pointed tool's chamfer runs down at its own angle; one cut in steps runs at 45°.
+        // Down the wall per unit across: a pointed tool's chamfer runs at its own angle, one cut in
+        // steps at 45°.
         let down = match tool.tip_angle {
             Some(tip) => {
                 let half = tip / 2.0;
                 if !(half.is_finite() && half > 1e-3 && half < std::f64::consts::FRAC_PI_2 - 1e-3) {
                     return Err(format!("its tool's tip angle {:.1}° is not one a chamfer can be cut with", tip.to_degrees()));
                 }
-                *width / half.det_tan()
+                1.0 / half.det_tan()
             }
-            None => *width,
+            None => 1.0,
         };
         let frame = Frame::of_operation(&setup.wcs, op)?;
         let (g, _, _) = geometry(st, setup, &frame, strategy)?;
@@ -1897,16 +1898,19 @@ pub(crate) fn asked_chamfer(
             Some(z) => z,
             None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
         };
-        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i)));
-        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i))));
+        // Past a chamfer modelled on the edge, the whole chamfer from the sharp edge it replaced
+        // is the model's width and the operation's (Theo's region_chamfers, George 2026-12-22).
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
         let mut all: Option<EdgeChamfer> = None;
-        for (r, opening, z) in picks {
+        for (r, opening, z, modelled) in picks {
             let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
+            let whole = *width + modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0).max(0.0);
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
             let c = if profile.is_chamfer() {
-                EdgeChamfer::new(regions, openings, z, *width, down)
+                EdgeChamfer::new(regions, openings, z, whole, whole * down)
             } else {
-                EdgeChamfer::rounded(regions, openings, z, *width)
+                EdgeChamfer::rounded(regions, openings, z, whole)
             };
             let c = c.map_err(|e| e.to_string())?;
             all = Some(match all {
