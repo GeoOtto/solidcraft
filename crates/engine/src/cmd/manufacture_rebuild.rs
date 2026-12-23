@@ -281,7 +281,12 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// on one side, and every loop the same side. Otherwise `Err` says why.
 fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let (regions, _, _) = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let regions: Vec<_> = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges)
+        .map_err(|_| "its picked edges don't close into level loops")?
+        .loops
+        .into_iter()
+        .map(|(r, _, _)| r)
+        .collect();
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;

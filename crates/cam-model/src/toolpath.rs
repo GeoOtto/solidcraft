@@ -138,6 +138,11 @@ pub enum FindingKind {
     /// origin. Red, and it holds Post: Simulate does not re-check the part for our own
     /// operations (George, 2026-12-10), so nothing else would catch it (Verify Vera on #539).
     PartNotKept { body: String, why: String },
+    /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
+    /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
+    /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
+    /// opened, its Width changed and saved; it still posts.
+    ChamferWidthUnconfirmed { width: f64, modelled: f64 },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -278,6 +283,7 @@ impl FindingKind {
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
             | Self::PartNotKept { .. }
+            | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }

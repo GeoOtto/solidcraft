@@ -705,6 +705,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
+            "chamfer_width_unconfirmed",
+            format!(
+                "Check Width: saved before it meant the extra past a modeled chamfer, so cut {} from the sharp edge over the model's {} chamfer",
+                length(*width, units, true),
+                length(*modelled, units, true)
+            ),
+        ),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }

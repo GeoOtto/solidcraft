@@ -217,18 +217,39 @@ pub enum Strategy {
     /// below the chamfer's lower edge. Depth is measured from the operation's top.
     ///
     /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
-    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
-    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
-    /// (#237, integrator 2026-12-07).
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane) and the modelled
+    /// chamfer's width across the top (`Geometry::region_chamfers`/`opening_chamfers`), and
+    /// with `past_model` `width` is cut PAST it: 0 cuts the chamfer as modelled (George,
+    /// 2026-12-22, like Fusion; until then `width` was the whole chamfer's, #237).
     Chamfer2d {
         edges: Vec<String>,
+        /// The chamfer's leg (45°), or the edge radius when `profile` is [`EdgeProfile::Radius`].
         width: f64,
+        /// How far below the chamfer's wall leg a pointed tool's tip runs. Read only for a
+        /// pointed tool cutting a [`EdgeProfile::Chamfer`] in one pass; a stepped cut ignores it.
         tip_offset: f64,
+        /// Chamfer or round (George, 2026-12-21). Older files read as a chamfer.
+        #[serde(default, skip_serializing_if = "EdgeProfile::is_chamfer")]
+        profile: EdgeProfile,
+        /// The largest ridge (mm) left between steps when the edge is cut in steps (any tool but a
+        /// pointed one on a chamfer). `0 < cusp < width`. Radial and axial stock to leave, when
+        /// the operation has them, are taken along the profile's normal.
+        #[serde(default = "default_chamfer_cusp")]
+        cusp: f64,
         /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
         /// goes straight down beside the edge as before; new operations start with
         /// [`Leads::for_tool`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         leads: Option<Leads>,
+        /// `width` is the extra cut past a chamfer already modelled on a picked edge (George,
+        /// 2026-12-22: "extra like Fusion"; 0 cuts it as modelled). `false` in a file saved before
+        /// that (a command that leaves it out means `true`): `width` is then the whole chamfer from the
+        /// sharp edge, as it was, and a modelled pick is shown red
+        /// ([`crate::toolpath::FindingKind::ChamferWidthUnconfirmed`]) until the operation is
+        /// saved with a new Width. The form writes `true` for a new operation. Sharp edges cut
+        /// `width` either way.
+        #[serde(default)]
+        past_model: bool,
     },
     Drill {
         holes: Vec<String>,
@@ -958,6 +979,40 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+/// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;
+/// the shop sets its own in shop defaults).
+pub const DEFAULT_CHAMFER_CUSP: f64 = 0.0254;
+
+/// The whole chamfer a [`Strategy::Chamfer2d`] cuts on one picked edge, measured from the sharp
+/// edge (mm): with `past_model` the operation's `width` past the model's own `modelled` chamfer
+/// (0 on a sharp edge), else `width` alone, as files saved before 2026-12-22 meant it. The one
+/// rule the strategy and the part check read.
+#[must_use]
+pub fn chamfer_whole_width(width: f64, modelled: f64, past_model: bool) -> f64 {
+    if past_model { width + modelled.max(0.0) } else { width }
+}
+
+fn default_chamfer_cusp() -> f64 {
+    DEFAULT_CHAMFER_CUSP
+}
+
+/// The shape a [`Strategy::Chamfer2d`] cuts on its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeProfile {
+    /// A 45° chamfer, `width` along each leg.
+    #[default]
+    Chamfer,
+    /// A round of radius `width`, tangent to the top face and the wall.
+    Radius,
+}
+
+impl EdgeProfile {
+    pub fn is_chamfer(&self) -> bool {
+        *self == EdgeProfile::Chamfer
+    }
 }
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
