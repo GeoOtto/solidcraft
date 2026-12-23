@@ -2110,6 +2110,51 @@ fn round_the_island<K: Regions>(
     Ok(None)
 }
 
+/// The arcs easing out of a pass or into the next at `z`: at the link feed while the tool's centre
+/// is on floor swept before (its whole disc then over cut floor, as on a link), at the cutting
+/// feed for the rest. On a step cut across its width (George's clamp, 2026-12-23) these arcs over
+/// cut floor were a quarter of the time.
+fn lead_moves<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    role: solidcraft_cam_model::MoveRole,
+    arcs: &[Seg2],
+    z: f64,
+    split: crate::pocket::SweptSplit<'_>,
+) -> Result<(), ToolpathError> {
+    let swept = |q: Vec2| -> Result<bool, ToolpathError> {
+        for region in split.swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for a in arcs {
+        let n = (a.length() / HUG_LOOK).ceil().clamp(4.0, 256.0) as usize;
+        let at = |k: usize| k as f64 / n as f64;
+        // Stretches between two points looked at, fast where both are on swept floor.
+        let mut runs: Vec<(usize, bool)> = Vec::new();
+        let mut before = swept(a.point_at(0.0))?;
+        for k in 1..=n {
+            let here = swept(a.point_at(at(k)))?;
+            let fast = before && here;
+            match runs.last_mut() {
+                Some(r) if r.1 == fast => r.0 = k,
+                _ => runs.push((k, fast)),
+            }
+            before = here;
+        }
+        let mut from = 0;
+        for (to, fast) in runs {
+            let part = if from == 0 && to == n { *a } else { a.part(at(from), at(to)) };
+            path.tagged(role, |p| p.seg(&part, z, z, if fast { split.fast } else { split.cut }));
+            from = to;
+        }
+    }
+    Ok(())
+}
+
 /// The lead radii tried at a pass end, largest first, as multiples of the tool radius: the wide
 /// taper where it fits, smaller where the pass ends near a wall (George 2026-12-16, "cut like
 /// Fusion": a lead arc out of every pass and into the next, straight only where none fits).
@@ -3343,7 +3388,7 @@ fn cut_plan_spread<K: Regions>(
                         && let Some(end) = out_arcs.last().map(|a| a.end())
                         && link_inside(kernel, cleared, end, in_arc.start())?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                         started = Some(sh);
                     }
@@ -3365,15 +3410,14 @@ fn cut_plan_spread<K: Regions>(
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
                         && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, q, t1, cutter.radius)?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                     }
                     let q = start_arc.map(|a| a.start()).unwrap_or(q);
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
-                    let lead_in = |path: &mut Path| {
-                        if let Some(a) = start_arc {
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
-                        }
+                    let lead_in = |path: &mut Path| match start_arc {
+                        Some(a) => lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &[a], z, split),
+                        None => Ok(()),
                     };
                     let prev_end = last_end;
                     last_end = segs.last().map(|s| (s.end(), s.end_tangent()));
@@ -3391,7 +3435,7 @@ fn cut_plan_spread<K: Regions>(
                         && link_inside(kernel, cleared, h, q)?
                     {
                         crate::pocket::link_to(kernel, &mut path, split, q, z)?;
-                        lead_in(&mut path);
+                        lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
                     } else if down
                         && let far = reach(path.pos(), q, z)
@@ -3412,7 +3456,7 @@ fn cut_plan_spread<K: Regions>(
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
-                        lead_in(&mut path);
+                        lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
@@ -3424,7 +3468,7 @@ fn cut_plan_spread<K: Regions>(
                             && h.dist(e) <= TOL
                             && let Some(a) = ease_arc_any(kernel, arcs_in, air, e, t, cutter.radius)?
                         {
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
+                            lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &[a], z, split)?;
                         }
                         // An open chain starts on floor an earlier front cut at this level: the tool
                         // comes down there, not at the start of an easing arc, which may lie over
