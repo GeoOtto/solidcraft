@@ -157,10 +157,8 @@ fn rows(ui: &mut egui::Ui, n: &mut Number, id: Option<&str>) {
             ui_kit::text(ui, tr!("ui.cam.fix_number_waits"), ui_kit::Text::Note("cam_fix_number_waits"));
             return;
         }
-        match &a.problem {
-            Some(why) => ui_kit::text(ui, &tr!("ui.cam.fix_number_problem", why = why.as_str()), ui_kit::Text::Error("cam_fix_number_problem")),
-            None => return,
-        }
+        let Some(why) = &a.problem else { return };
+        ui_kit::text(ui, &tr!("ui.cam.fix_number_problem", why = why.as_str()), ui_kit::Text::Error("cam_fix_number_problem"));
     }
     ui_kit::checkbox(ui, tr!("ui.cam.fix_number_ask"), &mut n.ask).on_hover_text(tr!("ui.cam.fix_number_ask_tip"));
     if n.ask {
