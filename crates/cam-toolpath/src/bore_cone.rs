@@ -12,6 +12,9 @@
 //! where the tool touches its top edge (it makes no wall, so at the straight bore's pitch), down the wall on a spiral, once round flat at the bottom,
 //! off the wall by at most [`CORE_LEAD`](crate::bore::CORE_LEAD) and up at feed. The spiral is
 //! short lines: a chord of a circle inside a hole leaves metal, it never takes the wall.
+//!
+//! **From solid.** A layer further off the wall stops higher than the next one (its tip would be in
+//! the metal under the cone), so low down the next layer takes more than its stepover.
 
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
