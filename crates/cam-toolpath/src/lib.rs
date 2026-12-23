@@ -678,6 +678,9 @@ fn made<K: Regions>(
             // A chamfer's depth is the chamfer's own: going through the part is for drilling.
             let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
             let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let clearance = deep.iter().map(|h| h.r_plane(drill::DEFAULT_RETRACT_ABOVE)).fold(clearance, f64::max);
+            findings.extend(drill::standing_findings(&deep));
             findings.extend(drill::through_findings(
                 geometry_holes,
                 extra,

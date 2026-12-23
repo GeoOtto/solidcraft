@@ -12,7 +12,8 @@ use crate::ToolpathError;
 /// given as a width). `open_depth` (mm): how deep the part's air runs on under the hole's floor
 /// across the hole (a countersink or counterbore from below, a bigger bore), 0 for a blind hole.
 /// A cycle that goes deeper than the floor by no more than this cuts only air there (Verify
-/// Vera, 2026-12-21, after Paul's 2-10865 check).
+/// Vera, 2026-12-21, after Paul's 2-10865 check). `standing`: the material over the hole when the
+/// operation starts, where it was read; `None` counts the hole's top as open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,
@@ -20,6 +21,51 @@ pub struct Hole {
     pub depth: f64,
     pub diameter: Option<f64>,
     pub open_depth: f64,
+    pub standing: Option<Standing>,
+}
+
+/// The material still over a hole, over the drill's whole diameter: a counterbore not cut yet, or
+/// a face not faced. The hole's top is where the finished part ends, so a rapid to it can run
+/// into this (SurfCAM comparison, 2026-12-22: 0.296 in of solid).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Standing {
+    /// No material there is higher than this (absolute Z).
+    pub top: f64,
+    /// How far above a floor really cut the reader may still show material (mm, not negative).
+    pub skin: f64,
+}
+
+impl Hole {
+    /// The level the drill's feed starts over: the hole's top, or the material standing over it.
+    /// Material no higher than the reader's own skin is a floor already cut: the hole's top.
+    #[must_use]
+    pub fn starts_over(&self) -> f64 {
+        match self.standing {
+            Some(s) if s.top.is_finite() && s.top > self.top + s.skin.max(0.0) => s.top,
+            _ => self.top,
+        }
+    }
+
+    /// The absolute Z of the R plane `above` the level the feed starts over, and never inside
+    /// material that may be there: within the reader's skin the plane itself still clears it.
+    #[must_use]
+    pub fn r_plane(&self, above: f64) -> f64 {
+        let r = self.starts_over() + above;
+        self.standing.map(|s| s.top).filter(|t| t.is_finite()).map_or(r, |t| r.max(t))
+    }
+}
+
+/// A note for the holes that start over material still standing on them ([`Hole::starts_over`]):
+/// how many, and the most there is. At the first of them; empty when there is none.
+pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
+    let over: Vec<(&Hole, f64)> = holes.iter().map(|h| (h, h.starts_over() - h.top)).filter(|(_, d)| *d > 0.0).collect();
+    let Some((first, _)) = over.first() else { return Vec::new() };
+    let most = over.iter().map(|(_, d)| *d).fold(0.0, f64::max);
+    let text = match over.len() {
+        1 => "Starts {} above the hole's top: that much material still stands over it (a counterbore or face not cut yet)".to_string(),
+        n => format!("{n} holes start up to {{}} above their tops: that much material still stands over them (a counterbore or face not cut yet)"),
+    };
+    vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
 }
 
 /// How much deeper than each hole the cycle goes (mm): the tool's point length
@@ -99,7 +145,8 @@ pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
 /// The moves for `holes` with `cycle`: rapid at the absolute `clearance` Z (above everything the
 /// tool passes over, the stock top included; never below the highest hole's R plane) to each
 /// hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top, `depth` the depth below it
-/// and `retract` the absolute Z of the R plane (`retract_above` the top), fed at `feed` (mm/min,
+/// and `retract` the absolute Z of the R plane (`retract_above` the top, or the material still
+/// standing over the hole: [`Hole::r_plane`]), fed at `feed` (mm/min,
 /// the operation's plunge feed: the cycle's feed into the hole; a post makes a tap's feed from
 /// its pitch).
 pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f64, feed: f64) -> Result<Vec<Move>, ToolpathError> {
@@ -124,7 +171,7 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
             return Err(ToolpathError::Parameter { name: "hole depth", value: h.depth });
         }
     }
-    let highest_r = holes.iter().map(|h| h.top + retract_above).fold(f64::NEG_INFINITY, f64::max);
+    let highest_r = holes.iter().map(|h| h.r_plane(retract_above)).fold(f64::NEG_INFINITY, f64::max);
     if clearance < highest_r {
         return Err(ToolpathError::Parameter { name: "clearance height (below a hole's retract plane)", value: clearance });
     }
@@ -134,7 +181,7 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
         moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
         moves.push(Move {
             role: solidcraft_cam_model::MoveRole::Auto,
-            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above },
+            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.r_plane(retract_above) },
             to: [h.at.x, h.at.y, h.top],
             axis,
             feed,
