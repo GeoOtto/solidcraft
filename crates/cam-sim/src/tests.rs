@@ -496,7 +496,17 @@ fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
                     let mid = (a + b) / 2.0;
                     assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
                 }
+                // The tool's pieces that meet (the ball and the side above it) are one length of
+                // tool on the line.
+                cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut whole: Vec<(f64, f64)> = Vec::new();
                 for &(p, q) in &cut {
+                    match whole.last_mut() {
+                        Some(w) if p <= w.1 + 1e-6 => w.1 = w.1.max(q),
+                        _ => whole.push((p, q)),
+                    }
+                }
+                for &(p, q) in &whole {
                     for &(a, b) in before.column(i, j) {
                         most = most.max(q.min(b) - p.max(a));
                     }
@@ -4276,4 +4286,28 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(gouges(&report).is_empty(), "{:?}", report.events);
     let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
     assert!(!gouges(&report).is_empty());
+}
+
+fn plate() -> SetupStockKind {
+    SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: None }
+}
+
+fn named(op: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: op.into(), ..path(moves) }
+}
+
+#[test]
+fn a_drills_point_counts_in_how_deep_it_goes() {
+    // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read
+    // .1495 deep, short by the length of its point: the point and the body were measured apart
+    // and only the longer one was said.
+    let drill = tool(ToolKind::Drill, 6.75, 0.0, 40.0, 60.0, 6.75);
+    let d = named("drill", vec![rapid([50.4, 20.4, 5.0]), rapid([50.4, 20.4, -6.5])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &d, tool: &drill }] };
+    let options = ProcessOptions { cell: Some(1.0), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let deep = p.operation("op1", "drill").unwrap().report.as_ref().unwrap().events[0].depth;
+    // Within what the point rises over half a cell's diagonal (118 degrees: 0.6 per mm).
+    assert!(deep <= 6.5 + 1e-9 && deep > 6.5 - 0.71 * 0.61, "{deep}");
 }
