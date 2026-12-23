@@ -25,6 +25,7 @@
 
 use std::collections::BTreeSet;
 
+use cad_geom::det::DetMath;
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool, ToolKind};
 use solidcraft_kernel_api::BoolOp;
@@ -134,7 +135,7 @@ fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
         ChamferMill | CounterSink | SpotDrill => {
             let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
             let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
-            return Some((flat + h.max(0.0) * half.tan()).min(r));
+            return Some((flat + h.max(0.0) * half.det_tan()).min(r));
         }
         _ => return None,
     }
@@ -265,7 +266,7 @@ impl Column {
         let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
         let (ToolKind::ChamferMill, Some(half), Some(flutes)) = (tool.kind, half, column.bands.first().copied()) else { return column };
         let flat = tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0) / 2.0;
-        let cone = ((flutes.radius - flat) / half.tan()).min(flutes.high);
+        let cone = ((flutes.radius - flat) / half.det_tan()).min(flutes.high);
         if !(cone.is_finite() && cone > 0.0) {
             return column;
         }
@@ -274,7 +275,7 @@ impl Column {
             .map(|i| Band {
                 low: f64::from(i) * step,
                 high: f64::from(i + 1) * step,
-                radius: (flat + f64::from(i + 1) * step * half.tan()).min(flutes.radius),
+                radius: (flat + f64::from(i + 1) * step * half.det_tan()).min(flutes.radius),
             })
             .collect();
         bands.push(Band { low: cone, ..flutes });
