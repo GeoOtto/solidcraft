@@ -1,0 +1,34 @@
+{
+  "en": {
+    "help.cam.show_browser": "Keep the design's Browser, with its prints and annotations, beside this panel.",
+    "ui.cam.show_browser": "Show the Browser"
+  },
+  "ar": {
+    "help.cam.show_browser": "إبقاء مستعرض التصميم، بما فيه من رسومات وتعليقات توضيحية، بجانب هذه اللوحة.",
+    "ui.cam.show_browser": "إظهار المستعرض"
+  },
+  "de": {
+    "help.cam.show_browser": "Den Browser des Entwurfs mit seinen Zeichnungen und Anmerkungen neben diesem Bereich behalten.",
+    "ui.cam.show_browser": "Browser anzeigen"
+  },
+  "he": {
+    "help.cam.show_browser": "השארת דפדפן התכן, עם השרטוטים וההערות שלו, לצד חלונית זו.",
+    "ui.cam.show_browser": "הצגת הדפדפן"
+  },
+  "ja": {
+    "help.cam.show_browser": "設計のブラウザー（図面と注記を含む）をこのパネルの横に表示したままにします。",
+    "ui.cam.show_browser": "ブラウザーを表示"
+  },
+  "ko": {
+    "help.cam.show_browser": "도면과 주석이 있는 디자인 브라우저를 이 패널 옆에 계속 표시합니다.",
+    "ui.cam.show_browser": "브라우저 표시"
+  },
+  "vi": {
+    "help.cam.show_browser": "Giữ trình duyệt của thiết kế, cùng bản vẽ và chú thích, bên cạnh bảng này.",
+    "ui.cam.show_browser": "Hiện trình duyệt"
+  },
+  "zh": {
+    "help.cam.show_browser": "在此面板旁保留设计浏览器及其图纸和注释。",
+    "ui.cam.show_browser": "显示浏览器"
+  }
+}
