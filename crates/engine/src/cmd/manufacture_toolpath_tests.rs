@@ -2009,8 +2009,12 @@ fn a_bore_round_an_open_slots_walls_comes_in_from_beside_the_stock() {
     assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
     let moves = moves_of(&mut s, &op);
     assert!(moves.iter().any(|m| (m.to[2] - 15.0).abs() < 1e-9), "reaches the floor");
-    let first_down = moves.iter().find(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).unwrap();
-    assert!(first_down.to[1] <= -2.0 - 5.0 + 1e-6, "comes down beside the stock: {first_down:?}");
+    // Where the tool first goes below the top: the start of that move (a ramp may run on into
+    // the slot in one move, so its end can be inside).
+    let shown: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+    let k = shown.iter().position(|m| m.to[2] < 20.0 - 1e-6).unwrap();
+    let start = shown[k.checked_sub(1).unwrap()].to;
+    assert!(start[1] <= -2.0 - 5.0 + 1e-6, "comes down beside the stock: from {start:?} by {:?}", shown[k]);
     for m in moves {
         if m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }) {
             assert!((49.0 - 1e-6..=53.0 + 1e-6).contains(&m.to[0]) && m.to[1] <= 7.0 + 1e-6, "{m:?}");
