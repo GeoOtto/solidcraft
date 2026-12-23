@@ -342,6 +342,136 @@ pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Re
     }
 }
 
+/// How far apart (mm) two sides that run along each other may stand and still be one side seen
+/// from both regions.
+const SAME_SIDE: f64 = 1e-5;
+
+/// `a` and `b` as one region, where they share no area but lie side by side: a floor and the band
+/// cut next to it. The stretches of boundary they share go, and the rest is joined up as it
+/// stands, so only the sides about `b` are looked at however large `a` is.
+///
+/// `None`, and the caller asks the kernel, wherever that is not sure: sides that cross, a place
+/// where the two only touch at a point, one lying inside the other, or ends that do not join.
+pub(crate) fn beside(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
+    if a.is_empty() || b.is_empty() {
+        return Some(if a.is_empty() { b.to_vec() } else { a.to_vec() });
+    }
+    let mut along = 0.0_f64;
+    for r in a.iter().chain(b) {
+        if r.outer.signed_area() <= 0.0 || r.holes.iter().any(|h| h.signed_area() >= 0.0) {
+            return None;
+        }
+        for s in r.loops().flat_map(|l| &l.segs) {
+            if !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. }) {
+                return None;
+            }
+            along += s.length();
+        }
+    }
+    if !along.is_finite() {
+        return None;
+    }
+    let sides = |rs: &[Region2]| -> Vec<Seg2> { rs.iter().flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().copied()).collect() };
+    let of_b = sides(b);
+    let mut reach = of_b.first()?.bounds();
+    for s in &of_b {
+        let q = s.bounds();
+        reach.min = Vec2::new(reach.min.x.min(q.min.x), reach.min.y.min(q.min.y));
+        reach.max = Vec2::new(reach.max.x.max(q.max.x), reach.max.y.max(q.max.y));
+    }
+    // The sides of `a` nowhere near `b` stay as they are.
+    let (near, mut kept): (Vec<Seg2>, Vec<Seg2>) = sides(a).into_iter().partition(|s| boxes_meet(&s.bounds(), &reach));
+    if near.len().saturating_mul(of_b.len()) > MAX_PAIRS {
+        return None;
+    }
+    let mut from_a = cut_at_ends(&near, &of_b)?;
+    let mut from_b = cut_at_ends(&of_b, &near)?;
+    // A stretch both have, each going its own way along it, is inside the two together.
+    let mut gone = vec![false; from_b.len()];
+    from_a.retain(|p| {
+        let (start, end, mid) = (p.start(), p.end(), p.mid());
+        let twin = from_b
+            .iter()
+            .zip(&gone)
+            .position(|(q, gone)| !gone && q.start().dist(end) <= SAME_SIDE && q.end().dist(start) <= SAME_SIDE && q.distance_to(mid) <= SAME_SIDE);
+        if let Some(j) = twin {
+            gone[j] = true;
+        }
+        twin.is_none()
+    });
+    let mut left = gone.iter();
+    from_b.retain(|_| !left.next().copied().unwrap_or(false));
+    // What is left may meet at ends only.
+    for p in &from_a {
+        let q = p.bounds();
+        for o in from_b.iter().filter(|o| boxes_meet(&o.bounds(), &q)) {
+            for m in seg_meets_seg(p, o) {
+                let at_end = |s: &Seg2| s.start().dist(m) <= SAME_SIDE || s.end().dist(m) <= SAME_SIDE;
+                if !(at_end(p) && at_end(o)) {
+                    return None;
+                }
+            }
+        }
+    }
+    // With nothing crossing, neither may hold the other: on each loop one place off the other's
+    // boundary tells for all of it.
+    let held = |loops_of: &[Region2], by: &[Region2]| {
+        loops_of.iter().flat_map(|r| r.loops()).any(|l| {
+            let off = l
+                .segs
+                .iter()
+                .map(|s| s.mid())
+                .find(|m| by.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| s.distance_to(*m) > SAME_SIDE));
+            off.is_some_and(|m| by.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0)
+        })
+    };
+    if held(b, a) || held(a, b) {
+        return None;
+    }
+    kept.append(&mut from_a);
+    kept.append(&mut from_b);
+    // Whole sides again where the cut stretches run on in one line or arc, as the kernel gives.
+    let whole = |l: Loop2| Loop2 { segs: crate::adaptive::merge_runs(&l.segs, true) };
+    let one = regions_of(join(kept)?.into_iter().map(whole).collect())?;
+    // Tells that no stretch was lost or joined wrongly; an overlap it cannot tell (the crossings,
+    // `held` and the one way to join do).
+    let slack = 1e-5 * (1.0 + along);
+    ((area_of(&one) - area_of(a) - area_of(b)).abs() <= slack).then_some(one)
+}
+
+fn boxes_meet(a: &solidcraft_math::Aabb2, b: &solidcraft_math::Aabb2) -> bool {
+    !(a.min.x > b.max.x + SURELY_APART || b.min.x > a.max.x + SURELY_APART || a.min.y > b.max.y + SURELY_APART || b.min.y > a.max.y + SURELY_APART)
+}
+
+/// `of` cut where an end of one of `others` lies on it.
+fn cut_at_ends(of: &[Seg2], others: &[Seg2]) -> Option<Vec<Seg2>> {
+    let ends: Vec<Vec2> = others.iter().flat_map(|s| [s.start(), s.end()]).collect();
+    let mut out = Vec::with_capacity(of.len());
+    for s in of {
+        let len = s.length();
+        if len <= SHORT {
+            return None;
+        }
+        let b = s.bounds();
+        let mut cuts = vec![0.0, 1.0];
+        for p in &ends {
+            let by = b.min.x - p.x > JOINT || p.x - b.max.x > JOINT || b.min.y - p.y > JOINT || p.y - b.max.y > JOINT;
+            if by || p.dist(s.start()) <= SAME_SIDE || p.dist(s.end()) <= SAME_SIDE || s.distance_to(*p) > JOINT {
+                continue;
+            }
+            cuts.push(s.closest_param(*p));
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|b, a| (*b - *a) * len <= SAME_SIDE);
+        if cuts.len() == 2 {
+            out.push(*s);
+        } else {
+            out.extend(cuts.windows(2).map(|w| s.part(w[0], w[1])));
+        }
+    }
+    Some(out)
+}
+
 fn area_of(regions: &[Region2]) -> f64 {
     regions.iter().map(|r| r.outer.signed_area() + r.holes.iter().map(|h| h.signed_area()).sum::<f64>()).sum()
 }
@@ -625,6 +755,74 @@ mod tests {
             }
         }
         assert_eq!(answered, 7 * 6 * 3);
+    }
+
+    /// A floor and the band next to it joined without the kernel: the kernel's own union, for
+    /// bands along a side, round a boss, filling a hole, closing a ring and touching two places.
+    #[test]
+    fn a_band_beside_a_floor_joins_as_the_kernel_joins_them() {
+        let k = Solidcore;
+        let v = Vec2::new;
+        let plate = |x0: f64, y0: f64, x1: f64, y1: f64, holes: Vec<Loop2>| Region2 { outer: rect(x0, y0, x1, y1), holes };
+        let circle = |x: f64, y: f64, r: f64| Loop2::circle(v(x, y), r);
+        let ring = |x: f64, y: f64, r: f64, w: f64| Region2 { outer: circle(x, y, r + w), holes: vec![circle(x, y, r).reversed()] };
+        let u = plate(0.0, 0.0, 30.0, 10.0, vec![]);
+        let legs = vec![plate(0.0, 10.0, 8.0, 30.0, vec![]), plate(20.0, 10.0, 30.0, 30.0, vec![])];
+        let floor = k.region_boolean(std::slice::from_ref(&u), &legs, BoolOp::Union, BOOLEAN_TOLERANCE).expect("floor");
+        let cases: Vec<(&str, Vec<Region2>, Vec<Region2>, usize)> = vec![
+            ("along part of a side", vec![plate(0.0, 0.0, 10.0, 10.0, vec![])], vec![plate(10.0, 2.0, 12.0, 8.0, vec![])], 0),
+            ("along a whole side", vec![plate(0.0, 0.0, 10.0, 10.0, vec![])], vec![plate(10.0, 0.0, 12.0, 10.0, vec![])], 0),
+            ("round a disc", vec![Region2 { outer: circle(5.0, 5.0, 4.0), holes: vec![] }], vec![ring(5.0, 5.0, 4.0, 1.5)], 0),
+            ("round a boss", vec![plate(0.0, 0.0, 40.0, 40.0, vec![circle(20.0, 20.0, 9.0).reversed()])], vec![ring(20.0, 20.0, 7.0, 2.0)], 1),
+            (
+                "filling a hole",
+                vec![plate(0.0, 0.0, 40.0, 40.0, vec![circle(20.0, 20.0, 9.0).reversed()])],
+                vec![Region2 { outer: circle(20.0, 20.0, 9.0), holes: vec![] }],
+                0,
+            ),
+            ("closing a ring", floor.clone(), vec![plate(8.0, 20.0, 20.0, 30.0, vec![])], 1),
+            ("in the bay of a U", floor, vec![plate(8.0, 10.0, 20.0, 14.0, vec![])], 0),
+        ];
+        for (what, a, b, holes) in cases {
+            let quick = beside(&a, &b).unwrap_or_else(|| panic!("{what}: not joined"));
+            assert_eq!((quick.len(), quick[0].holes.len()), (1, holes), "{what}");
+            let slow = k.region_boolean(&a, &b, BoolOp::Union, BOOLEAN_TOLERANCE).expect("union");
+            let sides = |r: &[Region2]| r.iter().flat_map(|r| r.loops()).map(|l| l.segs.len()).sum::<usize>();
+            assert!(sides(&quick) <= sides(&slow), "{what}: {} sides for {}", sides(&quick), sides(&slow));
+            for (x, y) in [(&quick, &slow), (&slow, &quick)] {
+                let extra = k.region_boolean(x, y, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
+                assert!(area(&extra) < 1e-6, "{what}: {} mm2 apart", area(&extra));
+            }
+        }
+    }
+
+    /// Regions that overlap, cross, lie one in the other, or only touch at a corner are left to
+    /// the kernel; two standing apart are both kept.
+    #[test]
+    fn a_band_that_is_not_beside_the_floor_is_left_to_the_kernel() {
+        let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];
+        let a = plate(0.0, 0.0, 10.0, 10.0);
+        // A plate whose loop starts with its right-hand side.
+        let first_side = |right: f64, y0: f64, left: f64, y1: f64| {
+            let v = Vec2::new;
+            vec![Region2 { outer: Loop2::polygon(&[v(right, y0), v(right, y1), v(left, y1), v(left, y0)]), holes: vec![] }]
+        };
+        for (what, b) in [
+            ("crossing", plate(5.0, 5.0, 20.0, 8.0)),
+            ("inside", plate(2.0, 2.0, 4.0, 4.0)),
+            ("inside along a side", plate(6.0, 2.0, 10.0, 4.0)),
+            ("inside along a side, that side first", first_side(10.0, 2.0, 6.0, 4.0)),
+            ("inside with two sides along, one of them first", first_side(10.0, 0.0, 6.0, 4.0)),
+            ("the same", a.clone()),
+            ("round it", plate(-5.0, -5.0, 20.0, 20.0)),
+            ("a hair over the side", plate(9.999, 2.0, 12.0, 8.0)),
+            ("corner to corner", plate(10.0, 10.0, 12.0, 12.0)),
+        ] {
+            assert!(beside(&a, &b).is_none(), "{what}");
+            assert!(beside(&b, &a).is_none(), "{what}, the other way");
+        }
+        let apart = beside(&a, &plate(12.0, 0.0, 14.0, 10.0)).expect("apart");
+        assert_eq!(apart.len(), 2);
     }
 
     /// Sides along each other, a shared corner, the same region twice and a loop the wrong way
