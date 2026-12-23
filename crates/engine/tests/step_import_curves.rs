@@ -1,6 +1,7 @@
 //! Curves an imported file gives on their own, outside any solid (scribe lines, marking and
 //! layout curves): they come in with the part and `model.curves` lists them.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 
@@ -151,7 +152,7 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
     let xs = in_cut.filter(|m| (m.to[1] - 5.0).abs() < 1e-9).map(|m| m.to[0]);
     let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
     assert!(lo < 0.02 && hi > 9.98, "line cut from {lo} to {hi}");
-    assert!(cuts.iter().any(|m| ((m.to[0] - 5.0).hypot(m.to[1] - 5.0) - 2.5).abs() < 0.02 && (m.to[1] - 5.0) > 1.0), "{t}");
+    assert!(cuts.iter().any(|m| ((m.to[0] - 5.0).det_hypot(m.to[1] - 5.0) - 2.5).abs() < 0.02 && (m.to[1] - 5.0) > 1.0), "{t}");
     // Two stretches, each entered by one plunge; nothing rapids below the retract height over
     // the stock, and the tool comes in at the clearance height.
     assert_eq!(moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear) && m.feed == 150.0).count(), 2, "{t}");
@@ -226,7 +227,7 @@ fn a_scribe_operation_follows_imported_lines_on_the_part() {
     assert!((moves[0].to[2] - 35.0).abs() < 1e-9, "{:?}", moves[0]);
     let mut crossings = 0;
     for pair in moves.windows(2) {
-        let sideways = (pair[1].to[0] - pair[0].to[0]).hypot(pair[1].to[1] - pair[0].to[1]) > 1e-9;
+        let sideways = (pair[1].to[0] - pair[0].to[0]).det_hypot(pair[1].to[1] - pair[0].to[1]) > 1e-9;
         if matches!(pair[1].kind, MoveKind::Rapid) && sideways {
             crossings += 1;
             assert!(pair[0].to[2] >= 27.0 - 1e-9 && pair[1].to[2] >= 27.0 - 1e-9, "a rapid crosses at {:?} to {:?}", pair[0].to, pair[1].to);

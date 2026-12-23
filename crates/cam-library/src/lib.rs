@@ -20,17 +20,20 @@
 
 pub mod check;
 pub mod compare;
+pub mod cusp;
 pub mod feeds;
 pub mod linked;
 pub mod lookup;
 pub mod materials;
 pub mod merge;
+pub mod shop_defaults;
+pub mod tool_words;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{Tool, ToolLibrary};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use check::{Problem, Severity, ToolRef, check, check_tool};
+pub use check::{Problem, Severity, ToolRef, check, check_tool, point_from_side_angle};
 pub use compare::{Changed, Comparison, compare, replace};
 pub use merge::{Conflict, Merged, Side, merge};
 
@@ -149,7 +152,8 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
     for (index, entry) in entries.into_iter().enumerate() {
         let tool_ref = ToolRef::from_json(index, &entry);
         match serde_json::from_value::<Tool>(entry) {
-            Ok(tool) => {
+            Ok(mut tool) => {
+                problems.extend(point_from_side_angle(index, &mut tool));
                 tools.push(tool);
                 file_index.push(index);
             }

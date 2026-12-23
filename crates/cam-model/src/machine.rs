@@ -50,6 +50,11 @@ pub struct Machine {
     /// them per program. Missing from a file: the post's own defaults.
     #[serde(default)]
     pub post_defaults: crate::PostOptions,
+    /// Where the table sits under the spindle, as `G53` machine coordinates in mm (X and Y are
+    /// posted; Z is ignored, since a program parks with Z home). Measured on the machine by
+    /// whoever sets it up. `None` (the default): not known, and parking at the centre is refused.
+    #[serde(default)]
+    pub home_centre: Option<Vec3>,
     /// The machine's ProShop resource (work cell) names, for example `["VM-05"]` or `["5X-01"]`,
     /// so a Work Order's planned resource can be checked against the setup's machine before
     /// posting. Matched ignoring case and only up to the first `_`. Empty when not set.
@@ -59,6 +64,47 @@ pub struct Machine {
     /// library folder, for example `_VF2ss` or `500`. `None`: no library is checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_library: Option<String>,
+    /// The top of the table (the platter on a trunnion machine), for standing a fixture on it.
+    /// `None` (the default): not known, and whoever places a fixture types machine coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableTop>,
+}
+
+/// The largest table size or distance from home a [`TableTop`] may have, mm.
+pub const TABLE_TOP_MAX: f64 = 10_000.0;
+
+/// The top of a machine's table: where its middle is and how big it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableTop {
+    /// The middle of the table's top, mm, in machine coordinates with every joint at zero and Z at
+    /// the spindle gauge line: the frame of [`crate::OffsetPlace::at`].
+    pub middle: Vec3,
+    /// Its size along X and Y, mm. The diameter twice when `round`.
+    pub size: [f64; 2],
+    #[serde(default)]
+    pub round: bool,
+    /// True only when `middle` was read off this machine. While false it is worked out from
+    /// published figures: close enough to draw a fixture and warn, not to set a work offset from.
+    #[serde(default)]
+    pub measured: bool,
+    /// Where the numbers came from: the builder's page or drawing, or the shop's measurement.
+    #[serde(default)]
+    pub source: String,
+}
+
+impl TableTop {
+    /// Why this table cannot be used, if it cannot. Nothing checks a table when a design is
+    /// opened, so whoever uses one asks this first and takes a bad one as not known.
+    #[must_use]
+    pub fn problem(&self) -> Option<&'static str> {
+        if !self.middle.iter().all(|v| v.is_finite() && v.abs() <= TABLE_TOP_MAX) {
+            return Some("the middle of the table must be within 393 in (10 000 mm) of home");
+        }
+        if !self.size.iter().all(|v| v.is_finite() && *v > 0.0 && *v <= TABLE_TOP_MAX) {
+            return Some("the table's size must be more than 0 and at most 393 in (10 000 mm)");
+        }
+        None
+    }
 }
 
 /// What a file holds; read into [`Machine`] by assigning old string bodies to the axes that named
@@ -89,7 +135,11 @@ struct MachineWire {
     #[serde(default)]
     tool_library: Option<String>,
     #[serde(default)]
+    table: Option<TableTop>,
+    #[serde(default)]
     post_defaults: crate::PostOptions,
+    #[serde(default)]
+    home_centre: Option<Vec3>,
 }
 
 impl From<MachineWire> for Machine {
@@ -112,7 +162,9 @@ impl From<MachineWire> for Machine {
             pivot_measured: w.pivot_measured,
             proshop_resources: w.proshop_resources,
             tool_library: w.tool_library,
+            table: w.table,
             post_defaults: w.post_defaults,
+            home_centre: w.home_centre,
         };
         let axes: Vec<(char, Option<String>)> = m.head_axes.iter().chain(&m.table_axes).map(|a| (a.address, a.model.clone())).collect();
         for b in &mut m.models {
@@ -285,6 +337,9 @@ pub fn check_bodies(m: &Machine) -> Result<(), String> {
     let unit = |v: &Vec3| finite3(v) && ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() <= 1e-6;
     if !finite3(&m.spindle_gauge) {
         return Err("`spindle_gauge` must be finite".into());
+    }
+    if let Some(why) = m.table.as_ref().and_then(TableTop::problem) {
+        return Err(why.into());
     }
     for a in &axes {
         if let Some(n) = a.near_limit

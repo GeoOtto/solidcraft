@@ -1,12 +1,13 @@
 //! Setup sheet tests. Every expected value is worked out by hand from the moves (lengths of
 //! lines, arcs and helices, feed times as length / feed), never taken from another program.
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, ManualAction, ManualNc, Move, MoveKind, Operation,
+    OperationKind, Passes, SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -20,7 +21,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: UP, feed }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: UP, feed }
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
@@ -48,6 +49,8 @@ fn passes() -> Passes {
 
 fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: id.into(),
         name: name.into(),
         tool: tool.into(),
@@ -61,6 +64,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
@@ -83,6 +87,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         overall_length: 60.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -96,6 +101,7 @@ fn tool(id: &str, number: u32, diameter: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
@@ -190,7 +196,7 @@ fn helix_counts_its_rise() {
         vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(MoveKind::Arc { center: [0.0; 3], normal: UP, ccw: true }, [5.0, 0.0, -2.0], 300.0)],
     );
     let m = motion::of_toolpath(&p);
-    assert!(close(m.cutting_distance, (10.0 * PI).hypot(2.0)));
+    assert!(close(m.cutting_distance, (10.0 * PI).det_hypot(2.0)));
     let (lo, hi) = m.z_range.unwrap_or((f64::NAN, f64::NAN));
     assert!(close(lo, -2.0) && close(hi, 0.0));
 }
@@ -301,6 +307,7 @@ fn hostile_moves_never_panic() {
         moves.push(mv(MoveKind::Arc { center: [x, x, 0.0], normal: [x, 0.0, x], ccw: true }, [1.0, x, 0.0], x));
         moves.push(mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: x }, depth: x, retract: x }, [0.0, 0.0, 1.0], x));
         moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
             kind: MoveKind::Cycle { cycle: DrillCycle::ChipBreak { peck: x }, depth: 5.0, retract: 1.0 },
             to: [0.0; 3],
             axis: [x, x, x],
@@ -316,6 +323,7 @@ fn hostile_moves_never_panic() {
 
 fn setup(name: &str, ops: Vec<Operation>) -> Setup {
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: name.into(),
         op_number: None,
@@ -325,6 +333,8 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock_rule: None,
         fixture_bodies: Vec::new(),
         zero_from: None,
+        made_by: None,
+        offset_place: None,
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -352,8 +362,10 @@ fn machine() -> Machine {
         spindle_gauge: [0.0; 3],
         pivot_measured: false,
         post_defaults: solidcraft_cam_model::PostOptions::default(),
+        home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -361,8 +373,22 @@ fn machine() -> Machine {
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
         op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
-        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes() }),
-        op("contour", "Profile", "t2", Strategy::Contour2d { edges: vec!["e1".into()], passes: passes(), side: solidcraft_cam_model::Side::Outside }),
+        op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
+        op(
+            "contour",
+            "Profile",
+            "t2",
+            Strategy::Contour2d {
+                edges: vec!["e1".into()],
+                passes: passes(),
+                side: solidcraft_cam_model::Side::Outside,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+            },
+        ),
         op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),
     ];
     let line = |z: f64| {
@@ -386,7 +412,7 @@ fn a_setup_sheet_from_a_document() {
         ..JobContext::default()
     };
     let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
+        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
@@ -487,6 +513,39 @@ fn an_engraving_is_named_on_the_sheet() {
     assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
 }
 
+/// A Manual NC entry has no tool: the sheet doesn't warn that its tool is missing, and the tool
+/// that cuts on both sides of it is not changed.
+#[test]
+fn a_manual_nc_entry_is_no_missing_tool_and_no_tool_change() {
+    let (mut setups, tools, mut paths, _) = sample();
+    let sheet = |setups: &[Setup], paths: &[Toolpath]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let before = sheet(&setups, &paths);
+    let stop = ManualNc { action: ManualAction::Stop { text: "flip part".into() } };
+    setups[0].operations.insert(2, op("stop", "Flip", "", Strategy::ManualNc(stop)));
+    paths.push(path("stop", "", Vec::new()));
+    let with = sheet(&setups, &paths);
+    assert_eq!(with.warnings, before.warnings);
+    assert_eq!((with.setups[0].tool_changes, before.setups[0].tool_changes), (1, 1));
+    assert_eq!(with.setups[0].tools, before.setups[0].tools);
+    assert_eq!(with.setups[0].operations[2].tool_number, None);
+}
+
 #[test]
 fn suppressed_operations_and_unknown_machines() {
     let (mut setups, tools, paths, _) = sample();
@@ -559,6 +618,10 @@ fn setup_findings_reach_the_sheet() {
     assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
     let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
     assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
+    // A zero that followed another setup's, in the design's units (George, 2026-12-21).
+    let followed = setup_finding(&SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 }, DisplayUnits::Inches);
+    assert_eq!(followed.kind, "zero_followed");
+    assert!(followed.text.contains("Zero followed OP 50's") && followed.text.contains("0.0100\""), "{}", followed.text);
 }
 
 /// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;
@@ -836,10 +899,11 @@ fn findings_are_listed_in_shop_words() {
     let deg = |d: f64| d.to_radians();
     paths[1].findings = vec![
         Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::CornerEngagement { angle: deg(94.0), area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, spots: 1, longest: 0.0 } },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 } },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -864,7 +928,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 6, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -874,6 +938,7 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "Heavier bite at 4 short spots, feed slowed there (longest 3.000 mm, 9.000 mm in all; worst at X1.000 Y2.000 Z-3.000, 115°, limit 34°)",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);

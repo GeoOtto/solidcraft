@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam.offset_place": "Offset on the machine",
+    "ui.cam.offset_place_bad": "Offset on the machine takes three lengths, X, Y and Z, separated by commas, or stays blank",
+    "ui.cam.offset_place_hint": "X, Y, Z in {unit} (blank: not known)"
+  },
+  "de": {
+    "ui.cam.offset_place": "Nullpunkt an der Maschine",
+    "ui.cam.offset_place_bad": "Nullpunkt an der Maschine braucht drei Längen, X, Y und Z, durch Kommas getrennt, oder bleibt leer",
+    "ui.cam.offset_place_hint": "X, Y, Z in {unit} (leer: unbekannt)"
+  },
+  "ja": {
+    "ui.cam.offset_place": "機械上のワーク座標",
+    "ui.cam.offset_place_bad": "機械上のワーク座標には X、Y、Z の3つの長さをカンマで区切って入力するか、空欄のままにしてください",
+    "ui.cam.offset_place_hint": "X, Y, Z（{unit}、空欄: 不明）"
+  },
+  "zh": {
+    "ui.cam.offset_place": "机床上的工件偏置",
+    "ui.cam.offset_place_bad": "机床上的工件偏置需要三个用逗号分隔的长度 X、Y、Z，或留空",
+    "ui.cam.offset_place_hint": "X, Y, Z（{unit}，留空：未知）"
+  },
+  "ko": {
+    "ui.cam.offset_place": "기계상의 공작물 좌표",
+    "ui.cam.offset_place_bad": "기계상의 공작물 좌표는 X, Y, Z 세 길이를 쉼표로 구분해 입력하거나 비워 두세요",
+    "ui.cam.offset_place_hint": "X, Y, Z ({unit}, 비움: 모름)"
+  },
+  "vi": {
+    "ui.cam.offset_place": "Gốc phôi trên máy",
+    "ui.cam.offset_place_bad": "Gốc phôi trên máy cần ba độ dài X, Y và Z, cách nhau bằng dấu phẩy, hoặc để trống",
+    "ui.cam.offset_place_hint": "X, Y, Z tính bằng {unit} (trống: chưa biết)"
+  },
+  "ar": {
+    "ui.cam.offset_place": "إزاحة الشغل على الآلة",
+    "ui.cam.offset_place_bad": "إزاحة الشغل على الآلة تأخذ ثلاثة أطوال X وY وZ مفصولة بفواصل، أو تبقى فارغة",
+    "ui.cam.offset_place_hint": "X, Y, Z بوحدة {unit} (فارغ: غير معروف)"
+  },
+  "he": {
+    "ui.cam.offset_place": "היסט העבודה במכונה",
+    "ui.cam.offset_place_bad": "היסט העבודה במכונה מקבל שלושה אורכים X,‏ Y ו-Z מופרדים בפסיקים, או נשאר ריק",
+    "ui.cam.offset_place_hint": "X, Y, Z ב-{unit} (ריק: לא ידוע)"
+  }
+}

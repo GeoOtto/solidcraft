@@ -3,13 +3,22 @@
 //!
 //! Tip shapes follow general practice: flat, ball and bull-nose end mills; a cone of the tool's
 //! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills; a
-//! lollipop's ball. A bull nose's corner is a torus, kept here as frustums inscribed in it with a
-//! sag of at most [`CORNER_SAG`]; every other piece is exact. Kinds with a shape this module does
-//! not draw yet (dovetail mills, thread mills, taps, boring bars) are cylinders of the cutting
-//! diameter over the flute length, which is what they sweep in a 2.5D cut. A tool with a side
-//! taper (`taper_angle`) is refused until the taper is drawn. A reduced neck is drawn at the shank's
-//! diameter, which is never smaller, so collisions with it are found, never missed.
+//! lollipop's ball; a dovetail mill's cone, widest at its tip and narrowing at its `taper_angle`
+//! from the axis up the flute length, then its neck (`neck_diameter` up to `shoulder_length`)
+//! and shank. A bull nose's corner (and a dovetail's tip corner) is a torus, kept here as frustums
+//! inscribed in it with a sag of at most [`CORNER_SAG`]; every other piece is exact. Kinds with a
+//! shape this module does not draw yet (thread mills, taps, boring bars) are cylinders of the
+//! cutting diameter over the flute length, which is what they sweep in a 2.5D cut. Above the
+//! flutes the body follows the tool's `shaft` sections (from `shoulder_length` up, a flare wider
+//! than the shank drawn as it is), then the shank up to the stick-out. Whatever of the body lies
+//! below `flute_length` cuts, as flutes (a dovetail's flare that breaks the tenon's edge); a
+//! dovetail's cone ends at its neck or shoulder when either comes before the flute length. A dovetail
+//! mill with no side angle, and any other kind with a side taper, is refused, so its operation
+//! reads as not checked rather than checked with the wrong shape. Except on a dovetail mill, a
+//! reduced neck is drawn at the shank's diameter, which is never smaller, so collisions with it
+//! are found, never missed.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Tool, ToolKind};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -205,6 +214,18 @@ pub struct Cutter {
     flute_length: f64,
 }
 
+impl Cutter {
+    /// A cylinder of `radius`, `length` long from its foot, counted as holder: the column the top
+    /// of tool `tool` sweeps when it climbs straight up.
+    pub(crate) fn column(tool: &str, radius: f64, length: f64) -> Cutter {
+        Cutter {
+            tool: tool.to_string(),
+            pieces: vec![(ToolPart::Holder, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
+            flute_length: 0.0,
+        }
+    }
+}
+
 /// Included tip angles used when a tool of a pointed kind carries none (general practice).
 fn default_tip_angle(kind: ToolKind) -> f64 {
     let degrees: f64 = match kind {
@@ -220,14 +241,18 @@ impl Cutter {
     /// holder's segments stacked up from the holder face (bottom segment first).
     ///
     /// # Errors
-    /// [`SimError::Tool`] for a probe, and for a size that is not finite or not above zero.
+    /// [`SimError::Tool`] for a probe, for a size that is not finite or not above zero, for a side
+    /// taper on any kind but a dovetail mill, and for a dovetail mill whose side angle is missing,
+    /// not between 0 and a quarter turn, or closes its cone to a point below its flute length.
     pub fn from_tool(tool: &Tool) -> Result<Cutter, SimError> {
         let bad = |why: String| SimError::Tool { tool: tool.id.clone(), why };
         if tool.kind == ToolKind::Probe {
             return Err(bad("a probe does not cut; it is not simulated".into()));
         }
-        // A tapered side is not drawn yet; simulating it straight would hide what the taper cuts.
-        if let Some(a) = tool.taper_angle
+        // A dovetail mill's side taper is drawn (below); any other kind's is not yet, and simulating
+        // it straight would hide what the taper cuts.
+        if tool.kind != ToolKind::DovetailMill
+            && let Some(a) = tool.taper_angle
             && a != 0.0
         {
             return Err(bad(format!("a side taper ({a} rad) is not supported yet")));
@@ -242,15 +267,19 @@ impl Cutter {
             return Err(bad("the tool is larger than any machine".into()));
         }
 
+        if tool.kind == ToolKind::DovetailMill {
+            return Cutter::dovetail(tool, r, flute, stick, shank_r);
+        }
+
         let mut flutes: Vec<Piece> = Vec::new();
         let pointed =
             matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
         if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            let cone = r / (angle / 2.0).tan();
+            let cone = r / (angle / 2.0).det_tan();
             if cone >= flute {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).tan() });
+                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).det_tan() });
             } else {
                 flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: 0.0, r1: r });
             }
@@ -262,11 +291,11 @@ impl Cutter {
             flutes.push(Piece::Sphere { hc: r, radius: r, h0: 0.0, h1: r.min(flute) });
         } else if corner > 0.0 {
             // The torus corner as inscribed frustums.
-            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).acos();
+            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).det_acos();
             let n = ((std::f64::consts::FRAC_PI_2 / step.max(1e-6)).ceil() as usize).clamp(2, 64);
             let at = |i: usize| {
                 let phi = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
-                (corner + corner * phi.sin(), (r - corner) + corner * phi.cos())
+                (corner + corner * phi.det_sin(), (r - corner) + corner * phi.det_cos())
             };
             for i in 0..n {
                 let ((h0, r0), (h1, r1)) = (at(i), at(i + 1));
@@ -284,15 +313,144 @@ impl Cutter {
         let flute_top = flutes.last().map_or(flute, |p| p.h_range().1);
 
         let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
-        if stick > flute_top {
-            pieces.push((ToolPart::Shank, Piece::Frustum { h0: flute_top, h1: stick, r0: shank_r, r1: shank_r }));
+        let cut_top = Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, None)?;
+        Cutter::with_holder(tool, pieces, stick.max(flute_top), cut_top)
+    }
+
+    /// A dovetail mill (`r` the tip's radius, its widest; `flute` the cone's height): a flat tip,
+    /// its outer corner rounded by `corner_radius` (frustums inscribed in the arc, as a bull
+    /// nose's), the side narrowing at `taper_angle` from the axis up to `flute`, then the neck
+    /// (`neck_diameter`, up to `shoulder_length`) and the shank. With no neck given the shank's
+    /// diameter is drawn from the cone's top: a neck is never wider than the shank, so collisions
+    /// with it are found, never missed.
+    fn dovetail(tool: &Tool, r: f64, flute: f64, stick: f64, shank_r: f64) -> Result<Cutter, SimError> {
+        let bad = |why: String| SimError::Tool { tool: tool.id.clone(), why };
+        let a = match tool.taper_angle {
+            Some(a) if a.is_finite() && a > 0.0 && a < std::f64::consts::FRAC_PI_2 => a,
+            Some(a) => return Err(bad(format!("a dovetail mill's side angle ({a} rad) is not between 0 and a quarter turn"))),
+            None => return Err(bad("a dovetail mill without its side angle can't be drawn".into())),
+        };
+        let (tan, cos) = (a.det_tan(), a.det_cos());
+        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let flute = Cutter::dovetail_cone(tool, r, flute, tan, neck);
+        let top_r = r - flute * tan;
+        if top_r <= 0.0 {
+            return Err(bad(format!("a dovetail mill's side at {:.1}° closes to a point before its flute length", a.to_degrees())));
         }
+        // The corner arc is tangent to the tip's flat and to the side: its centre is c up and
+        // r − c·tan a − c / cos a out; it turns from straight down (−90°) to the side's normal (a).
+        // A radius too large for the tip, or reaching above the flutes, is cut back to fit.
+        let fits = (r / (tan + 1.0 / cos)).min(flute / (1.0 + a.det_sin()));
+        let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, fits) } else { 0.0 };
+        let mut flutes: Vec<Piece> = Vec::new();
+        let mut h_side = 0.0;
+        if corner > 0.0 {
+            let rc = r - corner * tan - corner / cos;
+            let turn = std::f64::consts::FRAC_PI_2 + a;
+            let step = 2.0 * (1.0 - CORNER_SAG / corner).clamp(-1.0, 1.0).det_acos();
+            let n = ((turn / step.max(1e-6)).ceil() as usize).clamp(2, 64);
+            let at = |i: usize| {
+                let phi = -std::f64::consts::FRAC_PI_2 + turn * i as f64 / n as f64;
+                (corner + corner * phi.det_sin(), rc + corner * phi.det_cos())
+            };
+            for i in 0..n {
+                let ((h0, r0), (h1, r1)) = (at(i), at(i + 1));
+                flutes.push(Piece::Frustum { h0, h1, r0, r1 });
+            }
+            h_side = corner * (1.0 + a.det_sin());
+        }
+        if h_side < flute {
+            flutes.push(Piece::Frustum { h0: h_side, h1: flute, r0: r - h_side * tan, r1: top_r });
+        }
+        let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
+        let cut_top = Cutter::body(tool, &mut pieces, flute, stick, shank_r, neck)?;
+        Cutter::with_holder(tool, pieces, stick.max(flute), cut_top)
+    }
+
+    /// A dovetail's cone height: the flute length, unless the shoulder or the neck (radius
+    /// `neck`) comes first; the flute length can reach on up the body, over a flare that cuts
+    /// (Verify Vera 2026-12-09).
+    fn dovetail_cone(tool: &Tool, r: f64, flute: f64, tan: f64, neck: Option<f64>) -> f64 {
+        let mut cone = flute;
+        if tool.shoulder_length.is_finite() && tool.shoulder_length > 0.0 {
+            cone = cone.min(tool.shoulder_length);
+        }
+        if let Some(n) = neck
+            && n < r
+        {
+            cone = cone.min((r - n) / tan);
+        }
+        cone
+    }
+
+    /// The body between the flutes' top (`flute_top`) and the stick-out, as shank pieces: the
+    /// `neck` radius (when given) up to `shoulder_length`, else the shank's; then the tool's
+    /// `shaft` segments stacked from there (bottom first, each cut off at the stick-out); then
+    /// the shank at `shank_r` up to the stick-out. Every segment is drawn as given, a flare wider
+    /// than the shank included. Whatever of it lies below the tool's `flute_length` cuts (a neck
+    /// or a flare with cutting edges; Verify Vera 2026-12-09, every kind): those pieces are flutes,
+    /// split at the flute length. Returns the top of the flutes.
+    fn body(tool: &Tool, pieces: &mut Vec<(ToolPart, Piece)>, flute_top: f64, stick: f64, shank_r: f64, neck: Option<f64>) -> Result<f64, SimError> {
+        let first = pieces.len();
+        let shoulder = if tool.shoulder_length.is_finite() { tool.shoulder_length.clamp(flute_top, stick.max(flute_top)) } else { flute_top };
+        let mut h = flute_top;
+        // With neither a neck nor shaft sections the body is one shank piece.
+        if shoulder > h && (neck.is_some() || !tool.shaft.is_empty()) {
+            let r = neck.unwrap_or(shank_r);
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: shoulder, r0: r, r1: r }));
+            h = shoulder;
+        }
+        for (i, s) in tool.shaft.iter().enumerate() {
+            let ok = |v: f64| (0.0..1.0e5).contains(&v);
+            if !(ok(s.height) && ok(s.lower_diameter) && ok(s.upper_diameter)) {
+                return Err(SimError::Tool { tool: tool.id.clone(), why: format!("shaft section {i} has a size that is not a length") });
+            }
+            if s.height <= 0.0 {
+                continue;
+            }
+            if h >= stick {
+                break;
+            }
+            let (r0, r1) = (s.lower_diameter / 2.0, s.upper_diameter / 2.0);
+            let top = (h + s.height).min(stick);
+            let r_top = r0 + (r1 - r0) * (top - h) / s.height;
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: top, r0, r1: r_top }));
+            h = top;
+        }
+        if stick > h {
+            pieces.push((ToolPart::Shank, Piece::Frustum { h0: h, h1: stick, r0: shank_r, r1: shank_r }));
+        }
+        let cut = if tool.flute_length.is_finite() { tool.flute_length.min(stick) } else { flute_top };
+        if cut <= flute_top {
+            return Ok(flute_top);
+        }
+        let body: Vec<(ToolPart, Piece)> = pieces.drain(first..).collect();
+        for (k, p) in body {
+            let Piece::Frustum { h0, h1, r0, r1 } = p else {
+                pieces.push((k, p));
+                continue;
+            };
+            if h1 <= cut {
+                pieces.push((ToolPart::Flutes, p));
+            } else if h0 >= cut {
+                pieces.push((k, p));
+            } else {
+                let rc = r0 + (r1 - r0) * (cut - h0) / (h1 - h0);
+                pieces.push((ToolPart::Flutes, Piece::Frustum { h0, h1: cut, r0, r1: rc }));
+                pieces.push((k, Piece::Frustum { h0: cut, h1, r0: rc, r1 }));
+            }
+        }
+        Ok(cut)
+    }
+
+    /// `pieces` with the tool's holder segments stacked on from `from` (bottom segment first).
+    fn with_holder(tool: &Tool, mut pieces: Vec<(ToolPart, Piece)>, from: f64, flute_top: f64) -> Result<Cutter, SimError> {
         if let Some(holder) = &tool.holder {
-            let mut h = stick.max(flute_top);
+            let mut h = from;
             for (i, s) in holder.segments.iter().enumerate() {
                 let ok = |v: f64| (0.0..1.0e5).contains(&v);
                 if !(ok(s.height) && ok(s.lower_diameter) && ok(s.upper_diameter)) {
-                    return Err(bad(format!("holder segment {i} has a size that is not a length")));
+                    return Err(SimError::Tool { tool: tool.id.clone(), why: format!("holder segment {i} has a size that is not a length") });
                 }
                 if s.height > 0.0 {
                     pieces
@@ -317,6 +475,9 @@ impl Cutter {
         if !(delta.is_finite() && delta >= 0.0) {
             return Err(SimError::Tool { tool: tool.id.clone(), why: format!("an erosion of {delta} mm is not a length") });
         }
+        if tool.kind == ToolKind::DovetailMill {
+            return Ok(Cutter::eroded_dovetail(tool, &full, delta));
+        }
         let r = tool.diameter / 2.0 - delta;
         if r <= 0.0 {
             return Ok(None);
@@ -326,7 +487,7 @@ impl Cutter {
         let shift = if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            delta / (angle / 2.0).sin()
+            delta / (angle / 2.0).det_sin()
         } else {
             delta
         };
@@ -364,6 +525,94 @@ impl Cutter {
         Ok(Some(eroded))
     }
 
+    /// The flutes shrunk by `delta` across only (by a disk at right angles to the axis, not a
+    /// ball): every point of the result has the whole disk of radius `delta` about it, square to
+    /// the axis, inside the flutes. A flat or bull nose end mill of radius R and corner r becomes
+    /// R − δ with the same corner r, the same bottom and the same top (its profile moved in by δ),
+    /// so a cut with it leaves floors where the tool left them. Any other tool, or a corner that
+    /// leaves less than δ of flat bottom (R − r < δ), is shrunk all round instead
+    /// ([`Cutter::eroded_flutes`]), which holds this. `None` when nothing is left.
+    ///
+    /// # Errors
+    /// As [`Cutter::eroded_flutes`].
+    pub fn eroded_across(tool: &Tool, delta: f64) -> Result<Option<Cutter>, SimError> {
+        let full = Cutter::from_tool(tool)?;
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Err(SimError::Tool { tool: tool.id.clone(), why: format!("an erosion of {delta} mm is not a length") });
+        }
+        let r = tool.diameter / 2.0;
+        let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, r) } else { 0.0 };
+        let flat_or_bull = matches!(tool.kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none_or(|a| a == 0.0);
+        if !flat_or_bull || r - corner < delta {
+            return Cutter::eroded_flutes(tool, delta);
+        }
+        if r - delta <= 0.0 {
+            return Ok(None);
+        }
+        let flute = full.flute_length;
+        let shrunk = Tool {
+            diameter: 2.0 * (r - delta),
+            corner_radius: corner,
+            flute_length: flute,
+            shoulder_length: flute,
+            body_length: flute,
+            shaft_diameter: 2.0 * (r - delta),
+            neck_diameter: None,
+            shaft: Vec::new(),
+            holder: None,
+            ..tool.clone()
+        };
+        let mut eroded = Cutter::from_tool(&shrunk)?;
+        eroded.pieces.retain(|(k, _)| *k == ToolPart::Flutes);
+        Ok(Some(eroded))
+    }
+
+    /// A dovetail mill's flutes shrunk by `delta` (`full` its whole cutter, already checked by
+    /// [`Cutter::from_tool`]): the tip's flat moves up by δ, the side in by δ along its normal (so
+    /// its radius drops by δ / cos a at every height), the corner radius drops by δ about the same
+    /// centre and the top comes down by δ. Measured from the new tip the side starts at
+    /// R − δ / cos a − δ·tan a. Where the shrunk side closes to a point below the top, the flutes
+    /// stop just under that point (a part of the exact offset, so still at least δ inside).
+    fn eroded_dovetail(tool: &Tool, full: &Cutter, delta: f64) -> Option<Cutter> {
+        let a = tool.taper_angle?;
+        let (tan, cos) = (a.det_tan(), a.det_cos());
+        let r = tool.diameter / 2.0 - delta / cos - delta * tan;
+        if r <= 0.0 {
+            return None;
+        }
+        // Only the cone is eroded: a neck or flare that cuts above it is left out, so less is
+        // taken than the exact offset would take (the Conservative stock stays a superset).
+        let shank_r = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { tool.diameter / 2.0 };
+        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let cone = Cutter::dovetail_cone(tool, tool.diameter / 2.0, full.flute_length, tan, neck);
+        let length = (cone - 2.0 * delta).min(r / tan * (1.0 - 1e-6));
+        if length <= 0.0 {
+            return None;
+        }
+        let corner = if tool.corner_radius.is_finite() { (tool.corner_radius - delta).max(0.0) } else { 0.0 };
+        let shrunk = Tool {
+            diameter: 2.0 * r,
+            corner_radius: corner,
+            flute_length: length,
+            shoulder_length: length,
+            body_length: length,
+            neck_diameter: None,
+            shaft: Vec::new(),
+            holder: None,
+            ..tool.clone()
+        };
+        let mut eroded = Cutter::from_tool(&shrunk).ok()?;
+        eroded.pieces.retain(|(k, _)| *k == ToolPart::Flutes);
+        for (_, p) in &mut eroded.pieces {
+            if let Piece::Frustum { h0, h1, .. } = p {
+                *h0 += delta;
+                *h1 += delta;
+            }
+        }
+        eroded.flute_length += delta;
+        Some(eroded)
+    }
+
     /// The tool with the pieces `part` accepts shrunk by `delta` all round, for a collision check
     /// against [`crate::StockModel::Conservative`] stock; the other pieces stay full size.
     ///
@@ -395,7 +644,7 @@ impl Cutter {
                     if dh <= 0.0 {
                         continue;
                     }
-                    let shift = delta * dh.hypot(r1 - r0) / dh;
+                    let shift = delta * dh.det_hypot(r1 - r0) / dh;
                     let (r0, r1) = (r0 - shift, r1 - shift);
                     let at = |h: f64| r0 + (r1 - r0) * (h - h0) / dh;
                     // Where the side is above zero radius.
@@ -474,6 +723,37 @@ impl Cutter {
         true
     }
 
+    /// The flutes' bottom ([`Cutter::flute_bottom`]) as a function of the distance from the
+    /// axis, piece by piece: each stretch of distance with how its height rises. For
+    /// [`sweep_low_candidates`], made once per tool.
+    pub(crate) fn bottom_profile(&self) -> Vec<BottomStretch> {
+        let mut out: Vec<BottomStretch> = Vec::new();
+        let mut covered = 0.0_f64;
+        let mut push = |lo: f64, hi: f64, rise: Rise, piece: Piece, out: &mut Vec<BottomStretch>| {
+            let lo = lo.max(covered);
+            if hi > lo || (out.is_empty() && hi >= lo) {
+                out.push(BottomStretch { from: lo, to: hi, rise, piece });
+                covered = covered.max(hi);
+            }
+        };
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+            match *piece {
+                Piece::Frustum { h0, h1, r0, r1 } => {
+                    push(0.0, r0, Rise::Flat, *piece, &mut out);
+                    if r1 - r0 > 0.0 {
+                        push(r0, r1, Rise::Line((h1 - h0) / (r1 - r0)), *piece, &mut out);
+                    }
+                }
+                Piece::Sphere { radius, h0, h1, .. } => {
+                    let (flat, top) = (piece.radius_at(h0), piece.radius_at(h1));
+                    push(0.0, flat, Rise::Flat, *piece, &mut out);
+                    push(flat, top, Rise::Ball(radius), *piece, &mut out);
+                }
+            }
+        }
+        out
+    }
+
     /// The lowest height of the flutes at distance `d` from the axis, when the flutes widen.
     #[must_use]
     pub fn flute_bottom(&self, d: f64) -> Option<f64> {
@@ -497,11 +777,9 @@ impl Cutter {
         let mut low: Option<f64> = None;
         for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
             let (h0, h1) = piece.h_range();
-            let mut hs = vec![h0, h1];
-            if let Piece::Sphere { hc, .. } = *piece {
-                hs.push(hc.clamp(h0, h1));
-            }
-            for h in hs {
+            // Its ends, and a sphere's equator within it (no allocation: asked at every pose).
+            let equator = if let Piece::Sphere { hc, .. } = *piece { Some(hc.clamp(h0, h1)) } else { None };
+            for h in [Some(h0), Some(h1), equator].into_iter().flatten() {
                 let z = tip.z + axis.z * h - piece.radius_at(h) * tilt;
                 low = Some(low.map_or(z, |l| l.min(z)));
             }
@@ -538,5 +816,108 @@ impl Cutter {
             }
         }
         out
+    }
+}
+
+/// How the flutes' bottom rises over a stretch of distance from the axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Rise {
+    /// Level.
+    Flat,
+    /// By `k` per unit of distance (a cone).
+    Line(f64),
+    /// Along a ball of this radius centred on the axis (`h = c - √(R² - r²)`).
+    Ball(f64),
+}
+
+impl Rise {
+    /// How fast the bottom rises with distance at `r`.
+    fn slope(self, r: f64) -> f64 {
+        match self {
+            Rise::Flat => 0.0,
+            Rise::Line(k) => k,
+            Rise::Ball(radius) => {
+                let q = radius * radius - r * r;
+                if q > 0.0 { r / q.sqrt() } else { f64::INFINITY }
+            }
+        }
+    }
+}
+
+/// One stretch of [`Cutter::bottom_profile`]: distances `from..=to` from the axis, and the
+/// piece whose bottom it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BottomStretch {
+    pub from: f64,
+    pub to: f64,
+    pub rise: Rise,
+    piece: Piece,
+}
+
+/// [`Cutter::flute_bottom`] at distance `d`, found in `profile` (that cutter's
+/// [`Cutter::bottom_profile`]) by halving rather than piece by piece: the same height from the
+/// same piece (the first one with a bottom at `d`, the stretch before taken first for a
+/// distance just past its end that it still answers within its rounding).
+pub(crate) fn bottom_in(profile: &[BottomStretch], d: f64) -> Option<f64> {
+    let n = profile.partition_point(|st| st.to < d);
+    profile.get(n.saturating_sub(1)..).unwrap_or_default().iter().take(2).find_map(|st| st.piece.height_for_radius(d))
+}
+
+/// Where along a straight line the flutes' bottom, raised by a slope, can be lowest: the offsets
+/// `u` (from the line's point nearest the axis, `p` away) at which `s·u` plus the bottom of
+/// `profile` ([`Cutter::bottom_profile`]) at distance `√(p² + u²)` may have its minimum, pushed
+/// onto `out`. That function is convex along the line (a widening profile of a convex distance
+/// plus a linear rise), so it falls from `u` = 0 towards the side `s` points down to, until the
+/// profile's rise there cancels the slope: inside one piece (found in closed form) or at a
+/// joint between two. The piece is found by halving (the rise only grows outwards; a bull
+/// nose's corner has up to 64 pieces), and its inner joint and stationary point are pushed: at most three points instead of a search, the lowest of them exact
+/// (cut_vertical, Sam's 3D speed measure 2026-12-21). The line's own ends are the caller's.
+pub(crate) fn sweep_low_candidates(profile: &[BottomStretch], p: f64, s: f64, out: &mut Vec<f64>) {
+    let p = p.abs();
+    out.push(0.0);
+    if s == 0.0 || !s.is_finite() {
+        return;
+    }
+    // Downhill: towards u > 0 when the line falls that way (s < 0).
+    let side = if s < 0.0 { 1.0 } else { -1.0 };
+    let along = |r: f64| (r * r - p * p).max(0.0).sqrt();
+    // How the function changes going outwards on that side, at distance r in stretch `st`:
+    // −|s| plus the rise's slope times |u|/r; it only grows with r.
+    let change = |st: &BottomStretch, r: f64| if r > 0.0 { st.rise.slope(r) * along(r) / r - s.abs() } else { -s.abs() };
+    let start = profile.partition_point(|st| st.to <= p);
+    let found = start + profile.get(start..).unwrap_or_default().partition_point(|st| change(st, st.to) < 0.0);
+    // Past every piece: it falls all the way to the reach's end.
+    let Some(st) = profile.get(found) else {
+        if let Some(last) = profile.last() {
+            out.push(side * along(last.to));
+        }
+        return;
+    };
+    // Its rise already cancels the slope where it starts: the joint; else inside it.
+    let lo = st.from.max(p);
+    out.push(side * along(lo));
+    match st.rise {
+        Rise::Flat => {}
+        // k·|u|/r = |s| at r = p / √(1 - (s/k)²).
+        Rise::Line(k) => {
+            let q = s.abs() / k;
+            if q < 1.0 {
+                let r = p / (1.0 - q * q).sqrt();
+                if r >= lo && r <= st.to {
+                    out.push(side * along(r));
+                }
+            }
+        }
+        // |u| / √(ρ² - u²) = |s| with ρ² = R² - p².
+        Rise::Ball(radius) => {
+            let rho2 = radius * radius - p * p;
+            if rho2 > 0.0 {
+                let u = s.abs() * rho2.sqrt() / (1.0 + s * s).sqrt();
+                let r = p.det_hypot(u);
+                if r >= lo && r <= st.to {
+                    out.push(side * u);
+                }
+            }
+        }
     }
 }

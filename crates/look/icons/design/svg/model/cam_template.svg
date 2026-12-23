@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Setup from a template</title>
+  <path d="M23 4L51 4A4 4 0 0 1 55 8L55 44A4 4 0 0 1 51 48L23 48A4 4 0 0 1 19 44L19 8A4 4 0 0 1 23 4Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M13 14L41 14A4 4 0 0 1 45 18L45 56A4 4 0 0 1 41 60L13 60A4 4 0 0 1 9 56L9 18A4 4 0 0 1 13 14Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.11 30.56L27 38L27 45.44L14.11 38Z" fill="#328bd3"/>
+  <path d="M39.89 30.56L27 38L27 45.44L39.89 38Z" fill="#236ead"/>
+  <path d="M27 23.12L39.89 30.56L27 38L14.11 30.56Z" fill="#b9ddf8"/>
+  <path d="M27 23.12L39.89 30.56L39.89 38L27 45.44L14.11 38L14.11 30.56Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.11 30.56L27 38L39.89 30.56" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27 38L27 45.44" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -8,6 +8,7 @@
 //! decide anything. It is slow on a real part, so the window runs [`StockViewJob::run`] on a
 //! thread of its own, from a copy of the session that shares its toolpaths.
 
+use cad_geom::det::DetMath;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,10 +206,15 @@ pub(crate) fn gather<'a>(
                 notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
                 continue;
             };
-            match toolpath_of(s, st, &o.id) {
-                Ok((t, _, _)) => runs.push((t, tool)),
+            // An operation nothing could be made for has an empty toolpath saying why
+            // (`FindingKind::NotMade`): it cuts nothing, so it is named like one with none.
+            let made = toolpath_of(s, st, &o.id)
+                .ok()
+                .filter(|(t, _, _)| !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. })));
+            match made {
+                Some((t, _, _)) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
-                Err(_) => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
+                None => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
             }
         }
         made.push((su, runs));
@@ -263,7 +269,7 @@ pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<Strin
             by_edge.entry((a.min(b), a.max(b))).or_default().push(n);
         }
     }
-    let cos = CREASE.cos();
+    let cos = CREASE.det_cos();
     let at = |k: u32| m.positions.get(k as usize).copied().unwrap_or_default();
     let mut edges: Vec<[[f64; 3]; 2]> = by_edge
         .into_iter()
@@ -288,4 +294,4 @@ pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<Strin
 
 #[cfg(test)]
 #[path = "manufacture_stock_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

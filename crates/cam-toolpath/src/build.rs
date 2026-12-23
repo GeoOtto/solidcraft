@@ -1,8 +1,9 @@
 //! The move list a strategy writes: rapids, feeds, arcs and sections at Z levels, with the
 //! linking every strategy shares (retract, rapid over, feed down).
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Move, MoveKind, Vec3};
+use solidcraft_cam_model::{Move, MoveKind, MoveRole, Vec3};
 use solidcraft_math::prelude::*;
 
 use crate::Feeds;
@@ -17,11 +18,14 @@ pub(crate) struct Path {
     /// A section named before the first move, written just after it, so every toolpath starts
     /// with a rapid (the post's approach goes to the first move's point).
     pending: Option<(String, bool)>,
+    /// What the feed moves written now are for ([`Path::tagged`]); `Auto` lets [`Path::seg`]
+    /// tag a level move a cut and a sloped one a ramp, and leaves a straight line to the reader.
+    role: MoveRole,
 }
 
 impl Path {
     pub fn new(feeds: Feeds) -> Path {
-        Path { moves: Vec::new(), pos: None, feeds, pending: None }
+        Path { moves: Vec::new(), pos: None, feeds, pending: None, role: MoveRole::Auto }
     }
 
     pub fn pos(&self) -> Option<Vec3> {
@@ -32,19 +36,32 @@ impl Path {
         self.feeds.plunge
     }
 
+    pub fn feeds(&self) -> Feeds {
+        self.feeds
+    }
+
+    /// Runs `write` with every feed move it writes tagged `role` (George 2026-12-11: every kind
+    /// of move its own color), then goes back to the tag before.
+    pub fn tagged<R>(&mut self, role: MoveRole, write: impl FnOnce(&mut Path) -> R) -> R {
+        let before = std::mem::replace(&mut self.role, role);
+        let out = write(self);
+        self.role = before;
+        out
+    }
+
     pub fn section(&mut self, name: &str, finishing: bool) {
         let Some(to) = self.pos else {
             self.pending = Some((name.to_owned(), finishing));
             return;
         };
-        self.moves.push(Move { kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
+        self.moves.push(Move { role: MoveRole::Auto, kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
     }
 
     pub fn rapid(&mut self, to: Vec3) {
         if self.pos.is_some_and(|p| same(p, to)) {
             return;
         }
-        self.moves.push(Move { kind: MoveKind::Rapid, to, axis: AXIS, feed: 0.0 });
+        self.moves.push(Move { role: MoveRole::Auto, kind: MoveKind::Rapid, to, axis: AXIS, feed: 0.0 });
         self.pos = Some(to);
         if let Some((name, finishing)) = self.pending.take() {
             self.section(&name, finishing);
@@ -52,16 +69,26 @@ impl Path {
     }
 
     pub fn line(&mut self, to: Vec3, feed: f64) {
+        let role = self.role;
+        self.line_as(to, feed, role);
+    }
+
+    fn line_as(&mut self, to: Vec3, feed: f64, role: MoveRole) {
         if self.pos.is_some_and(|p| same(p, to)) {
             return;
         }
-        self.moves.push(Move { kind: MoveKind::Linear, to, axis: AXIS, feed });
+        self.moves.push(Move { role, kind: MoveKind::Linear, to, axis: AXIS, feed });
         self.pos = Some(to);
     }
 
     /// One line or arc of the plane at heights `z0` (its start) to `z1` (its end): a helix when
     /// they differ.
     pub fn seg(&mut self, s: &Seg2, z0: f64, z1: f64, feed: f64) {
+        let role = match self.role {
+            MoveRole::Auto if (z0 - z1).abs() > TOL => MoveRole::Ramp,
+            MoveRole::Auto => MoveRole::Cut,
+            r => r,
+        };
         match *s {
             Seg2::Arc { center, radius, sweep, .. }
                 if radius * sweep.abs() >= crate::MIN_ARC_CHORD && s.start().dist(s.end()) >= crate::MIN_ARC_CHORD =>
@@ -69,6 +96,7 @@ impl Path {
                 let e = s.end();
                 let to = [e.x, e.y, z1];
                 self.moves.push(Move {
+                    role,
                     kind: MoveKind::Arc { center: [center.x, center.y, z0], normal: AXIS, ccw: sweep > 0.0 },
                     to,
                     axis: AXIS,
@@ -78,7 +106,7 @@ impl Path {
             }
             _ => {
                 let e = s.end();
-                self.line([e.x, e.y, z1], feed);
+                self.line_as([e.x, e.y, z1], feed, role);
             }
         }
     }
@@ -155,7 +183,7 @@ impl Path {
         if total <= TOL || drop <= TOL {
             return segs.to_vec();
         }
-        let run = drop / angle.tan();
+        let run = drop / angle.det_tan();
         let mut done = 0.0;
         let f = self.feeds.ramp;
         let mut guard = 0usize;
@@ -197,7 +225,7 @@ impl Path {
             self.segs_at(segs, z_to);
             return z_to;
         }
-        let run = drop / angle.tan();
+        let run = drop / angle.det_tan();
         let f = self.feeds.ramp;
         let cut = self.feeds.cutting;
         let mut done = 0.0;

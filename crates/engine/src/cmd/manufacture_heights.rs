@@ -24,6 +24,7 @@ static RESOLVE: TypedContract<ResolveHeightsParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.resolve_heights", "Update Heights", crate::checked!("cam.operation.resolve_heights", resolve_command))
+        .icon("measure")
         .contract(&RESOLVE)
         .output(output_schema_for::<HeightsResolved>)
         .params("setup?: id; operation?: id (every operation by default) → changed: [id], unresolved: [{operation, height, why}]")];
@@ -40,16 +41,19 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
             | Strategy::Scribe { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
+            | Strategy::DovetailFlanks { passes, .. }
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },
@@ -69,16 +73,19 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. }
             | Strategy::Scribe { passes, .. }
-            | Strategy::Adaptive3d { passes, .. } => Some(passes),
+            | Strategy::DovetailFlanks { passes, .. }
+            | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
+            | Strategy::ManualNc(_)
             // An imported toolpath's heights are in its stored moves.
             | Strategy::Locked(_) => None,
         },

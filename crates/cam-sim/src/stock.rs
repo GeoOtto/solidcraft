@@ -7,6 +7,7 @@
 //! column (the lowest point the flutes reach over the span is found by convex minimisation); any
 //! other span is cut pose by pose at half a cell apart.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -44,6 +45,8 @@ impl DexelStock {
         match stock {
             // A dovetail tenon is not cut away here: the wedges beside it stay material, which only
             // over-reports contact (the conservative side, `cam_model::Tenon`).
+            // This whole box is also what keeps a held setup's stock a superset of the tenon its
+            // dovetail pre-op leaves (tenon + that op's stock to leave): see `cam_model::pre_op`.
             Stock::Box { min, max, .. } => DexelStock::boxed(*min, *max, cell),
             Stock::Cylinder { center, radius, z_min, z_max } => DexelStock::cylinder(*center, *radius, *z_min, *z_max, cell),
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
@@ -95,7 +98,7 @@ impl DexelStock {
     /// # Errors
     /// As [`DexelStock::from_stock`].
     pub fn cylinder(center: [f64; 3], radius: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
-        DexelStock::round(center, radius, 0.0, z_min, z_max, cell)
+        DexelStock::round(center, radius, 0.0, z_min, z_max, cell, 0.0)
     }
 
     /// A tube of material along Z; a column is material when its centre is inside the outer
@@ -108,10 +111,13 @@ impl DexelStock {
         if !(inner < outer_radius) {
             return Err(SimError::Stock(format!("a tube's inner radius {inner} must be below its outer radius {outer_radius}")));
         }
-        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell)
+        DexelStock::round(center, outer_radius, inner, z_min, z_max, cell, 0.0)
     }
 
-    fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64) -> Result<DexelStock, SimError> {
+    /// A round stock (`inner` 0 for a cylinder). With `pad` 0 a column is material when its centre
+    /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
+    /// may be (its centre within `pad` of the ring), so the columns hold all the material.
+    pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
@@ -120,9 +126,9 @@ impl DexelStock {
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
-                let r = (x - center[0]).hypot(y - center[1]);
-                if r <= radius
-                    && (inner <= 0.0 || r > inner)
+                let r = (x - center[0]).det_hypot(y - center[1]);
+                if r <= radius + pad
+                    && (inner <= 0.0 || r > inner - pad)
                     && let Some(c) = s.columns.get_mut(j * s.nx + i)
                 {
                     c.push((z_min, z_max));
@@ -254,6 +260,41 @@ impl DexelStock {
         Ok(removed * self.cell * self.cell)
     }
 
+    /// Cuts `spans` (rapids are passed over) out of the stock in order, every strip of rows on
+    /// its own core at once ([`DexelStock::in_strips`]); returns the volume removed, mm³. What a
+    /// cut leaves in a column depends on that column and the spans in order alone, so the stock
+    /// afterwards is the one [`DexelStock::cut_span`] over the spans one by one leaves. A strip
+    /// stops early once `cancel` answers true (asked every [`CANCEL_SPANS`] spans it cuts); the
+    /// stock is then part cut and should be dropped.
+    pub fn cut_spans(&mut self, cutter: &Cutter, spans: &[Span], cancel: &(dyn Fn() -> bool + Sync)) -> f64 {
+        let cell = self.cell;
+        let reach = cutter.length();
+        let wide = cutter.max_radius(|_| true) + 1e-6;
+        // How far each span reaches in Y, so a strip passes over the spans nowhere near it (as the
+        // simulation's walk does): within the largest radius across a vertical axis, within the
+        // length and that radius whichever way the tool leans.
+        let reach_y = |s: &Span| {
+            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
+        };
+        let removed = self.in_strips(|strip| {
+            let (y0, y1) = strip.y_extent();
+            let mut removed = 0.0;
+            for (k, span) in spans.iter().enumerate() {
+                if k % CANCEL_SPANS == 0 && cancel() {
+                    break;
+                }
+                let (lo, hi) = reach_y(span);
+                if span.rapid || hi < y0 || lo > y1 {
+                    continue;
+                }
+                removed += strip.cut_span(cutter, span);
+            }
+            removed
+        });
+        removed.into_iter().sum::<f64>() * cell * cell
+    }
+
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
     pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let cell = self.cell;
@@ -273,6 +314,9 @@ impl DexelStock {
         overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
     }
 }
+
+/// How many spans a strip of [`DexelStock::cut_spans`] cuts between asking to stop.
+pub const CANCEL_SPANS: usize = 256;
 
 /// The stock is cut in at most about this many strips of rows.
 const STRIPS: usize = 64;
@@ -305,6 +349,41 @@ impl Layout {
             return None;
         }
         Some((i0 as usize, i1 as usize, j0 as usize, j1 as usize))
+    }
+}
+
+/// The band of the XY plane a leaning tool stands over: every point of the tool is within its
+/// radius of the vertical plane through its axis. The box around a tool leaning across both X and
+/// Y is mostly empty, so its columns are taken from this band instead.
+struct Band {
+    tip: Vec3,
+    /// The way the axis leans in XY (unit), or `None` for one square to it (the box is exact).
+    lean: Option<(f64, f64)>,
+    radius: f64,
+}
+
+impl Band {
+    fn new(tip: Vec3, axis: Vec3, radius: f64) -> Band {
+        let across = (axis.x * axis.x + axis.y * axis.y).sqrt();
+        let lean = (across > 1e-6).then(|| (axis.x / across, axis.y / across));
+        // The slack keeps a column exactly on the edge, which the cut itself then decides.
+        Band { tip, lean, radius: radius + 1e-6 }
+    }
+
+    /// The columns of row `j` within `i0..=i1` that the band crosses, or `None` for none.
+    fn row(&self, g: &Layout, j: usize, i0: usize, i1: usize) -> Option<(usize, usize)> {
+        let Some((lx, ly)) = self.lean else { return Some((i0, i1)) };
+        let (_, y) = g.center(0, j);
+        // Distance from the plane, `(y - tip.y)·lx - (x - tip.x)·ly`, between -radius and radius.
+        let along = (y - self.tip.y) * lx;
+        if ly.abs() < 1e-6 {
+            return Some((i0, i1));
+        }
+        let (a, b) = ((along - self.radius) / ly, (along + self.radius) / ly);
+        let at = |v: f64| (self.tip.x + v - g.x0) / g.cell;
+        let from = at(a.min(b)).ceil().max(i0 as f64);
+        let to = at(a.max(b)).floor().min(i1 as f64);
+        (from <= to).then_some((from as usize, to as usize))
     }
 }
 
@@ -377,11 +456,17 @@ fn overlap_in(
     let mut cut_inner = Vec::new();
     let mut deepest: Option<f64> = None;
     let mut inner_clear = true;
+    let band = Band::new(tip, axis, cutter.max_radius(part));
     for j in ja..=jb {
+        let Some((i0, i1)) = band.row(g, j, i0, i1) else { continue };
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
-            if col.is_empty() {
-                continue;
+            // A column whose material all lies at or below the lowest the pieces reach meets
+            // nothing (an overlap counts past 1e-9), nor does one that all lies at or above the
+            // highest (a tool coming from below): passed over before solving for it.
+            match (col.first(), col.last()) {
+                (Some(&(bottom, _)), Some(&(_, top))) if top > low && bottom < hi.z => {}
+                _ => continue,
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
@@ -433,12 +518,22 @@ impl Strip<'_> {
     /// columns, mm.
     pub(crate) fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let Some(low) = cutter.lowest_z(tip, axis, flutes) else { return 0.0 };
+        if low >= self.g.top {
+            return 0.0;
+        }
         let Some((lo, hi)) = cutter.bounds(tip, axis, flutes) else { return 0.0 };
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let band = Band::new(tip, axis, cutter.max_radius(flutes));
         let mut cut = Vec::new();
         let mut removed = 0.0;
         for j in j0..=j1 {
+            let Some((i0, i1)) = band.row(&self.g, j, i0, i1) else { continue };
             for i in i0..=i1 {
+                // Nothing there to cut: no material, or all of it below the tool.
+                if self.columns.get((j - self.j0) * self.g.nx + i).and_then(|c| c.last()).is_none_or(|top| top.1 <= low) {
+                    continue;
+                }
                 let (x, y) = self.g.center(i, j);
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
                 removed += self.subtract(i, j, &mut cut);
@@ -450,9 +545,14 @@ impl Strip<'_> {
     /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
     /// over its columns, mm.
     pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
-        if vertical {
-            return self.cut_vertical(cutter, span);
+        if span.fixed_axis() && cutter.flutes_widen() {
+            if (span.axis_from - Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, false);
+            }
+            // A setup turned over cuts the stock from below: the same sweep, upside down.
+            if (span.axis_from + Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, true);
+            }
         }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
@@ -464,17 +564,22 @@ impl Strip<'_> {
         removed
     }
 
-    /// The exact sweep of a vertical tool along a straight span.
-    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+    /// The exact sweep of a vertical tool along a straight span: the tool pointing down, or up
+    /// from below with `from_below`. From below everything is worked out in a stock turned upside
+    /// down (every height with its sign changed), where the tool points down.
+    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span, from_below: bool) -> f64 {
         let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
         let flute = cutter.flute_length();
-        let (a, b) = (span.from, span.to);
+        let turned = |v: Vec3| if from_below { Vec3::new(v.x, v.y, -v.z) } else { v };
+        let (a, b) = (turned(span.from), turned(span.to));
         let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
         let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
+        let mut candidates = Vec::with_capacity(16);
+        let profile = cutter.bottom_profile();
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -499,19 +604,31 @@ impl Strip<'_> {
                 if t0 > t1 {
                     continue;
                 }
-                let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
-                let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
+                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(&profile, dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
-                // linear height); flat moves have their minimum at the nearest point.
-                let t_best = if (b.z - a.z).abs() < 1e-12 {
-                    if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) }
-                } else {
-                    golden_min(low, t0, t1)
-                };
-                let z_low = low(t_best).min(low(t0)).min(low(t1));
-                let z_high = a.z.max(b.z) + flute;
+                // linear height): its minimum is at an end or at one of the cutter's few candidate
+                // points along the line (`sweep_low_candidates`), each a real height of
+                // the sweep, so the lowest of them is the exact bottom of the cut.
+                let mut z_low = low(t0).min(low(t1));
+                if l2 >= 1e-24 {
+                    let length = l2.sqrt();
+                    let nearest = -(ex * dx + ey * dy) / l2;
+                    let (px, py) = (ex + nearest * dx, ey + nearest * dy);
+                    candidates.clear();
+                    crate::cutter::sweep_low_candidates(&profile, px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
+                    for &u in &candidates {
+                        let t = nearest + u / length;
+                        if t > t0 && t < t1 {
+                            z_low = z_low.min(low(t));
+                        }
+                    }
+                }
+                // The flutes' top is highest at one end of the part of the span that passes over
+                // this column.
+                let z_high = (a.z + (b.z - a.z) * t0).max(a.z + (b.z - a.z) * t1) + flute;
                 cut.clear();
-                cut.push((z_low, z_high));
+                cut.push(if from_below { (-z_high, -z_low) } else { (z_low, z_high) });
                 removed += self.subtract(i, j, &mut cut);
             }
         }
@@ -841,32 +958,4 @@ impl DexelStock {
         }
         m
     }
-}
-
-/// The minimum of a convex function on `lo..=hi` by golden-section search.
-fn golden_min(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
-    const G: f64 = 0.618_033_988_749_894_8;
-    let (mut a, mut b) = (lo, hi);
-    let mut c = b - G * (b - a);
-    let mut d = a + G * (b - a);
-    let (mut fc, mut fd) = (f(c), f(d));
-    for _ in 0..60 {
-        if (b - a).abs() < 1e-12 {
-            break;
-        }
-        if fc < fd {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - G * (b - a);
-            fc = f(c);
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + G * (b - a);
-            fd = f(d);
-        }
-    }
-    (a + b) / 2.0
 }

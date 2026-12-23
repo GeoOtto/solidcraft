@@ -3,8 +3,8 @@
 //! by hand.
 
 use solidcraft_cam_sheet::filing::{
-    ARCHIVE_FOLDER, FileStep, ProgramName, Stamp, archive_name, file_stem, filing_plan, find_archive_folder, is_fixture_program, o_number, o_word,
-    parse_program_name, program_files, staged_name,
+    ARCHIVE_FOLDER, FileStep, ProgramName, Stamp, archive_name, file_stem, filing_plan, find_archive_folder, is_fixture_program, job_numbers,
+    o_number, o_word, parse_program_name, program_files, staged_name,
 };
 
 fn name(text: &str) -> ProgramName {
@@ -76,6 +76,31 @@ fn program_numbers_by_georges_rule() {
     assert!(o_number("40.B", Some(1)).is_err());
     assert!(o_number("50", Some(100)).is_err());
     assert!(o_number("99999999999", Some(1)).is_err());
+}
+
+/// Ops 90 to 99 number in the 8000s, never the 9000s (George, 2026-12-22).
+#[test]
+fn ops_90_to_99_number_in_the_8000s() {
+    assert_eq!(o_number("98", Some(1)).map(o_word), Ok("O08981".into()));
+    assert_eq!(o_number("98", Some(0)).map(o_word), Ok("O08980".into()));
+    assert_eq!(o_number("90", Some(1)).map(o_word), Ok("O08901".into()));
+    assert_eq!(o_number("89", Some(1)).map(o_word), Ok("O08901".into()));
+    assert_eq!(o_number("99", Some(9)).map(o_word), Ok("O08999".into()));
+    assert_eq!(o_number("100", Some(1)).map(o_word), Ok("O10001".into()));
+    assert!(o_number("98", Some(10)).expect_err("no room").contains("OP98-10"));
+}
+
+/// No two programs of a job share a number, whichever setup posts first.
+#[test]
+fn a_jobs_programs_never_share_a_number() {
+    // OP89-1 and OP90-1 both read O08901; OP89-2 keeps its own.
+    assert_eq!(job_numbers(&[(8901, 1), (8901, 1), (8902, 1)]), vec![vec![8901], vec![8903], vec![8902]]);
+    // OP50-1 with a hand-loaded tool and a program after it, beside OP50-2 with one of its own.
+    assert_eq!(job_numbers(&[(5001, 3), (5002, 2)]), vec![vec![5001, 5003, 5004], vec![5002, 5005]]);
+    // Full to 8999: the next free one is below, never in the 9000s or past them.
+    assert_eq!(job_numbers(&[(8999, 2)]), vec![vec![8999, 8998]]);
+    assert_eq!(job_numbers(&[(9500, 1), (10001, 2)]), vec![vec![8999], vec![10001, 10002]]);
+    assert_eq!(job_numbers(&[]), Vec::<Vec<u32>>::new());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Setup sheet picture geometry. Every expected value is worked out by hand (projections onto
 //! the view's axes, outline points from the tool's sizes), never taken from another program.
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{Coolant, Holder, HolderSegment, Stock, Tool, ToolKind, Vec3, Wcs, WorkOffset};
@@ -212,6 +213,7 @@ fn tool(kind: ToolKind, diameter: f64) -> Tool {
         overall_length: 75.0,
         shaft_diameter: diameter,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 3,
         thread_pitch: None,
@@ -225,6 +227,7 @@ fn tool(kind: ToolKind, diameter: f64) -> Tool {
         holder: None,
         presets: Vec::new(),
         extra: BTreeMap::new(),
+        source: None,
     }
 }
 
@@ -262,7 +265,7 @@ fn drill_outline_and_its_point() {
     t.tip_angle = Some(118f64.to_radians());
     let o = tool_outline(&t).expect("drawn");
     assert!(close(o.cutter[1][0], 5.0));
-    assert!(close(o.cutter[1][1], 5.0 / 59f64.to_radians().tan()));
+    assert!(close(o.cutter[1][1], 5.0 / 59f64.to_radians().det_tan()));
     t.tip_angle = None;
     let e = tool_outline(&t).expect_err("no tip angle");
     assert!(e.contains("T5") && e.contains("tip angle"), "{e}");
@@ -289,7 +292,7 @@ fn tapered_flat_mill_widens_toward_the_shank() {
     t.taper_angle = Some(1f64.to_radians());
     t.shaft_diameter = 12.0;
     let o = tool_outline(&t).expect("drawn");
-    assert!(close(o.cutter[2][0], 5.0 + 25.0 * 1f64.to_radians().tan()));
+    assert!(close(o.cutter[2][0], 5.0 + 25.0 * 1f64.to_radians().det_tan()));
     assert_eq!(o.cutter[3], [6.0, 25.0]);
 }
 

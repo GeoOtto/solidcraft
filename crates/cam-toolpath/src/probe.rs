@@ -22,8 +22,15 @@
 //!   inside its edges.
 //! - **A web or boss** starts on its centre line, `R` above the highest top measured; the cycle
 //!   goes out, drops to the measuring height and comes in (manual pp. 7-5, 7-9).
-//! - **A pocket or bore** starts at its centre at the measuring height. One narrower than the
-//!   ball plus twice the overtravel is left out ([`ProbeLeftOut::TooNarrow`]).
+//! - **An angle** (one wall square to X or Y) starts like a side surface, level with the middle
+//!   of the wall; its two touches are as far apart as the wall allows with the ball 1 mm inside
+//!   each end. A wall too short for two touches more than a ball apart is left out
+//!   ([`ProbeLeftOut::TooNarrow`]). The post leaves the cycle out until the manual's P9843 page
+//!   is cited.
+//! - **A pocket or bore** starts at its centre at the measuring height. One with less than
+//!   [`WALL_MARGIN`] across to spare round the ball is left out ([`ProbeLeftOut::TooNarrow`]).
+//!   The overtravel runs past the wall into the material, so it needs no room inside: the shop
+//!   probes a .5 in bore with a 6 mm ball and Q.4 (`G65 P9814 D0.5 Q0.4`, trial part 2-10865).
 //!
 //! Moves per cycle: a rapid at the clearance height over the start, a protected move
 //! (`ProbeMove`) down to it, the cycle (`MoveKind::Probe`), a protected move back up. Each is
@@ -50,6 +57,22 @@ use crate::offset::{offset_regions, segment_band};
 /// How far a wall must run below the ball's equator, and how far below the top edge the ball's
 /// top stays, mm (plan).
 pub const WALL_MARGIN: f64 = 1.0;
+
+/// Room round the ball, mm, under which a bore or pocket is probed but called tight. After the
+/// first touch the cycle backs off toward the opposite wall before it touches again slowly.
+/// Renishaw Inspection Plus manual H-2000-6222 (2008): P9812 (pp. 7-6..7-8) and P9814
+/// (pp. 7-10..7-12) set no back-off of their own; both move by basic move P9726, whose back-off
+/// is #562 "Basic move control factor" (p. I-3: "A default value of 0.2 is installed by the
+/// software"), a factor tuned per machine at install (O9836 into #168, O9724), also depending on
+/// the fast feed #169 (p. 9-36); the one figure in mm is p. K-4's example, an optimised back-off
+/// under 0.5 mm (0.020"). The back-off runs across the bore, so it needs the room across
+/// (`diameter - 2r`): [`WALL_MARGIN`] covers the example's 0.5 mm; past that the real value is
+/// the machine's, so under 2 mm the first run is checked. Verify Vera on #531, read by Bill.
+pub const TIGHT_ROOM: f64 = 2.0;
+
+/// The note on a bore or pocket with under [`TIGHT_ROOM`] to spare round the ball; `{}` is the
+/// room left.
+pub const TIGHT_NOTE: &str = "Tight for the probe: only {} to spare round the stylus; check the first run";
 
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
@@ -243,7 +266,6 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
 
 /// The cycles `settings` asks for, on `targets`.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
-    let q = settings.overtravel;
     let rc = settings.clearance;
     let equator_under = |top: f64| top - r - WALL_MARGIN;
     let mut steps = Vec::new();
@@ -314,7 +336,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 )));
             }
             for &axis in axes {
-                steps.push(pair(&sides(axis), axis, external, r, q, rc)?);
+                steps.push(pair(&sides(axis), axis, external, r, rc)?);
             }
         }
         ProbeKind::Bore | ProbeKind::Boss => {
@@ -334,7 +356,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 let tip = equator - r;
                 let at = [center.x, center.y, equator];
                 let names = t.name.clone();
-                if internal && diameter < 2.0 * r + 2.0 * q {
+                if internal && diameter < 2.0 * r + WALL_MARGIN {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
                 } else if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
@@ -358,29 +380,40 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, r, rc)?);
         }
         ProbeKind::AngleX | ProbeKind::AngleY => {
-            // No post emits the angle cycles until the manual's P9843 page is cited.
-            let names = targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-            let at = targets.first().map_or([0.0; 3], |t| representative(&t.feature));
-            steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::NotSupported });
+            let want = if settings.probe == ProbeKind::AngleX { ProbeAxis::X } else { ProbeAxis::Y };
+            let [t] = targets else {
+                return Err(wrong("pick the one wall whose angle is measured"));
+            };
+            let ProbeFeature::Side { axis, outward, at, along, bottom, top } = t.feature else {
+                return Err(wrong("an angle is measured on a flat wall square to its axis"));
+            };
+            if axis != want {
+                return Err(wrong("the picked wall is not square to the angle cycle's axis"));
+            }
+            let equator = equator_under(top);
+            let mid = (along.0 + along.1) / 2.0;
+            let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
+            let nominal = point(at, equator);
+            // Each touch keeps the ball 1 mm inside the wall's ends (angle plan, Toolpath).
+            let spacing = (along.1 - along.0) - 2.0 * (r + WALL_MARGIN);
+            if spacing <= 2.0 * r {
+                steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::TooNarrow });
+            } else if bottom > equator - WALL_MARGIN {
+                steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::WallTooShort });
+            } else {
+                // A wall square to its axis: the manual's default A (p. 9-38), 90 probing X and
+                // 0 probing Y.
+                let nominal_deg = if axis == ProbeAxis::X { 90.0 } else { 0.0 };
+                steps.push(Step::Cycle(Planned {
+                    start: point(at + outward * (r + rc), equator - r),
+                    cycle: ProbeCycle::Angle { axis, target: at, spacing, nominal_deg, angle: settings.angle },
+                    at: nominal,
+                    names: t.name.clone(),
+                }));
+            }
         }
     }
     Ok(steps)
-}
-
-/// A point to name a feature by in a finding.
-fn representative(f: &ProbeFeature) -> Vec3 {
-    match f {
-        ProbeFeature::Top { z, outline } => outline.first().and_then(bounds).map_or([0.0, 0.0, *z], |(lo, hi)| {
-            let m = (lo + hi) * 0.5;
-            [m.x, m.y, *z]
-        }),
-        ProbeFeature::Side { axis, at, along, bottom, top, .. } => {
-            let mid = (along.0 + along.1) / 2.0;
-            let z = (bottom + top) / 2.0;
-            if *axis == ProbeAxis::X { [*at, mid, z] } else { [mid, *at, z] }
-        }
-        ProbeFeature::Cylinder { center, top, .. } => [center.x, center.y, *top],
-    }
 }
 
 /// The highest point of a feature, mm.
@@ -392,7 +425,7 @@ pub fn top_of(f: &ProbeFeature) -> f64 {
 }
 
 /// A web (two walls facing away from each other) or a pocket (two facing each other) on `axis`.
-fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
     let mut w: Vec<(f64, f64, (f64, f64), f64, f64)> = walls
         .iter()
         .filter_map(|t| match t.feature {
@@ -427,7 +460,7 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64,
     let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
     let at = point(centre, equator);
     let bottom = bottom_lo.max(bottom_hi);
-    if !external && width < 2.0 * r + 2.0 * q {
+    if !external && width < 2.0 * r + WALL_MARGIN {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
     }
     if bottom > equator - WALL_MARGIN || (!external && bottom > tip) {
@@ -492,14 +525,7 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
 /// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the move
 /// overlaps the obstacle's prism, and the heights the part sweeps meet the prism's. Undecided
 /// counts as a hit.
-fn hits<K: Regions>(
-    kernel: &K,
-    a: Vec3,
-    b: Vec3,
-    bands: &[ToolBand],
-    obstacles: &[Obstacle],
-    kinds: &[ObstacleKind],
-) -> Result<bool, ToolpathError> {
+fn hits<K: Regions>(kernel: &K, a: Vec3, b: Vec3, bands: &[ToolBand], obstacles: &[Obstacle], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
     let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
     let seg = Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
     for band in bands {
@@ -530,7 +556,14 @@ fn same(a: Vec3, b: Vec3) -> bool {
 }
 
 /// Whether the expanded cycle meets anything but its own touches.
-fn cycle_hits<K: Regions>(kernel: &K, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64, obstacles: &[Obstacle]) -> Result<bool, ToolpathError> {
+fn cycle_hits<K: Regions>(
+    kernel: &K,
+    start: Vec3,
+    moves: &[Move],
+    bands: &[ToolBand],
+    q: f64,
+    obstacles: &[Obstacle],
+) -> Result<bool, ToolpathError> {
     let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
     let mut retrace: Option<Vec3> = None;
@@ -617,6 +650,14 @@ pub fn probe<K: Regions>(
                 continue;
             }
         };
+        let across = match p.cycle {
+            ProbeCycle::Bore { diameter } => Some(diameter),
+            ProbeCycle::Pocket { width, .. } => Some(width),
+            _ => None,
+        };
+        if let Some(w) = across.filter(|w| *w < 2.0 * r + TIGHT_ROOM) {
+            findings.push(Finding { at: p.at, kind: FindingKind::note(TIGHT_NOTE, &[w - 2.0 * r]) });
+        }
         let over = [p.start[0], p.start[1], safe];
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
@@ -632,10 +673,16 @@ pub fn probe<K: Regions>(
             left_out(ProbeLeftOut::Collision);
             continue;
         }
-        moves.push(Move { kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
-        moves.push(Move { kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
-        moves.push(Move { kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() }, to: p.start, axis: up, feed });
-        moves.push(Move { kind: MoveKind::ProbeMove, to: over, axis: up, feed });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: over, axis: up, feed: 0.0 });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to: p.start, axis: up, feed });
+        moves.push(Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Probe { cycle: p.cycle, overtravel: q, clearance: rc, stylus_radius: r, update: settings.update.clone() },
+            to: p.start,
+            axis: up,
+            feed,
+        });
+        moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::ProbeMove, to: over, axis: up, feed });
         here = Some(over);
     }
     Ok((moves, findings))

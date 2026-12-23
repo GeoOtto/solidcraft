@@ -7,6 +7,7 @@
 //! bound (never more than the true distance) rather than the distance itself. The app's
 //! kernel-backed obstacle for design bodies answers the exact distance through `kernel-api`.
 
+use cad_geom::det::DetMath;
 use solidcraft_math::{Region2, Seg2Geom};
 use solidcraft_math::{Seg2, Vec2, Vec2Geom, Vec3, Vec3Geom};
 
@@ -40,6 +41,18 @@ pub trait Obstacle {
         points.iter().map(|&p| self.signed_distance(p)).collect()
     }
 
+    /// [`Obstacle::signed_distance`] at `p`, asked by a test that clears the tool when the
+    /// distance is above `want`. A solid whose answer may sit below the true one by a margin (a
+    /// part on facets) answers exactly where its own value is not above `want` but the true one
+    /// may be, so a tool running at the tolerance beside the part is still cleared at once. The
+    /// default asks [`Obstacle::signed_distance`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn signed_distance_over(&self, p: Vec3, _want: f64) -> Result<f64, ObstacleError> {
+        self.signed_distance(p)
+    }
+
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 
@@ -65,6 +78,19 @@ pub trait Obstacle {
     /// # Errors
     /// As [`Obstacle::signed_distance`].
     fn box_bounds(&self, _min: Vec3, _max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        None
+    }
+
+    /// Whether no point of the solid lies in the round cylinder of `radius` about the line
+    /// through `base` along unit `axis`, between `h0` and `h1` along it: `Some(Ok(true))` only
+    /// when that is sure, `Some(Ok(false))` when it may not be, `None` when this solid cannot
+    /// say (the check then asks points). A tool standing on a floor beside a wall touches both,
+    /// so neither a point nor a ball up its axis shows it clear; a solid that can answer this
+    /// clears the whole of it at once.
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn misses_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<Result<bool, ObstacleError>> {
         None
     }
 }
@@ -125,7 +151,7 @@ fn slab_disc(sd2: impl Fn(Vec2) -> f64, c: Vec2, radius: f64, qz: f64) -> Option
     for ring in [radius, radius / 2.0] {
         for k in 0..SPOKES {
             let a = std::f64::consts::TAU * k as f64 / SPOKES as f64;
-            if sd2(Vec2::new(c.x + ring * a.cos(), c.y + ring * a.sin())) <= qz {
+            if sd2(Vec2::new(c.x + ring * a.det_cos(), c.y + ring * a.det_sin())) <= qz {
                 return Some(qz);
             }
         }
@@ -140,7 +166,7 @@ fn along_z(normal: Vec3) -> bool {
 
 /// The signed distance of a point to a box given by its centre's offset `q = |p − c| − half`.
 fn box_distance(q: &[f64]) -> f64 {
-    let outside: f64 = q.iter().map(|v| v.max(0.0).powi(2)).sum::<f64>().sqrt();
+    let outside: f64 = q.iter().map(|v| v.max(0.0).det_powi(2)).sum::<f64>().sqrt();
     let inside = q.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(0.0);
     outside + inside
 }
@@ -344,7 +370,7 @@ impl Prism {
                         if x <= p.x {
                             continue;
                         }
-                        let angle = dy.atan2(x - center.x);
+                        let angle = dy.det_atan2(x - center.x);
                         let along = if sweep >= 0.0 {
                             (angle - start).rem_euclid(std::f64::consts::TAU)
                         } else {
@@ -384,7 +410,7 @@ impl Obstacle for Prism {
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         let (zc, hz) = ((self.z_min + self.z_max) / 2.0, (self.z_max - self.z_min) / 2.0);
         let sd2 = self.distance_2d(Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0));
-        let r = (max.x - min.x).hypot(max.y - min.y) / 2.0;
+        let r = (max.x - min.x).det_hypot(max.y - min.y) / 2.0;
         Some(Ok(slab_bounds((sd2 - r, sd2 + r), abs_range(min.z, max.z, zc, hz))))
     }
     fn bounds(&self) -> (Vec3, Vec3) {
@@ -406,6 +432,16 @@ impl Obstacle for Union {
                 continue;
             }
             d = d.min(o.signed_distance(p)?);
+        }
+        Ok(d)
+    }
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
+        let mut d = f64::INFINITY;
+        for o in &self.0 {
+            if box_gap((p, p), o.bounds()) >= d {
+                continue;
+            }
+            d = d.min(o.signed_distance_over(p, want)?);
         }
         Ok(d)
     }
@@ -440,6 +476,16 @@ impl Obstacle for Union {
         }
         Some(Ok(d))
     }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        // Missed by the union only when missed by every member.
+        for o in &self.0 {
+            match o.misses_cylinder(base, axis, h0, h1, radius)? {
+                Ok(true) => {}
+                other => return Some(other),
+            }
+        }
+        Some(Ok(true))
+    }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         // The least of the members: bounded by the least of their bounds.
         let (mut lo, mut hi) = (f64::INFINITY, f64::INFINITY);
@@ -469,6 +515,9 @@ pub struct Difference(pub Box<dyn Obstacle>, pub Box<dyn Obstacle>);
 impl Obstacle for Difference {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         Ok(self.0.signed_distance(p)?.max(-self.1.signed_distance(p)?))
+    }
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
+        Ok(self.0.signed_distance_over(p, want)?.max(-self.1.signed_distance(p)?))
     }
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
         let a = self.0.signed_distances(points)?;

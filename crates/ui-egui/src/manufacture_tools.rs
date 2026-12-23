@@ -16,13 +16,15 @@ use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::model::{Coolant, ToolKind};
 
 use crate::length_input;
+use crate::manufacture_feeds::{FeedTexts, Seen};
+use crate::manufacture_tool_figure::ToolDim;
 use crate::ui_kit;
 
 /// Tool kinds in the Type list's order.
 const KINDS: &[ToolKind] = &[
+    // One "End mill": its corner radius decides flat (0) or bull nose on save.
     ToolKind::FlatEndMill,
     ToolKind::BallEndMill,
-    ToolKind::BullNoseEndMill,
     ToolKind::ChamferMill,
     ToolKind::FaceMill,
     ToolKind::SlotMill,
@@ -45,11 +47,11 @@ const KINDS: &[ToolKind] = &[
 /// Coolants in the Coolant list's order.
 const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
 
-fn kind_label(kind: ToolKind) -> &'static str {
+pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::FlatEndMill => tr!("ui.cam_tool_kind_flat_end_mill"),
         ToolKind::BallEndMill => tr!("ui.cam_tool_kind_ball_end_mill"),
-        ToolKind::BullNoseEndMill => tr!("ui.cam_tool_kind_bull_nose_end_mill"),
+        ToolKind::BullNoseEndMill => tr!("ui.cam_tool_kind_flat_end_mill"),
         ToolKind::ChamferMill => tr!("ui.cam_tool_kind_chamfer_mill"),
         ToolKind::FaceMill => tr!("ui.cam_tool_kind_face_mill"),
         ToolKind::SlotMill => tr!("ui.cam_tool_kind_slot_mill"),
@@ -82,8 +84,65 @@ fn coolant_label(c: Coolant) -> &'static str {
 }
 
 /// Kinds with a point, whose tip angle the form asks for.
+/// The sizes the form asks for a kind, in the order its fields stand beside the picture.
+fn figure_dims(kind: ToolKind) -> Vec<ToolDim> {
+    let mut out = vec![ToolDim::Diameter];
+    if !pointed(kind) && kind != ToolKind::BallEndMill {
+        out.push(ToolDim::CornerRadius);
+    }
+    if pointed(kind) {
+        out.push(ToolDim::TipAngle);
+    }
+    if flat_tipped(kind) {
+        out.push(ToolDim::TipDiameter);
+    }
+    if threading(kind) {
+        out.push(ToolDim::ThreadPitch);
+    }
+    out.extend([ToolDim::FluteLength, ToolDim::StickOut, ToolDim::ShankDiameter]);
+    out
+}
+
+/// What a size means, shown under the picture while its field is pointed at or typed in.
+fn dim_help(dim: Option<ToolDim>) -> &'static str {
+    match dim {
+        None => tr!("ui.cam_tool_help_point"),
+        Some(ToolDim::Diameter) => tr!("ui.cam_tool_help_diameter"),
+        Some(ToolDim::CornerRadius) => tr!("ui.cam_tool_help_corner_radius"),
+        Some(ToolDim::TipAngle) => tr!("ui.cam_tool_help_tip_angle"),
+        Some(ToolDim::TipDiameter) => tr!("ui.cam_tool_help_tip_diameter"),
+        Some(ToolDim::ThreadPitch) => tr!("ui.cam_tool_help_thread_pitch"),
+        Some(ToolDim::FluteLength) => tr!("ui.cam_tool_help_flute_length"),
+        Some(ToolDim::StickOut) => tr!("ui.cam_tool_help_stick_out"),
+        Some(ToolDim::ShankDiameter) => tr!("ui.cam_tool_help_shank_diameter"),
+    }
+}
+
+/// The form's choice for a stored kind: a bull nose is an end mill with a corner radius.
+fn form_kind(kind: ToolKind) -> ToolKind {
+    match kind {
+        ToolKind::BullNoseEndMill => ToolKind::FlatEndMill,
+        k => k,
+    }
+}
+
+/// The kind saved for the form's choice: an end mill with a corner radius is a bull nose, and
+/// one whose radius is half its diameter a ball end mill.
+fn saved_kind(kind: ToolKind, corner: f64, diameter: f64) -> ToolKind {
+    match kind {
+        ToolKind::FlatEndMill if (corner - diameter / 2.0).abs() <= 1e-6 => ToolKind::BallEndMill,
+        ToolKind::FlatEndMill if corner > 0.0 => ToolKind::BullNoseEndMill,
+        k => k,
+    }
+}
+
 fn pointed(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
+}
+
+/// Kinds whose point can have a flat, whose tip diameter the form asks for.
+fn flat_tipped(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::ChamferMill | ToolKind::CounterSink | ToolKind::SpotDrill)
 }
 
 /// Kinds that cut a thread, whose pitch the form asks for.
@@ -108,13 +167,17 @@ pub struct ToolForm {
     pub flute_length: String,
     /// How far the tool sticks out of the holder (the model's `body_length`).
     pub stick_out: String,
-    pub overall_length: String,
     pub shank_diameter: String,
     pub thread_pitch: String,
+    /// The flat at the point (chamfer mills, countersinks, spot drills); blank is not known.
+    pub tip_diameter: String,
+    /// Whether the end cuts to the centre: 0 not known, 1 yes, 2 no.
+    pub centre_cutting: usize,
     pub coolant: usize,
     pub manual_tool_change: bool,
-    pub spindle_rpm: String,
-    pub cutting_feed: String,
+    /// Spindle speed and cutting feed (saved), with surface speed and chip loads linked to them.
+    pub feeds: FeedTexts,
+    pub feeds_seen: Seen,
     pub plunge_feed: String,
 }
 
@@ -162,7 +225,7 @@ impl ToolForm {
             editing: tool["id"].as_str().map(str::to_string),
             base: Some(tool.clone()),
             number: tool["number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
-            kind: kind.and_then(|k| KINDS.iter().position(|x| *x == k)).unwrap_or(0),
+            kind: kind.and_then(|k| KINDS.iter().position(|x| *x == form_kind(k))).unwrap_or(0),
             description: tool["description"].as_str().unwrap_or_default().to_string(),
             diameter: len(&tool["diameter"]),
             corner_radius: len(&tool["corner_radius"]),
@@ -170,13 +233,22 @@ impl ToolForm {
             flutes: tool["flutes"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
             flute_length: len(&tool["flute_length"]),
             stick_out: len(&tool["body_length"]),
-            overall_length: len(&tool["overall_length"]),
             shank_diameter: len(&tool["shaft_diameter"]),
             thread_pitch: opt(&tool["thread_pitch"], &|p| length_input::shown(doc, p)),
+            tip_diameter: opt(&tool["tip_diameter"], &|d| length_input::shown(doc, d)),
+            centre_cutting: match tool["centre_cutting"].as_bool() {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
             coolant: coolant.and_then(|c| COOLANTS.iter().position(|x| *x == c)).unwrap_or(0),
             manual_tool_change: tool["manual_tool_change"] == true,
-            spindle_rpm: opt(&preset["spindle_rpm"], &trim_number),
-            cutting_feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
+            feeds: FeedTexts {
+                rpm: opt(&preset["spindle_rpm"], &trim_number),
+                feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
+                ..FeedTexts::default()
+            },
+            feeds_seen: Seen::default(),
             plunge_feed: opt(&preset["plunge_feed"], &|f| per_min(doc, f)),
         }
     }
@@ -212,18 +284,25 @@ impl ToolForm {
         if kind == ToolKind::BallEndMill && corner == 0.0 {
             corner = diameter / 2.0;
         }
+        let kind = saved_kind(kind, corner, diameter);
         let flutes = if self.flutes.trim().is_empty() { 0 } else { whole(&self.flutes, tr!("ui.cam_tool_flutes"))? };
         let flute_length = length(&self.flute_length, tr!("ui.cam_tool_flute_length"))?;
         let stick_out = length(&self.stick_out, tr!("ui.cam_tool_stick_out"))?;
-        let overall = length(&self.overall_length, tr!("ui.cam_tool_overall_length"))?;
         let shank = match length(&self.shank_diameter, tr!("ui.cam_tool_shank_diameter"))? {
             0.0 => diameter,
             v => v,
         };
         let tip = if pointed(kind) { optional(&self.tip_angle, tr!("ui.cam_tool_tip_angle"), ValueKind::Angle)? } else { None };
+        let tip_flat = if flat_tipped(kind) { optional(&self.tip_diameter, tr!("ui.cam_tool_tip_diameter"), ValueKind::Length)? } else { None };
+        if tip_flat.is_some_and(|d| !(d >= 0.0 && d < diameter)) {
+            return Err(tr!("ui.cam_tool_tip_diameter_too_big").to_string());
+        }
         let pitch = if threading(kind) { optional(&self.thread_pitch, tr!("ui.cam_tool_thread_pitch"), ValueKind::Length)? } else { None };
         let coolant = serde_json::to_value(COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off)).map_err(|e| e.to_string())?;
         let kind_json = serde_json::to_value(kind).map_err(|e| e.to_string())?;
+        // A box the form doesn't show for this kind keeps the stored value while the kind is the
+        // one the tool had; a change of kind clears it.
+        let same_kind = self.base.as_ref().is_some_and(|b| b["kind"] == kind_json);
 
         let mut t: Map<String, Value> = match &self.base {
             Some(Value::Object(o)) => o.clone(),
@@ -233,6 +312,8 @@ impl ToolForm {
             Some(id) => id.clone(),
             None => new_id(program, number),
         };
+        // An overall length shorter than the new stick-out can't be right: it becomes 0, not known.
+        let keep_overall = t.get("overall_length").and_then(Value::as_f64).is_some_and(|o| o == 0.0 || o + 1e-9 >= stick_out);
         let mut set = |k: &str, v: Value| {
             t.insert(k.into(), v);
         };
@@ -251,13 +332,37 @@ impl ToolForm {
         set("description", json!(self.description.trim()));
         set("diameter", json!(diameter));
         set("corner_radius", json!(corner));
-        set("tip_angle", tip.map_or(Value::Null, |a| json!(a)));
+        if pointed(kind) || !same_kind {
+            set("tip_angle", tip.map_or(Value::Null, |a| json!(a)));
+        }
         set("flute_length", json!(flute_length));
         set("body_length", json!(stick_out));
-        set("overall_length", json!(overall));
+        // The form asks only for the stick-out: an edited tool keeps its overall length unless the
+        // stick-out is now longer, and a new one's is 0, not known.
+        if !keep_overall {
+            set("overall_length", json!(0.0));
+        }
+        // A side taper the form doesn't show is kept while the kind stays; a change to a pointed
+        // kind clears it, since a pointed tool's angle is its tip angle.
+        if pointed(kind) && !same_kind {
+            set("taper_angle", Value::Null);
+        }
         set("shaft_diameter", json!(shank));
         set("flutes", json!(flutes));
-        set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
+        if flat_tipped(kind) || !same_kind {
+            set("tip_diameter", tip_flat.map_or(Value::Null, |d| json!(d)));
+        }
+        set(
+            "centre_cutting",
+            match self.centre_cutting {
+                1 => json!(true),
+                2 => json!(false),
+                _ => Value::Null,
+            },
+        );
+        if threading(kind) || !same_kind {
+            set("thread_pitch", pitch.map_or(Value::Null, |p| json!(p)));
+        }
         set("coolant", coolant.clone());
         set("manual_tool_change", json!(self.manual_tool_change));
         if !t.contains_key("shoulder_length") {
@@ -267,8 +372,8 @@ impl ToolForm {
         // The first preset holds the form's speed and feeds; the others are kept as they were.
         // On a preset that exists, a blank box keeps the stored value and the entry, exit and
         // ramp feeds are filled only where missing. A new preset needs a speed and a cutting feed.
-        let rpm = optional(&self.spindle_rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
-        let cutting = optional(&self.cutting_feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
+        let rpm = optional(&self.feeds.rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
+        let cutting = optional(&self.feeds.feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
         let plunge = optional(&self.plunge_feed, tr!("ui.cam_op_plunge_feed"), ValueKind::Length)?;
         let mut presets = t.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
         if rpm.is_some() || cutting.is_some() || plunge.is_some() {
@@ -337,140 +442,363 @@ fn new_id(program: &Value, number: u32) -> String {
 /// The open Tools window.
 pub struct ToolsWindow {
     document: String,
+    /// Drawn as its own window (opened from the button); otherwise only where a panel docks it.
+    pub floating: bool,
     /// The picked tool's id.
     pub pick: Option<String>,
     pub form: Option<Box<ToolForm>>,
+    /// "Add from library", open over the list.
+    pub picker: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
     pub error: Option<String>,
+}
+
+impl ToolsWindow {
+    fn new(app: &crate::SolveApp, floating: bool) -> Self {
+        ToolsWindow { document: app.session.document_id.clone(), floating, pick: None, form: None, picker: None, error: None }
+    }
 }
 
 /// Open the Tools window on the design (or keep it open).
 pub fn open(app: &mut crate::SolveApp) {
-    if app.manufacture_tools.as_ref().is_some_and(|w| w.document == app.session.document_id) {
+    if let Some(w) = app.manufacture_tools.as_mut().filter(|w| w.document == app.session.document_id) {
+        w.floating = true;
         return;
     }
-    app.manufacture_tools = Some(ToolsWindow { document: app.session.document_id.clone(), pick: None, form: None, error: None });
+    app.manufacture_tools = Some(ToolsWindow::new(app, true));
 }
 
-/// The icon for a tool type in the list. Until the tool-type icons are drawn, every type shows
-/// the list icon; the table is here so each type gets its own in one place.
+/// The icon for a tool type in the list, from the model icons whose shape is closest to the
+/// tool's cutting end, until tool-type icons are drawn.
 pub fn kind_icon(kind: ToolKind) -> &'static str {
     match kind {
-        ToolKind::FlatEndMill
-        | ToolKind::BallEndMill
-        | ToolKind::BullNoseEndMill
-        | ToolKind::ChamferMill
-        | ToolKind::FaceMill
-        | ToolKind::SlotMill
-        | ToolKind::LollipopMill
-        | ToolKind::TaperedMill
-        | ToolKind::DovetailMill
-        | ToolKind::ThreadMill
-        | ToolKind::Drill
-        | ToolKind::SpotDrill
-        | ToolKind::CenterDrill
-        | ToolKind::CounterSink
-        | ToolKind::CounterBore
-        | ToolKind::Reamer
-        | ToolKind::BoringBar
-        | ToolKind::Tap
-        | ToolKind::Probe
-        | ToolKind::Other => "list",
+        ToolKind::FlatEndMill | ToolKind::FaceMill => "cylinder",
+        ToolKind::BallEndMill | ToolKind::LollipopMill => "sphere",
+        ToolKind::BullNoseEndMill => "fillet",
+        ToolKind::ChamferMill | ToolKind::CounterSink | ToolKind::SpotDrill | ToolKind::CenterDrill => "chamfer",
+        ToolKind::TaperedMill | ToolKind::DovetailMill => "cone",
+        ToolKind::SlotMill => "slot",
+        ToolKind::ThreadMill | ToolKind::Tap => "thread",
+        ToolKind::Drill | ToolKind::Reamer | ToolKind::CounterBore | ToolKind::BoringBar => "hole",
+        ToolKind::Probe | ToolKind::Other => "list",
     }
 }
 
 /// Rows shown before the tool list scrolls.
 const LIST_ROWS: f32 = 14.0;
 
-/// One tool row: its type's icon, then `T1  Ø10 mm  description`. Returns whether it was clicked.
-fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, picked: bool) -> bool {
-    let id = t["id"].as_str().unwrap_or_default();
-    let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
-    let line = format!(
-        "T{}  Ø{}  {}",
-        t["number"],
-        length_input::shown(&app.session.doc, num(&t["diameter"])),
-        t["description"].as_str().unwrap_or_default()
-    );
-    let style = if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
-    let size = ui_kit::row_height();
-    let response = ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        solidcraft_ui_kit::tint::icon(ui.painter(), rect.shrink(size * 0.15), kind_icon(kind), 1.0);
-        ui_kit::text(ui, &line, style)
-    });
-    let rect = response.response.rect.with_max_x(ui.max_rect().right());
-    solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), rect.center());
-    ui.interact(rect, ui.scope_id().with(("cam_tool_row", id)), egui::Sense::click()).on_hover_text(kind_label(kind)).clicked()
+/// A column of the job's tool list, laid out like the setup sheet's tool table. Each one sorts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ToolColumn {
+    #[default]
+    Number,
+    Description,
+    Kind,
+    Diameter,
+    CornerRadius,
+    FluteLength,
+    StickOut,
+    Holder,
+    /// How many of the program's operations use the tool.
+    Uses,
 }
 
-/// Draw the Tools window when it is open. Called once per frame.
-pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
-    let Some(mut w) = app.manufacture_tools.take() else { return };
-    if w.document != app.session.document_id {
-        app.manufacture_tools = Some(w);
-        return;
+/// The list's columns left to right, with their widths in row heights.
+const COLUMNS: [(ToolColumn, f32); 9] = [
+    (ToolColumn::Number, 3.0),
+    (ToolColumn::Description, 8.0),
+    (ToolColumn::Kind, 5.6),
+    (ToolColumn::Diameter, 3.6),
+    (ToolColumn::CornerRadius, 3.2),
+    (ToolColumn::FluteLength, 3.6),
+    (ToolColumn::StickOut, 3.6),
+    (ToolColumn::Holder, 5.0),
+    (ToolColumn::Uses, 2.4),
+];
+
+/// How the tool list is ordered: one column, and its direction. `Sort::Listed` (the start)
+/// is tool number order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolOrder {
+    pub column: ToolColumn,
+    pub sort: ui_kit::Sort,
+}
+
+/// Where the list's order is kept between sessions.
+fn order_id() -> egui::Id {
+    egui::Id::unique("sc_cam_tools_order")
+}
+
+/// The ids of the tools the program's operations use, with how many operations use each.
+pub fn uses(program: &Value) -> std::collections::BTreeMap<String, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for op in program["operations"].as_array().into_iter().flatten() {
+        if let Some(id) = op["tool"].as_str() {
+            *out.entry(id.to_string()).or_insert(0) += 1;
+        }
     }
+    out
+}
+
+fn holder_name(t: &Value) -> &str {
+    t["holder"]["description"].as_str().unwrap_or_default()
+}
+
+/// Put `tools` in `order`; `used` counts each tool's operations. Ties, and the start, go by
+/// tool number, then description.
+pub fn sort_tools(tools: &mut [Value], order: ToolOrder, used: &std::collections::BTreeMap<String, usize>) {
+    use std::cmp::Ordering;
+    let text = |t: &Value| t["description"].as_str().unwrap_or_default().to_string();
+    let by_number = |a: &Value, b: &Value| num(&a["number"]).total_cmp(&num(&b["number"])).then_with(|| ui_kit::natural_cmp(&text(a), &text(b)));
+    let kind = |t: &Value| kind_label(serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other));
+    let count = |t: &Value| t["id"].as_str().and_then(|id| used.get(id)).copied().unwrap_or(0);
+    let by_column = |a: &Value, b: &Value| -> Ordering {
+        match order.column {
+            ToolColumn::Number => by_number(a, b),
+            ToolColumn::Description => ui_kit::natural_cmp(&text(a), &text(b)),
+            ToolColumn::Kind => ui_kit::natural_cmp(kind(a), kind(b)),
+            ToolColumn::Diameter => num(&a["diameter"]).total_cmp(&num(&b["diameter"])),
+            ToolColumn::CornerRadius => num(&a["corner_radius"]).total_cmp(&num(&b["corner_radius"])),
+            ToolColumn::FluteLength => num(&a["flute_length"]).total_cmp(&num(&b["flute_length"])),
+            ToolColumn::StickOut => num(&a["body_length"]).total_cmp(&num(&b["body_length"])),
+            ToolColumn::Holder => ui_kit::natural_cmp(holder_name(a), holder_name(b)),
+            ToolColumn::Uses => count(a).cmp(&count(b)),
+        }
+    };
+    match order.sort {
+        ui_kit::Sort::Listed => tools.sort_by(by_number),
+        ui_kit::Sort::Ascending => tools.sort_by(|a, b| by_column(a, b).then_with(|| by_number(a, b))),
+        ui_kit::Sort::Descending => tools.sort_by(|a, b| by_column(b, a).then_with(|| by_number(a, b))),
+    }
+}
+
+/// The list's full width.
+fn list_width() -> f32 {
+    COLUMNS.iter().map(|(_, w)| w).sum::<f32>() * ui_kit::row_height()
+}
+
+/// The cells of one list line, left to right, in `rect`.
+fn cells(rect: egui::Rect) -> [egui::Rect; 9] {
+    let unit = ui_kit::row_height();
+    let mut x = rect.left();
+    let mut out = [rect; 9];
+    for (i, (_, w)) in COLUMNS.iter().enumerate() {
+        let right = x + w * unit;
+        out[i] = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(right, rect.bottom()));
+        x = right;
+    }
+    out
+}
+
+fn column_label(column: ToolColumn) -> &'static str {
+    match column {
+        ToolColumn::Number => tr!("ui.cam_tools_column_number"),
+        ToolColumn::Description => tr!("ui.cam_tool_description"),
+        ToolColumn::Kind => tr!("ui.cam_tool_kind"),
+        ToolColumn::Diameter => tr!("ui.cam_tools_column_diameter"),
+        ToolColumn::CornerRadius => tr!("ui.cam_tools_column_corner"),
+        ToolColumn::FluteLength => tr!("ui.cam_tools_column_flutes"),
+        ToolColumn::StickOut => tr!("ui.cam_tools_column_stick_out"),
+        ToolColumn::Holder => tr!("ui.cam_tools_column_holder"),
+        ToolColumn::Uses => tr!("ui.cam_tools_column_uses"),
+    }
+}
+
+/// The list's headers; a click sorts by that column (again: the other way, then back to tool
+/// number order).
+fn headers(ui: &mut egui::Ui, order: &mut ToolOrder) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(list_width(), ui_kit::row_height()), egui::Sense::hover());
+    for ((column, _), cell) in COLUMNS.into_iter().zip(cells(rect)) {
+        let mut sort = if order.column == column { order.sort } else { ui_kit::Sort::Listed };
+        let before = sort;
+        let response = ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| {
+            ui_kit::sort_header(ui, column_label(column), &mut sort)
+        });
+        solidcraft_ui_registry::publish_handle(&format!("cam:tools:sort:{column:?}"), response.inner.rect.center());
+        if sort != before {
+            *order = ToolOrder { column, sort };
+        }
+    }
+}
+
+/// A length for the list: blank when not known (0).
+fn length_cell(doc: &Document, v: &Value) -> String {
+    let mm = num(v);
+    if mm > 0.0 { length_input::shown(doc, mm) } else { String::new() }
+}
+
+/// One tool row, its cells as the setup sheet's tool table. Returns whether it was clicked.
+fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, picked: bool) -> bool {
+    let id = t["id"].as_str().unwrap_or_default();
+    let kind = serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other);
+    let style = || if picked { ui_kit::Text::SelectedNameCell } else { ui_kit::Text::NameCell(false) };
+    let size = ui_kit::row_height();
+    let doc = &app.session.doc;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(list_width(), size), egui::Sense::hover());
+    let row = cells(rect);
+    let icon = egui::Rect::from_min_size(row[0].min, egui::vec2(size, size));
+    solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), kind_icon(kind), 1.0);
+    let texts = [
+        format!("T{}", t["number"]),
+        t["description"].as_str().unwrap_or_default().to_string(),
+        kind_label(kind).to_string(),
+        length_cell(doc, &t["diameter"]),
+        length_cell(doc, &t["corner_radius"]),
+        length_cell(doc, &t["flute_length"]),
+        length_cell(doc, &t["body_length"]),
+        holder_name(t).to_string(),
+        if used > 0 { used.to_string() } else { String::new() },
+    ];
+    for (i, (cell, text)) in row.into_iter().zip(texts).enumerate() {
+        let cell = if i == 0 { cell.with_min_x(icon.right()) } else { cell };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| {
+            ui.set_clip_rect(cell.intersect(ui.clip_rect()));
+            ui_kit::text(ui, &text, style())
+        });
+    }
+    solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), rect.center());
+    let hover =
+        t["description"].as_str().filter(|d| !d.is_empty()).map_or_else(|| kind_label(kind).to_string(), |d| format!("{d} ({})", kind_label(kind)));
+    ui.interact(rect, ui.scope_id().with(("cam_tool_row", id)), egui::Sense::click()).on_hover_text(hover).clicked()
+}
+
+/// A tool the operation form offers: one of the job's, or one from the machine's library that
+/// picking adds to the job.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolChoice {
+    pub tool: Value,
+    pub in_job: bool,
+}
+
+/// The operation form's tool list: the job's tools in T order, then the library's tools not
+/// already in the job (same id), in T order. No document reads.
+pub fn job_then_library(program_tools: &[Value], library_tools: &[Value]) -> Vec<ToolChoice> {
+    let by_number = |a: &Value, b: &Value| num(&a["number"]).total_cmp(&num(&b["number"]));
+    let mut job: Vec<Value> = program_tools.to_vec();
+    job.sort_by(by_number);
+    let ids: std::collections::BTreeSet<&str> = program_tools.iter().filter_map(|t| t["id"].as_str()).collect();
+    let mut library: Vec<Value> = library_tools.iter().filter(|t| t["id"].as_str().is_some_and(|id| !ids.contains(id))).cloned().collect();
+    library.sort_by(by_number);
+    job.into_iter().map(|tool| ToolChoice { tool, in_job: true }).chain(library.into_iter().map(|tool| ToolChoice { tool, in_job: false })).collect()
+}
+
+/// The pocket number a library tool takes in the job: `wanted` (its library number) unless a job
+/// tool holds it, else the lowest free number above.
+pub fn free_number(program: &Value, wanted: u32) -> u32 {
+    let used: std::collections::BTreeSet<u32> =
+        program["tools"].as_array().into_iter().flatten().filter_map(|t| t["number"].as_u64().and_then(|n| u32::try_from(n).ok())).collect();
+    crate::manufacture_tool_picker::free_number(&used, wanted)
+}
+
+/// What one frame of the list works from, and what its clicks asked for.
+struct Pass {
+    program: Value,
+    tools: Vec<Value>,
+    used: std::collections::BTreeMap<String, usize>,
+    order: ToolOrder,
+    order_before: ToolOrder,
+    run: Option<(&'static str, Value)>,
+    import: bool,
+    open_picker: bool,
+}
+
+fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) -> Pass {
     let program = app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null);
-    let tools = program["tools"].as_array().cloned().unwrap_or_default();
+    let mut tools = program["tools"].as_array().cloned().unwrap_or_default();
+    let order: ToolOrder = ctx.data_mut(|m| m.get_persisted(order_id())).unwrap_or_default();
+    let used = uses(&program);
+    sort_tools(&mut tools, order, &used);
     if let Some(id) = &w.pick
         && !tools.iter().any(|t| t["id"] == id.as_str())
     {
         w.pick = None;
     }
-    let title = tr!("ui.cam_tools_window").to_string();
-    let mut run: Option<(&'static str, Value)> = None;
-    let mut import = false;
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_tools_window"), "list", &title)
-        .fields()
-        .keep_open_on_escape()
-        .actions("", tr!("ui.close"), None)
-        .show(ctx, true, |ui| {
-            if let Some(e) = &w.error {
-                ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
-            }
-            if let Some(mut f) = w.form.take() {
-                if show(app, ui, &program, &mut f, &mut run, &mut w.error) {
-                    w.form = Some(f);
-                }
-                return;
-            }
-            if tools.is_empty() {
-                ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
+    Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
+}
+
+/// The list (or the tool form, or the library picker, when one is open) in `ui`.
+fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
+    if let Some(e) = &w.error {
+        ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
+    }
+    if let Some(mut f) = w.form.take() {
+        if show(app, ui, &pass.program, &mut f, &mut pass.run, &mut w.error) {
+            w.form = Some(f);
+        }
+        return;
+    }
+    if let Some(mut p) = w.picker.take() {
+        if crate::manufacture_tool_picker::show(app, ui, &pass.tools, &mut p, &mut pass.run) {
+            w.picker = Some(p);
+        }
+        return;
+    }
+    let tools = &pass.tools;
+    if tools.is_empty() {
+        ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_tools_none"));
+    }
+    ui_kit::text(ui, tr!("ui.cam_tools_job_note"), ui_kit::Text::Note("cam_tools_job_note"));
+    egui::ScrollArea::horizontal().id_salt("cam_tools_list_across").show(ui, |ui| {
+        ui.vertical(|ui| {
+            if !tools.is_empty() {
+                headers(ui, &mut pass.order);
             }
             egui::ScrollArea::vertical().id_salt("cam_tools_list").max_height(ui_kit::row_height() * LIST_ROWS).show(ui, |ui| {
-                for t in &tools {
+                for t in tools {
                     let id = t["id"].as_str().unwrap_or_default().to_string();
                     let picked = w.pick.as_deref() == Some(id.as_str());
-                    if tool_row(app, ui, t, picked) {
+                    if tool_row(app, ui, t, pass.used.get(&id).copied().unwrap_or(0), picked) {
                         w.pick = Some(id);
                     }
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                if ui_kit::icon_label_button(ui, tr!("ui.cam_tool_new"), "new", true, false).on_hover_text(tr!("ui.cam_tool_new_help")).clicked() {
-                    w.form = Some(Box::new(ToolForm::new(&app.session.doc, &program)));
-                }
-                let picked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str()));
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", picked.is_some(), false).clicked()
-                    && let Some(t) = picked
-                {
-                    w.form = Some(Box::new(ToolForm::edit(&app.session.doc, t)));
-                }
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", picked.is_some(), true).clicked()
-                    && let Some(id) = &w.pick
-                {
-                    run = Some(("cam.tool.remove", json!({ "tool": id })));
-                }
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-                    import = true;
-                }
-            });
         });
-    if let Some((id, params)) = run {
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tool_new"), "new", true, false).on_hover_text(tr!("ui.cam_tool_new_help")).clicked() {
+            w.form = Some(Box::new(ToolForm::new(&app.session.doc, &pass.program)));
+        }
+        let picked = w.pick.as_ref().and_then(|id| tools.iter().find(|t| t["id"] == id.as_str()));
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.edit"), "edit", picked.is_some(), false).clicked()
+            && let Some(t) = picked
+        {
+            w.form = Some(Box::new(ToolForm::edit(&app.session.doc, t)));
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.delete"), "delete", picked.is_some(), true).clicked()
+            && let Some(id) = &w.pick
+        {
+            pass.run = Some(("cam.tool.remove", json!({ "tool": id })));
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_pick_open"), "list", true, false)
+            .on_hover_text(tr!("ui.cam_tools_pick_open_help"))
+            .clicked()
+        {
+            pass.open_picker = true;
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
+            pass.import = true;
+        }
+    });
+}
+
+/// After drawing: open the picker, read the library, keep the order, run the command asked
+/// for. Returns whether the import was asked for (started once the state is put back).
+fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, pass: Pass) -> bool {
+    if pass.open_picker {
+        w.picker = Some(Box::new(crate::manufacture_tool_picker::LibraryPicker::open(ctx)));
+    }
+    if let Some(p) = w.picker.as_mut() {
+        p.refresh(app, ctx);
+    }
+    if pass.order != pass.order_before {
+        let order = pass.order;
+        ctx.data_mut(|m| m.insert_persisted(order_id(), order));
+    }
+    if let Some((id, params)) = pass.run {
         match app.run(id, params.clone()) {
             Ok(_) => {
                 w.error = None;
                 w.form = None;
+                w.picker = None;
                 if id == "cam.tools.add" {
                     w.pick = params["tools"][0]["id"].as_str().map(str::to_string);
                 }
@@ -478,8 +806,44 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
             Err(e) => w.error = Some(e),
         }
     }
-    if closed || action != ui_kit::Action::None {
+    pass.import
+}
+
+/// The job's tool list drawn into `ui`, for a docked panel (the Manufacture tree). Shares its
+/// state with the Tools window.
+pub fn show_list(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let mut w = match app.manufacture_tools.take() {
+        Some(w) if w.document == app.session.document_id => w,
+        _ => ToolsWindow::new(app, false),
+    };
+    let mut pass = prepare(app, &ctx, &mut w);
+    body(app, ui, &mut w, &mut pass);
+    let import = finish(app, &ctx, &mut w, pass);
+    app.manufacture_tools = Some(w);
+    if import {
+        crate::manufacture_window::start(app, "cam.tools.import");
+    }
+}
+
+/// Draw the Tools window when it is open. Called once per frame.
+pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
+    let Some(mut w) = app.manufacture_tools.take() else { return };
+    if w.document != app.session.document_id || !w.floating {
+        app.manufacture_tools = Some(w);
         return;
+    }
+    let mut pass = prepare(app, ctx, &mut w);
+    let title = tr!("ui.cam_tools_window").to_string();
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_tools_window"), "list", &title)
+        .fields()
+        .keep_open_on_escape()
+        .actions("", tr!("ui.close"), None)
+        .show(ctx, true, |ui| body(app, ui, &mut w, &mut pass));
+    let import = finish(app, ctx, &mut w, pass);
+    if closed || action != ui_kit::Action::None {
+        // Closed: a docked list keeps the state.
+        w.floating = false;
     }
     app.manufacture_tools = Some(w);
     if import {
@@ -503,28 +867,61 @@ pub fn show(
     let kinds: Vec<&str> = KINDS.iter().map(|k| kind_label(*k)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_tool_kind"), "cam_tool_kind", &mut f.kind, &kinds);
     ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
-    ui_kit::expr_row_positive(ui, tr!("ui.cam_tool_diameter"), &mut f.diameter);
     let kind = f.kind();
-    if !pointed(kind) && kind != ToolKind::FlatEndMill {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_corner_radius"), &mut f.corner_radius);
-    }
-    if pointed(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_tip_angle"), &mut f.tip_angle);
-    }
-    if threading(kind) {
-        ui_kit::expr_row(ui, tr!("ui.cam_tool_thread_pitch"), &mut f.thread_pitch);
+    let shown = figure_dims(kind);
+    // The tool's sizes beside its picture; the one under the pointer or with the keyboard lights
+    // up on the picture and its explanation shows under it.
+    {
+        let ToolForm { diameter, corner_radius, tip_angle, tip_diameter, thread_pitch, flute_length, stick_out, shank_diameter, .. } = f;
+        // The picture is drawn to the sizes as typed so far, so it changes as they are typed.
+        let doc = &app.session.doc;
+        let mm = |text: &String| length_input::eval(doc, text, ValueKind::Length).unwrap_or(0.0);
+        let size = crate::manufacture_tool_figure::ToolSize {
+            diameter: mm(diameter),
+            corner_radius: mm(corner_radius),
+            tip_angle: length_input::eval(doc, tip_angle, ValueKind::Angle).unwrap_or(0.0),
+            tip_diameter: mm(tip_diameter),
+            flute_length: mm(flute_length),
+            stick_out: mm(stick_out),
+            shank_diameter: mm(shank_diameter),
+        };
+        let mut by_dim: Vec<(ToolDim, &str, &mut String)> = vec![
+            (ToolDim::Diameter, tr!("ui.cam_tool_diameter"), diameter),
+            (ToolDim::CornerRadius, tr!("ui.cam_tool_corner_radius"), corner_radius),
+            (ToolDim::TipAngle, tr!("ui.cam_tool_tip_angle"), tip_angle),
+            (ToolDim::TipDiameter, tr!("ui.cam_tool_tip_diameter"), tip_diameter),
+            (ToolDim::ThreadPitch, tr!("ui.cam_tool_thread_pitch"), thread_pitch),
+            (ToolDim::FluteLength, tr!("ui.cam_tool_flute_length"), flute_length),
+            (ToolDim::StickOut, tr!("ui.cam_tool_stick_out"), stick_out),
+            (ToolDim::ShankDiameter, tr!("ui.cam_tool_shank_diameter"), shank_diameter),
+        ];
+        by_dim.retain(|(d, ..)| shown.contains(d));
+        let keys: Vec<ToolDim> = by_dim.iter().map(|(d, ..)| *d).collect();
+        let mut fields: Vec<(&str, &mut String)> = by_dim.into_iter().map(|(_, label, value)| (label, value)).collect();
+        let end = crate::manufacture_tool_figure::end_of(kind);
+        let mut hot = None;
+        ui_kit::figure_rows(ui, "cam tool", &mut fields, |painter, pic, slots| {
+            let slots: Vec<_> = keys.iter().zip(slots).map(|(d, s)| (*d, s.rect, s.hot)).collect();
+            hot = slots.iter().find(|s| s.2).map(|s| s.0);
+            crate::manufacture_tool_figure::paint(painter, pic, end, &size, &slots);
+        });
+        ui_kit::status_line(ui, dim_help(hot), ui_kit::StatusTone::Dim);
     }
     ui_kit::text_row(ui, tr!("ui.cam_tool_flutes"), &mut f.flutes, "");
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_flute_length"), &mut f.flute_length);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_stick_out"), &mut f.stick_out);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_overall_length"), &mut f.overall_length);
-    ui_kit::expr_row(ui, tr!("ui.cam_tool_shank_diameter"), &mut f.shank_diameter);
     let coolants: Vec<&str> = COOLANTS.iter().map(|c| coolant_label(*c)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_tool_coolant", &mut f.coolant, &coolants);
+    let centre = [tr!("ui.cam_tool_centre_cutting_unknown"), tr!("ui.cam_tool_centre_cutting_yes"), tr!("ui.cam_tool_centre_cutting_no")];
+    ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
     ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
     ui_kit::text(ui, tr!("ui.cam_tool_feeds_note"), ui_kit::Text::Note("cam_tool_feeds_note"));
-    ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut f.spindle_rpm, "");
-    ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut f.cutting_feed);
+    // The tool's size, as the boxes above hold it now, for the surface speed and chip load.
+    let doc = &app.session.doc;
+    let diameter = length_input::eval(doc, &f.diameter, ValueKind::Length).ok().filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0);
+    let flutes = f.flutes.trim().parse::<u32>().unwrap_or(0);
+    let per_rev = solidcraft_cam_library::linked::per_rev_kind(f.kind());
+    let tap_pitch = if f.kind() == ToolKind::Tap { length_input::eval(doc, &f.thread_pitch, ValueKind::Length).ok() } else { None };
+    let tool = crate::manufacture_feeds::FeedTool { diameter, flutes, tap_pitch };
+    crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, tool, per_rev);
     ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
     let doc = &app.session.doc;
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)

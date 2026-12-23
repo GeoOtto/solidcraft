@@ -110,6 +110,16 @@ impl JobContext {
         (!host.is_empty()).then_some(host)
     }
 
+    /// Where a design opened for this job is saved (George, 2026-12-22: "i want files to
+    /// automatically save into the correct folder when opened from proshop"): the part's `CAM_Data`
+    /// folder beside the job's `G-Code` sheet folder, and the part's name for the file. `None` when
+    /// the sheet folder is not a part's `G-Code` folder.
+    pub fn design_save(&self) -> Option<(String, String)> {
+        let folder = crate::naming::cam_data_folder(self.sheet_folder.as_deref()?)?;
+        let name = crate::naming::part_for_name(self.sheet_folder.as_deref(), self.part_number.as_deref())?;
+        Some((folder, name))
+    }
+
     /// True when nothing was given.
     pub fn is_empty(&self) -> bool {
         *self == JobContext::default()

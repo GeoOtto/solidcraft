@@ -14,12 +14,17 @@
 //! mm/min and rpm. `display_units` says which the shop's sheet should print in.
 #![forbid(unsafe_code)]
 
+use cad_geom::det::DetMath;
+pub mod features;
 pub mod filing;
 pub mod job;
 pub mod job_file;
 pub mod motion;
+pub mod naming;
 pub mod open;
+pub mod part_stock;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
@@ -81,13 +86,17 @@ pub struct SetupSheet {
 pub struct Program {
     /// The program number (Haas `O` number), when the post gave one.
     pub number: Option<u32>,
-    /// The program file's name (no folder), written beside this sheet.
+    /// The program file's name (no folder). It is in the folder above the sheet's (the `OP<n>`
+    /// folder): the sheet and its pictures sit in [`naming::SHEET_SUBFOLDER`] beside the program.
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.
@@ -367,7 +376,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -375,7 +387,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
@@ -534,6 +546,16 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::PreOpMissing { pre_op } => {
+            ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
+        }
+        SetupFinding::PreOpDiffers { other, what } => {
+            ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
+        }
+        SetupFinding::OperationsNotFollowed { operations, why } => {
+            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
+        SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -634,7 +656,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+        FindingKind::EngagementOverLimit { angle, limit, length: run, spots, longest } if *spots > 1 => (
+            "engagement_over_limit",
+            format!(
+                "Heavier bite at {spots} short spots, feed slowed there (longest {}, {} in all; worst {place}, {}, limit {})",
+                length(*longest, units, true),
+                length(*run, units, true),
+                deg(*angle),
+                deg(*limit)
+            ),
+        ),
+        FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
         }
         FindingKind::NoEntry { helix_diameter } => {
@@ -643,6 +675,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::HolderLimited { lift } => {
+            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;
@@ -679,6 +714,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Note { text, lengths } => {
             ("note", format!("Warning {place}: {}", solidcraft_cam_model::note_text(text, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::NotMade { why, lengths } => {
+            ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -705,6 +744,49 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("locked_moves_missing", "Imported toolpath's moves are missing or damaged: import the job again".to_string())
         }
         FindingKind::LockedHolderUnproved { reason } => ("locked_holder_unproved", format!("Holder clearance not proved ({reason})")),
+        FindingKind::ManualPassThrough { lines, moves } => (
+            "manual_pass_through",
+            if *moves {
+                format!(
+                    "{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time"
+                )
+            } else {
+                format!("{lines} typed NC lines posted as typed, not checked or simulated")
+            },
+        ),
+        FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
+        FindingKind::ImportNotCompared => {
+            ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string())
+        }
+        FindingKind::ImportOriginalActive { original } => {
+            ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
+        }
+        FindingKind::ImportCutsDeeper { by, cell, at_least } => (
+            "import_cuts_deeper",
+            format!(
+                "Cuts {} {} deeper or wider than the original imported toolpath ({} grid)",
+                if *at_least { "at least" } else { "up to" },
+                length(*by, units, true),
+                length(*cell, units, true)
+            ),
+        ),
+        FindingKind::ImportLeavesMore { by, cell, at_least } => (
+            "import_leaves_more",
+            format!(
+                "Leaves {} {} more than the original imported toolpath ({} grid)",
+                if *at_least { "at least" } else { "up to" },
+                length(*by, units, true),
+                length(*cell, units, true)
+            ),
+        ),
+        FindingKind::ImportCompareCoarse { cell } => (
+            "import_compare_coarse",
+            format!("Matches the original imported toolpath, but only checked on a {} grid, coarser than the tolerance", length(*cell, units, true)),
+        ),
+        FindingKind::AngleProbeNotFirst { before } => (
+            "angle_probe_not_first",
+            format!("Angle probe not first in its setup: {before} runs before it, on the part before its angle is corrected"),
+        ),
         FindingKind::Other => ("other", format!("Warning {place}")),
     };
     SheetFinding { kind: kind.to_string(), at, text }
@@ -721,7 +803,7 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
         DisplayUnits::Inches => (mm / 25.4, 4, "\""),
     };
     // No "-0.000".
-    let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
+    let v = if (v * 10f64.det_powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
 }
 
@@ -836,12 +918,36 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",
+        Strategy::SteepShallow3d { .. } => "Steep and shallow",
         Strategy::Engrave(_) => "Engrave",
         Strategy::Probe(p) => return format!("Probe: {}", probe_name(p.probe)),
         Strategy::Scribe { .. } => "Scribe",
+        Strategy::DovetailFlanks { .. } => "Dovetail flanks",
         Strategy::Locked(_) => "Imported toolpath",
+        Strategy::ManualNc(m) => return manual_name(&m.action),
     }
     .to_string()
+}
+
+/// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
+/// "Comment: ...", "Typed NC lines (3)".
+fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
+    use solidcraft_cam_model::ManualAction as A;
+    match a {
+        A::Comment { text } => format!("Comment: {}", text.trim().to_uppercase()),
+        A::Stop { text } if text.trim().is_empty() => "Stop".to_string(),
+        A::Stop { text } => format!("Stop: {}", text.trim().to_uppercase()),
+        A::OptionalStop => "Optional stop".to_string(),
+        A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
+        A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+    }
+}
+
+/// A number with at most three decimals and no trailing zeros ("2", "0.5").
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0');
+    s.trim_end_matches('.').to_string()
 }
 
 /// A probe type in the words the shop's probing forms use.
