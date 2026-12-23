@@ -2070,7 +2070,7 @@ pub(crate) fn form_buttons(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "save", true, false).clicked() {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),

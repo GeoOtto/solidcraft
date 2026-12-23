@@ -338,14 +338,31 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     }
     ui_kit::text(ui, tr!("ui.cam.fix_piece_add"), ui_kit::Text::Heading("cam_fix_piece_add"));
     let labels: Vec<String> = KINDS.iter().map(|k| solidcraft_ui_text::tr_by_id(k).to_string()).collect();
-    ui.horizontal_wrapped(|ui| {
-        for (k, label) in labels.iter().enumerate() {
-            let open = f.build.kind == k + 1;
-            if ui_kit::icon_label_button(ui, label, if open { "check" } else { "add" }, true, false).clicked() {
-                f.build.kind = if open { 0 } else { k + 1 };
-            }
+    // As many to a line as the panel holds: the buttons don't wrap by themselves.
+    let room = ui.available_width();
+    let mut lines: Vec<Vec<(usize, &str)>> = Vec::new();
+    let mut used = room;
+    for (k, label) in labels.iter().enumerate() {
+        let wide = ui_kit::icon_label_width(ui, label, Some("plus"), false) + ui.spacing().item_spacing.x;
+        if used + wide > room {
+            lines.push(Vec::new());
+            used = 0.0;
         }
-    });
+        used += wide;
+        if let Some(line) = lines.last_mut() {
+            line.push((k, label));
+        }
+    }
+    for line in lines {
+        ui.horizontal(|ui| {
+            for (k, label) in line {
+                let open = f.build.kind == k + 1;
+                if ui_kit::icon_label_button(ui, label, if open { "chevron" } else { "plus" }, true, false).clicked() {
+                    f.build.kind = if open { 0 } else { k + 1 };
+                }
+            }
+        });
+    }
     let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| u.def.name.clone());
     match onto {
         Some(name) => {
