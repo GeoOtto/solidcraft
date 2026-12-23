@@ -288,8 +288,12 @@ pub fn contour_passes_around<K: Regions>(
                 None
             }
         };
-        // Feeding across a gap this long takes no longer than the feed back down to depth.
-        let down = (feeds.feed_plane.map_or(passes.retract_height, |f| f.min(passes.retract_height)) - z).max(0.0);
+        // Feeding across a gap this long takes no longer than the feed back down to depth: from the
+        // feed height at the first depth, and below it from just over the depth cut before
+        // ([`rapids_down`](crate::entry::rapids_down) rapids down to there).
+        let fed_from = feeds.feed_plane.map_or(passes.retract_height, |f| f.min(passes.retract_height));
+        let fed_from = if i == 0 { fed_from } else { fed_from.min(z_above + crate::entry::ENTRY_GAP) };
+        let down = (fed_from - z).max(0.0);
         let short = down * feeds.cutting / feeds.plunge;
         for lap in &laps {
             log.ended = None;

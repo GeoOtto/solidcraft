@@ -571,9 +571,41 @@ pub(crate) struct EdgeLoops {
     chamfers: Vec<([f64; 3], f64)>,
     /// How much of each of `loops` was picked (mm along its edges), index for index.
     picked_length: Vec<f64>,
+    /// Points along the picked edges, each with which of `loops` it is on.
+    picked_at: Vec<(usize, Vec2)>,
 }
 
 impl EdgeLoops {
+    /// The note for an outside contour whose picked edge the tool never gets to, `reach` off it
+    /// (the tool's radius and the stock left), because another picked outline touches it or
+    /// stands closer than the tool: the two are cut round as one (Verify Vera, 2026-12-23: never
+    /// silent). Once per operation, at the first such place.
+    fn joined_outlines_note(&self, reach: f64) -> Option<Finding> {
+        use solidcraft_math::prelude::*;
+        let place = |region: &Region2, p: Vec2| Solidcore.region_place(region, p).ok();
+        let off = |region: &Region2, p: Vec2| region.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+        self.picked_at.iter().find_map(|(i, p)| {
+            let (region, _, z) = self.loops.get(*i)?;
+            let seg = region.outer.segs.iter().min_by(|a, b| a.distance_to(*p).total_cmp(&b.distance_to(*p)))?;
+            let t = seg.closest_param(*p);
+            let at = seg.point_at(t);
+            let along = seg.part(t, 1.0).start_tangent().normalized().or_else(|| seg.end_tangent().normalized())?;
+            // The area is on the left of its outline.
+            let centre = at + Vec2::new(along.y, -along.x) * reach;
+            let beside = self.loops.iter().enumerate().filter(|(j, _)| j != i).map(|(_, (other, _, _))| other).find(|other| {
+                // An outline round this one (a boss on a picked floor) is cut on its own.
+                place(other, at) != Some(RegionPlace::Inside)
+                    && (place(other, centre) == Some(RegionPlace::Inside) || off(other, centre) < reach - 1e-3)
+            })?;
+            let text = if off(beside, at) < 1e-3 {
+                "Two picked outlines touch, so they are cut round as one: the wall between them is not cut. Make one Contour for each"
+            } else {
+                "Two picked outlines stand closer together than the tool, so they are cut round as one: the wall between them is not cut"
+            };
+            Some(Finding { at: [at.x, at.y, *z], kind: FindingKind::note(text, &[]) })
+        })
+    }
+
     /// The note for a loop cut all the way round when only some of its edges were picked, once per
     /// operation, at the first such loop (Integrator Iggy, 2026-12-23: never silent).
     fn whole_loop_note(&self) -> Option<Finding> {
@@ -663,7 +695,16 @@ fn chamfer_edge(st: &ModelState, bodies: &[String], frame: &Frame, reference: &s
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
     use solidcraft_math::prelude::*;
-    let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new(), picked_length: Vec::new() };
+    let mut found = EdgeLoops {
+        loops: Vec::new(),
+        modelled: Vec::new(),
+        used: Vec::new(),
+        top: None,
+        findings: Vec::new(),
+        chamfers: Vec::new(),
+        picked_length: Vec::new(),
+        picked_at: Vec::new(),
+    };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     let mut measured: Vec<(String, usize)> = Vec::new();
     for reference in edges {
@@ -747,6 +788,8 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 hit = true;
                 // One loop once, however many of its edges are picked.
                 let key = (b.name.clone(), face, if face.is_some() { 0 } else { z.to_bits() }, ri, li);
+                let which = picked.iter().position(|k| *k == key).unwrap_or(picked.len());
+                found.picked_at.extend(local.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|t| (which, w[0] + (w[1] - w[0]) * t))));
                 if let Some(i) = picked.iter().position(|k| *k == key) {
                     if let Some(l) = found.picked_length.get_mut(i) {
                         *l += along;
@@ -2113,6 +2156,9 @@ fn geometry(
             let mut found = edge_loops(st, bodies, frame, &edges, matches!(strategy, Strategy::Contour2d { .. }))?;
             if let Strategy::Contour2d { open_chain: false, .. } | Strategy::Chamfer2d { open_chain: false, .. } = strategy {
                 findings.extend(found.whole_loop_note());
+            }
+            if let Strategy::Contour2d { side: Side::Outside, passes, .. } = strategy {
+                findings.extend(found.joined_outlines_note(tool.diameter / 2.0 + passes.radial_stock_to_leave));
             }
             found.used.extend(chained);
             found.chamfers.extend(chamfers_met);
@@ -3848,7 +3894,10 @@ fn strategy_toolpath(
                 // A named thread gives the sizes the operation leaves blank.
                 let (named, named_notes) = super::manufacture_thread_name::sized(op);
                 let op = &*named;
-                let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+                let (others, mut not_kept) = other_parts(st, setup, frame, strategy, &used);
+                // One red line a body: the picks' own reading may have named it already.
+                let body = |f: &Finding| if let FindingKind::PartNotKept { body, .. } = &f.kind { Some(body.clone()) } else { None };
+                not_kept.retain(|f| !picks.iter().any(|p| body(p).is_some() && body(p) == body(f)));
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
                 let trim_stock = if trims { rest_stock } else { None };

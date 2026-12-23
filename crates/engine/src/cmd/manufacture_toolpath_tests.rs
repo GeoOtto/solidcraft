@@ -941,6 +941,8 @@ fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
     let setup = inch_setup(&mut s);
     let ends = [0.0, 3.0 * INCH].map(|x| edge_where(&s, |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 1e-9));
     let op = open_contour(&mut s, &setup, &ends, 0.5, 0.0);
+    let notes = findings_of(&mut s, &op);
+    assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
     let c = cuts_at(&mut s, &op, 0.0);
     let r = 5.0;
     assert!(c.iter().any(|p| (p[0] + r).abs() < 1e-6) && c.iter().any(|p| (p[0] - 3.0 * INCH - r).abs() < 1e-6), "{c:?}");
@@ -1703,7 +1705,8 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
     assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
     assert!(waves(mfg, &[]).is_empty());
-    // An inside bore waits for the operations before it in its setup; a boss bore does not.
+    // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
+    // from the stock they leave over it.
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
     let hole = hole_face(&s);
@@ -1723,7 +1726,7 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     };
     let inside = bore(&mut s, true);
     let outside = bore(&mut s, false);
-    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0, 2], vec![1]]);
+    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0], vec![1], vec![2]]);
 }
 
 #[test]
@@ -1907,41 +1910,34 @@ fn a_chamfer_on_a_picked_hole_edge_runs_inside_the_hole() {
 
 #[test]
 fn a_chamfer_picked_at_two_heights_cuts_each_loop_at_its_own() {
-    // George (2026-12-07): picks at several heights were all cut at the first pick's. The hole's
-    // top edge (Z 20) and an edge of the pocket floor (Z 15) in one chamfer: the hole's rim is
-    // cut 20 - d down and the floor's loop 15 - d (only the heights are checked here).
+    // George (2026-12-07): picks at several heights were all cut at the first pick's. The front
+    // edges of two steps at .25 and .75, with a floor at .1 between them, in one chamfer: each
+    // step's outline is cut at its own height (only the heights are checked here).
+    const IN: f64 = 25.4;
     let (mut s, setup) = plate();
-    let mut mill = end_mill("T2");
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)]);
+    let mut mill = end_mill("T3");
+    mill["number"] = json!(3);
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    let edge = |s: &Session, on: &dyn Fn(&Vec3) -> bool| {
-        let st = s.world_state().unwrap();
-        let b = st.body("Part").unwrap();
-        let names = solidcraft_doc::naming::edge_names(b);
-        let edges = b.body.edge_faces_and_points();
-        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("edge");
-        format_geometry_ref("Part", &names[i])
-    };
-    let rim = edge(&s, &|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
-    let floor = edge(&s, &|p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let edges = [step_edge(&s, None, 0.75, 3.0), step_edge(&s, None, 0.25, 0.5)];
     let op = run(
         &mut s,
         "cam.operation.create",
-        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5}}),
+        json!({"setup": setup, "tool": "T3", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.5, "tip_offset": 0.5}}),
     )["operation"]
         .as_str()
         .unwrap()
         .to_string();
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
-    let hole_z: Vec<f64> = cuts.iter().filter(|m| ((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() < 3.0).map(|m| m.to[2]).collect();
-    let floor_z: Vec<f64> = cuts.iter().filter(|m| m.to[0] < 35.0).map(|m| m.to[2]).collect();
-    let low = |zs: &[f64]| zs.iter().copied().fold(f64::INFINITY, f64::min);
-    let (h, f) = (low(&hole_z), low(&floor_z));
-    assert!(h > 18.0 && h < 20.0, "hole rim cut at {h}");
-    assert!((f - (h - 5.0)).abs() < 1e-6, "floor loop cut at {f}, the rim at {h}");
+    let low =
+        |from: f64, to: f64| cuts.iter().filter(|m| m.to[0] > from * IN && m.to[0] < to * IN).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+    let (high, lower) = (low(2.5, 5.0), low(-1.0, 0.9));
+    assert!(high > 0.65 && high < 0.75, "the higher step cut at {high}");
+    assert!((lower - (high - 0.5)).abs() < 1e-6, "the lower step cut at {lower}, the higher at {high}");
 }
 
 /// Every edge of the plate's front face (y = 0).
@@ -2076,7 +2072,8 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("the whole outline is cut")), "{made}");
     // A 60° mill on a 45° chamfer is said, not refused.
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
@@ -2538,7 +2535,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     mill["thread_pitch"] = json!(1.0);
     mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
+    // With the major given: no note on the thread's size, only that the tool doesn't say its teeth
+    // and what its cutting edge feeds at. Without it, the major is the hole plus twice the 60° depth,
     // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
     // oversize).
     let threaded = |s: &mut Session, major: Option<f64>| {
@@ -2559,7 +2557,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    assert!(findings.is_empty(), "{findings:?}");
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
+    assert!(findings.len() == 2 && findings.iter().all(said), "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
@@ -2670,7 +2669,9 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
         .unwrap()
         .to_string();
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    // The 1 mm of stock over the plate still stands over the hole: said, and the only finding.
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("that much material still stands over it")), "{made}");
     let cycles: Vec<(f64, f64)> = moves_of(&mut s, &op)
         .into_iter()
         .filter_map(|m| match m.kind {
@@ -3373,6 +3374,35 @@ fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
         assert!(runs(0, 2.0 - off, 0.0, 2.0) && runs(0, 4.0 + off, 0.0, 2.0), "both ends, {stock} left: {found:?}");
         assert!(runs(1, -off, 2.0, 4.0) && runs(1, 2.0 + off, 2.0, 4.0), "both sides, {stock} left: {found:?}");
     }
+}
+
+#[test]
+fn a_contour_of_touching_outlines_says_the_wall_between_them_is_not_cut() {
+    // Verify Vera, 2026-12-23: steps at .25 and .75. Side by side, the wall between them is
+    // picked but the two are cut round as one; with a floor between them wider than the tool each
+    // is cut; with one narrower they are one again.
+    let said = |floors: &[(f64, f64, f64)], x: f64, picks: &[(Option<f64>, f64, f64)]| {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, floors);
+        let edges: Vec<String> = picks.iter().map(|(x, z, at)| step_edge(&s, *x, *z, *at)).collect();
+        let (found, _) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, false);
+        let notes: Vec<(String, bool)> = found
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } if text.contains("cut round as one") => Some((text.clone(), (f.at[0] / 25.4 - x).abs() < 1e-3)),
+                _ => None,
+            })
+            .collect();
+        notes
+    };
+    let (front, high, wall) = ((None, 0.25, 0.5), (None, 0.75, 3.5), (Some(2.0), 0.75, 1.0));
+    let side_by_side = [(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)];
+    let touch = said(&side_by_side, 2.0, &[front, wall]);
+    assert!(touch.len() == 1 && touch[0].1 && touch[0].0.contains("touch"), "{touch:?}");
+    assert!(said(&side_by_side, 2.0, &[front, high]).is_empty(), "the wall itself is not picked");
+    assert!(said(&[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]).is_empty());
+    let near = said(&[(0.0, 1.7, 0.25), (1.7, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]);
+    assert!(near.len() == 1 && near[0].1 && near[0].0.contains("closer together than the tool"), "{near:?}");
 }
 
 #[test]
