@@ -371,12 +371,23 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     Ok(out)
 }
 
+/// What a pocket or adaptive clears for a picked edge.
+struct ClearedLoop {
+    regions: Vec<Region2>,
+    /// The body the edge is on.
+    body: String,
+    sides: FloorSides,
+    /// The part stands further in over the opening than it does lower down.
+    narrower_above: bool,
+}
+
 /// The areas a pocket or adaptive clears inside the closed loop the picked edge `reference` runs
 /// along (a through opening's bottom edge, where there is no floor to pick; George's comparison
-/// parts, 2026-12-22): all of it but what the part itself stands over it, at any height the
-/// tool comes down through (an opening smaller higher up, a boss). From outside, a loop round the
-/// part is the outline that stays, taken whole; one round an opening is cleared like any floor
-/// closed in by the part's walls. Also the body, and what the areas stand beside.
+/// parts, 2026-12-22): all of it but what the part itself stands in it, at any height the tool
+/// comes down through from the top to `depth`, the lowest the operation cuts (an opening smaller
+/// higher up, a boss, a ledge below a picked top edge). From outside, a loop round the part is the
+/// outline that stays, taken whole; one round an opening or a floor beside the part's walls is
+/// cleared as that floor is.
 fn cleared_loop(
     st: &ModelState,
     bodies: &[String],
@@ -384,28 +395,55 @@ fn cleared_loop(
     tool: &Tool,
     reference: &str,
     from_outside: bool,
-) -> std::result::Result<(Vec<Region2>, String, FloorSides), String> {
+    depth: f64,
+) -> std::result::Result<ClearedLoop, String> {
     let found = edge_loops(st, bodies, frame, &[reference.to_string()], true)?;
-    let name = found.used.first().cloned().ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
-    let opening = found.loops.iter().any(|(_, hole, _)| *hole);
+    let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
     let mut area: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
-    if from_outside && !opening {
-        return Ok((area, name, FloorSides::Outline));
+    let mut sides = FloorSides::Closed;
+    let mut opening = found.loops.iter().any(|(_, hole, _)| *hole);
+    if !opening {
+        // The outline of a face turned up is a floor's or a top's, as if the face were picked;
+        // any other is the part's own.
+        let edges = b.body.edge_faces_and_points();
+        let up = edges.get(index).and_then(|(faces, _)| faces.iter().map(|f| *f as usize).find(|f| floor(frame, b, *f, reference).is_ok()));
+        if let (Some(face), Some(region)) = (up, area.first()) {
+            sides = floor_sides(frame, b, face, region, from_outside, tool);
+            opening = sides != FloorSides::Outline;
+        }
+        if from_outside && !opening {
+            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false });
+        }
     }
-    let b = st.body(&name).ok_or_else(|| format!("`{reference}`: body {name:?} is no longer in the design"))?;
     let z = found.loops.iter().map(|(_, _, z)| *z).fold(f64::NEG_INFINITY, f64::max);
     let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
-    for over in standing_over(frame, b, z, tool.corner_radius)? {
+    let mut narrower_above = false;
+    for (i, over) in standing_over(frame, b, z.min(depth), tool.corner_radius)?.into_iter().enumerate() {
         // A wall straight up from the loop leaves nothing between it and the section.
-        if cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?.is_empty() {
+        let part = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?;
+        if part.is_empty() {
             continue;
         }
+        // The sections go up: one that takes more than those under it narrows the opening.
+        narrower_above |= i > 0 && part.iter().any(wider_than_a_sliver);
         area = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Cut)?;
+        area.retain(wider_than_a_sliver);
         if area.is_empty() {
-            return Err(format!("`{reference}` goes round the part itself, so there is nothing to clear inside it: pick an edge of the opening"));
+            return Err(if !opening {
+                format!("`{reference}` goes round the part itself, so there is nothing to clear inside it: pick an edge of the opening")
+            } else if over.top <= z + THIN_SLAB {
+                format!("`{reference}`: the bottom is below the floor inside this edge, so nothing was cut: raise the bottom to that floor")
+            } else {
+                format!("`{reference}`: the part covers this opening from above, so the tool can't reach it from this side")
+            });
         }
     }
-    Ok((area, name, FloorSides::Closed))
+    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above })
+}
+
+/// Whether `region` is wider somewhere than what two readings of one wall can leave between them.
+fn wider_than_a_sliver(region: &Region2) -> bool {
+    solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(region), -BESIDE).map_or(true, |r| !r.is_empty())
 }
 
 /// Whether a reference a pocket was given is an edge: a loop to clear inside, not a floor.
@@ -488,7 +526,7 @@ const BESIDE: f64 = 0.01;
 /// from outside the stock (a top with no wall beside it) is meant to stay. A toolpath not made at
 /// all already says so in red.
 fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
-    let (faces, passes, outside) = match strategy {
+    let (faces, passes, from_outside) = match strategy {
         Strategy::Pocket2d { faces, passes, .. } => (faces, passes, false),
         Strategy::Adaptive2d { faces, passes, from_outside, .. } => (faces, passes, *from_outside),
         _ => return Vec::new(),
@@ -508,9 +546,28 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
         floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
     };
     let outside =
-        outside && !faces.iter().filter_map(|f| Some((locate(st, &setup.part_bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
+        from_outside && !faces.iter().filter_map(|f| Some((locate(st, &setup.part_bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
     let mut out = Vec::new();
     for reference in faces {
+        if names_edge(st, &setup.part_bodies, reference) {
+            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, tool, reference, from_outside, depth) else { continue };
+            if read.sides == FloorSides::Outline {
+                continue;
+            }
+            for region in &read.regions {
+                let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
+                if !left.most && kept_off {
+                    continue;
+                }
+                let why = match left.most {
+                    true => "no pass at the bottom depth goes over the inside of this edge, so its stock is still there",
+                    false => "part of the inside of this edge is left: no pass at the bottom depth goes over it here",
+                };
+                let kind = FindingKind::PickLeftOut { pick: reference.clone(), why: why.to_string() };
+                out.push(Finding { at: [left.at.x, left.at.y, depth], kind });
+            }
+            continue;
+        }
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
         // From outside a top is the part that stays, read as it is.
@@ -1918,15 +1975,21 @@ fn geometry(
     };
     match strategy {
         Strategy::Face { .. } => {}
-        Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
+        Strategy::Pocket2d { faces, passes, .. } | Strategy::Adaptive2d { faces, passes, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            let depth = passes.bottom + passes.axial_stock_to_leave;
             for reference in faces {
                 if names_edge(st, bodies, reference) {
-                    match cleared_loop(st, bodies, frame, tool, reference, from_outside) {
-                        Ok((regions, body, sides)) => {
-                            g.floors.extend(regions.iter().map(|_| sides));
-                            g.regions.extend(regions);
-                            used.push(body);
+                    match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
+                        Ok(read) => {
+                            if read.narrower_above {
+                                let at = read.regions.first().and_then(|r| r.outer.segs.first()).map_or([0.0; 3], |sg| [sg.start().x, sg.start().y, depth]);
+                                let text = "The opening is wider below than the tool can reach from above: only what it reaches is cut";
+                                read_notes.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                            }
+                            g.floors.extend(read.regions.iter().map(|_| read.sides));
+                            g.regions.extend(read.regions);
+                            used.push(read.body);
                         }
                         Err(why) => leave_out(reference, why),
                     }
@@ -1962,7 +2025,9 @@ fn geometry(
             while i < g.regions.len() {
                 let cut = |j: usize| g.floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
                 let within = |j: usize| j != i && cut(j) && lies_in(&g.regions[i], &g.regions[j]) && !(j > i && lies_in(&g.regions[j], &g.regions[i]));
-                if cut(i) && (0..g.regions.len()).any(within) {
+                // The part's outline named by two of its edges is one outline.
+                let again = |j: usize| !cut(j) && lies_in(&g.regions[i], &g.regions[j]) && lies_in(&g.regions[j], &g.regions[i]);
+                if (cut(i) && (0..g.regions.len()).any(within)) || (!cut(i) && (0..i).any(again)) {
                     g.regions.remove(i);
                     g.floors.remove(i);
                 } else {
