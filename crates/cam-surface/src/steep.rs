@@ -1375,6 +1375,31 @@ fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepSha
     Ok(None)
 }
 
+/// The move `m` from `from`, seen from above, as points no farther than `tolerance` off it: a
+/// smoothed contour's arcs run well off the line between their ends.
+fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
+    let mut out = vec![[from[0], from[1]]];
+    if let MoveKind::Arc { center, normal, ccw } = m.kind {
+        let (u, v) = ([from[0] - center[0], from[1] - center[1]], [m.to[0] - center[0], m.to[1] - center[1]]);
+        let r = u[0].hypot(u[1]);
+        let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+        let turn = match (ccw == (normal[2] >= 0.0), turn) {
+            (true, t) if t <= 0.0 => t + std::f64::consts::TAU,
+            (false, t) if t >= 0.0 => t - std::f64::consts::TAU,
+            (_, t) => t,
+        };
+        // A chord over `step` stands `r (1 - cos(step / 2))` off its arc.
+        let step = 2.0 * (1.0 - (tolerance / r).min(0.5)).acos();
+        let n = (turn.abs() / step).ceil().clamp(1.0, 1000.0) as usize;
+        for k in 1..n {
+            let (sn, cs) = (turn * k as f64 / n as f64).sin_cos();
+            out.push([center[0] + u[0] * cs - u[1] * sn, center[1] + u[0] * sn + u[1] * cs]);
+        }
+    }
+    out.push([m.to[0], m.to[1]]);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
     part: &dyn Surface,
@@ -1435,7 +1460,7 @@ fn shallow_passes(
             && !matches!(w[1].kind, MoveKind::Section { .. })
             && (b[2] - a[2]).abs() <= s.tolerance
         {
-            contours.add(&[[a[0], a[1]], [b[0], b[1]]], heights.len() as u32);
+            contours.add(&seen_from_above(a, &w[1], s.tolerance), heights.len() as u32);
             heights.push(b[2]);
         }
     }
@@ -2055,6 +2080,35 @@ fn without_micro_moves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An arc seen from above stays on its circle, turns the way the tool goes and leaves no chord
+    /// farther than the tolerance off it, for short and long arcs either way round; a line keeps
+    /// its two ends.
+    #[test]
+    fn an_arc_is_seen_from_above_where_it_runs() {
+        let (c, r, tol) = ([3.0, -2.0, 1.0], 12.7, 0.01);
+        let at = |a: f64| [c[0] + r * a.cos(), c[1] + r * a.sin(), 1.0];
+        for (from, turn) in [(0.3, 0.4), (0.3, -0.4), (2.0, 3.0), (2.0, -3.0), (5.0, 5.5), (5.0, -5.5)] {
+            for up in [1.0, -1.0] {
+                let kind = MoveKind::Arc { center: c, normal: [0.0, 0.0, up], ccw: (turn > 0.0) == (up > 0.0) };
+                let mut m = Move::rapid(at(from + turn));
+                m.kind = kind;
+                let seen = seen_from_above(at(from), &m, tol);
+                let mut gone = 0.0;
+                for p in seen.windows(2) {
+                    let angle = |p: [f64; 2]| ((p[0] - c[0]) / r, (p[1] - c[1]) / r);
+                    let ((ax, ay), (bx, by)) = (angle(p[0]), angle(p[1]));
+                    assert!((bx.hypot(by) - 1.0).abs() < 1e-9);
+                    let step = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+                    assert!(r * (1.0 - (step / 2.0).cos()) <= tol * 1.001, "{step}");
+                    gone += step;
+                }
+                assert!((gone - turn).abs() < 1e-9, "{gone} for {turn}");
+                m.kind = MoveKind::Linear;
+                assert_eq!(seen_from_above(at(from), &m, tol).len(), 2);
+            }
+        }
+    }
 
     #[test]
     fn a_pass_that_climbs_a_wall_in_tiny_steps_is_marked_steep_on_the_climb_only() {

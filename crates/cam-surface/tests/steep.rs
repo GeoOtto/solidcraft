@@ -1001,6 +1001,47 @@ fn cavity_body() -> solidcraft_kernel::Body {
     ok(solidcraft_kernel::fillet_radii(&rounded, &floor))
 }
 
+/// With the contours smoothed into arcs, the shallow side sees them where they run, not on the
+/// straight line between an arc's ends: the loops past the steep edge are those of the same part
+/// cut without smoothing (Vera, 2026-12-23).
+#[test]
+fn smoothed_contours_are_seen_as_arcs_where_the_shallow_side_looks_for_a_strip() {
+    let part = facets_of(&cavity_body(), 0.002);
+    let region = vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]];
+    let blend = |smoothing: Option<f64>| {
+        let set = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: 0.508,
+            stepover: 0.508,
+            top: -1.0,
+            floor: -30.0,
+            link_z: 5.0,
+            direction: CutDirection::Both,
+            edge_band: Some(EdgeBand { width: 0.95, tool_diameter: 6.35 }),
+            smoothing,
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &ball(6.35), &region, &set, Stop::NEVER).unwrap();
+        let arcs = plan.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
+        let mut at = [0.0; 3];
+        let (mut inside, mut long) = (false, 0.0);
+        for m in &plan.moves {
+            if let MoveKind::Section { name, .. } = &m.kind {
+                inside = name == "Blend passes";
+                continue;
+            }
+            if inside && m.kind != MoveKind::Rapid && m.role != MoveRole::Link {
+                long += (m.to[0] - at[0]).hypot(m.to[1] - at[1]);
+            }
+            at = m.to;
+        }
+        (long, arcs)
+    };
+    let (plain, smooth) = (blend(None), blend(Some(0.5 * TOL)));
+    assert!(plain.0 > 50.0 && smooth.1 > 20, "loops {} mm long, {} arcs", plain.0, smooth.1);
+    assert!((smooth.0 - plain.0).abs() < 0.03 * plain.0, "loops {} mm long, smoothed {}", plain.0, smooth.0);
+}
+
 /// Pictures for George (not a check): the boss part and the cavity at 0, 15, 30 and 50% bands,
 /// written as JSON moves to `$BAND_PICTURES` (run with `--ignored`).
 #[test]
