@@ -16205,12 +16205,15 @@ mod graphics_preset_tests {
         let applied = h.app.preferences.clone();
         let mut restored = SolveApp::new(Default::default(), Default::default());
         restored.load_prefs(&h.app.prefs());
-        assert!(restored.preferences.show_view_angles && restored.preferences.vertex_markers && restored.preferences.quick_measure);
+        assert!(restored.preferences.show_view_angles && restored.preferences.vertex_markers);
+        // The click turned the shop build's default off, SolidCraft's own on.
+        assert_eq!(restored.preferences.quick_measure, !crate::fork_options::QUICK_MEASURE);
         assert!(restored.preferences.show_frame_rate && restored.preferences.frame_rate_details);
         assert!(!restored.preferences.viewport_analysis_status && !restored.preferences.viewport_section_status);
         assert!(!restored.preferences.viewport_status_details && !restored.preferences.viewport_status_summary);
         h.call("ui.prefs", json!({"button":"defaults"}));
-        assert!(!h.app.preferences.show_view_angles && !h.app.preferences.quick_measure);
+        assert!(!h.app.preferences.show_view_angles);
+        assert_eq!(h.app.preferences.quick_measure, crate::fork_options::QUICK_MEASURE);
         assert!(!h.app.preferences.show_frame_rate && !h.app.preferences.frame_rate_details);
         assert!(h.app.preferences.viewport_analysis_status && h.app.preferences.viewport_section_status);
         assert!(h.app.preferences.viewport_status_details && h.app.preferences.viewport_status_summary);
