@@ -3618,8 +3618,8 @@ fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
     measure(&mut app, &mut form);
     near(inch(&app, &form.retract), part + 0.5 + 0.2);
 
-    // A 3 in clamp beside it: over that, and the hover names it.
-    run(&mut app, "solid.box", json!({"length": 10, "width": 30, "height": 76.2, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    // A 3 in clamp beside it (the box in the design's inches): over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 0.4, "width": 1.2, "height": 3.0, "corner": [2.4, 0, 0], "operation": "new", "body_name": "Clamp"}));
     run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
     read_clear(&app, None, &mut form);
     near(inch(&app, &form.retract), 3.2);
