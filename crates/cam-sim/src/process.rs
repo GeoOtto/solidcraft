@@ -386,7 +386,8 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
         None => {
             let area = w.abs() * h.abs();
             let auto = (area / AUTO_COLUMNS).sqrt().max(0.1);
-            Ok(if options.fine { auto.min((area / FINE_COLUMNS).sqrt().max(FINE_CELL)) } else { auto })
+            // A block whose grid is near FINE_CELL already keeps it: nothing to win there.
+            Ok(if options.fine && auto > 1.25 * FINE_CELL { auto.min((area / FINE_COLUMNS).sqrt().max(FINE_CELL)) } else { auto })
         }
     }
 }
@@ -733,7 +734,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
         }
         let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
         if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
-            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+            return Err(not_prefix(format!("its toolpaths of setup {id} are not this job's first ones")));
         }
         next += 1;
         if e.operations.len() < ids.len() {

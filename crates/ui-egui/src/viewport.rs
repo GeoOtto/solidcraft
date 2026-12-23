@@ -12177,7 +12177,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     let glyphs = if over_view.is_some() && picks_joint_glyphs(app) { crate::dialogs_assembly::joint_glyph_plan(app, &proj) } else { Vec::new() };
     let hover_glyph = over_view.and_then(|p| crate::dialogs_assembly::joint_glyph_at(&glyphs, p));
     app.viewport.hover_glyph = hover_glyph;
-    let cand = if hover_glyph.is_some() { None } else { cand };
+    // With Measure open a drawn toolpath takes the pick before what lies under it, so it alone
+    // lights up; while the view moves under the pointer nothing on a toolpath does.
+    let over_toolpath = crate::manufacture_toolpath_pick::measure_hover(app, ui.ctx(), &proj, over_view.filter(|_| !hover_frozen));
+    let cand = if hover_glyph.is_some() || over_toolpath { None } else { cand };
     // The view moved under a still pointer: the highlight under it stays on the face it
     // was on instead of going off (#2130). It is picked again when the gesture ends.
     if brush_pointer || picking_pivot || !(hover_frozen && inside) {
@@ -13472,7 +13475,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::shell::covered(app, a)
             && !axes.contains(a)
         {
-            let _ = crate::feature_dims::drag_start(app, &proj, a);
+            // So does an engraving's text.
+            let _ = crate::feature_dims::drag_start(app, &proj, a) || crate::manufacture_engrave_view::start_drag(app, &proj, a);
         }
         // In Assemble mode Alt + left drag on a free part turns it (Shift too: about the grabbed
         // face's axis); a part that can't turn says why, as a plain drag does. Either way a drag
@@ -13631,6 +13635,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         && !crate::sketch_text_handles::dragging(app)
         && !crate::plane_resize::dragging()
         && !crate::feature_dims::dragging()
+        && !crate::manufacture_window::dragging_in_view(app)
     {
         // The release frame (#26394) moves a running box to where the button went up, from the
         // press kept beside it; it never starts one, so a box dropped earlier stays dropped.
@@ -13689,9 +13694,13 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_stock_view::paint(app, &painter, &proj);
     crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
+    crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
     #[cfg(not(target_arch = "wasm32"))]
     crate::manufacture_print_on_part::paint(app, &painter, &proj);
+    // Not the click that closes a menu lying over the view, nor one on the view's own controls.
+    let probe_click = (resp.clicked() && inside && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
+    crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);

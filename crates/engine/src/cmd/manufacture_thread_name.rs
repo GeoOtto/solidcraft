@@ -30,18 +30,18 @@ pub(super) fn sized(op: &Operation) -> (Cow<'_, Operation>, Vec<Finding>) {
         return (out, notes);
     };
     if (read.pitch - pitch).abs() > SAME_PITCH {
-        note(format!("{shown} has a pitch of {{}}, and this operation cuts a pitch of {{}}"), &[read.pitch, *pitch]);
+        note(format!("{shown} has a pitch of {{}}, and this toolpath cuts a pitch of {{}}"), &[read.pitch, *pitch]);
     }
     if read.left_hand != (*hand == ThreadHand::Left) {
         let (is, cuts) = if read.left_hand { ("left", "right") } else { ("right", "left") };
-        note(format!("{shown} is a {is}-hand thread, and this operation cuts a {cuts}-hand one"), &[]);
+        note(format!("{shown} is a {is}-hand thread, and this toolpath cuts a {cuts}-hand one"), &[]);
     }
     if read.starts != *starts {
-        note(format!("{shown} has {} starts, and this operation cuts {starts}", read.starts), &[]);
+        note(format!("{shown} has {} starts, and this toolpath cuts {starts}", read.starts), &[]);
     }
     match major_diameter {
         Some(given) if (given - read.major_diameter).abs() > SAME_PITCH => {
-            note(format!("{shown} has a major diameter of {{}}, and this operation cuts {{}}"), &[read.major_diameter, *given]);
+            note(format!("{shown} has a major diameter of {{}}, and this toolpath cuts {{}}"), &[read.major_diameter, *given]);
         }
         Some(_) => {}
         None => {

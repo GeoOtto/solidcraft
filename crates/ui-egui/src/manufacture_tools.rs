@@ -573,6 +573,7 @@ pub fn open(app: &mut crate::SolveApp) {
             w.check_libraries();
         }
         w.open = true;
+        crate::panel_runtime::bring_to_front(app, "manufacture-tools");
         return;
     }
     app.manufacture_tools = Some(ToolsWindow::new(app));
@@ -835,10 +836,12 @@ fn compare(folder: &str, design: Option<String>, tools: Vec<solidcraft_engine::d
     let mut session = solidcraft_engine::Session::default();
     session.path = design;
     let mut out = DriftRead::default();
-    if !folder.is_empty()
-        && let Ok(v) = session.execute("cam.tools.library", &json!({ "folder": folder }))
-    {
-        out.libraries = v["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+    if !folder.is_empty() {
+        // Only the files changed since the copy on this PC are opened.
+        let mut files = solidcraft_engine::cmd::manufacture_tool_files::ToolFiles::kept(folder, crate::manufacture_tool_shelf::kept_path().as_deref());
+        if files.look().is_ok() {
+            out.libraries = files.names();
+        }
     }
     if tools.is_empty() {
         return out;
@@ -853,6 +856,16 @@ fn compare(folder: &str, design: Option<String>, tools: Vec<solidcraft_engine::d
         }
     }
     out
+}
+
+/// How each linked tool stands against its library, by the tool's id.
+#[cfg(test)]
+pub(crate) fn library_states(
+    folder: &str,
+    tools: Vec<solidcraft_engine::doc::manufacture::model::Tool>,
+) -> std::collections::BTreeMap<String, String> {
+    let read = compare(folder, None, tools);
+    read.by_tool.into_iter().map(|(id, e)| (id, e["status"].as_str().unwrap_or_default().to_string())).collect()
 }
 
 /// Read how the linked tools stand against their libraries, when the folder or the job's tools

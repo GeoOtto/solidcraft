@@ -807,6 +807,32 @@ fn combine_cut_volume_does_not_depend_on_placement() {
     }
 }
 
+/// A cylindrical face gives its length along its axis: a hole's is the plate's thickness, and a
+/// boss cut off at a slant runs to the top of the slant (a Ø10 boss under a 45° plane through its
+/// axis at height 20 reaches 20 + 5), read off the exact ellipse and not the drawn one.
+#[test]
+fn a_cylinders_length_is_along_its_axis() {
+    let mut s = Session::default();
+    plate(&mut s);
+    for r in [3.0, 4.0] {
+        let pick = hole(&s, r);
+        let m = measure(&mut s, vec![pick]);
+        assert!(close(&m["items"][0]["length_mm"], 10.0, 1e-9), "{m}");
+    }
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 40, "body_name": "Boss"}));
+    run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+    run(&mut s, "sketch.line", json!({"points": [[-20, 0], [20, 40], [20, 60], [-20, 60], [-20, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": 40, "direction": "symmetric", "operation": "cut"}));
+    let pick = hole(&s, 5.0);
+    let m = measure(&mut s, vec![pick]);
+    assert!(close(&m["items"][0]["length_mm"], 25.0, 1e-4), "{m}");
+    // A flat face has none.
+    let m = measure(&mut s, vec![json!({"type": "face", "body": "Boss", "point": [0, 0, 0]})]);
+    assert!(m["items"][0].get("length_mm").is_none(), "{m}");
+}
+
 #[test]
 fn box_faces_measure_by_point_only() {
     let mut s = Session::default();

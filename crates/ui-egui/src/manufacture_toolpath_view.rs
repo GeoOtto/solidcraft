@@ -628,7 +628,12 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        FindingKind::EngagementOverLimit { angle, limit, length } => {
+        // How much wider than the typed load, not angles: 136° for 120° says nothing in the shop.
+        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean) } if *limit > 0.0 => {
+            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0).max(0.0));
+            tr!("ui.cam.finding.engagement_wider_along", wider = &wider(*mean), length = &write(*length), worst = &wider(*angle)).to_string()
+        }
+        FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
         }
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
@@ -646,11 +651,15 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         // The strategy's own sentence for an operation that cut nothing.
         FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
+        FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &write(*width), model_width = &write(*modelled)).to_string()
         }
         FindingKind::HoleNotOpen { stands } => tr!("ui.cam.finding.hole_not_open", stands = &write(*stands)).to_string(),
+        FindingKind::DeeperThanFlutes { cut, flutes } => {
+            tr!("ui.cam.finding.deeper_than_flutes", cut = &write(*cut), flutes = &write(*flutes)).to_string()
+        }
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
@@ -675,6 +684,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &write(*depth), over = &write(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
             tr!("ui.cam.finding.import_cuts_deeper", by = &write(*by), cell = &write(*cell)).to_string()
         }
@@ -728,7 +738,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, &warning_lines(app, operation))
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's

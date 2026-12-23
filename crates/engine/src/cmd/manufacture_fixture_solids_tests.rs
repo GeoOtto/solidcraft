@@ -505,7 +505,7 @@ fn write_jaws_named(dir: &std::path::Path, names: [&str; 2]) -> String {
     sha256_hex(&std::fs::read(&path).unwrap())
 }
 
-fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, replaces: &[&str]) -> FixtureDef {
+pub(crate) fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, replaces: &[&str]) -> FixtureDef {
     let mut def = vise(vise_sha);
     def.jaw_sets = vec![solidcraft_doc::manufacture::model::JawSet {
         name: "Soft".into(),
@@ -521,7 +521,7 @@ fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, replaces: &[&str
     def
 }
 
-fn soft() -> FixtureConfig {
+pub(crate) fn soft() -> FixtureConfig {
     FixtureConfig { jaw_set: Some("Soft".into()), ..plain() }
 }
 

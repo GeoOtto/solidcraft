@@ -918,6 +918,7 @@ fn list_row_with_detail_wraps_narrow_and_stays_single_line_when_wide() {
 fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     let ctx = crate::test_support::context();
     let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut name = String::from("OP10");
     let mut frame = |lines: usize, events: Vec<egui::Event>| {
         let mut ids = Vec::new();
         crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -929,6 +930,8 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
                 for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
                     ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
                 }
+                // A box with no label beside it, as a form's name.
+                ids.push(named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
             });
         });
         (ids, typed.clone())
@@ -969,4 +972,116 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
         assert_eq!(ctx.memory(|m| m.focused()), Some(at), "{now}");
     }
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
+}
+
+/// A view turned or moved with the left or middle button held asks no row for its entries: only
+/// the right button does, held and let go.
+#[test]
+fn only_the_right_button_asks_a_row_for_its_entries() {
+    use egui::{Event, Modifiers, PointerButton};
+    for (button, wanted) in [(PointerButton::Primary, false), (PointerButton::Middle, false), (PointerButton::Secondary, true)] {
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<Event>| {
+            let mut asked = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| asked = crate::row_menu_wanted(ui.ctx()));
+            out.textures_delta.clear();
+            asked
+        };
+        let pos = egui::pos2(50.0, 50.0);
+        let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        assert!(!frame(vec![Event::PointerMoved(pos)]));
+        assert_eq!(frame(vec![press(true)]), wanted, "{button:?} down");
+        assert_eq!(frame(vec![Event::PointerMoved(pos + egui::vec2(30.0, 0.0))]), wanted, "{button:?} held");
+        assert_eq!(frame(vec![press(false)]), wanted, "{button:?} let go");
+        assert!(!frame(vec![]));
+    }
+}
+
+/// A right-click opens a form row's own entries on its name as well as in its box, whether the
+/// name is beside the box or over it, and picking one says so.
+#[test]
+fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
+    use egui::{Event, Modifiers, PointerButton};
+    for above in [false, true] {
+        for on_name in [true, false] {
+            let ctx = egui::Context::default();
+            let mut text = "0.5".to_string();
+            let mut time = 0.0;
+            let mut frame = |events: Vec<Event>| {
+                time += 0.05;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 400.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = None;
+                ctx.run_ui(input, |ui| {
+                    // Made only when wanted, as the forms do.
+                    let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                    let row = |ui: &mut egui::Ui| crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text));
+                    out = Some(if above { with_labels_above(ui, row) } else { row(ui) });
+                })
+                .textures_delta
+                .clear();
+                let row = out.expect("the row");
+                (row.rect, row.text_box.expect("its box"), row.picked.map(|i| i.id), crate::Menu::any_open(&ctx))
+            };
+            let (row, text_box, ..) = frame(vec![]);
+            frame(vec![]);
+            let name = if above { egui::pos2(row.left() + 20.0, row.top() + 6.0) } else { egui::pos2(row.left() + 20.0, row.center().y) };
+            let at = if on_name { name } else { text_box.center() };
+            assert_eq!(text_box.contains(at), !on_name);
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![Event::PointerMoved(at)]);
+            frame(vec![press(true)]);
+            frame(vec![press(false)]);
+            frame(vec![]);
+            assert!(frame(vec![]).3, "the menu stays open: name over the box {above}, on the name {on_name}");
+            let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut picked = frame(vec![key(egui::Key::ArrowDown, true), key(egui::Key::ArrowDown, false)]).2;
+            picked = picked.or(frame(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]).2);
+            picked = picked.or(frame(vec![]).2);
+            assert_eq!(picked.as_deref(), Some("mine"), "name over the box {above}, on the name {on_name}");
+        }
+    }
+}
+
+/// A long line in a strip of one row stays on that row.
+#[test]
+fn a_short_status_line_takes_one_row() {
+    let ctx = context();
+    let height = |line: fn(&mut egui::Ui, &str, StatusTone) -> egui::Response| {
+        let mut tall = 0.0;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                tall = line(ui, "Nothing on the riser holds the stock yet. Its place is a guess.", StatusTone::Warning).rect.height();
+            })
+        });
+        tall
+    };
+    assert!(height(status_line) > height(status_line_short) * 1.8);
+}
+
+/// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
+/// side by side; outside it nothing changes.
+#[test]
+fn labels_above_give_the_control_the_rows_whole_width() {
+    let ctx = context();
+    let control = |above: bool| {
+        let (mut width, mut top) = (0.0, 0.0);
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                let start = ui.next_widget_position().y;
+                let mut add = |ui: &mut egui::Ui| {
+                    row(ui, "Spindle (rpm)", |ui| {
+                        (width, top) = (ui.max_rect().width(), ui.max_rect().top() - start);
+                    })
+                };
+                if above { with_labels_above(ui, add) } else { add(ui) }
+            })
+        });
+        (width, top)
+    };
+    let (beside, over) = (control(false), control(true));
+    assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
+    assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
 }

@@ -1,7 +1,9 @@
 //! Building a fixture in the setup: pieces go on the joint point clicked or the next free one,
 //! one vise holds the stock, what it stands on follows the stock, and the rest stand beside it.
 
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat};
+use solidcraft_engine::doc::manufacture::model::{
+    FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat, Slide,
+};
 
 use super::*;
 
@@ -30,8 +32,12 @@ fn def(id: &str, kind: FixtureKind, seat: bool, joints: u32) -> FixtureDef {
     }
 }
 
-fn vise() -> FixtureDef {
-    def("vise", FixtureKind::Vise, true, 0)
+pub(crate) fn vise() -> FixtureDef {
+    let mut d = def("vise", FixtureKind::Vise, true, 0);
+    // A setup refuses a vise with no moving jaw.
+    d.parts.push(FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw });
+    d.slide = Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false });
+    d
 }
 
 pub(crate) fn riser() -> FixtureDef {
@@ -94,6 +100,20 @@ fn the_stocks_vise_moved_to_another_riser_takes_that_riser_under_the_stock() {
     stand_on(&mut f, "vise", "riser-2", 1);
     assert_eq!(state(&f), [("riser", None, false, true), ("vise", on("riser-2", 1), true, false), ("riser-2", None, false, false)]);
     assert_eq!(f.uses[0].place_beside.as_deref(), Some("riser-2"));
+}
+
+/// Two of the same riser, then a vise put on the first: it is listed under that one, not under the
+/// second (Felix, 2026-12-23).
+#[test]
+fn pieces_are_listed_under_what_they_stand_on() {
+    let mut f = built(&[riser(), riser(), vise(), vise()]);
+    stand_on(&mut f, "vise", "riser", 1);
+    stand_on(&mut f, "vise-2", "riser-2", 1);
+    assert_eq!(tree(&f), [(0, 0), (2, 1), (1, 0), (3, 1)]);
+    // Two standing on each other (a damaged file) are still both listed.
+    f.uses[0].on = Some("riser-2".into());
+    f.uses[1].on = Some("riser".into());
+    assert_eq!(tree(&f).len(), 4);
 }
 
 #[test]

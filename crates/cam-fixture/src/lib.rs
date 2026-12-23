@@ -15,6 +15,7 @@
 pub mod answers;
 pub mod built;
 pub mod edit;
+pub mod holding;
 pub mod number;
 pub mod place;
 pub mod saved;

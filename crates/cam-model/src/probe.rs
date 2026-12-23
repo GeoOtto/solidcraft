@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::zero::{ZeroGeometry, ZeroPick};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
 pub const DEFAULT_OVERTRAVEL: f64 = 10.16;
@@ -209,6 +210,15 @@ pub struct Probe {
     /// Nothing needs picking for a type the stock answers alone ([`ProbeKind::found_on_stock`]).
     #[serde(default)]
     pub from_stock: bool,
+    /// Faces picked on the setup's stock or its workholding, beside the part faces in `target`
+    /// (George, 2026-12-23: "i need to be able to select the stock box or fixture with the
+    /// probe"). Spelled as a setup's zero picks are, and only [`Probe::pick_name`]'s kinds: a
+    /// stock pick is `+x -x +y -y +z` on a box, `+z` or the axis on a round blank, or a stock
+    /// body's own face name; a fixture's names its use, body and face. With any stock pick the
+    /// stock is what the probe meets, not the part inside it, and `from_stock`'s own picks are not
+    /// made. Left out of the file when empty, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<ZeroPick>,
     /// What the measurement updates: the setup's work offset (default) or a tool's offset. Left
     /// out of the file when it is the work offset, so older files read and write unchanged.
     #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
@@ -220,6 +230,39 @@ pub struct Probe {
     /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
+}
+
+/// The most faces a probing may pick on the stock and the workholding: a cycle takes four at most,
+/// and one operation may make several cycles. Bounds hostile input.
+pub const MAX_PROBE_PICKS: usize = 64;
+
+impl Probe {
+    /// The face or round wall a stock or workholding pick names, for the picks a probe can touch;
+    /// `None` for a pick on the part (those are in [`Probe::target`]) and for edges, corners,
+    /// datums and anything a newer version wrote.
+    #[must_use]
+    pub fn pick_name(pick: &ZeroPick) -> Option<&str> {
+        let (ZeroPick::Stock { geometry } | ZeroPick::Fixture { geometry, .. } | ZeroPick::DesignFixture { geometry, .. }) = pick else {
+            return None;
+        };
+        match geometry {
+            ZeroGeometry::Face { name } | ZeroGeometry::Axis { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the probe touches the stock: asked for as a whole ([`Probe::from_stock`]) or by a
+    /// pick on it.
+    #[must_use]
+    pub fn on_stock(&self) -> bool {
+        self.from_stock || self.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }))
+    }
+
+    /// Whether every pick is on the workholding: a vise probed before the stock goes in.
+    #[must_use]
+    pub fn only_workholding(&self) -> bool {
+        !self.from_stock && self.target.is_empty() && !self.picks.is_empty() && !self.on_stock()
+    }
 }
 
 fn default_overtravel() -> f64 {
