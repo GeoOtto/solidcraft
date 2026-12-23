@@ -287,7 +287,8 @@ fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
             .as_str()
             .unwrap()
             .to_string();
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor_face(&s)], "passes": passes(20.0, 15.0)}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     let moves = moves_of(&mut s, &op);
