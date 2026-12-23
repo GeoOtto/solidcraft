@@ -119,6 +119,23 @@ fn a_manual_nc_entry_is_made_without_a_tool() {
     }
 }
 
+/// Made without a tool, a Manual NC entry is still edited, renamed and turned off like any other.
+#[test]
+fn a_manual_nc_entry_is_edited_without_a_tool() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
+    let other = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the bore"});
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": other, "name": "Look at it"}));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let made = &program(&mut s)["setups"][0]["operations"][0];
+    assert_eq!((&made["name"], &made["kind"]["text"], &made["suppressed"]), (&json!("Look at it"), &json!("check the bore"), &json!(true)));
+    let before = s.doc.manufacture.clone();
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "kind": face()})).is_err());
+    assert_eq!(s.doc.manufacture, before);
+}
+
 /// A facing's own ends keep their shares of the tool, not their lengths, whichever way its tool
 /// changes (Verify Vera): another tool on the operation, or the job's tool edited.
 #[test]
