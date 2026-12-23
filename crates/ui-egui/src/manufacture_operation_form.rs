@@ -231,6 +231,14 @@ impl StrategyChoice {
         })
     }
 
+    /// The type of a saved operation, if it has one with a form.
+    pub(crate) fn of_kind(kind: &OperationKind) -> Option<StrategyChoice> {
+        match kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => StrategyChoice::of(s),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+
     fn of(s: &Strategy) -> Option<StrategyChoice> {
         Some(match s {
             Strategy::Face { .. } => StrategyChoice::Face,
@@ -2751,9 +2759,8 @@ impl OperationForm {
         if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
             // The window never waits on the drive for the numbers it already shows.
-            if self.shop_feeds.unreachable() {
-                p.insert("feeds_folder_away".into(), json!(true));
-            }
+            let how = if self.shop_feeds.unreachable() { "feeds_folder_away" } else { "feeds_folder_as_read" };
+            p.insert(how.into(), json!(true));
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))

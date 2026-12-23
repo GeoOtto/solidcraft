@@ -915,7 +915,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        (Some(Form::Operation(f)), true) => {
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            Some(f.draft(&app.session.doc, &program))
+        }
         _ => None,
     };
     match draft {
