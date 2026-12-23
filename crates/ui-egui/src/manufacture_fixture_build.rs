@@ -50,6 +50,8 @@ pub struct Build {
     pub joint: Option<crate::manufacture_joint_make::Making>,
     /// A vise being joined to the part or stock.
     pub joining: Option<crate::manufacture_stock_joint::Joining>,
+    /// A vise being slid along the part in the view.
+    pub sliding: Option<crate::manufacture_vise_slide::Sliding>,
     /// Where the bottom piece stands on the machine's table.
     pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).
@@ -714,7 +716,7 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
     if crate::manufacture_stock_joint::joining(app).is_some() {
         return crate::manufacture_stock_joint::owns_pointer(app, proj, p);
     }
-    crate::manufacture_joint_make::waiting(app) || over(app, proj, p).is_some()
+    crate::manufacture_joint_make::waiting(app) || crate::manufacture_vise_slide::owns_pointer(app, proj, p) || over(app, proj, p).is_some()
 }
 
 /// A joint point clicked: the piece being moved goes there; else the next piece added will. A
@@ -737,6 +739,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // The jaws' own points are up while a vise is joined, not the joint points things stand on.
     if crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_stock_joint::show(app, ui, painter, proj)) {
         return;
+    }
+    if !making {
+        crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_vise_slide::show(app, ui, painter, proj));
     }
     let Some((f, joints)) = form(app) else { return };
     if joints.is_empty() {

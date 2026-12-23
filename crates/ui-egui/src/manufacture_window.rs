@@ -169,7 +169,7 @@ pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) 
 pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
     let of_form = match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
         Some(Form::Operation(f)) => f.drag_grab.is_some(),
-        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some(),
+        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some() || f.workholding.build.sliding.is_some(),
         _ => false,
     };
     of_form || crate::manufacture_height_view::dragging()
@@ -2857,7 +2857,11 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
     if c.line.is_empty() {
         return None;
     }
-    let button = match c.then {
+    // A warning too long for its line is read whole in the list.
+    let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let cut_off = || ui.painter().layout_no_wrap(c.line.clone(), font, egui::Color32::WHITE).size().x > at.width();
+    let then = if c.then == Then::Nothing && c.tone == ui_kit::StatusTone::Warning && cut_off() { Then::Show } else { c.then };
+    let button = match then {
         Then::Nothing => None,
         Then::Stop => Some((tr!("ui.cam.stop_generate"), "cam:draft-stop")),
         Then::Show => Some((tr!("ui.cam_op_checks_show"), "cam:checks-show")),
@@ -2871,7 +2875,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui_kit::status_line_short(ui, &c.line, c.tone));
     });
-    pressed.then_some(c.then)
+    pressed.then_some(then)
 }
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
