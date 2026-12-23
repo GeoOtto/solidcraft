@@ -4288,6 +4288,15 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(!gouges(&report).is_empty());
 }
 
+/// The sure hits ([`crate::sure_hits`]) of `ops` (each a toolpath and its tool) in a 100 × 40 × 10
+/// box with its top at z 0, every move asked about, at a coarse cell.
+fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<(String, Vec<SimEvent>)> {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    crate::sure_hits(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+}
+
 fn plate() -> SetupStockKind {
     SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: None }
 }
@@ -4296,6 +4305,88 @@ fn named(op: &str, moves: Vec<Move>) -> Toolpath {
     Toolpath { operation: op.into(), ..path(moves) }
 }
 
+#[test]
+fn a_rapid_into_a_plates_edge_less_than_the_skin_deep_is_a_sure_hit() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into the edge of an
+    // uncut plate over its whole height read only "may touch", because the tool less the skin
+    // cleared it. Here 1.0 mm in, at a cell of 1.5 (a skin of 1.06).
+    let down = named("side", vec![rapid([-4.0, 20.0, 5.0]), rapid([-4.0, 20.0, -10.0])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let tool = flat(10.0);
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &down, tool: &tool }] };
+    let options = ProcessOptions { cell: Some(1.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let seen = &p.operation("op1", "side").unwrap().report.as_ref().unwrap().events;
+    assert!(seen.iter().any(|e| e.move_index == 1 && e.within_erosion), "{seen:?}");
+    let sure = sure_in_a_plate(plate(), 1.5, &[(down, tool)]);
+    assert_eq!(sure.len(), 1, "{sure:?}");
+    let e = &sure[0].1[0];
+    // Through the plate's whole height, less what the tool is drawn in by at its tip.
+    assert!(e.move_index == 1 && matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 9.975, 1e-6), "{e:?}");
+}
+
+#[test]
+fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
+    let tool = flat(10.0);
+    for cell in [0.3, 0.7, 1.5] {
+        // Along the plate's side exactly on its face, down to its top exactly, a slot 5 deep and
+        // a rapid back along its floor and walls, and 0.02 mm past them (within the drawings'
+        // own tolerances).
+        let clear = named(
+            "slot",
+            vec![
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([-5.0, 20.0, -10.0]),
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([50.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                line([60.0, 20.0, -5.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                rapid([60.0, 20.0, -5.0]),
+                rapid([60.0, 20.02, -5.0]),
+                rapid([60.0, 20.0, -5.02]),
+            ],
+        );
+        let sure = sure_in_a_plate(plate(), cell, &[(clear, tool.clone())]);
+        assert!(sure.is_empty(), "cell {cell}: {sure:?}");
+    }
+}
+
+#[test]
+fn a_hit_in_a_faced_plate_is_sure_and_one_in_stock_an_operation_took_is_not() {
+    let tool = flat(10.0);
+    // The whole top faced 1 deep: every column has now been cut.
+    let mut moves = vec![rapid([-10.0, 0.0, 5.0]), rapid([-10.0, 0.0, -1.0])];
+    for k in 0..=8 {
+        let y = 5.0 * f64::from(k);
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, y, -1.0]));
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, (y + 5.0).min(40.0), -1.0]));
+    }
+    moves.push(rapid([50.0, 20.0, 5.0]));
+    let face = named("face", moves);
+    // 0.8 deeper than the face, and back on the face.
+    let dip = named("dip", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -1.8]), rapid([50.0, 20.0, 5.0]), rapid([30.0, 20.0, -1.0])]);
+    let sure = sure_in_a_plate(plate(), 1.5, &[(face, tool.clone()), (dip, tool)]);
+    assert!(sure.len() == 1 && sure[0].0 == "dip", "{sure:?}");
+    // The dip and the way back up out of it, never the pass on the faced top.
+    let moves: Vec<usize> = sure[0].1.iter().map(|e| e.move_index).collect();
+    assert_eq!(moves, vec![1, 2], "{sure:?}");
+    assert!(near(sure[0].1[0].depth, 0.775, 1e-6), "{sure:?}");
+}
+
+#[test]
+fn nothing_is_sure_past_a_tilted_operation_or_on_another_setups_stock() {
+    let tool = flat(10.0);
+    let into = || named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]);
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(into(), tool.clone())]).len(), 1);
+    // A cut in a side plane first: what it leaves is sampled.
+    let mut side = named("side", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
+    side.work_plane = side_plane();
+    assert!(sure_in_a_plate(plate(), 1.0, &[(side, tool.clone()), (into(), tool.clone())]).is_empty());
+    let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
+    assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
+}
 #[test]
 fn a_drills_point_counts_in_how_deep_it_goes() {
     // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read

@@ -11,13 +11,15 @@
 //! strategy needs to skip air and machine only what is left. Its sections are a superset of the
 //! model's material, so a strategy that trusts them never misses stock the model holds.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded_from};
+use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -498,6 +500,73 @@ impl Obstacle for Grown<'_> {
         let g = self.1.max(0.0);
         self.0.misses_cylinder(base, axis, h0 - g, h1 + g, radius + g)
     }
+}
+
+/// The hits in one setup that are certain, whatever the grid: a [`StockModel::Conservative`] run
+/// can only say "may touch" of an overlap no deeper than the skin it keeps, and a cutter a whole
+/// skin into a corner of the raw stock reads the same as one brushing its own cut. Here the setup
+/// is run on its [`StockModel::Centre`] stock, whose columns hold only material that is really
+/// there on their centre lines, and the moves in `asked` (each operation's move indices) are
+/// checked with the tool drawn in by `inside` mm all round. A hit is therefore a point of real
+/// material at least that far inside the real tool, as long as the stock and the cuts are drawn
+/// within `inside` of true: the caller adds how far a body stock's solid stands outside the body.
+/// Its depth is how much material the tool meets along the stock's Z on the deepest column.
+///
+/// Only what can be certain is answered, by operation in program order; the rest is left as the
+/// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
+/// stock, and the run ends at the first operation that is tilted (its cuts are sampled, which can
+/// leave material the tool really took), that cannot be simulated or that has a move that could
+/// not be followed. `None` when `cancel` answered.
+///
+/// # Errors
+/// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
+pub fn sure_hits(
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<Vec<(String, Vec<SimEvent>)>>, SimError> {
+    let mut out = Vec::new();
+    // The last operation asked about: the ones after it need not be run.
+    let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
+        return Ok(Some(out));
+    };
+    if matches!(setup.setup.stock, Stock::FromSetup { .. }) {
+        return Ok(Some(out));
+    }
+    let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+    let Some(mut stock) = start_stock(setup.setup, &|_| None, bodies, &options, cancel)? else { return Ok(None) };
+    let none = BTreeSet::new();
+    for op in setup.operations.iter().take(last + 1) {
+        if cancel() {
+            return Ok(None);
+        }
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &stock.frame) else { break };
+        // Along the stock's Z the cuts are exact at each column.
+        if !stands_along_z(&tp) {
+            break;
+        }
+        let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let Ok(report) = run else { break };
+        let whole = report.left_out.is_empty();
+        if !report.events.is_empty() {
+            out.push((op.toolpath.operation.clone(), report.events));
+        }
+        if !whole {
+            break;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Whether the tool stands along the stock's Z on every move of a toolpath brought into the
+/// stock's frame ([`into_stock`]).
+fn stands_along_z(tp: &Toolpath) -> bool {
+    let plane = tp.work_plane.is_none_or(|(_, _, z)| (z[0].abs() + z[1].abs()) < 1e-9 && z[2] > 0.0);
+    plane && tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0)
 }
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the

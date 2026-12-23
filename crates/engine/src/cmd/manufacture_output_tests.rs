@@ -762,6 +762,27 @@ fn a_rapid_through_a_stock_corner_holds_and_the_same_rapid_above_the_top_does_no
 }
 
 #[test]
+fn a_rapid_a_little_into_an_uncut_plates_side_is_a_hit_not_a_may_touch() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into a plate's edge
+    // over its whole height was only "may touch", no deeper than the stock check's thin layer.
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &setup);
+    // A 24 x 20 in plate: the check's cells are 1 mm or more.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [609.6, 508.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let beside = |bite: f64| {
+        path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-5.0 + bite, 254.0, 5.0], 0.0), mv(MoveKind::Rapid, [-5.0 + bite, 254.0, -10.0], 0.0)])
+    };
+    let found = stock_of(&s, &su, vec![beside(0.762)]);
+    let held = holding(&found);
+    assert_eq!(held.len(), 1, "{found:?}");
+    assert!(!held[0].may_touch && !held[0].message.contains("may touch"), "{found:?}");
+    assert!(held[0].move_index == Some(1) && held[0].depth.is_some_and(|d| d > 9.9), "{found:?}");
+    // Just on the plate's side: nothing is called a hit.
+    assert!(holding(&stock_of(&s, &su, vec![beside(0.0)])).iter().all(|i| i.may_touch));
+}
+
+#[test]
 fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let mut thin = end_mill();
