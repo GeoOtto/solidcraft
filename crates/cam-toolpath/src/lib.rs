@@ -587,9 +587,9 @@ fn made<K: Regions>(
         Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
         _ => &[],
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock };
-    let alone = other_parts.is_empty() && own.is_empty();
-    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { workholding } else { Some(&surroundings) };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
+    let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
+    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes, ends } => {
@@ -1409,6 +1409,7 @@ fn made<K: Regions>(
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
+        fixture_findings.extend(surroundings.not_kept_findings(at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
         } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
@@ -1810,16 +1811,18 @@ fn opened_ends<K: Regions>(
             let far = n * (beyond + reach);
             let (ia, ib) = (a + t * HAIR, b - t * HAIR);
             let probe = polygon(vec![ia + n * HAIR, ia + far, ib + far, ib + n * HAIR]);
-            let mut blocked = false;
-            for o in part {
-                let met = kernel
-                    .region_boolean(std::slice::from_ref(&probe), &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
-                    .map_err(ToolpathError::kernel)?;
-                if !met.is_empty() {
-                    blocked = true;
-                    break;
-                }
-            }
+            // One region at a time, as a prism's may overlap one another, which the kernel refuses; one
+            // it can't read counts as in the way, the safe side.
+            let blocked = part.iter().flat_map(|o| &o.regions).any(|r| {
+                kernel
+                    .region_boolean(
+                        std::slice::from_ref(&probe),
+                        std::slice::from_ref(r),
+                        solidcraft_kernel_api::BoolOp::Intersect,
+                        offset::BOOLEAN_TOLERANCE,
+                    )
+                    .map_or(true, |met| !met.is_empty())
+            });
             let mid = a + (b - a) * 0.5;
             if blocked {
                 out.notes.push(Finding {

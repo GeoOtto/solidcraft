@@ -1766,6 +1766,18 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
 /// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
 /// costs two sections of the body, and a tool that stays above `floor` never meets those.
 fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
+    prisms_read(frame, b, kind, floor, |heights| section_clear(frame, b, heights))
+}
+
+/// [`prisms_above`] with `b`'s section at the first of some heights that can be read as `section`
+/// gives it ([`section_clear`]).
+fn prisms_read(
+    frame: &Frame,
+    b: &ModelBody,
+    kind: ObstacleKind,
+    floor: f64,
+    section: impl Fn(&[f64]) -> std::result::Result<Vec<Region2>, String> + Sync,
+) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -1832,7 +1844,7 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
         // face (no flat face lies inside a slab, and an upright face runs along the line).
         let mut refused = false;
         for z in [bottom + inset, top - inset] {
-            match section_clear(frame, b, &[z]) {
+            match section(&[z]) {
                 Ok(r) => regions.extend(r),
                 Err(_) => refused = true,
             }
@@ -1840,7 +1852,7 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
         if refused {
             let span = top - bottom;
             let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
-            match section_clear(frame, b, &inside) {
+            match section(&inside) {
                 Ok(r) => regions.extend(r),
                 Err(_) => return Ok(Some((bottom, top, None))),
             }
@@ -2305,7 +2317,18 @@ fn geometry(
                         }
                         seen.push(name);
                         if let Some(b) = st.body(name) {
-                            g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                            match prisms(frame, b, ObstacleKind::Part) {
+                                Ok(p) => g.obstacles.extend(p),
+                                Err(e) => findings.push(Finding {
+                                    at: [0.0; 3],
+                                    kind: FindingKind::PartNotKept {
+                                        body: name.to_string(),
+                                        why: format!(
+                                            "{name}'s shape could not be read ({e}), so the contour's open ends were not checked against it"
+                                        ),
+                                    },
+                                }),
+                            }
                         }
                     }
                 }
