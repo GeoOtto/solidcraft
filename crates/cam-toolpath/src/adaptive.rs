@@ -3059,7 +3059,7 @@ fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2], stop: 
 /// leaves it as the ring would, so going round again only cuts air (the Fusion comparison of
 /// 2026-12-23: levels with one or two passes of stock took nearly twice Fusion's length). A
 /// stretch with no more than `near` of such wall between it and the next is joined to it, and a
-/// loop left more than [`RING_WHOLE`] open is run whole.
+/// loop the stretches save no time on is run whole ([`RING_STRETCH`]).
 fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near: f64) -> Vec<Chain> {
     let mut ran: Vec<Seg2> = Vec::new();
     for c in fronts.iter().flat_map(|f| &f.chains) {
@@ -3092,10 +3092,6 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
         if left <= TOL {
             continue;
         }
-        if left > RING_WHOLE * whole {
-            out.push(lp);
-            continue;
-        }
         // A closed loop is started after its longest stretch of wall run along already.
         if lp.closed {
             let n = parts.len();
@@ -3108,6 +3104,7 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
             }
             parts.rotate_left(longest.1);
         }
+        let first = out.len();
         let mut open: Vec<Seg2> = Vec::new();
         let mut between: Vec<Seg2> = Vec::new();
         for (s, ran) in parts {
@@ -3127,12 +3124,20 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
         if !open.is_empty() {
             out.push(Chain { segs: open, closed: false });
         }
+        // The wall passed over is still linked past, at the link feed.
+        let run: f64 = out[first..].iter().flat_map(|c| &c.segs).map(|s| s.length()).sum();
+        let saved = (whole - run) * (1.0 - 1.0 / LINK_FEED_TIMES);
+        if saved < RING_STRETCH * near * (out.len() - first) as f64 {
+            out.truncate(first);
+            out.push(lp);
+        }
     }
     out
 }
 
-/// The most of a wall loop the fronts may leave for the finish ring to run only there.
-const RING_WHOLE: f64 = 0.6;
+/// What leading onto and off one more stretch of wall costs, as a length of cutting in tool
+/// diameters: measured between 1.4 (outside a block) and 4.4 (the corners of a pocket).
+const RING_STRETCH: f64 = 2.5;
 
 /// A gap in the wall the passes ran along no longer than this is none, in mm.
 const RING_GAP: f64 = 1e-3;
