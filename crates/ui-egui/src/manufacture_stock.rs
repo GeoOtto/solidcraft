@@ -736,10 +736,10 @@ pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
             text.clear();
         }
     }
-    if let Some((before, with)) = f.filled.top.take() {
-        if f.fixed_top == with {
-            f.fixed_top = before;
-        }
+    if let Some((before, with)) = f.filled.top.take()
+        && f.fixed_top == with
+    {
+        f.fixed_top = before;
     }
     fill_blanks(doc, f, around);
     for (((text, _), blank), held) in f.size_boxes().into_iter().zip(blank).zip(held) {

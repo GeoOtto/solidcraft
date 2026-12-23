@@ -18,6 +18,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.section_stock", "cam_stock"),
     ("ui.cam.section_part_stock", "cam_stock"),
     ("ui.cam.stock_type", "cam_stock"),
+    ("ui.cam.stock_proshop", "cam_stock"),
     ("ui.cam.stock_side", "offset_two_sides"),
     ("ui.cam.stock_top", "offset_face"),
     ("ui.cam.stock_bottom", "offset_face"),
@@ -386,6 +387,7 @@ mod tests {
 
     #[test]
     fn the_same_words_never_get_two_pictures() {
+        crate::i18n::install();
         let mut by_words: std::collections::HashMap<&str, (&str, &str)> = std::collections::HashMap::new();
         for (key, icon) in LABELS {
             let words = solidcraft_ui_text::tr_by_id(key).trim();
@@ -397,6 +399,7 @@ mod tests {
 
     #[test]
     fn a_label_is_found_by_its_shown_words_and_others_are_left_alone() {
+        crate::i18n::install();
         assert_eq!(for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine")), Some("cam_machine"));
         assert_eq!(for_label(&format!(" {} ", solidcraft_ui_text::tr_by_id("ui.cam.work_offset"))), Some("cam_work_offset"));
         assert_eq!(for_label("Not a Manufacture label"), None);
@@ -409,6 +412,7 @@ mod tests {
     /// German) still builds the table again.
     #[test]
     fn a_language_change_finds_the_labels_in_the_new_language() {
+        crate::i18n::install();
         let english = for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine"));
         let _de = solidcraft_ui_text::scope("de");
         let german = solidcraft_ui_text::tr_by_id("ui.cam.machine");
