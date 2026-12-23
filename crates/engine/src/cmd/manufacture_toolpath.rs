@@ -3726,7 +3726,12 @@ fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
 /// The current toolpath of `op_id` (hand edits run), when there is one.
 pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
     let st = s.world_state().ok()?;
-    cached(s, &st, op_id).map(|(t, _)| t)
+    current_toolpath_in(s, &st, op_id)
+}
+
+/// [`current_toolpath`], with the design's state in hand.
+pub(crate) fn current_toolpath_in(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    cached(s, st, op_id).map(|(t, _)| t)
 }
 
 /// What a setup's toolpaths are now, as one number, for work that follows them (Simulate run in
@@ -3752,6 +3757,21 @@ pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
         made.hash(&mut h);
     }
     Some(h.finish())
+}
+
+/// How many toolpaths have been made in this process: another number whenever one joins the
+/// session's. Cheap, so what follows the toolpaths asks this each frame and the rest only when it
+/// changes.
+pub fn toolpaths_made() -> u64 {
+    // Counted while the store is held, so a toolpath counted here is one that can be found.
+    let _kept = store();
+    MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The number of `op_id`'s current toolpath ([`Entry::made`]), when it has one.
+pub(crate) fn current_made(s: &Session, st: Option<&ModelState>, op_id: &str) -> Option<u64> {
+    let mut kept = store();
+    kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e).then_some(e.made))
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
+use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, StockToolpaths, begin_stock_view, stock_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_viewport::vec::Vec3Ops;
 
@@ -26,8 +27,13 @@ const SETTLE_SECONDS: f64 = 0.5;
 /// the order back to front barely changes inside that, and sorting is the slow part.
 const RESORT_COS: f64 = 0.9986;
 
-/// What the stock is for: the session, its design's revision and the operation.
-type Key = (u64, u64, String);
+/// What the stock is for: the session, its design's revision, the operation, and the toolpaths it
+/// is cut with ([`StockToolpaths::key`]).
+type Key = (u64, u64, String, u64);
+
+/// What [`StockToolpaths`] were last asked for: the session, its design's revision, the
+/// operation, and how many toolpaths had been made.
+type Asked = (u64, u64, String, u64);
 
 /// What has been asked and what has come back.
 #[derive(Default)]
@@ -38,6 +44,8 @@ struct State {
     done: Option<(Key, Result<Arc<ShownStock>, String>)>,
     /// The pick waiting to settle, and when it was first seen.
     settling: Option<(Key, f64)>,
+    /// The toolpaths there are for the stock, asked again only when something changed.
+    toolpaths: Option<(Asked, StockToolpaths)>,
 }
 
 /// The faces of the stock last drawn, sorted back to front for one view direction, and the
@@ -106,18 +114,30 @@ fn stop(r: &Running) {
 }
 
 /// Keeps the stock in step with the pick and the design: called each frame the Manufacture window
-/// is drawn, after it has set the picked operation.
-pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
+/// is drawn, after it has set the picked operation. `generating` is whether a Generate is being
+/// made: the stock waits for the toolpaths it is making, and keeps the last one drawn. It never
+/// makes one itself, so an operation whose Generate is stopped stays without (Bill, 2026-12-23).
+pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, generating: bool) {
     ctx.data_mut(|d| d.insert_temp(target_id(), after));
     let shared = state(ctx);
     let Ok(mut st) = shared.lock() else { return };
-    let wanted = target(ctx).filter(|_| shown(ctx)).map(|op| (app.session.uid, app.session.doc_revision(), op));
-    let Some(key) = wanted else {
+    let Some(op) = target(ctx).filter(|_| shown(ctx)) else {
         if let Some(r) = st.running.take() {
             stop(&r);
         }
         return;
     };
+    let (uid, revision) = (app.session.uid, app.session.doc_revision());
+    let asked = (uid, revision, op.clone(), toolpaths_made());
+    let toolpaths = match &st.toolpaths {
+        Some((a, t)) if *a == asked => *t,
+        _ => {
+            let t = stock_toolpaths(&app.session, &op);
+            st.toolpaths = Some((asked, t));
+            t
+        }
+    };
+    let key: Key = (uid, revision, op, toolpaths.key);
     if st.done.as_ref().is_some_and(|(k, _)| *k == key) {
         st.settling = None;
         return;
@@ -128,6 +148,11 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>) {
     }
     if let Some(r) = st.running.take() {
         stop(&r);
+    }
+    // The missing toolpaths are being made: asked again when one more is.
+    if generating && toolpaths.missing {
+        st.settling = None;
+        return;
     }
     // Wait for the pick or the edit to settle before starting a run.
     let now = ctx.input(|i| i.time);

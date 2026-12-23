@@ -19,7 +19,7 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
-use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, drawn, gather, shown};
+use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, Toolpaths, drawn, gather, shown};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -141,7 +141,7 @@ impl PlaybackJob {
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
-        let gathered = gather(s, &st, si, None, &cancel)?;
+        let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
