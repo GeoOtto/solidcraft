@@ -8800,6 +8800,8 @@ mod tests {
     /// program makes them. Tab order and ids come back with the app.
     fn three_sheets() -> (SolveApp, Vec<String>) {
         let mut a = app();
+        // Bare sizes are read in the new design's unit, inches in the shop's build.
+        a.preferences.default_units = "mm".into();
         let mut ids = Vec::new();
         for (n, side) in [(1, 10), (2, 20), (3, 30)] {
             if n == 1 {
