@@ -162,3 +162,41 @@ fn a_template_fills_the_zero_on_its_vises_named_places() {
     h.app.run("cam.setup.create", p).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups[0].zero_from.as_ref().map(Vec::len), Some(3));
 }
+
+/// George's PC, 2026-12-23: with no folder in Preferences the forms read the shop's own library, but
+/// Generate was given none, so toolpaths were not kept off the vise. Every reader takes one folder.
+#[test]
+fn with_no_folder_set_everything_reads_the_shops_own_library() {
+    use crate::manufacture_fixture_view::TEST_SHOP;
+    let root = folder("shop");
+    let shop = root.to_string_lossy().into_owned();
+    let mut h = harness(&root);
+    h.app.preferences.cam_fixture_library.clear();
+    TEST_SHOP.with(|s| *s.borrow_mut() = Some(shop.clone()));
+    h.app.start("cam.setup.from_template");
+    h.frames(2);
+    let mut f = setup_form(&h);
+    assert_eq!((f.workholding.folder.as_str(), f.template.list.len()), (shop.as_str(), 2));
+    fill(&mut h.app, &mut f, "umc-500-a").unwrap();
+    assert_eq!(f.offset, "G55");
+    let save = SaveTemplateForm { name: "C".into(), ..SaveTemplateForm::default() };
+    assert_eq!(save_params(&h.app, &save).unwrap()["folder"], shop.as_str());
+    // What Generate, Simulate and Post read.
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
+    // A folder in Preferences wins, and a shop without the drive has none.
+    h.app.preferences.cam_fixture_library = "/another/library".into();
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some("/another/library"));
+    h.app.preferences.cam_fixture_library.clear();
+    TEST_SHOP.with(|s| *s.borrow_mut() = None);
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder, None);
+    // Live toolpaths copy the session with no command run: a frame of the window hands it over too.
+    // Spaces alone are no folder.
+    h.app.preferences.cam_fixture_library = "  ".into();
+    TEST_SHOP.with(|s| *s.borrow_mut() = Some(shop.clone()));
+    h.frames(1);
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
+    TEST_SHOP.with(|s| *s.borrow_mut() = None);
+}

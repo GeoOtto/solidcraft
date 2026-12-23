@@ -128,3 +128,19 @@ fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
     assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
     assert!(alphas(LEAST_OPACITY).0 > 0);
 }
+
+#[test]
+fn only_a_drive_that_never_was_there_says_this_is_not_a_shop_computer() {
+    let now = Instant::now();
+    let mut d = ShopDrive::default();
+    assert!(d.is_shop() && d.ask(), "not asked yet: the first Generate keeps off the vise");
+    // No K: on this computer: none, and asked again later.
+    d.answered(now, false);
+    assert!(!d.is_shop() && !d.ask());
+    // K: mounted late.
+    d.answered(now, true);
+    assert!(d.is_shop() && !d.ask(), "there: never asked again");
+    // Away for a moment (an answer that was on its way): still the shop's folder.
+    d.answered(now, false);
+    assert!(d.is_shop() && !d.ask());
+}

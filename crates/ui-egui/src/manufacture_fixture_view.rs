@@ -64,39 +64,80 @@ const SHOP_LIBRARY_RECHECK: Duration = Duration::from_secs(30);
 /// answer is old (the setup form, once when it opens); without it the drawing, every frame, takes
 /// the last answer and has the drive asked again on a thread of its own.
 pub(crate) fn library_folder(app: &SolveApp, wait: bool) -> String {
-    let set = app.preferences.cam_fixture_library.trim();
+    folder_of(&app.preferences, wait)
+}
+
+/// [`library_folder`] from the preferences alone: the one reader of the preference, so the form,
+/// the view, Generate and the templates never look in different places.
+pub(crate) fn folder_of(prefs: &crate::prefs::Prefs, wait: bool) -> String {
+    let set = prefs.cam_fixture_library.trim();
     if !set.is_empty() {
         return set.to_string();
+    }
+    #[cfg(test)]
+    if let Some(shop) = TEST_SHOP.with(|s| s.borrow().clone()) {
+        return shop;
     }
     if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
 }
 
-/// The drive's last answer to "is the shop folder there?" and when it was given.
-static SHOP_SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    /// The shop's own library folder in a test, as K: is on the shop's computers.
+    pub(crate) static TEST_SHOP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the drive has answered to "is the shop folder there?" since the app opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShopDrive {
+    /// The last answer and when it was given; `None`: not asked yet.
+    last: Option<(Instant, bool)>,
+    /// Whether it was ever there.
+    seen: bool,
+}
+
+impl ShopDrive {
+    fn answered(&mut self, at: Instant, there: bool) {
+        self.last = Some((at, there));
+        self.seen |= there;
+    }
+
+    /// Whether a blank preference means the shop's folder. Only a drive that has answered "not
+    /// there", and never was there, says this is not a shop computer. Before the first answer, and
+    /// while K: is away for a moment, it is still the shop's folder: a fixture that can't be read
+    /// from it is named in red, never left out unsaid.
+    fn is_shop(&self) -> bool {
+        self.seen || self.last.is_none_or(|(_, there)| there)
+    }
+
+    /// Whether the drive is worth asking (again): never once it was there.
+    fn ask(&self) -> bool {
+        !self.seen && self.last.is_none_or(|(at, _)| at.elapsed() >= SHOP_LIBRARY_RECHECK)
+    }
+}
+
+static SHOP_DRIVE: Mutex<ShopDrive> = Mutex::new(ShopDrive { last: None, seen: false });
 
 /// Whether the drive is being asked on a thread now.
 static SHOP_ASKING: AtomicBool = AtomicBool::new(false);
 
-/// Whether the shop library folder is there. K: is a network drive, slow or away at times, so it
-/// is asked at most every [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
+/// Whether a blank preference means the shop library folder ([`ShopDrive::is_shop`]). K: is a
+/// network drive, slow or away at times, so until it was there once it is asked at most every
+/// [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
 fn shop_library_there(wait: bool) -> bool {
-    let last = SHOP_SEEN.lock().ok().and_then(|s| *s);
-    if let Some((at, there)) = last
-        && at.elapsed() < SHOP_LIBRARY_RECHECK
-    {
-        return there;
-    }
+    let known = || SHOP_DRIVE.lock().map(|d| *d).unwrap_or_default();
     let ask = || {
         let there = Path::new(SHOP_LIBRARY).is_dir();
-        if let Ok(mut s) = SHOP_SEEN.lock() {
-            *s = Some((Instant::now(), there));
+        if let Ok(mut d) = SHOP_DRIVE.lock() {
+            d.answered(Instant::now(), there);
         }
-        there
     };
-    if wait {
-        return ask();
+    if !known().ask() {
+        return known().is_shop();
     }
-    if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
+    if wait {
+        ask();
+    } else if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
         let spawned = std::thread::Builder::new().name("fixture library folder".into()).spawn(move || {
             ask();
             SHOP_ASKING.store(false, Ordering::Release);
@@ -105,7 +146,7 @@ fn shop_library_there(wait: bool) -> bool {
             SHOP_ASKING.store(false, Ordering::Release);
         }
     }
-    last.is_some_and(|(_, there)| there)
+    known().is_shop()
 }
 
 /// What is drawn for one setup, by what it was worked out from.
