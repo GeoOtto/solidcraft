@@ -3417,6 +3417,85 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     }
 }
 
+/// With the form scrolled to its end on a small screen, the rows slid down one when the line over
+/// Save went away after a typed value, so the next value went in the box above (2026-12-23: 1.5 in
+/// typed into Stepdown). Nothing moves while a value is typed or its toolpath is made, with More
+/// open, the shop's defaults read and a contour deeper than the flutes.
+#[test]
+fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(8.0);
+    std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools = vec![serde_json::from_value(short).unwrap()];
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut moved = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        // The tall screen shows every box; the small one scrolls as the cursor goes down the form.
+        // How it scrolls is the same for every form, so two are enough there.
+        let small = matches!(kind, StrategyChoice::Adaptive3d | StrategyChoice::Contour).then_some(420.0);
+        for height in std::iter::once(3000.0).chain(small) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, height));
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let mut frame = |app: &mut SolveApp, generating: bool, events: Vec<egui::Event>| {
+                time += 0.5;
+                app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+            };
+            frame(&mut app, false, vec![]);
+            if height > 1000.0 {
+                let nodes = frame(&mut app, false, vec![]);
+                let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+                let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+                let button =
+                    |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&mut app, false, vec![egui::Event::PointerMoved(pos), button(true)]);
+                frame(&mut app, false, vec![button(false), egui::Event::PointerGone]);
+                (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
+            }
+            let mut boxes: Vec<egui::Id> = Vec::new();
+            for _ in 0..120 {
+                frame(&mut app, true, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+                (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                let Some(at) = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some()) else { continue };
+                if boxes.contains(&at) {
+                    break;
+                }
+                boxes.push(at);
+                if height < 1000.0 {
+                    // Typing in a box half out of sight brings it into view, as it should.
+                    frame(&mut app, true, vec![egui::Event::Text("1".into())]);
+                    (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                }
+                let places = || boxes.iter().filter_map(|id| Some((*id, ctx.read_response(*id)?.rect.top()))).collect::<Vec<_>>();
+                let before = places();
+                for (step, generating, typed) in [("typed", true, "1"), ("nothing to say", false, ""), ("made again", true, "")] {
+                    let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+                    frame(&mut app, generating, events);
+                    (0..3).for_each(|_| drop(frame(&mut app, generating, vec![])));
+                    let now = places();
+                    let slid =
+                        |(id, was): &(egui::Id, f32)| now.iter().find(|n| n.0 == *id).map(|n| (*was, n.1)).filter(|(a, b)| (a - b).abs() > 0.5);
+                    if let Some((was, is)) = before.iter().find_map(slid) {
+                        moved.push(format!("{kind:?}, {height} high, box {}, {step}: {was} to {is}", boxes.len()));
+                    }
+                }
+            }
+            assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
 /// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.
 #[test]
 fn a_form_opens_without_what_was_said_before_it() {
