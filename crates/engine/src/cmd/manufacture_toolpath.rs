@@ -3737,6 +3737,14 @@ struct Entry {
     /// earlier operation that leaves the same stock (its feed, its speed) takes this one again.
     own: Option<u64>,
     stock: Option<u64>,
+    /// What else it was made from, when it reads that stock: how a stock that did change may
+    /// still leave this toolpath, or most of the work in it, as it is.
+    from: Option<Arc<MadeFrom>>,
+    /// A 3D finishing toolpath before its plunges were fed down to the stock, with the bodies it
+    /// read: on another stock only the feeding is done again, while every hole it asked about is
+    /// as full or as empty as it was.
+    /// Kept for the operation's newest toolpath alone.
+    unfed: Option<Arc<Unfed>>,
     /// Hash of the operation's hand edits: what the edited toolpath also depends on.
     edits: u64,
     /// The strategy's own toolpath, before the hand edits: a change of edits alone runs them
@@ -3754,6 +3762,43 @@ struct Entry {
     findings: Arc<Vec<ShownFinding>>,
     /// Made for an open form's unsaved values (a draft), not for the saved operation.
     draft: bool,
+}
+
+/// What a toolpath that reads the stock before it was made from, besides what [`own_key`] names.
+struct MadeFrom {
+    /// The operation with its heights worked out, the setup as the strategy was given it, the
+    /// note on its stock and the operations before it that were left out ([`inputs_of`]).
+    inputs: super::manufacture_surface::Digest,
+    /// What it asked of the stock and was told; `None` when that was not written down.
+    asked: Option<super::manufacture_surface::Asked>,
+}
+
+/// A 3D finishing toolpath before [`feed_finishing`], the bodies it read, and what it asked of the
+/// stock till then (which holes it passes over because they are not drilled yet).
+type Unfed = (Toolpath, Vec<String>, super::manufacture_surface::Asked);
+
+/// The moves kept in [`Entry::unfed`] for every open design together (some 100 MB): past it the
+/// oldest are let go, and those operations are made again whole.
+const MOST_UNFED: usize = 1_000_000;
+
+/// Lets go of the oldest unfed toolpaths past [`MOST_UNFED`] moves.
+fn trim_unfed(kept: &mut [Entry], most: usize) {
+    let mut moves = 0;
+    for e in kept.iter_mut().rev() {
+        moves += e.unfed.as_ref().map_or(0, |u| u.0.moves.len());
+        if moves > most {
+            e.unfed = None;
+        }
+    }
+}
+
+/// What [`strategy_toolpath`] read of the stock before the operation, to be kept with its toolpath.
+#[derive(Default)]
+struct StockUse {
+    /// [`stock_read`].
+    stock: Option<u64>,
+    from: Option<Arc<MadeFrom>>,
+    unfed: Option<Arc<Unfed>>,
 }
 
 /// Whether `s` is a draft's scratch session: its revision counted down from `u64::MAX` by
@@ -3996,6 +4041,8 @@ struct KeptStock {
     skipped: Vec<(String, String)>,
     options: ProcessOptions,
     ends: Arc<ProcessEnds>,
+    /// The memory the stocks of `ends` hold.
+    bytes: usize,
 }
 
 impl KeptStock {
@@ -4011,7 +4058,7 @@ impl KeptStock {
     /// stock a run of the whole job has at that point (`cam_sim::run_from`).
     fn starts(&self, setups: &[String], shapes: &[(String, Body)], runs: &[Vec<(String, String, Arc<Toolpath>)>]) -> bool {
         let same = |was: &[(String, String, Arc<Toolpath>)], is: &[(String, String, Arc<Toolpath>)]| {
-            was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+            was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
         };
         !self.runs.is_empty()
             && self.runs.len() == self.setups.len()
@@ -4027,9 +4074,34 @@ impl KeptStock {
     }
 }
 
-/// How many stocks are kept for each open design (each is one in-process stock for every setup
-/// of its chain).
-const MAX_KEPT_STOCKS: usize = 3;
+/// How many stocks are kept for the design being worked on whatever their size (each is one
+/// in-process stock for every setup of its chain), and at most.
+const MAX_KEPT_STOCKS: [usize; 2] = [3, 24];
+
+/// The memory all the kept stocks may hold past those: a job of many operations that read the
+/// stock keeps the stock before each, so a change that leaves a stock as it was has nothing to
+/// cut again.
+const MOST_KEPT_BYTES: usize = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 512 << 20 };
+
+/// Lets go of the stocks used longest ago: those of `session`, the design being worked on, past
+/// `most`, then, while all of them hold over `bytes`, the other designs' and last its own, all but
+/// the `few` it used last.
+fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, [few, most]: [usize; 2], bytes: usize) {
+    loop {
+        let mine = kept.iter().filter(|e| e.session == session).count();
+        let heavy = kept.iter().map(|e| e.bytes).sum::<usize>() > bytes;
+        let of = |own: bool| kept.iter().position(|e| (e.session == session) == own);
+        let oldest = if mine > most {
+            of(true)
+        } else if heavy {
+            of(false).or_else(|| of(true).filter(|_| mine > few))
+        } else {
+            None
+        };
+        let Some(oldest) = oldest else { return };
+        kept.remove(oldest);
+    }
+}
 
 /// The in-process stocks rest roughing last read, newest last: an operation generated again with
 /// nothing before it changed (every value of its own form that is tried) reads the same stock
@@ -4040,9 +4112,10 @@ fn stocks() -> std::sync::MutexGuard<'static, Vec<KeptStock>> {
     STOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Whether two toolpaths are the same: the very same one, or equal move for move.
-fn same_toolpath(a: &Arc<Toolpath>, b: &Arc<Toolpath>) -> bool {
-    Arc::ptr_eq(a, b) || **a == **b
+/// Whether two toolpaths cut the same: the very same one, or equal but for what no simulation
+/// reads (feeds, speeds, notes).
+fn same_cut(a: &Arc<Toolpath>, b: &Arc<Toolpath>) -> bool {
+    Arc::ptr_eq(a, b) || solidcraft_cam_sim::same_cut(a, b)
 }
 
 /// The conservative in-process stock after the operations before `oi` of setup `si` (those of
@@ -4171,7 +4244,7 @@ pub(crate) fn kept_process(
                 && e.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
                 && e.runs.len() == runs.len()
                 && e.runs.iter().zip(runs).all(|(was, is)| {
-                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
                 })
         });
         if let Some(i) = found {
@@ -4186,11 +4259,17 @@ pub(crate) fn kept_process(
     let began = web_time::Instant::now();
     // The kept stock that is the longest exact start of this job, to go on from.
     let prior = from.as_ref().and_then(|(setups, runs)| {
-        stocks()
+        let mut kept = stocks();
+        let (i, _) = kept
             .iter()
-            .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
-            .max_by_key(|e| e.ran())
-            .map(|e| (e.ran(), e.ends.clone()))
+            .enumerate()
+            .filter(|(_, e)| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
+            .max_by_key(|(_, e)| e.ran())?;
+        // Used now, so the last to be let go.
+        let e = kept.remove(i);
+        let found = (e.ran(), e.ends.clone());
+        kept.push(e);
+        Some(found)
     });
     // Said in the timing log (Bill's 102936: Simulate's stock check had no line of its own).
     let (all, moves): (usize, usize) = made.iter().flat_map(|(_, ops)| ops.iter()).fold((0, 0), |(n, m), (t, _, _)| (n + 1, m + t.moves.len()));
@@ -4214,7 +4293,9 @@ pub(crate) fn kept_process(
         return Err(STOPPED.into());
     }
     let seconds = began.elapsed().as_secs_f64();
-    let said = format!("in-process stock: {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
+    let bytes: usize = stock.iter().flat_map(|e| &e.setups).map(|s| s.end.dexels.bytes()).sum();
+    let mb = bytes as f64 / 1e6;
+    let said = format!("in-process stock ({mb:.1} MB): {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
     solidcraft_cam_surface::stage_times::print(&said, seconds);
     log::info!("{said}: {seconds:.2} s");
     let stock = Arc::new(stock.map_err(|e| e.to_string())?);
@@ -4222,12 +4303,6 @@ pub(crate) fn kept_process(
         && let Some((setups, runs)) = from
     {
         let mut kept = stocks();
-        let mine = kept.iter().filter(|e| e.session == s.uid).count();
-        if mine >= MAX_KEPT_STOCKS
-            && let Some(oldest) = kept.iter().position(|e| e.session == s.uid)
-        {
-            kept.remove(oldest);
-        }
         kept.push(KeptStock {
             session: s.uid,
             setup: asked.to_string(),
@@ -4237,7 +4312,9 @@ pub(crate) fn kept_process(
             skipped: skipped.to_vec(),
             options,
             ends: stock.clone(),
+            bytes,
         });
+        trim_stocks(&mut kept, s.uid, MAX_KEPT_STOCKS, MOST_KEPT_BYTES);
     }
     Ok(stock)
 }
@@ -4810,7 +4887,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     stop.report(1.0);
     let (raw, mut used, bodies_read, stock) = match made {
         Ok(made) => made,
-        Err(why) => (Arc::new(not_generated(op, height_words(why))), Vec::new(), None, None),
+        Err(why) => (Arc::new(not_generated(op, height_words(why))), Vec::new(), None, StockUse::default()),
     };
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
@@ -4877,6 +4954,9 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
         }
+        // One unfed toolpath an operation is enough, the last one used: a long one is many megabytes.
+        kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).for_each(|e| e.unfed = None);
+        let StockUse { stock, from, unfed } = stock;
         kept.push(Entry {
             session: s.uid,
             made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -4885,6 +4965,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             key,
             own,
             stock,
+            from,
+            unfed,
             edits,
             raw,
             bodies,
@@ -4896,13 +4978,14 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             findings,
             draft,
         });
+        trim_unfed(&mut kept, MOST_UNFED);
     }
     Ok((toolpath, stats, false))
 }
 
 /// What a strategy makes of `op` (operation `oi` of setup `si`, its heights resolved) before the
 /// hand edits: the toolpath, the bodies it read, (when kept from before) those bodies' shapes, and
-/// the stock it read ([`stock_read`]).
+/// what it read of the stock ([`StockUse`]).
 /// An error says why nothing could be made, or that `stop` stopped it ([`STOPPED`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn strategy_toolpath(
@@ -4913,7 +4996,7 @@ fn strategy_toolpath(
     tool: Option<&Tool>,
     frame: &Frame,
     stop: Stop<'_>,
-) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>, Option<u64>), String> {
+) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>, StockUse), String> {
     // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
     // planned on the kernel's threads at once. Told once; later calls do nothing.
     solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
@@ -4927,7 +5010,7 @@ fn strategy_toolpath(
     if let Some(tool) = tool
         && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
     {
-        return Ok((Arc::new(t), Vec::new(), None, None));
+        return Ok((Arc::new(t), Vec::new(), None, StockUse::default()));
     }
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
@@ -4940,7 +5023,7 @@ fn strategy_toolpath(
         kept.iter()
             .filter(|e| e.session == s.uid && e.operation == op_id)
             .find(|e| strategy_current(Some(st), e, &key))
-            .map(|e| (e.raw.clone(), e.bodies.clone(), e.stock))
+            .map(|e| (e.raw.clone(), e.bodies.clone(), StockUse { stock: e.stock, from: e.from.clone(), unfed: e.unfed.clone() }))
     };
     if let Some((raw, bodies, stock)) = kept_raw {
         return Ok((raw, Vec::new(), Some(bodies), stock));
@@ -4951,11 +5034,11 @@ fn strategy_toolpath(
         let mut tp = solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?;
         solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, tool_before(mfg, setup, oi));
         break_check_tool_known(mfg, &mut tp);
-        return Ok((Arc::new(tp), Vec::new(), None, None));
+        return Ok((Arc::new(tp), Vec::new(), None, StockUse::default()));
     }
     // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
     if matches!(strategy, Strategy::DovetailFlanks { .. }) {
-        return Ok((Arc::new(not_generated(op, "dovetail flanks are not made yet".into())), Vec::new(), None, None));
+        return Ok((Arc::new(not_generated(op, "dovetail flanks are not made yet".into())), Vec::new(), None, StockUse::default()));
     }
     let tool = need_tool()?;
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
@@ -5012,19 +5095,6 @@ fn strategy_toolpath(
         Some(Err(why)) => return Err(why),
         None => None,
     };
-    // An operation before it changed but left the very same stock (its feed or speed, most
-    // often): the toolpath made from that stock stands.
-    let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
-    if stock.is_some()
-        && let Some(own) = own_key(s, op_id)
-        && let Some((raw, bodies)) = store()
-            .iter()
-            .find(|e| e.session == s.uid && e.operation == op_id && e.own == Some(own) && e.stock == stock && bodies_unchanged(st, &e.bodies))
-            .map(|e| (e.raw.clone(), e.bodies.clone()))
-    {
-        solidcraft_cam_surface::stage_times::print("the same stock before it: toolpath kept", 0.0);
-        return Ok((raw, Vec::new(), Some(bodies), stock));
-    }
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
@@ -5039,8 +5109,43 @@ fn strategy_toolpath(
     // Holes the stock before the operation still fills. A stock that can't be read says no, and the
     // holes are cut as they stand in the part.
     let filled = |at: [f64; 2], z: f64| left.as_ref().is_some_and(|l| matches!(l.top_near(at[0], at[1], 0.0), Ok(Some(top)) if top > z));
+    // An operation before it changed. The toolpath made last time from the same operation, tool,
+    // setup and bodies stands when the stock is the very same (a feed or a speed changed, most
+    // often) or, wherever it changed, still answers everything the strategy asked of it as it
+    // did; of a finishing one all but its feeding down stands while the holes it asked about are
+    // as they were.
+    let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
+    let own = chain.as_ref().and_then(|_| own_key(s, op_id));
+    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, note, part)| (note.as_str(), *part)), &skipped);
+    let last = own.and_then(|own| {
+        let kept = store();
+        let same = || {
+            kept.iter()
+                .rev()
+                .filter(|e| e.session == s.uid && e.operation == op_id && e.own == Some(own))
+                .filter(|e| e.from.as_ref().is_some_and(|f| f.inputs == inputs) && bodies_unchanged(st, &e.bodies))
+        };
+        // One made from this very stock first, else the newest.
+        let e = same().find(|e| e.stock == stock).or_else(|| same().next())?;
+        Some((e.raw.clone(), e.bodies.clone(), e.stock, e.from.clone(), same().find_map(|e| e.unfed.clone())))
+    });
+    let mut unfed = None;
+    if let Some((raw, bodies, was, from, kept_unfed)) = last {
+        let answers = |asked: &super::manufacture_surface::Asked| left.as_ref().is_some_and(|left| left.answers_the_same(asked, &|| stopped(stop)));
+        if stock.is_some() && (was == stock || from.as_ref().and_then(|f| f.asked.as_ref()).is_some_and(answers)) {
+            solidcraft_cam_surface::stage_times::print("nothing it reads of the stock changed: toolpath kept", 0.0);
+            return Ok((raw, Vec::new(), Some(bodies), StockUse { stock, from, unfed: kept_unfed }));
+        }
+        unfed = kept_unfed.filter(|u| finishing && (u.2.count() == 0 || answers(&u.2)));
+        if stopped(stop) {
+            return Err(STOPPED.into());
+        }
+    }
     // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
-    let made_3d = {
+    let made_3d = if let Some(kept) = &unfed {
+        solidcraft_cam_surface::stage_times::print("only the feeding down to the stock is done again", 0.0);
+        Some((kept.0.clone(), kept.1.clone()))
+    } else {
         let fixtures = match strategy {
             Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
@@ -5076,6 +5181,13 @@ fn strategy_toolpath(
         match made_3d {
             Some(mut made) => {
                 if finishing {
+                    // Made without the stock it should have read, or asked too much of it: not kept.
+                    if unfed.is_none()
+                        && let Some(asked) = left.as_ref().and_then(|l| l.asked())
+                        && !stopped(stop)
+                    {
+                        unfed = Some(Arc::new((made.0.clone(), made.1.clone(), asked)));
+                    }
                     let t = std::time::Instant::now();
                     feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
                     solidcraft_cam_surface::stage_times::print("3D toolpath: feed plunges over the stock left", t.elapsed().as_secs_f64());
@@ -5209,7 +5321,26 @@ fn strategy_toolpath(
             used.extend(su.stock.bodies());
         }
     }
-    Ok((Arc::new(raw), used, None, stock))
+    // A finishing one's feeding asks at every plunge and is as quick to do again as to compare.
+    if let (Some(left), false) = (&left, finishing) {
+        let asked = left.asked().map_or("too many to keep".to_string(), |a| a.count().to_string());
+        solidcraft_cam_surface::stage_times::print(&format!("questions asked of the stock: {asked}"), 0.0);
+    }
+    if let Some(u) = &unfed {
+        let mb = (u.0.moves.len() * size_of::<solidcraft_doc::manufacture::model::Move>()) as f64 / 1e6;
+        solidcraft_cam_surface::stage_times::print(&format!("kept before feeding: {} moves, {mb:.1} MB", u.0.moves.len()), 0.0);
+    }
+    let from = chain.is_some().then(|| Arc::new(MadeFrom { inputs, asked: left.as_ref().filter(|_| !finishing).and_then(|l| l.asked()) }));
+    Ok((Arc::new(raw), used, None, StockUse { stock, from, unfed }))
+}
+
+/// What the strategy is given besides what [`own_key`] names, as one number: `op` with its
+/// heights worked out, `setup` with its stock as a box where it had to be one (`note`: what is
+/// said of it), and the operations before it left out of its stock, which its findings name.
+fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&str, bool)>, skipped: &[(String, String)]) -> super::manufacture_surface::Digest {
+    let mut op = op.clone();
+    op.edits.clear();
+    super::manufacture_surface::digest(&(op, &setup.stock, note, skipped))
 }
 
 /// Everything an operation reads of the operations before it through their stock, as one number:
