@@ -273,11 +273,14 @@ pub(crate) fn split_moves(moves: &[Move]) -> Split {
 /// How close an anchor must be: points within 0.01 mm, length within 0.1 % (and 0.01 mm).
 const NEAR: f64 = 0.01;
 
+/// How high the feed straight down to a pass starts is no part of what names it: the strategies
+/// rapid part of the way where the floor above is cut, and an edit above puts the feed back.
 fn matches(p: &PassRef, q: &PassRef) -> bool {
-    d3(p.start, q.start) <= NEAR
+    let higher = p.start[2] - q.start[2];
+    d3([p.start[0], p.start[1], q.start[2]], q.start) <= NEAR
         && d3(p.end, q.end) <= NEAR
         && (p.z - q.z).abs() <= NEAR
-        && (p.length - q.length).abs() <= NEAR.max(1e-3 * p.length.abs().max(q.length.abs()))
+        && (p.length - q.length - higher).abs() <= NEAR.max(1e-3 * p.length.abs().max(q.length.abs()))
 }
 
 /// The pass `r` names: the one at its index when the anchor matches there, else the only pass

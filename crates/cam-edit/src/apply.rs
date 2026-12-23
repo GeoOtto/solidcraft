@@ -711,6 +711,28 @@ impl Out {
     }
 }
 
+/// How far (mm) over the top of the cut a rapid's end still counts as down in it.
+const IN_THE_CUT: f64 = 0.51;
+
+impl Out {
+    /// A rapid of the strategy's to `to`. The strategies rapid down over floor the passes before
+    /// have cleared; with one of those edited (not `whole`) that floor may still be stock, so
+    /// down in the cut it is fed from the retract height (Verify Vera, 2026-12-23). A strategy
+    /// without depths has one height for all three and never rapids down over its own floor.
+    fn strategy_rapid(&mut self, to: Vec3, ctx: &Context, whole: bool) {
+        let depths = ctx.retract > ctx.top || ctx.clearance > ctx.top;
+        let goes_down = self.pos.is_none_or(|p| to[2] < p[2] - 1e-9);
+        if whole || !depths || !goes_down || to[2] >= ctx.top + IN_THE_CUT {
+            self.rapid(to);
+            return;
+        }
+        let from = ctx.retract.max(ctx.top + IN_THE_CUT);
+        let from = self.pos.map_or(from, |p| from.min(p[2])).max(to[2]);
+        self.rapid([to[0], to[1], from]);
+        self.line(to, ctx.plunge_feed);
+    }
+}
+
 /// Arcs shorter than this (chord or length, mm) are written as lines, as the strategies do.
 pub const MIN_ARC_CHORD: f64 = 0.005;
 
@@ -718,6 +740,8 @@ pub const MIN_ARC_CHORD: f64 = 0.005;
 /// neighbours they were, new links and entries elsewhere.
 fn write(s: &Split, ctx: &Context) -> Vec<Move> {
     let mut o = Out { moves: Vec::new(), pos: None };
+    // Whether every pass so far is the strategy's own, in its place and entered as it was.
+    let mut whole = true;
     for (k, p) in s.passes.iter().enumerate() {
         let prev = k.checked_sub(1).and_then(|j| s.passes.get(j));
         let below_removed = s.removed_top.is_some_and(|t| p.low() <= t + 1e-9);
@@ -736,14 +760,20 @@ fn write(s: &Split, ctx: &Context) -> Vec<Move> {
                 }
             }
             for m in &p.link {
+                if !whole && m.kind == MoveKind::Rapid {
+                    o.strategy_rapid(m.to, ctx, whole);
+                    continue;
+                }
                 o.moves.push(m.clone());
                 if !matches!(m.kind, MoveKind::Section { .. }) {
                     o.pos = Some(m.to);
                 }
             }
         } else {
+            whole = false;
             link_into(&mut o, s, k, prev, ctx, below_removed);
         }
+        whole &= p.origin == k && p.changed_by.is_none();
         for it in &p.items {
             o.item(it);
         }
@@ -808,7 +838,7 @@ fn link_into(o: &mut Out, s: &Split, k: usize, prev: Option<&Pass>, ctx: &Contex
         if let Some(at) = o.pos
             && target[2] <= at[2] + 1e-9
         {
-            o.rapid(target);
+            o.strategy_rapid(target, ctx, false);
         } else {
             o.line(target, ctx.plunge_feed);
         }
