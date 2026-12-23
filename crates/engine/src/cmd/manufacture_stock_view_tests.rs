@@ -149,17 +149,14 @@ fn a_body_as_stock_generates_shows_its_stock_and_is_checked_and_stops() {
     for (body, high) in [(blank.as_str(), 22.86), ("Part", 20.0)] {
         run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": body}}));
         let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
-        eprintln!("{body}: {made}");
+        assert_eq!(made["generated"].as_array().map(Vec::len), Some(ops.len()), "{made}");
         for op in &ops {
-            let clock = std::time::Instant::now();
             let shown = begin_stock_view(&s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
-            eprintln!("{body}, stock after {op}: {:?}, notes {:?}", clock.elapsed(), shown.notes);
+            assert!(shown.notes.is_empty(), "{body} after {op}: {:?}", shown.notes);
             let (lo, hi) = bounds(&shown.positions);
             assert!((hi[2] - high).abs() < 0.05 && lo[2].abs() < 0.05, "{body}: {lo:?} {hi:?}");
         }
-        let clock = std::time::Instant::now();
         let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-        eprintln!("{body}, simulate: {:?}", clock.elapsed());
         assert!(!r.to_string().contains("could not be measured"), "{r}");
         // Stop, pressed while the body is being read, ends it.
         let stop = AtomicBool::new(false);
@@ -174,7 +171,6 @@ fn a_body_as_stock_generates_shows_its_stock_and_is_checked_and_stops() {
             assert!(ended.is_ok() || ended == Err(STOPPED.to_owned()), "{ended:?}");
             clock.elapsed()
         });
-        eprintln!("{body}, stopped in {late:?}");
         assert!(late.as_secs() < 5, "{late:?}");
     }
 }
