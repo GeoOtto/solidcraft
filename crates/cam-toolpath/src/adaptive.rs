@@ -1915,8 +1915,12 @@ fn leaves_post<K: Regions>(
         looks.retain(|p| chains.iter().flat_map(|c| &c.segs).all(|s| s.distance_to(*p) > TOL));
     }
     swept.extend(walls);
+    let edges: Vec<Seg2> = [prev, next].into_iter().flat_map(boundary_segs).collect();
     for at in looks {
         stop.check()?;
+        if plainly_cut(prev, next, &edges, &swept, at, r) {
+            continue;
+        }
         match uncut_area_near(kernel, next, prev, &swept, at, r, 2.0 * r) {
             Ok(area) if area <= POST_LEAST => {}
             Ok(_) => return Ok(Some(Post::Standing(at))),
@@ -1926,6 +1930,36 @@ fn leaves_post<K: Regions>(
         }
     }
     Ok(None)
+}
+
+/// The most times a square of [`plainly_cut`] is quartered: a side of 1/16 of the tool's radius.
+const QUARTERED: u32 = 6;
+
+/// Whether every point within `2 r` of `at` is certain to be cut or no stock, quickly: squares
+/// quartered until each lies wholly within `r` of one of `swept`, or crosses none of `edges` (the
+/// boundaries of `prev` and `next`) with its middle outside `next` or inside `prev`. `false` only
+/// says it is not certain, for the exact measure to settle.
+fn plainly_cut(prev: &[Region2], next: &[Region2], edges: &[Seg2], swept: &[Seg2], at: Vec2, r: f64) -> bool {
+    let near = |segs: &[Seg2], within: f64| -> Vec<Seg2> { segs.iter().filter(|s| s.distance_to(at) < within).copied().collect() };
+    let swept = near(swept, 4.0 * r);
+    let edges = near(edges, 4.0 * r);
+    let mut squares = vec![(at, 2.0 * r, 0)];
+    while let Some((c, half, depth)) = squares.pop() {
+        let corner = half * std::f64::consts::SQRT_2;
+        if c.dist(at) - corner > 2.0 * r || swept.iter().any(|s| s.distance_to(c) + corner <= r) {
+            continue;
+        }
+        let whole = edges.iter().all(|s| s.distance_to(c) > corner + TOL);
+        if whole && (prev.iter().any(|g| g.contains(c)) || !next.iter().any(|g| g.contains(c))) {
+            continue;
+        }
+        if whole && swept.iter().all(|s| s.distance_to(c) > r) || depth == QUARTERED {
+            return false;
+        }
+        let q = half / 2.0;
+        squares.extend([(q, q), (q, -q), (-q, q), (-q, -q)].map(|(x, y)| (c + Vec2::new(x, y), q, depth + 1)));
+    }
+    true
 }
 
 /// [`island_rings`] no wider apart than leaves no post between them.
@@ -4547,6 +4581,28 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    #[test]
+    fn the_quick_look_for_a_post_never_calls_standing_stock_cut() {
+        // Stock from x 10 to 10 + w, cut to its far edge by one pass there, by a tool of radius 5:
+        // past w = 10 a strip w - 10 wide stands down the middle.
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let (prev, r) = ([Region2 { outer: rect(0.0, 0.0, 10.0, 60.0), holes: vec![] }], 5.0);
+        let mut quick = 0;
+        for (w, stands) in [(4.0, false), (8.0, false), (9.9, false), (10.1, true), (12.0, true)] {
+            let next = [Region2 { outer: rect(0.0, 0.0, 10.0 + w, 60.0), holes: vec![] }];
+            let swept = boundary_segs(&[prev[0].clone(), next[0].clone()]);
+            for at in (0..13).flat_map(|i| (0..5).map(move |j| Vec2::new(10.0 + w * f64::from(j) / 4.0, 5.0 * f64::from(i)))) {
+                let exact = uncut_area_near(&kernel, &next, &prev, &swept, at, r, 2.0 * r).unwrap();
+                let cut = plainly_cut(&prev, &next, &swept, &swept, at, r);
+                assert!(!cut || exact <= POST_LEAST, "{w} at {at:?}: {exact} mm2 stands");
+                quick += usize::from(cut);
+                assert!(stands || exact <= POST_LEAST, "{w} at {at:?}: {exact} mm2 stands");
+            }
+        }
+        // And it is of use: it settles every look at 4 and 8, all but the closest fit.
+        assert!(quick >= 130, "{quick} settled");
     }
 
     #[test]
