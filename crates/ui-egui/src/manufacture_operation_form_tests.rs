@@ -1821,8 +1821,11 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
 /// no drilling loses its tip through or break through by being opened and saved.
 #[test]
 fn a_drills_feed_height_is_its_r_plane_in_the_program() {
-    let (mut app, setup) = job();
+    let (mut app, _) = job();
     run(&mut app, "document.units", json!({"units": "in"}));
+    // Stock flush with the part's top, so nothing stands over the hole.
+    let stock = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss", "stock_around": stock}))["setup"].as_str().unwrap().to_string();
     let mut drill = end_mill();
     drill["id"] = json!("dr8");
     drill["number"] = json!(5);
@@ -1845,13 +1848,13 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("r.nc");
-    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "machine": "haas-vf-2ss", "program_number": 1}));
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    // The setup's zero is the stock's top, 1 mm (.0394 in) over the hole: R is .25 in over the hole.
+    // R is .25 in over the hole's top.
     let word = |line: &str, w: char| line.split_whitespace().find_map(|t| t.strip_prefix(w)).and_then(|n| n.parse::<f64>().ok());
     let block = text.lines().find(|l| l.contains("G81")).unwrap_or_else(|| panic!("{text}"));
-    let saved = app.session.doc.manufacture.setups[0].clone();
+    let saved = app.session.doc.manufacture.setup(&setup).unwrap().clone();
     let top = 20.0 - saved.wcs.origin[2];
     assert!((word(block, 'R').unwrap() - (top / 25.4 + 0.25)).abs() < 2e-4, "{block}");
 
