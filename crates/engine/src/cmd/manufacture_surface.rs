@@ -181,11 +181,11 @@ fn nothing_cut(
     let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
     match (picked, part) {
         (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
-            "Nothing cut: the picked faces (from {} to {} high) are outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            "Nothing cut: the picked faces (from {} to {} high) are outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
             &[lo, hi, top, bottom],
         ),
         (None, Some((lo, hi))) if lo > top || hi < bottom => not_made(
-            "Nothing cut: the part (from {} to {} high) is outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            "Nothing cut: the part (from {} to {} high) is outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
             &[lo, hi, top, bottom],
         ),
         _ if passes.top <= passes.bottom => not_made(
@@ -194,7 +194,7 @@ fn nothing_cut(
         ),
         (Some(_), _) if let Some((steepest, slope)) = flat => FindingKind::NotMade {
             why: format!(
-                "Nothing cut: the picked faces are at most {:.1} degrees from flat, and this operation cuts only what is steeper than its slope, {:.1} degrees; lower the slope, or use Parallel or Steep and Shallow",
+                "Nothing cut: the picked faces are at most {:.1} degrees from flat, and this toolpath cuts only what is steeper than its slope, {:.1} degrees; lower the slope, or use Parallel or Steep and Shallow",
                 steepest.to_degrees(),
                 slope.to_degrees()
             ),
@@ -378,7 +378,7 @@ fn make_3d(
             mixed
         }
         Err(why) => {
-            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this toolpath"));
             if cap.is_some() {
                 asked.push("Openings could not be capped without facets: the tool drops into them".to_string());
             }

@@ -66,20 +66,37 @@ impl ToolFiles {
         self.files.is_empty()
     }
 
+    /// Have the next look read every file, also one whose date and size are as they were.
+    pub fn read_all_again(&mut self) {
+        for file in self.files.values_mut() {
+            file.modified = None;
+        }
+    }
+
     /// Look at the folder, and read the files that are new or changed. Whether anything is
     /// different from before; `Err` when the folder can't be listed, and the copy stays as it was.
     pub fn look(&mut self) -> std::result::Result<bool, String> {
         let dir = Path::new(&self.folder);
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("{:?}: {e}", self.folder))?;
+        // The whole listing before anything is let go: one that breaks off partway is a folder that
+        // can't be read, never libraries that are gone.
+        let entries = std::fs::read_dir(dir).and_then(|entries| entries.take(MAX_LISTED).collect::<std::io::Result<Vec<_>>>());
+        let entries = entries.map_err(|e| format!("{:?}: {e}", self.folder))?;
         let mut before = std::mem::take(&mut self.files);
         let had = before.len();
         let mut changed = !std::mem::take(&mut self.unread).is_empty();
-        for entry in entries.filter_map(std::result::Result::ok).take(MAX_LISTED) {
+        for entry in entries {
             let file = entry.file_name();
             let Some(name) = file.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-            // On Windows the listing holds the date and size: nothing is opened for them.
-            let Some(meta) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
             if is_other_file(name) || solidcraft_doc::manufacture::library_file_name(name).is_err() {
+                continue;
+            }
+            // On Windows the listing holds the date and size: nothing is opened for them.
+            let Ok(meta) = entry.metadata() else {
+                changed = true;
+                self.unread.push(name.to_string());
+                continue;
+            };
+            if !meta.is_file() {
                 continue;
             }
             let at = modified(&meta);

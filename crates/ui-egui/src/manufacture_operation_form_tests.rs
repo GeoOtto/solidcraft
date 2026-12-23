@@ -2303,8 +2303,15 @@ fn a_cusp_height_or_its_step_can_be_typed_in_every_finishing_form() {
         }
         type_over(&mut frame, &mut form, pair, true, "");
         assert_eq!(pair(&mut form).1, "", "{choice:?}: empty while the cursor is in it");
-        let at = ctx.memory(|m| m.focused()).unwrap();
-        ctx.memory_mut(|m| m.surrender_focus(at));
+        // Tab, straight into the next box.
+        let tab = [true, false].map(|pressed| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frame(&mut form, tab.to_vec());
         frame(&mut form, vec![]);
         frame(&mut form, vec![]);
         let (at, cusp) = pair(&mut form);

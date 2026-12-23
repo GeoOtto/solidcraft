@@ -337,7 +337,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         }
     }
     if check.cancelled {
-        unchecked.push("the part check was stopped before every operation was checked".into());
+        unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     let whole = check.cancelled;
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
@@ -621,7 +621,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         });
     }
     if toolpaths.is_empty() {
-        out.warnings.push("no operation has a toolpath yet, so nothing was checked".into());
+        out.warnings.push("no toolpath is generated yet, so nothing was checked".into());
     } else {
         out.checked = stock.unchecked.is_empty();
         out.issues.extend(stock.issues);
@@ -852,6 +852,7 @@ pub(crate) fn zero_line(kind: &FindingKind, units: impl Into<SheetUnits>) -> Opt
 /// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
 /// go through; the programmer takes responsibility for what is sent out).
 pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    super::manufacture_fixture_files::read_again(s);
     let st = s.world_state()?;
     let mut made = Vec::new();
     let mut left_out = Vec::new();
@@ -1159,7 +1160,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup.machine = Some(machine.clone());
     }
     if !setup.operations.iter().any(|o| !o.suppressed) {
-        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+        return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
@@ -1255,7 +1256,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
         if cuts_nothing {
-            post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
+            post_notes.push("no toolpath was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();
         } else {

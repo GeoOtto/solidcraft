@@ -268,13 +268,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     }
     let stock = match super::manufacture_toolpath::kept_process(s, last, &made, &skipped, &shapes, &bodies, cancel) {
         Ok(stock) => stock,
-        Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every operation was checked".into()),
+        Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every toolpath was checked".into()),
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
     clock.lap("in-process stock simulated or kept");
     let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
-        out.unchecked.push("the stock check was stopped before every operation was checked".into());
+        out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
     // Setups whose stock could not be made: none of their operations was cut, so the stock this
     // setup starts from (or its own) is not checked. Said, never read as clear.

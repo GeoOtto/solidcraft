@@ -91,7 +91,7 @@ pub enum PostError {
     #[error("work offset {0} does not exist on the control: use G54 to G59, or extended P1 to P99 (G154)")]
     WorkOffset(String),
     #[error(
-        "operation `{0}` asks for cutter compensation `{1}` at the control (G41/G42); its toolpath is already offset by the computer, so posting it would cut a whole tool radius too much. Set it to Computer."
+        "toolpath `{0}` asks for cutter compensation `{1}` at the control (G41/G42); its moves are already offset by the computer, so posting it would cut a whole tool radius too much. Set it to Computer."
     )]
     Compensation(String, String),
     #[error("toolpath `{0}`: {1}")]
