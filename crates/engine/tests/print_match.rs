@@ -1556,6 +1556,51 @@ fn the_size_that_reads_as_written_is_the_match() {
     assert_eq!(r["status"], "several", "{r}");
 }
 
+/// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
+/// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
+#[test]
+fn a_callouts_notes_are_about_the_holes_it_matched() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20}));
+    let mut hole = |x: f64, y: f64, depth: f64| {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 2.4585, "height": depth, "base": [x, y, 20.0 - depth], "axis": [0, 0, 1], "operation": "cut"}),
+        );
+    };
+    for x in [10.0, 40.0, 70.0] {
+        hole(x, 10.0, 20.0);
+    }
+    for x in [20.0, 60.0] {
+        hole(x, 30.0, 12.0);
+    }
+    let reply = run(
+        &mut s,
+        "print.match",
+        json!({"units": "mm", "callouts": [
+            {"number": 1, "kind": "thread", "thread": "M6x1", "thru": true, "count": 3},
+            {"number": 2, "kind": "thread", "thread": "M6x1", "depth": 12.0, "count": 2},
+            {"number": 3, "kind": "thread", "thread": "M6x1", "depth": 15.0, "count": 2},
+        ]}),
+    );
+    let about_holes = |r: &Value| {
+        let notes = r["notes"].as_array().unwrap().iter().filter_map(Value::as_str);
+        notes.filter(|n| n.contains("calls out") || n.contains("THRU") || n.contains("depth")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (number, count) in [(1, 3), (2, 2)] {
+        let r = row(&reply, number);
+        assert_eq!(r["status"], "matched", "{r}");
+        assert_eq!(r["candidates"][0]["count"], count, "{r}");
+        assert!(about_holes(r).is_empty(), "{r}");
+    }
+    // What is wrong with the set it did match is still said.
+    let r = row(&reply, 3);
+    assert_eq!((&r["status"], &r["candidates"][0]["count"]), (&json!("matched"), &json!(2)), "{r}");
+    let said = about_holes(r);
+    assert!(said.len() == 1 && said[0].starts_with("depth on the print 15"), "{r}");
+}
+
 /// A row a person kept as an OK'd note is listed with no model value and no in/out verdict (Vera:
 /// it is a note, not a measured size), taken from the model now, not the copy kept at reading.
 #[test]
