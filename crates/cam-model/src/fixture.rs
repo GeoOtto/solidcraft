@@ -361,6 +361,11 @@ pub enum SetupFinding {
     /// says what was not carried over. A warning only: each operation regenerates, and saving one
     /// again takes it off ([`crate::Setup::operation_checked`]).
     OperationsNotFollowed { operations: Vec<String>, why: String },
+    /// This setup's zero was taken from another setup's (`ZeroPick::Setup`) and followed it when
+    /// that zero was moved, by `by` mm (George, 2026-12-21: "i would like it to follow"). `from` is
+    /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
+    /// takes it off.
+    ZeroFollowed { from: String, by: f64 },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
