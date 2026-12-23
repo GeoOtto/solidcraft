@@ -165,15 +165,16 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     let mut pages: Vec<u32> = rows.iter().filter_map(|r| r["page"].as_u64().and_then(|p| u32::try_from(p).ok())).collect();
     pages.sort_unstable();
     pages.dedup();
-    let title = tr!("ui.print_view.title", name = print["name"].as_str().unwrap_or_default()).to_string();
+    let title = print["name"].as_str().unwrap_or_default();
     let mut linked = Linked::default();
     let mut go_to: Option<u32> = None;
     let page = view.page;
     // Over the model, clear of the docked panels: the list stays in sight beside it.
-    let room = crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect()));
     let mut large = view.large;
-    let width = if large { large_width(room.size(), view.shown) } else { VIEW_WIDTH };
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_view"), "measure", &title)
+    let room = room(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect()), large);
+    let width = if large { large_width(room.size(), view.shown) } else { VIEW_WIDTH.min(room.width() - 32.0).max(320.0) };
+    // Each size keeps the place it was moved to.
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large)), "measure", title)
         .placed(egui::Align2::RIGHT_TOP, room.right_top() + egui::vec2(-16.0, 16.0))
         .actions("", tr!("ui.close"), None)
         .cards(width / Tokens::get().form_card_width)
@@ -231,6 +232,17 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
 
 fn view_busy() -> bool {
     VIEW.with(|v| v.borrow().as_ref().is_some_and(|k| k.drawing.is_some() || k.waiting.is_some()))
+}
+
+/// Where the print goes: left of the panels docked on the right, so the list it is linked with is
+/// never under it. `large` also takes the space over the ribbon and the panels on the left.
+fn room(app: &SolveApp, viewport: egui::Rect, large: bool) -> egui::Rect {
+    let content = crate::shell::content_rect(app, viewport);
+    let free = crate::shell::workspace_content(app, content);
+    if !free.is_positive() {
+        return content;
+    }
+    if large { egui::Rect::from_min_max(content.min, egui::pos2(free.right(), content.bottom())) } else { free }
 }
 
 /// The width that shows the whole page as large as `room` (the space over the model) takes; the
@@ -392,7 +404,7 @@ fn page_with_tags(
             painter.rect_stroke(callout.expand(2.0), 2.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
         }
         let fill = if shine { *colour } else { t.paper_white };
-        let ink = if shine { t.paper_white } else { *colour };
+        let ink = if shine { t.paper_white } else { t.paper_ink };
         painter.circle(*centre, TAG_RADIUS, fill, egui::Stroke::new(if shine { 2.5 } else { 1.5 }, *colour));
         painter.text(*centre, egui::Align2::CENTER_CENTER, number.to_string(), egui::FontId::proportional(TAG_RADIUS * 1.1), ink);
     }
