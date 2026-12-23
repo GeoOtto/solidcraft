@@ -71,9 +71,9 @@ pub struct ToolBand {
     pub to: f64,
 }
 
-/// Why the setup's library workholding is not checked against a probing toolpath: its models
-/// are read only where a fixture library folder is given, and probing is not given one yet.
-pub const WORKHOLDING_NOT_PASSED: &str = "library workholding isn't passed to probing yet";
+/// Why a library fixture is not checked against a probing toolpath: its models are read only
+/// where a fixture library folder is given, and from there only as they were when it was added.
+pub const WORKHOLDING_NOT_PASSED: &str = "its model could not be read for the probe's moves";
 
 /// One [`FindingKind::FixtureUnchecked`] per fixture in the setup's `workholding`, named by its
 /// use id (`FixtureUse::use_id`, INTERFACES: everything that names a fixture inside a setup
@@ -161,12 +161,17 @@ pub struct ProbeTarget {
 }
 
 /// What an obstacle is: the part (or the stock) the probe measures, which touch moves may reach,
-/// or anything else (a fixture), which nothing may.
+/// the fixture it measures, which they may too, or anything else (a fixture), which nothing may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObstacleKind {
     Part,
+    /// A fixture with a face picked on it (`Probe::picks`), all of its bodies.
+    Picked,
     Fixture,
 }
+
+/// Every kind: what a move that touches nothing keeps clear of.
+const ANY: [ObstacleKind; 3] = [ObstacleKind::Part, ObstacleKind::Picked, ObstacleKind::Fixture];
 
 /// A solid as a prism in the toolpath's frame: `regions` (XY) from `bottom` to `top` (Z). A solid
 /// that is not a prism is given as a stack of them.
@@ -651,13 +656,13 @@ fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Mo
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             let back = (q + TOUCH_TOL) / len.max(f64::MIN_POSITIVE);
             let short = if back < 1.0 { [to[0] - d[0] * back, to[1] - d[1] * back, to[2] - d[2] * back] } else { from };
-            if around.hits(from, short, stylus, &[ObstacleKind::Part])?
-                || around.hits(from, to, body, &[ObstacleKind::Part])?
+            if around.hits(from, short, stylus, &[ObstacleKind::Part, ObstacleKind::Picked])?
+                || around.hits(from, to, body, &[ObstacleKind::Part, ObstacleKind::Picked])?
                 || around.hits(from, to, bands, &[ObstacleKind::Fixture])?
             {
                 return Ok(true);
             }
-        } else if around.hits(from, to, bands, &[ObstacleKind::Part, ObstacleKind::Fixture])? {
+        } else if around.hits(from, to, bands, &ANY)? {
             return Ok(true);
         }
         from = to;
@@ -718,15 +723,14 @@ pub fn probe<K: Regions>(
                 continue;
             }
         };
-        if settings.from_stock && rc < STOCK_ROOM && matches!(p.cycle, ProbeCycle::Web { .. } | ProbeCycle::Boss { .. }) {
+        if settings.on_stock() && rc < STOCK_ROOM && matches!(p.cycle, ProbeCycle::Web { .. } | ProbeCycle::Boss { .. }) {
             findings.push(Finding { at: p.at, kind: FindingKind::note(STOCK_NOTE, &[rc]) });
         }
         let over = [p.start[0], p.start[1], safe];
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
             |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
-        let all = [ObstacleKind::Part, ObstacleKind::Fixture];
-        let approach = here.map_or(Ok(false), |h| around.hits(h, over, bands, &all))? || around.hits(over, p.start, bands, &all)?;
+        let approach = here.map_or(Ok(false), |h| around.hits(h, over, bands, &ANY))? || around.hits(over, p.start, bands, &ANY)?;
         if approach {
             left_out(ProbeLeftOut::NoClearApproach);
             continue;
@@ -755,17 +759,30 @@ pub fn probe<K: Regions>(
 /// when they can't be planned ([`probe`] then says why).
 #[must_use]
 pub fn lowest_tip<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<f64> {
+    tip_box(kernel, settings, targets, bands).map(|(low, _)| low[2])
+}
+
+/// The box round everywhere the tip goes in the cycles `settings` asks for on `targets`, its low
+/// and high corners (the clearance height taken as 0, so only its bottom is a real height): every
+/// move, the ones between the cycles too, is a straight line between two of its places. An
+/// obstacle further outside it than the probe is wide, seen from above, is never met.
+#[must_use]
+pub fn tip_box<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<(Vec3, Vec3)> {
     let (moves, _) = probe(kernel, settings, targets, &[], bands, 0.0).ok()?;
-    let heights = moves.iter().flat_map(|m| {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for m in &moves {
         let run = match &m.kind {
             MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } => {
                 cycle.expanded(m.to, *stylus_radius, *overtravel, *clearance, m.feed).unwrap_or_default()
             }
             _ => Vec::new(),
         };
-        run.into_iter().map(|r| r.to[2]).chain([m.to[2]])
-    });
-    Some(heights.fold(f64::INFINITY, f64::min)).filter(|z| z.is_finite())
+        for p in run.into_iter().map(|r| r.to).chain([m.to]) {
+            low = std::array::from_fn(|i| low[i].min(p[i]));
+            high = std::array::from_fn(|i| high[i].max(p[i]));
+        }
+    }
+    low.iter().chain(&high).all(|v| v.is_finite()).then_some((low, high))
 }
 
 /// Clearance, mm (1/8 in), under which a width or a round blank measured on the stock says how

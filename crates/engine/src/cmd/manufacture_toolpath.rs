@@ -1449,7 +1449,7 @@ fn same_cone(a: &BoreHole, b: &BoreHole) -> bool {
 }
 
 /// Whether two features a probe measures are the same bore or boss.
-fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
+pub(super) fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
     let sizes = |f: &ProbeFeature| match f {
         ProbeFeature::Cylinder { center, diameter, internal, bottom, top } => Some((*internal, (*center, [*diameter, *bottom, *top]))),
         _ => None,
@@ -1655,7 +1655,7 @@ pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &s
 /// A picked face as a probing target in `frame` (`cam_toolpath::probe`): a flat face facing up
 /// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
 /// (a bore when its outward normal points at its axis).
-fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
+pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(&b.body, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
     match solidcraft_kernel::face_surface(&b.body, face) {
@@ -1663,6 +1663,9 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
             let n = arr(normal.vec());
             if dot(n, frame.z) > 1.0 - 1e-9 {
                 return Ok(ProbeFeature::Top { z: frame.height(point), outline: floor(frame, b, face, reference)? });
+            }
+            if dot(n, frame.z) < -1.0 + 1e-9 {
+                return Err(format!("`{reference}` faces down, so the probe can't reach it"));
             }
             let at = frame.point_in(arr(point));
             for (axis, i, along_i, dir) in [(ProbeAxis::X, 0, 1, frame.x), (ProbeAxis::Y, 1, 0, frame.y)] {
@@ -1766,7 +1769,7 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
 
 /// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
 /// costs two sections of the body, and a tool that stays above `floor` never meets those.
-fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
+pub(super) fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     prisms_read(frame, b, kind, floor, |heights| section_clear(frame, b, heights))
 }
 
@@ -2602,8 +2605,8 @@ fn geometry(
                 }
             }
             // Every move of every cycle is checked against the part and the setup's fixture
-            // bodies. Fixtures from the fixture library are not read here yet: the simulation
-            // checks them on the program.
+            // bodies. `manufacture_probe_picks` adds the fixtures from the fixture library, and
+            // reads the picks on the stock and the fixtures with what stands round those.
             // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
             // the stock is checked against the stock, not the part, and planned later.
             let floor = if p.from_stock {
@@ -2614,7 +2617,7 @@ fn geometry(
             };
             let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
-                for name in names {
+                for name in names.iter().filter(|_| p.picks.is_empty()) {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
@@ -3728,8 +3731,12 @@ fn key_with(
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
         let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
+        // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
+        let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
+        let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
         // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
-        super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), None, &frame).hash(&mut h);
+        super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(&mut h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
@@ -4376,13 +4383,13 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 }
 
 /// What a stopped generate answers (never kept: a failure is never cached).
-const STOPPED: &str = "stopped";
+pub(super) const STOPPED: &str = "stopped";
 
 /// The share of a rest operation's progress bar spent on the stock its earlier operations leave.
 const STOCK_SHARE: f64 = 0.3;
 
 /// Whether `stop` asks the work to stop.
-fn stopped(stop: Stop<'_>) -> bool {
+pub(super) fn stopped(stop: Stop<'_>) -> bool {
     stop.flag().is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
@@ -4929,6 +4936,10 @@ fn strategy_toolpath(
                 if stopped(stop) {
                     return Err(STOPPED.into());
                 }
+                let probed = match strategy {
+                    Strategy::Probe(p) => super::manufacture_probe_picks::read(s, st, setup, frame, p, tool, &mut geometry, &mut used, stop)?,
+                    _ => Vec::new(),
+                };
                 if let Strategy::Bore { passes, .. } = strategy {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, stop, &mut geometry);
                 }
@@ -4984,6 +4995,7 @@ fn strategy_toolpath(
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
+                raw.findings.extend(probed);
                 raw.findings.extend(not_kept);
                 raw.findings.extend(lift_notes);
                 // Before the ways down are fed: a lifted move down starts from the new height.
@@ -5370,7 +5382,7 @@ const LIBRARY_HITS: usize = 200;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(super) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
