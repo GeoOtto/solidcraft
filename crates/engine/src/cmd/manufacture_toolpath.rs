@@ -3864,7 +3864,7 @@ pub(crate) fn kept_process(
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    let options = ProcessOptions { model: StockModel::Conservative, fine: true, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = (|| {

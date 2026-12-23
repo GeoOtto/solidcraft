@@ -5116,3 +5116,26 @@ fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
     gone.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(1.0, 1.0, -1.0), Vec3::Z);
     assert!(gone.picture(1000).is_err());
 }
+
+/// George, 2026-12-23: a long part's boxes were 0.025 in where a plate's are 0.010.
+#[test]
+fn a_fine_stock_holds_ten_thousandths_on_a_long_block_and_changes_no_small_one() {
+    let cell = |w: f64, h: f64, fine: bool| {
+        let one = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [w * 25.4, h * 25.4, 10.0], tenon: None });
+        let two = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+        let runs = [SetupRun { setup: &one, operations: vec![] }, SetupRun { setup: &two, operations: vec![] }];
+        let done = run_ends(&runs, &[], &ProcessOptions { fine, ..ProcessOptions::default() }, &|| false).unwrap();
+        let cells: Vec<f64> = done.setups.iter().map(|s| s.end.dexels.cell()).collect();
+        assert_eq!(cells[0], cells[1], "a later setup keeps the stock's grid");
+        cells[0]
+    };
+    for (w, h) in [(2.0, 1.0), (6.0, 4.0)] {
+        assert_eq!(cell(w, h, true), cell(w, h, false), "{w} x {h}");
+    }
+    assert_eq!(cell(36.0, 4.0, true), 0.254);
+    assert!(near(cell(40.0, 4.0, true), 0.2623, 1e-3), "{}", cell(40.0, 4.0, true));
+    assert!(near(cell(40.0, 4.0, false), 0.6426, 1e-3), "{}", cell(40.0, 4.0, false));
+    // Past 1.5 million columns it grows again, and stays under the drawn stock's.
+    let (big, drawn) = (cell(42.0, 36.0, true), cell(42.0, 36.0, false));
+    assert!(near(big, 0.8064, 1e-3) && big < drawn, "{big} {drawn}");
+}

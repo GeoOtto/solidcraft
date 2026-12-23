@@ -161,6 +161,11 @@ pub struct ProcessOptions {
     /// ([`snapshot_growth`]).
     #[serde(default)]
     pub grow: f64,
+    /// Whether an automatic grid is held at [`FINE_CELL`] on a large block, up to
+    /// [`FINE_COLUMNS`] columns, rather than growing coarser with it: for a stock toolpaths are
+    /// made from, where the grid is stock left on the walls. A drawn stock does without.
+    #[serde(default)]
+    pub fine: bool,
 }
 
 /// The growth ([`ProcessOptions::grow`]) for a stock that becomes a solid body fitted within
@@ -236,6 +241,10 @@ pub fn conservative_skin(cell: f64, straight_down: bool) -> ConservativeSkin {
 
 /// The columns an automatic grid aims for.
 pub const AUTO_COLUMNS: f64 = 250_000.0;
+/// The grid a [`ProcessOptions::fine`] stock holds on a large block, mm (0.010 in).
+pub const FINE_CELL: f64 = 0.254;
+/// The most columns it does so with; a larger block's grid is coarser again.
+pub const FINE_COLUMNS: f64 = 1_500_000.0;
 
 /// What one operation left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -374,7 +383,11 @@ impl ProcessEnds {
 fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> {
     match options.cell {
         Some(c) => crate::positive("cell", c),
-        None => Ok((w.abs() * h.abs() / AUTO_COLUMNS).sqrt().max(0.1)),
+        None => {
+            let area = w.abs() * h.abs();
+            let auto = (area / AUTO_COLUMNS).sqrt().max(0.1);
+            Ok(if options.fine { auto.min((area / FINE_COLUMNS).sqrt().max(FINE_CELL)) } else { auto })
+        }
     }
 }
 
