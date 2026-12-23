@@ -225,12 +225,16 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
 fn stock_hits_are_listed_with_the_part_hits() {
     crate::i18n::install();
     let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let may = json!({"operation": "op-0", "kind": "rapid_into_stock", "message": "Edge 1 may touch", "depth": 9.0, "may_touch": true});
     let o = posted(
         "s",
-        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}),
+        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [may, rapid], "unchecked": []}),
     );
-    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
-    assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 3));
+    // Only the first few are shown: the deepest of either kind first, and one that only may touch
+    // last, whatever its figure (SurfCAM row 196, 2026-12-22).
+    assert_eq!(o.hits[0].what, "Face 1, move 2: a rapid move takes the flutes through material");
+    assert!(o.hits[2].may_touch && o.hits[2].depth == Some(9.0), "{:?}", o.hits);
 }
 
 #[test]

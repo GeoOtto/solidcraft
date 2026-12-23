@@ -213,6 +213,8 @@ pub(crate) struct Hit {
     pub(crate) at: Option<[f64; 3]>,
     /// The tool tip in the design, mm, to show it in the viewport.
     pub(crate) design_at: Option<[f64; 3]>,
+    /// It may be no hit at all: listed after every plain one.
+    pub(crate) may_touch: bool,
 }
 
 /// The hits listed under the buttons; the rest are counted.
@@ -221,8 +223,9 @@ pub(crate) const SHOWN_HITS: usize = 5;
 /// The warnings listed under the buttons; the rest are counted.
 pub(crate) const SHOWN_NOTES: usize = 3;
 
-/// The red lines listed above the answer; the rest are counted.
-pub(crate) const SHOWN_ALERTS: usize = 8;
+/// The red lines listed above the answer; the rest are counted. There is one for each operation
+/// with a hit, and the panel scrolls, so a whole program's are shown.
+pub(crate) const SHOWN_ALERTS: usize = 40;
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -239,7 +242,7 @@ fn point(v: Option<&Value>) -> Option<[f64; 3]> {
     Some(p)
 }
 
-/// The part and fixture hits in a list of issues, in the order given.
+/// The part, fixture and stock hits in a list of issues, in the order given.
 pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
     let Some(list) = issues.and_then(Value::as_array) else {
         return Vec::new();
@@ -256,7 +259,13 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 Some((head, tail)) if depth.is_some() && tail.ends_with(" mm deep") => head.to_string(),
                 _ => message,
             };
-            Hit { what, depth, at: point(i.get("at")), design_at: point(i.get("design_at")) }
+            Hit {
+                what,
+                depth,
+                at: point(i.get("at")),
+                design_at: point(i.get("design_at")),
+                may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
+            }
         })
         .collect()
 }
@@ -332,6 +341,9 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
     let mut hits = hits_of(v.get("part_hits"));
     hits.extend(hits_of(v.get("stock_hits")));
+    // Only the first few are shown: the worst of both, and what may touch after every plain hit.
+    let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(depth(b).total_cmp(&depth(a))));
     let warnings = strings(v, "warnings");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
@@ -478,11 +490,12 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
         .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
-            i.get("move_index")
-                .into_iter()
-                .chain(also)
-                .filter_map(|m| usize::try_from(m.as_u64()?).ok())
-                .map(move |move_index| PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+            i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
+                operation: text(i, "operation"),
+                move_index,
+                red,
+                text: text(i, "message"),
+            })
         })
         .collect()
 }

@@ -73,6 +73,10 @@ pub struct SimulationIssue {
     /// touch" lines are folded into one per operation): each is marked like `move_index`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_at: Vec<usize>,
+    /// Within what the stock check can tell apart, so it may be no hit at all: said after every
+    /// plain hit, never before one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_touch: bool,
 }
 
 /// The result of `cam.simulate`.

@@ -893,9 +893,9 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     assert_eq!(posted["held"], json!(false), "{posted}");
     assert_eq!(posted["part_hits"][0]["kind"], json!("gouge"), "{posted}");
     assert!(path.is_file() && dir.join("Setup sheet").join("OP10.sheet.json").is_file());
-    assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("the tool cuts into the part")), "{posted}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
-    assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    assert!(sheet.contains("the tool cuts into the part"), "the sheet says it: {sheet}");
     // On the screen in the design's unit alone; the sheet's same line has the other one too.
     let line = |of: &Value, what: &str| {
         let all = of.as_array().unwrap().iter().filter_map(Value::as_str);
@@ -1812,6 +1812,51 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
 }
 
+/// SurfCAM row 196, 2026-12-22: ten drill rapids into solid plate stood behind "15 places (the
+/// first: ... may touch)", and a careful reader missed them.
+#[test]
+fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
+    use crate::schema::manufacture_output::SimulationIssue;
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let hit = |op: &str, move_index, depth, may_touch| {
+        let e = SimEvent {
+            move_index,
+            kind: EventKind::RapidIntoStock { part: ToolPart::Flutes },
+            depth,
+            at: [0.0; 3],
+            within_erosion: false,
+            in_cut_skin: false,
+        };
+        SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
+    };
+    // The edge pass first in the program and its "may touch" the deeper figure; then the drill.
+    let mut stock = vec![hit("Edge", 3, 25.4, true)];
+    stock.extend((0..10).map(|k| hit("Drill", 1 + 4 * k, if k == 6 { 6.5024 } else { 3.0 }, false)));
+    stock.push(hit("Drill", 60, 9.0, true));
+    stock.push(hit("Bore", 2, 1.27, false));
+    let sorted = super::worst_first(stock.clone());
+    assert_eq!((sorted[0].operation.as_str(), sorted[0].move_index), ("Drill", Some(25)));
+    assert!(sorted[..11].iter().all(|h| !h.may_touch) && sorted[11..].iter().all(|h| h.may_touch));
+    // One whose depth is not known is never put behind a known one.
+    let unknown = SimulationIssue { depth: None, ..hit("Tap", 9, 1.0, false) };
+    assert_eq!(super::worst_first([stock.clone(), vec![unknown]].concat())[0].operation, "Tap");
+
+    let part = vec![SimulationIssue { kind: "gouge".into(), ..hit("Drill", 0, 0.01, false) }];
+    let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
+    assert_eq!(
+        lines,
+        [
+            "Drill, move 1: a rapid move takes the flutes through material, 0.0004 in deep",
+            "Drill, move 26: a rapid move takes the flutes through material, 0.2560 in deep (the worst of 10 hits in this operation); other moves of it may touch",
+            "Bore, move 3: a rapid move takes the flutes through material, 0.0500 in deep",
+            "left out",
+            "travel",
+            "not checked",
+            "Edge, move 4: a rapid move takes the flutes through material, 1.0000 in deep",
+        ]
+    );
+}
+
 #[test]
 fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Verify Vera, 2026-12-10: Bill's 102936 run listed a thousand "may touch" lines on one
@@ -1853,7 +1898,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
-    assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, ..lone }));
+    assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
     assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));

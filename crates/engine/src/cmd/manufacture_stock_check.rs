@@ -346,9 +346,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                     "{head} (may touch: it reaches no deeper than the stock check's thin layer (about {}), but in stock no cut has reached)",
                     length_words(edge, units)
                 );
+                issue.may_touch = true;
                 may_touch.push((issue, true));
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
+                issue.may_touch = true;
                 may_touch.push((issue, false));
             } else {
                 out.issues.push(issue);
@@ -378,10 +380,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
         if report.truncated {
-            out.unchecked.push(format!(
-                "{name}: more than {} places where the tool may meet the stock, and the rest are not listed",
-                report.events.len()
-            ));
+            out.unchecked
+                .push(format!("{name}: more than {} places where the tool may meet the stock, and the rest are not listed", report.events.len()));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
@@ -423,6 +423,7 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
     let deepest = lines.iter().filter(|(_, u)| *u == uncut).filter_map(|(i, _)| i.depth).fold(0.0, f64::max);
     let mut lines = lines.into_iter().map(|(i, _)| i);
     let mut first = lines.next()?;
+    first.may_touch = true;
     let rest: Vec<SimulationIssue> = lines.collect();
     // In stock no cut has reached, the figure is how far along the move the tool runs through the
     // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
