@@ -123,6 +123,7 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
+        may_touch: false,
     }
 }
 
@@ -132,7 +133,8 @@ pub const MAX_PART_HITS: usize = 50;
 /// What the part check found on a setup's toolpaths.
 #[derive(Default)]
 struct PartIssues {
-    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`].
+    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`]
+    /// and past them only each operation's deepest.
     hits: Vec<SimulationIssue>,
     /// Notes that hold nothing back (how many more hits there are).
     notes: Vec<String>,
@@ -172,10 +174,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let mut hits = check.hits;
     hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     let total = hits.len();
+    // Past the most listed, still each operation's deepest, so none goes unsaid.
+    let mut said = std::collections::BTreeSet::new();
     let issues: Vec<SimulationIssue> = hits
         .iter()
-        .take(MAX_PART_HITS)
-        .map(|h| {
+        .enumerate()
+        .filter(|(k, h)| said.insert(h.operation.as_str()) || *k < MAX_PART_HITS)
+        .map(|(_, h)| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
                 move_index: h.move_index,
@@ -190,8 +195,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             issue
         })
         .collect();
-    if total > MAX_PART_HITS {
-        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
+    if total > issues.len() {
+        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - issues.len()));
     }
     let mut unchecked = Vec::new();
     let mut operations = Vec::new();
@@ -463,6 +468,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             design_at: None,
             move_index: None,
             also_at: Vec::new(),
+            may_touch: false,
         });
     }
     if toolpaths.is_empty() {
@@ -703,9 +709,50 @@ fn once_each(lines: Vec<String>) -> Vec<String> {
     out
 }
 
+/// `hits` with the worst first: every plain hit before any that only may touch, each kind the
+/// deepest first (one whose depth is not known counts as the deepest), else as they came.
+pub(crate) fn worst_first(mut hits: Vec<SimulationIssue>) -> Vec<SimulationIssue> {
+    let depth = |i: &SimulationIssue| i.depth.unwrap_or(f64::INFINITY);
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(depth(b).total_cmp(&depth(a))));
+    hits
+}
+
+/// One line for each operation in `hits`, the operation with the worst hit first: its worst hit
+/// in words and how many it stands for. Whether the line is only of moves that may touch goes
+/// with it. (Ten drill rapids into solid plate were missed on 2026-12-22 behind "15 places (the
+/// first: ... may touch)": the count and the first of them hid the worst.)
+fn hit_lines(hits: &[SimulationIssue]) -> Vec<(bool, String)> {
+    let hits = worst_first(hits.to_vec());
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for worst in &hits {
+        if seen.contains(&worst.operation.as_str()) {
+            continue;
+        }
+        seen.push(&worst.operation);
+        // A folded line says its own count of moves; it is one line here.
+        let of_it = |may: bool| hits.iter().filter(|h| h.operation == worst.operation && h.may_touch == may).count();
+        let (firm, may) = (of_it(false), of_it(true));
+        let mut line = worst.message.clone();
+        if !worst.may_touch {
+            if firm > 1 {
+                // A long list is cut short, so its count is only a least one.
+                let least = if hits.len() >= MAX_PART_HITS { "at least " } else { "" };
+                line.push_str(&format!(" (the worst of {least}{firm} hits in this operation)"));
+            }
+            if may > 0 {
+                line.push_str("; other moves of it may touch");
+            }
+        }
+        out.push((worst.may_touch, line));
+    }
+    out
+}
+
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
-/// any more (George, 2026-12-08); they are said first, in red, so they are read.
+/// any more (George, 2026-12-08); they are said first, in red, so they are read: the hits first,
+/// one line for each operation with its worst, and what only may touch last of all.
 pub(crate) fn alerts_of(
     part_hits: &[SimulationIssue],
     stock_hits: &[SimulationIssue],
@@ -713,18 +760,13 @@ pub(crate) fn alerts_of(
     left_out: &[String],
     post_notes: &[String],
 ) -> Vec<String> {
-    let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let mut out: Vec<String> = left_out.to_vec();
+    // The part and the stock apart: a hit on one never folds away behind the other's.
+    let (may, firm): (Vec<_>, Vec<_>) = hit_lines(part_hits).into_iter().chain(hit_lines(stock_hits)).partition(|(may, _)| *may);
+    let mut out: Vec<String> = firm.into_iter().map(|(_, line)| line).collect();
+    out.extend(left_out.iter().cloned());
     out.extend(post_notes.iter().cloned());
-    if let Some(first) = part_hits.first() {
-        let n = part_hits.len();
-        out.push(format!("a tool meets the part or a fixture in {n} place{} (the first: {})", plural(n), first.message));
-    }
-    if let Some(first) = stock_hits.first() {
-        let n = stock_hits.len();
-        out.push(format!("a rapid or the holder meets the stock in {n} place{} (the first: {})", plural(n), first.message));
-    }
     out.extend(unchecked.iter().cloned());
+    out.extend(may.into_iter().map(|(_, line)| line));
     out
 }
 
@@ -763,7 +805,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (shared, left_out) = made_toolpaths(s, &setup)?;
     clock.lap("toolpaths read");
     let stock = stock_issues(s, &setup, &shared, w, units);
-    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+    let stock_hits = worst_first(stock.holding().cloned().collect());
     clock.lap("stock check, in all");
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
@@ -789,7 +831,10 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
-    out.issues.splice(0..0, hits);
+    let listed: std::collections::BTreeSet<&str> = ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock"].into();
+    let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
+    out.issues = worst_first(hit);
+    out.issues.extend(other);
     out.warnings.extend(notes);
     clock.lap("report");
     let value = serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
@@ -914,17 +959,20 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
+    // What a check found before is a list with its worst first: said ahead of the rest.
+    let mut found_first: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
         let found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
-        let found = found.into_iter().take(MAX_FOUND_LINES).map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
+        let found: Vec<String> = found.into_iter().take(MAX_FOUND_LINES).map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
+        found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, Vec::new(), Vec::new())
     } else {
         let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
         // The stock check too: a rapid through material, or the shank or holder in it, is said in
         // red like a gouge (Verify Vera, 2026-12-06).
         let stock = stock_issues(s, &setup, &shared, w, units);
-        let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+        let stock_hits = worst_first(stock.holding().cloned().collect());
         unchecked.extend(stock.unchecked);
         (hits, notes, unchecked, stock_hits, stock.notes)
     };
@@ -939,14 +987,19 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked.push(line);
     }
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
+    let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {
+        let mut lines = found_first.clone();
+        lines.extend(alerts_of(part_hits, stock_hits, unchecked, &left_out, &post_notes));
+        once_each(lines)
+    };
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
-    let alerts = once_each(alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes));
+    let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop.
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
-        let alerts = once_each(alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes));
+        let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
         let out = PostResult {
             setup: setup.id,
             folder: folder.to_string_lossy().into_owned(),
