@@ -1846,15 +1846,15 @@ fn rings_whole<K: Regions>(
     r: f64,
     ae: f64,
     stop: Stop,
-) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
+) -> Result<Option<Vec<(Vec<Region2>, Chain)>>, ToolpathError> {
     let mut width = ae;
     loop {
         let rings = island_rings(kernel, piece, prev, r, width, stop)?;
         let Some(made) = rings.as_ref().filter(|_| width > r + TOL) else { return Ok(rings) };
         let mut last = prev;
         let mut post = false;
-        for (region, chains) in made {
-            if leaves_post(kernel, piece, last, region, chains, None, r, stop)?.is_some() {
+        for (region, chain) in made {
+            if leaves_post(kernel, piece, last, region, std::slice::from_ref(chain), None, r, stop)?.is_some() {
                 post = true;
                 break;
             }
@@ -3320,7 +3320,19 @@ fn cut_plan_spread<K: Regions>(
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else if down
                         && let far = reach(path.pos(), q, z)
-                        && stay_down_within(kernel, &mut path, before, Some(arcs_in), q, z, passes, &link_feeds, far, front.links.is_some(), Some(split))?
+                        && stay_down_within(
+                            kernel,
+                            &mut path,
+                            before,
+                            Some(arcs_in),
+                            q,
+                            z,
+                            passes,
+                            &link_feeds,
+                            far,
+                            front.links.is_some(),
+                            Some(split),
+                        )?
                     {
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
@@ -3367,7 +3379,19 @@ fn cut_plan_spread<K: Regions>(
                     }
                     _ => {
                         let far = reach(path.pos(), q, z);
-                        if !stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, q, z, passes, &link_feeds, far, false, Some(ring_split))? {
+                        if !stay_down_within(
+                            kernel,
+                            &mut path,
+                            std::slice::from_ref(&piece.region),
+                            None,
+                            q,
+                            z,
+                            passes,
+                            &link_feeds,
+                            far,
+                            false,
+                            Some(ring_split),
+                        )? {
                             path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
                         }
                     }
