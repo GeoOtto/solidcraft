@@ -3341,9 +3341,11 @@ mod tests {
         h.app.home.open = false;
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         h.app.preferences.agent_off_thread = true;
-        crate::manufacture_toolpath_view::tests::generated(&mut h);
-        h.app.session.settle_feature_checks(true);
+        let op = crate::manufacture_toolpath_view::tests::generated(&mut h);
         let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+        h.app.run("cam.setup.update", json!({"setup": setup, "machine": "haas-vf-2ss"})).unwrap();
+        h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+        h.app.session.settle_feature_checks(true);
         let dir = std::env::temp_dir().join(format!("solidcraft-client-post-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.nc");
